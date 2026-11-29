@@ -22,6 +22,7 @@ import type {
 } from '@src/features/XIT/REPD/entries';
 import { showBuffer } from '@src/infrastructure/prun-ui/buffers';
 import { userData } from '@src/store/user-data';
+import { useTileState } from '@src/store/user-data-tiles';
 import { storagesStore } from '@src/infrastructure/prun-api/data/storage';
 import { timestampEachMinute } from '@src/utils/dayjs';
 import { fixed0, fixed1, formatCurrency, percent1 } from '@src/utils/format';
@@ -48,7 +49,9 @@ const bases = computed(() => calculateRepairBoard(timestampEachMinute.value));
 type FilterKey = 'all' | 'overdue' | 'soon' | 'later';
 const filter = ref<FilterKey>('all');
 
-const selectedSiteId = ref<string>();
+// 当前查看哪个基地：持久化到磁贴状态。原来只是组件内 ref，关窗重开 / 刷新就回到
+// 第一个（最紧急）基地，正在看的那座得重新点。
+const selectedSiteId = useTileState<string | undefined>('repd-site', undefined);
 
 // 默认选中第一个（最紧急）基地，打开即可看到明细。
 const selected = computed<RepairBoardBase | undefined>(() => {
@@ -139,10 +142,41 @@ function typeStatus(type: RepairBoardType) {
   return repairStatus(type.dueIn, settings.value.dueSoonDays);
 }
 
+// 「最优」那一列的数字是怎么来的：最优间隔 / 亏损兜底 / 固定天数。文案较长，气泡
+// 必须换行（maxWidth），否则一行横跨整个磁贴还会被窗口边缘裁掉。
+function baseTargetHint(base: RepairBoardBase): string {
+  if (base.targetPending) {
+    return '价格 / 生产数据还没就绪，最优间隔稍后自动重算';
+  }
+  if (base.targetNonProfit) {
+    return '该类型建筑净收益 ≤ 0（闲置或亏损型），无经济最优，按保守的 90 天计';
+  }
+  if (base.targetIsOptimal) {
+    const ticker = base.targetTicker === undefined ? '' : `（${base.targetTicker}）`;
+    return `最早到期类型${ticker}的自有最优间隔；整站一次修的间隔见右侧明细「整站目标」`;
+  }
+  return '设置里的固定天数';
+}
+
+function typeTargetHint(type: RepairBoardType): string {
+  if (type.targetPending) {
+    return '价格 / 生产数据还没就绪，稍后自动重算';
+  }
+  if (type.targetNonProfit) {
+    return '该类型建筑净收益 ≤ 0（闲置或亏损型），无经济最优，按保守的 90 天计';
+  }
+  if (type.targetIsOptimal) {
+    return '按该类型产能收益与建设成本算出的最优间隔';
+  }
+  return '维修设置里的固定天数';
+}
+
 // ── 明细勾选：只把勾中的建筑类型计入购物清单 ────────────────────────────
-// 默认勾「逾期 + 即将到期」的类型（与左侧三色判定同一口径），未到期的不选；
-// 切换基地时按新基地状态重置，之后用户手动改动一直保持到下次切换。
+// 默认勾「逾期 + 即将到期」的类型（与左侧三色判定同一口径），未到期的不选。
+// 勾选按基地分键持久化：维修方案通常要隔一段时间才执行（等船、等材料），关窗重开
+// 就清空等于每次都要重勾。第一次看某个基地时仍按默认口径勾，之后以你改的为准。
 const selectedTypes = ref<Set<string>>(new Set());
+const savedSelections = useTileState<Record<string, string[]>>('repd-selections', {});
 const repairing = ref(false);
 const repairMessage = ref<string | undefined>(undefined);
 
@@ -190,12 +224,39 @@ function defaultSelectedTypes(base: RepairBoardBase | undefined): Set<string> {
 watch(
   () => selected.value?.siteId,
   siteId => {
-    selectedTypes.value = defaultSelectedTypes(siteId ? selected.value : undefined);
+    const base = selected.value;
     // 切换基地后，上一次维修的反馈文案不再适用，清空避免误导。
     repairMessage.value = undefined;
+    if (!base || siteId === undefined) {
+      selectedTypes.value = new Set();
+      return;
+    }
+    const stored = savedSelections.value[siteId];
+    if (stored === undefined) {
+      selectedTypes.value = defaultSelectedTypes(base);
+      return;
+    }
+    // 存的是上次勾过的类型代码：基地可能新增了类型、也可能某种已拆掉，只保留当前
+    // 明细里仍然存在的，避免购物清单里出现点不到的行。
+    const known = new Set(base.types.map(type => type.ticker));
+    selectedTypes.value = new Set(stored.filter(ticker => known.has(ticker)));
   },
   { immediate: true },
 );
+
+// 勾选变化即写回（按基地分键）。值没变就不写，避免开面板时白写一次磁贴状态。
+watch(selectedTypes, next => {
+  const siteId = selected.value?.siteId;
+  if (siteId === undefined) {
+    return;
+  }
+  const list = [...next].sort();
+  const stored = savedSelections.value[siteId];
+  if (stored?.length === list.length && stored.every((ticker, i) => ticker === list[i])) {
+    return;
+  }
+  savedSelections.value = { ...savedSelections.value, [siteId]: list };
+});
 
 function isTypeSelected(ticker: string) {
   return selectedTypes.value.has(ticker);
@@ -511,18 +572,10 @@ const repairMaterials = computed<{ ticker: string; need: number; have: number; m
                 </PrunLink>
                 <BaseAlias :site-id="base.siteId" />
               </td>
-              <td
-                :class="$style.numeric"
-                :title="
-                  base.targetPending
-                    ? '价格/生产数据还没就绪，最优间隔稍后自动重算'
-                    : base.targetNonProfit
-                      ? '该类型建筑净收益 ≤ 0（闲置或亏损型），无经济最优，按保守的 90 天计'
-                      : base.targetIsOptimal
-                        ? `最早到期类型${base.targetTicker ? `（${base.targetTicker}）` : ''}的自有最优间隔；整站一次修的间隔见右侧明细「整站目标」`
-                        : '设置里的固定天数'
-                ">
-                {{ base.targetPending ? '—' : fixed0(base.targetDay) }}
+              <td :class="$style.numeric">
+                <Tooltip position="top" no-icon :max-width="260" :tooltip="baseTargetHint(base)">
+                  {{ base.targetPending ? '—' : fixed0(base.targetDay) }}
+                </Tooltip>
               </td>
               <td :class="$style.numeric" :style="statusStyle(base.status)">
                 {{ base.targetPending ? '—' : remainingText(base.dueIn) }}
@@ -552,17 +605,22 @@ const repairMaterials = computed<{ ticker: string; need: number; have: number; m
             <thead>
               <tr>
                 <th :class="$style.checkCol">
-                  <input
-                    type="checkbox"
-                    :checked="allTypesSelected"
-                    :title="allTypesSelected ? '清空选择' : '全选本基地类型'"
-                    @change="toggleAllTypes" />
+                  <Tooltip
+                    position="top"
+                    no-icon
+                    :tooltip="allTypesSelected ? '清空选择' : '全选本基地类型'">
+                    <input type="checkbox" :checked="allTypesSelected" @change="toggleAllTypes" />
+                  </Tooltip>
                 </th>
                 <th>类型</th>
-                <th
-                  :class="$style.numeric"
-                  title="每种建筑类型各自算出的最优维修间隔；算不出时用维修设置里的固定天数">
-                  最优
+                <th :class="$style.numeric">
+                  <Tooltip
+                    position="top"
+                    no-icon
+                    :max-width="240"
+                    tooltip="每种建筑类型各自算出的最优维修间隔；算不出时用维修设置里的固定天数">
+                    最优
+                  </Tooltip>
                 </th>
                 <th :class="$style.numeric">数量</th>
                 <th :class="$style.numeric">年龄</th>
@@ -579,18 +637,10 @@ const repairMaterials = computed<{ ticker: string; need: number; have: number; m
                     @change="toggleType(type.ticker)" />
                 </td>
                 <td>{{ type.ticker }}</td>
-                <td
-                  :class="$style.numeric"
-                  :title="
-                    type.targetPending
-                      ? '价格/生产数据还没就绪，稍后自动重算'
-                      : type.targetNonProfit
-                        ? '该类型建筑净收益 ≤ 0（闲置或亏损型），无经济最优，按保守的 90 天计'
-                        : type.targetIsOptimal
-                          ? '按该类型产能收益与建设成本算出的最优间隔'
-                          : '维修设置里的固定天数'
-                  ">
-                  {{ type.targetPending ? '—' : fixed0(type.targetDay) }}
+                <td :class="$style.numeric">
+                  <Tooltip position="top" no-icon :max-width="240" :tooltip="typeTargetHint(type)">
+                    {{ type.targetPending ? '—' : fixed0(type.targetDay) }}
+                  </Tooltip>
                 </td>
                 <td :class="$style.numeric">{{ type.count }}</td>
                 <td :class="$style.numeric">{{ fixed1(type.ageDays) }}</td>
@@ -640,12 +690,14 @@ const repairMaterials = computed<{ ticker: string; need: number; have: number; m
         </div>
         <div :class="$style.bottomGroup" data-rp-repd-bottom>
           <div :class="$style.offsetRow">
+            <span :class="$style.offsetLabel">偏移</span>
+            <!-- 气泡挂在「偏移」二字上时没人知道这里能悬停，单独给个感叹号图标做触发点。 -->
             <Tooltip
               tooltip="账单按飞船哪天抵达计算：今天直接取游戏给的维修材料，+1 天起按建筑老化公式估算。点哪档，看板费用与下方清单都按这档重算。"
               position="top"
-              no-icon
+              :max-width="300"
               :class="$style.offsetLabelTip">
-              <span :class="$style.offsetLabel">偏移</span>
+              <span :class="$style.offsetHintIcon" aria-hidden="true">!</span>
             </Tooltip>
             <button
               v-for="day in offsetOptions"
@@ -970,6 +1022,21 @@ const repairMaterials = computed<{ ticker: string; need: number; have: number; m
   color: #8a9aa8;
   margin-right: 2px;
   white-space: nowrap;
+}
+
+/* 提示图标：圈起来的感叹号，和「维修设置」那几行的 ⓘ 同一尺寸口径。 */
+.offsetHintIcon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  border: 1px solid #8a9aa8;
+  border-radius: 50%;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1;
+  color: #8a9aa8;
 }
 
 /* 「等待」合并到偏移行右侧：向左自动撑开，与偏移按钮拉开间距。 */
