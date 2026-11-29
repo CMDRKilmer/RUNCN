@@ -22,7 +22,6 @@ import type {
 } from '@src/features/XIT/REPD/entries';
 import { showBuffer } from '@src/infrastructure/prun-ui/buffers';
 import { userData } from '@src/store/user-data';
-import { useTileState } from '@src/store/user-data-tiles';
 import { storagesStore } from '@src/infrastructure/prun-api/data/storage';
 import { timestampEachMinute } from '@src/utils/dayjs';
 import { fixed0, fixed1, formatCurrency, percent1 } from '@src/utils/format';
@@ -49,9 +48,17 @@ const bases = computed(() => calculateRepairBoard(timestampEachMinute.value));
 type FilterKey = 'all' | 'overdue' | 'soon' | 'later';
 const filter = ref<FilterKey>('all');
 
-// 当前查看哪个基地：持久化到磁贴状态。原来只是组件内 ref，关窗重开 / 刷新就回到
-// 第一个（最紧急）基地，正在看的那座得重新点。
-const selectedSiteId = useTileState<string | undefined>('repd-site', undefined);
+// 当前查看哪个基地 + 每个基地勾了哪些维修类型：存进**账号设置**（和上面的维修设置同一处），
+// 不用 useTileState——磁贴状态在关掉磁贴时会被游戏连 state 一起删掉（tileRemoved →
+// removeTileState），关窗重开其实保不住；维修方案通常隔一段时间才执行，必须跨窗口保留。
+userData.settings.repairPlan ??= {};
+const savedSelections = userData.settings.repairPlan;
+const selectedSiteId = computed<string | undefined>({
+  get: () => userData.settings.repairSite || undefined,
+  set: value => {
+    userData.settings.repairSite = value ?? '';
+  },
+});
 
 // 默认选中第一个（最紧急）基地，打开即可看到明细。
 const selected = computed<RepairBoardBase | undefined>(() => {
@@ -176,7 +183,6 @@ function typeTargetHint(type: RepairBoardType): string {
 // 勾选按基地分键持久化：维修方案通常要隔一段时间才执行（等船、等材料），关窗重开
 // 就清空等于每次都要重勾。第一次看某个基地时仍按默认口径勾，之后以你改的为准。
 const selectedTypes = ref<Set<string>>(new Set());
-const savedSelections = useTileState<Record<string, string[]>>('repd-selections', {});
 const repairing = ref(false);
 const repairMessage = ref<string | undefined>(undefined);
 
@@ -231,7 +237,7 @@ watch(
       selectedTypes.value = new Set();
       return;
     }
-    const stored = savedSelections.value[siteId];
+    const stored = savedSelections[siteId];
     if (stored === undefined) {
       selectedTypes.value = defaultSelectedTypes(base);
       return;
@@ -244,18 +250,18 @@ watch(
   { immediate: true },
 );
 
-// 勾选变化即写回（按基地分键）。值没变就不写，避免开面板时白写一次磁贴状态。
+// 勾选变化即写回账号设置（按基地分键）。值没变就不写，避免开面板时白写一次。
 watch(selectedTypes, next => {
   const siteId = selected.value?.siteId;
   if (siteId === undefined) {
     return;
   }
   const list = [...next].sort();
-  const stored = savedSelections.value[siteId];
+  const stored = savedSelections[siteId];
   if (stored?.length === list.length && stored.every((ticker, i) => ticker === list[i])) {
     return;
   }
-  savedSelections.value = { ...savedSelections.value, [siteId]: list };
+  savedSelections[siteId] = list;
 });
 
 function isTypeSelected(ticker: string) {

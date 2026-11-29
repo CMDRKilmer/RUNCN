@@ -1433,9 +1433,14 @@ function buildPanel(tile: PrunTile) {
   }
 
   // 过期的生成器草稿：清掉残留，并在状态栏说明为什么没有自动填。
+  // 必须用错误样式（isError=true）：被生成器嵌入时整行是 hiddenLegacy，只有错误态才会
+  // 把行露出来，否则这句提示自己也看不见（审查指出）。
   if (pendingExpired) {
     const minutes = Math.max(1, Math.round(pendingAgeMs / 60_000));
-    setStatus(`上次从 XIT CONTGEN 发送的配置已过期（${minutes} 分钟前），请回到生成器重新发送`);
+    setStatus(
+      `上次从 XIT CONTGEN 发送的配置已过期（${minutes} 分钟前），请回到生成器重新发送`,
+      true,
+    );
     delete pendingContgen.json;
     delete pendingContgen.draftId;
     delete pendingContgen.at;
