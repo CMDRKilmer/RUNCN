@@ -85,6 +85,24 @@ const currentLevelsUnknown = computed(() => fromCurrent.value && props.snapshot 
 
 const warehouseStartLevel = computed(() => (fromCurrent.value ? (warehouseStart.value ?? 0) : 0));
 
+// 仓库「当前等级」比基建等级晚一步（要靠 WAR 窗口读）。读到之前不能拿 0 当起点：
+// 10 级仓库会被算成 0→10 的全额升级。这里把「仓库起点未知」显式表示出来——
+// 差额列显示「—」，且目标调高时拦住导出（0 级起不受影响，它本来就从 0 算）。
+const warehouseOriginUnknown = computed(
+  () => fromCurrent.value && warehouseStart.value === undefined,
+);
+const warehouseUnknown = computed(() => warehouseOriginUnknown.value && warehouseLevel.value > 0);
+
+// 含「当前等级未就绪」的导出统一拦截：两种未知任一命中都不能按当前等级算增量。
+const exportBlocked = computed(() => currentLevelsUnknown.value || warehouseUnknown.value);
+const exportBlockedReason = computed(() =>
+  currentLevelsUnknown.value
+    ? `正在读取 ${selectedPlanet.value} 的现有基建等级…`
+    : warehouseUnknown.value
+      ? `正在读取 ${selectedPlanet.value} 的仓库等级…`
+      : '',
+);
+
 // 读到的当前等级直接作为目标下限：打开面板先看到「现状（0 材料）」，
 // 把某一项往上调才产生增量材料。
 // 换星球时目标整体归位到新星球的起点——否则上一个星球调高的目标会留在这里，
@@ -176,7 +194,9 @@ async function loadWarehouseLevel(planetInput: string) {
   const cached = warehouseLevels.get(planet.toUpperCase());
   if (cached !== undefined) {
     warehouseStart.value = cached;
-    if (warehouseLevel.value < cached) {
+    // 只在「当前等级起」抬目标；「0 级起」是规划全新星球，源星球读回来的等级不能
+    // 把玩家清掉/调低的目标又抬上去（10 级源星球会凭空多出 0→10 的仓库账单）。
+    if (fromCurrent.value && warehouseLevel.value < cached) {
       warehouseLevel.value = cached;
     }
     return;
@@ -192,7 +212,7 @@ async function loadWarehouseLevel(planetInput: string) {
   }
   warehouseLevels.set(planet.toUpperCase(), level);
   warehouseStart.value = level;
-  if (warehouseLevel.value < level) {
+  if (fromCurrent.value && warehouseLevel.value < level) {
     warehouseLevel.value = level;
   }
 }
@@ -427,8 +447,8 @@ async function refreshPrices() {
 }
 
 function openCbuy() {
-  if (currentLevelsUnknown.value) {
-    info.value = '还在读取该星球的现有基建等级，读完再导出；或切到「0 级起」按全新星球规划。';
+  if (exportBlocked.value) {
+    info.value = `${exportBlockedReason.value}读完再导出；或切到「0 级起」按全新星球规划。`;
     return;
   }
   if (rows.value.length === 0) {
@@ -685,7 +705,9 @@ onUnmounted(() => {
               data-govh-build-warehouse
               @change="normalizeLevels" />
           </td>
-          <td :class="$style.num">{{ Math.max(0, warehouseLevel - warehouseStartLevel) }}</td>
+          <td :class="$style.num">
+            {{ warehouseOriginUnknown ? '—' : Math.max(0, warehouseLevel - warehouseStartLevel) }}
+          </td>
         </tr>
       </tbody>
     </table>
@@ -704,7 +726,7 @@ onUnmounted(() => {
         <PrunButton dark @click="resetAll">清空</PrunButton>
         <PrunButton
           primary
-          :disabled="isEmpty || currentLevelsUnknown"
+          :disabled="isEmpty || exportBlocked"
           data-govh-build-cbuy
           @click="openCbuy">
           CBUY 比价
@@ -712,9 +734,8 @@ onUnmounted(() => {
       </div>
     </div>
 
-    <div v-if="currentLevelsUnknown" :class="$style.warn" data-govh-build-pending>
-      正在读取 {{ selectedPlanet }} 的现有基建等级…读完才能按「当前等级起」算增量（也可切「0
-      级起」按全新星球规划）。
+    <div v-if="exportBlocked" :class="$style.warn" data-govh-build-pending>
+      {{ exportBlockedReason }}读完才能按「当前等级起」算增量（也可切「0 级起」按全新星球规划）。
     </div>
 
     <div v-if="isEmpty" :class="$style.empty">

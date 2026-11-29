@@ -155,7 +155,10 @@ const listName = computed(() => {
   return repairMode.value
     ? `REPD ${repairQuote.value?.naturalId ?? ''}`
     : govhMode.value
-      ? `GOVH ${govhQuote.value?.planet ?? ''}`
+      ? // 建造清单与补给清单必须用不同的名字：generateAct 会「替换同名包」，两边都叫
+        // `GOVH <planet>` 时，生成建造包会把存量的补给操作包悄悄覆盖掉。后缀用 ASCII
+        // （asciiSafe 会剥掉中文），否则两个名字都会被削成同一个。
+        `GOVH ${govhQuote.value?.kind === 'build' ? 'BUILD ' : ''}${govhQuote.value?.planet ?? ''}`
       : burnMode.value
         ? `BURN ${burnNaturalId.value}`
         : cart.value.name;
