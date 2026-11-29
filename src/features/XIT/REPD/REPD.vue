@@ -238,8 +238,14 @@ watch(
       return;
     }
     const stored = savedSelections[siteId];
-    if (stored === undefined) {
-      selectedTypes.value = defaultSelectedTypes(base);
+    const defaults = defaultSelectedTypes(base);
+    if (stored === undefined || sameTickers(stored, defaults)) {
+      // 没手动改过（或存的和默认一致）：用默认值，并把这条冗余记录删掉——否则基地
+      // 以后新增「即将到期」的类型时，会被旧记录挡住、不再自动勾上。
+      if (stored !== undefined) {
+        delete savedSelections[siteId];
+      }
+      selectedTypes.value = defaults;
       return;
     }
     // 存的是上次勾过的类型代码：基地可能新增了类型、也可能某种已拆掉，只保留当前
@@ -250,19 +256,19 @@ watch(
   { immediate: true },
 );
 
-// 勾选变化即写回账号设置（按基地分键）。值没变就不写，避免开面板时白写一次。
-watch(selectedTypes, next => {
+// 只记「用户手动改过的」勾选：打开面板自动套默认值不写盘，否则每个看过的基地都会
+// 留下一条记录，等于把默认值固化成用户选择（新到期类型不再自动勾上）。
+function persistSelection() {
   const siteId = selected.value?.siteId;
   if (siteId === undefined) {
     return;
   }
-  const list = [...next].sort();
-  const stored = savedSelections[siteId];
-  if (stored?.length === list.length && stored.every((ticker, i) => ticker === list[i])) {
-    return;
-  }
-  savedSelections[siteId] = list;
-});
+  savedSelections[siteId] = [...selectedTypes.value].sort();
+}
+
+function sameTickers(a: readonly string[], b: Set<string>): boolean {
+  return a.length === b.size && a.every(ticker => b.has(ticker));
+}
 
 function isTypeSelected(ticker: string) {
   return selectedTypes.value.has(ticker);
@@ -276,6 +282,7 @@ function toggleType(ticker: string) {
     next.add(ticker);
   }
   selectedTypes.value = next;
+  persistSelection();
 }
 
 const allTypesSelected = computed(
@@ -292,6 +299,7 @@ function toggleAllTypes() {
   selectedTypes.value = allTypesSelected.value
     ? new Set()
     : new Set(selected.value.types.map(type => type.ticker));
+  persistSelection();
 }
 
 const selectedRowStyle = { backgroundColor: 'rgba(255, 255, 255, 0.12)' };
