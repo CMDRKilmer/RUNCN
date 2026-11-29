@@ -1479,6 +1479,7 @@ onUnmounted(() => {
       v-if="buildMounted"
       v-show="activeTab === 'build'"
       :default-planet="snapshot?.planet ?? ''"
+      :planet="planetInput"
       :snapshot="snapshot"
       :base-count="baseCount"
       :governments="governmentOptions"

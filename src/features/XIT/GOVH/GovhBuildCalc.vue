@@ -38,6 +38,8 @@ import type { GovhSnapshot } from './govh-dom';
 
 const props = defineProps<{
   defaultPlanet?: string;
+  /** 已选中 / 正在读取的星球（行星编码），不依赖快照是否读完 */
+  planet?: string;
   snapshot?: GovhSnapshot;
   governments?: readonly { label: string; value: string }[];
   government?: string;
@@ -60,7 +62,12 @@ const warehouseStart = ref<number | undefined>(undefined);
 // 起点：默认「当前等级」——政府已经建好的等级不重复算材料；切成「0 级」就是规划全新星球。
 const fromCurrent = ref(true);
 
-const selectedPlanet = computed(() => props.snapshot?.planet ?? props.government ?? '');
+// 目标星球：优先用「已选中 / 正在读取」的编码，而不是等快照读回来的那个。切到 B 时
+// 快照会先被清空，如果只认 snapshot.planet，那几秒里送货星球还停在 A、WAR / PLI 也
+// 不知道该读哪——读取失败时甚至会一直停在 A。
+const selectedPlanet = computed(
+  () => props.planet?.trim() || props.snapshot?.planet || props.government || '',
+);
 
 const startLevels = computed<Record<string, number>>(() => {
   const source = fromCurrent.value ? (props.snapshot?.levels ?? {}) : {};
@@ -72,6 +79,10 @@ const startLevels = computed<Record<string, number>>(() => {
   );
 });
 
+// 当前等级还没读到时，「当前等级起」的起点会被当成全 0：这时输入目标 10 会把整段
+// 0→10 的材料算进清单，导出的就是全额建造单。快照到了才允许按「当前等级起」导出。
+const currentLevelsUnknown = computed(() => fromCurrent.value && props.snapshot === undefined);
+
 const warehouseStartLevel = computed(() => (fromCurrent.value ? (warehouseStart.value ?? 0) : 0));
 
 // 读到的当前等级直接作为目标下限：打开面板先看到「现状（0 材料）」，
@@ -82,14 +93,18 @@ let lastPlanet = '';
 watch(
   [selectedPlanet, startLevels],
   ([planet, next]) => {
-    if (!fromCurrent.value) {
-      lastPlanet = planet;
-      return;
-    }
     const fresh = planet !== lastPlanet;
     lastPlanet = planet;
     if (fresh) {
+      // 换星球 = 换方案：行星项目「这颗星球要建什么」不该跟着带过去，否则在 A 勾的
+      // 船厂会连整张建造单一起算到 B 上。
+      selectedProjects.value = new Set();
       recommendApplied.value = false;
+    }
+    if (!fromCurrent.value) {
+      return;
+    }
+    if (fresh) {
       // 仓库目标同样要归位：上一个星球的 10 级仓库目标留在新星球上，会凭空多算
       // 9 级升级的材料。这里先清零，读到该星球真实等级后再抬到起点。
       warehouseLevel.value = 0;
@@ -204,11 +219,12 @@ watch(
   },
   { immediate: true },
 );
-const destination = ref(props.defaultPlanet ?? '');
-// 送货星球跟着顶部选的政府走：星球变了就覆盖；同一星球重读快照（next === prev）不动它，
-// 免得把用户手填的值冲掉。
+const destination = ref(props.planet?.trim() || props.defaultPlanet || '');
+// 送货星球跟着「选中的政府」走，而不是跟着快照：切到 B 时快照要先清空再读，只认
+// snapshot.planet 的话，那几秒里送货星球还停在 A，导出的 CBUY 清单（含 OPEN SFC
+// 那一步）就会指向 A；读取失败时更会一直停在 A。
 watch(
-  () => props.defaultPlanet,
+  () => props.planet?.trim() || props.defaultPlanet || '',
   (next, prev) => {
     if (next && next !== prev) {
       destination.value = next;
@@ -289,7 +305,8 @@ async function loadBuiltProjects(planet: string) {
   }
   builtProjects.value = result;
   // 状态可能比用户点击晚到：把已建成但仍被勾选的项目摘掉，避免清单里留下不需要的物料。
-  if (result !== undefined && selectedProjects.value.size > 0) {
+  // 「0 级起」是规划全新星球，源星球的建成状态与这次采购无关，不能拿它删用户的选择。
+  if (fromCurrent.value && result !== undefined && selectedProjects.value.size > 0) {
     const kept = new Set([...selectedProjects.value].filter(id => !result.has(id)));
     if (kept.size !== selectedProjects.value.size) {
       selectedProjects.value = kept;
@@ -298,6 +315,12 @@ async function loadBuiltProjects(planet: string) {
 }
 
 function projectStatus(id: string): BuildStatus {
+  // 「0 级起」按全新星球规划：源星球上建没建成不影响新星球要不要建，所以一律按
+  // 「未建成」处理——否则在发达星球上规划新星球时，ADM / CoGC / SHY / LOCM 四个
+  // 项目会被源星球的建成状态锁死，勾不上也导不进清单。
+  if (!fromCurrent.value) {
+    return 'missing';
+  }
   if (builtProjects.value === undefined) {
     return 'unknown';
   }
@@ -328,6 +351,19 @@ function toggleProject(id: string) {
   }
   selectedProjects.value = next;
 }
+
+// 从「0 级起」切回「当前等级起」：源星球上已建成、刚才按全新星球勾上的项目要摘掉，
+// 否则清单里会多出根本不需要采购的项目。
+watch(fromCurrent, current => {
+  if (!current || builtProjects.value === undefined) {
+    return;
+  }
+  const built = builtProjects.value;
+  const kept = new Set([...selectedProjects.value].filter(id => !built.has(id)));
+  if (kept.size !== selectedProjects.value.size) {
+    selectedProjects.value = kept;
+  }
+});
 
 const prices = computed<Record<string, number | undefined>>(() => {
   void priceNonce.value; // 依赖：手动刷新时强制重算
@@ -391,6 +427,10 @@ async function refreshPrices() {
 }
 
 function openCbuy() {
+  if (currentLevelsUnknown.value) {
+    info.value = '还在读取该星球的现有基建等级，读完再导出；或切到「0 级起」按全新星球规划。';
+    return;
+  }
   if (rows.value.length === 0) {
     info.value = '当前没有需要采购的物料。';
     return;
@@ -662,10 +702,19 @@ onUnmounted(() => {
       <div :class="$style.actionBar">
         <PrunButton dark @click="refreshPrices">更新价格</PrunButton>
         <PrunButton dark @click="resetAll">清空</PrunButton>
-        <PrunButton primary :disabled="isEmpty" data-govh-build-cbuy @click="openCbuy">
+        <PrunButton
+          primary
+          :disabled="isEmpty || currentLevelsUnknown"
+          data-govh-build-cbuy
+          @click="openCbuy">
           CBUY 比价
         </PrunButton>
       </div>
+    </div>
+
+    <div v-if="currentLevelsUnknown" :class="$style.warn" data-govh-build-pending>
+      正在读取 {{ selectedPlanet }} 的现有基建等级…读完才能按「当前等级起」算增量（也可切「0
+      级起」按全新星球规划）。
     </div>
 
     <div v-if="isEmpty" :class="$style.empty">
@@ -932,5 +981,12 @@ onUnmounted(() => {
 .info {
   font-size: 0.92em;
   opacity: 0.75;
+}
+
+/* 「当前等级还没读到 → 不能按当前等级起导出」的提示，比普通说明更该被看到。 */
+.warn {
+  padding: 0.2rem 0;
+  font-size: 1em;
+  color: #d8a13a;
 }
 </style>
