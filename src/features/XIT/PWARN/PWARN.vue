@@ -12,6 +12,10 @@ import { formatEta } from '@src/utils/format';
 import { calcCompletionDate } from '@src/core/production-line';
 import { showBuffer } from '@src/infrastructure/prun-ui/buffers';
 import BaseAlias from '@src/components/BaseAlias.vue';
+import PrunLink from '@src/components/PrunLink.vue';
+import { storagesStore } from '@src/infrastructure/prun-api/data/storage';
+import { fixed02 } from '@src/utils/format';
+import { findNextBatchShortages } from './next-batch';
 
 interface WarningRow {
   planetName: string;
@@ -114,6 +118,36 @@ const rows = computed<WarningRow[] | undefined>(() => {
   return result.sort((a, b) => a.sortKey - b.sortKey);
 });
 
+const nextBatch = computed(() =>
+  (sitesStore.all.value ?? [])
+    .flatMap(site => {
+      const lines = productionStore.getBySiteId(site.siteId);
+      const stores = storagesStore
+        .getByAddressableId(site.siteId)
+        ?.filter(x => x.type === 'STORE' && !x.locked);
+      if (!lines || !stores || stores.length === 0) {
+        return [];
+      }
+      const stock = new Map<string, number>();
+      for (const store of stores) {
+        for (const item of store.items) {
+          const quantity = item.quantity;
+          if (item.type === 'INVENTORY' && quantity) {
+            const ticker = quantity.material.ticker;
+            stock.set(ticker, (stock.get(ticker) ?? 0) + quantity.amount);
+          }
+        }
+      }
+      const now = timestampEachMinute.value;
+      return findNextBatchShortages(lines, stock, now).map(warning => ({
+        ...warning,
+        planet: getEntityNameFromAddress(site.address) ?? '',
+        storeId: stores[0].id,
+      }));
+    })
+    .sort((a, b) => a.time - b.time),
+);
+
 const STATUS_LABELS: Record<WarningRow['status'], string> = {
   idle: '完全空闲',
   stopping: '即将停机',
@@ -151,6 +185,30 @@ function isUrgent(ms: number | undefined): boolean {
 </script>
 
 <template>
+  <details v-if="nextBatch.length > 0" open>
+    <summary>下一单缺料（{{ nextBatch.length }} 条产线）</summary>
+    <p>按当前库存及在制订单预计产出估算。</p>
+    <table>
+      <thead
+        ><tr><th>基地</th><th>预计开工</th><th>缺料</th><th>操作</th></tr></thead
+      >
+      <tbody>
+        <tr v-for="row in nextBatch" :key="row.lineId">
+          <td>{{ row.planet }}</td>
+          <td>{{ etaText(row.time) }}</td>
+          <td>
+            <div v-for="x in row.materials" :key="x.ticker">
+              {{ x.ticker }} 需 {{ fixed02(x.needed) }}，缺 {{ fixed02(x.missing) }}
+            </div>
+          </td>
+          <td>
+            <PrunLink inline :command="`PRODQ ${row.lineId}`">产线</PrunLink>
+            · <PrunLink inline :command="`INV ${row.storeId}`">库存</PrunLink>
+          </td>
+        </tr>
+      </tbody>
+    </table>
+  </details>
   <LoadingSpinner v-if="rows === undefined" />
   <table v-else>
     <thead>
