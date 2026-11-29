@@ -51,6 +51,16 @@ const planetInput = useTileState('govh-planet', '');
 // 页签：补给（原 GOVH 主面板）/ 建造（行星项目与建筑升级的材料计算）。
 // 用 useTileState 记住选择，重开窗口回到上次那一页。
 const activeTab = useTileState<'supply' | 'build'>('govh-tab', 'supply');
+// 建造页的规划状态（选中的行星项目、目标等级、起点模式、送货星球）都是组件内部 ref，
+// 切到补给再切回来会整个重建、方案被清空。这里在第一次进入建造页后就让它常驻，
+// 只用 v-show 隐藏——面板不变、星球不变时不该丢方案。
+// 不一开始就挂载：建造页会开 hidden 的 WAR / PLI 窗口读取，没进过这一页就不该读。
+const buildMounted = ref(activeTab.value === 'build');
+watch(activeTab, tab => {
+  if (tab === 'build') {
+    buildMounted.value = true;
+  }
+});
 // 目标满足度固定 100%：面板定位「一个报告周期备足」。
 // 模型层不再保留可调 target（求解器恒按 100% 目标 + 维生假设计算），减少二次采购的
 // 「省钱档」旋钮已从设计与求解器中移除，不存在「改 UI 即可恢复」的隐藏分支。
@@ -1466,9 +1476,11 @@ onUnmounted(() => {
     </template>
 
     <GovhBuildCalc
-      v-else
+      v-if="buildMounted"
+      v-show="activeTab === 'build'"
       :default-planet="snapshot?.planet ?? ''"
       :snapshot="snapshot"
+      :base-count="baseCount"
       :governments="governmentOptions"
       :government="selectedGovernment"
       :government-placeholder="governmentPlaceholder"

@@ -29,6 +29,16 @@ export interface RecommendInput {
    * 省略时退回 origin。
    */
   existing?: Readonly<Record<string, number>>;
+  /**
+   * 已知的非建筑供给（目前只有基地 50/座，安全与健康各一份）。
+   *
+   * 为什么需要显式传入：下面用「当前满足度 × 需求量 − 现有基建额定产出」反推基线，
+   * 但这个差额在**送料不足**时会严重偏小——60 座基地（3000 点安全）+ 一座没喂料的
+   * 1 级 SST（额定 2500、实际 0）只有 3000 点实际供给，反推出来是 500 而不是 3000，
+   * 于是推荐会凭空多加 2000 点的安全建筑，而正确做法是「把那座 SST 喂饱」。
+   * 基地数是确定值（整星基地数 × 50），有了它就优先采用，反推值只作兜底。
+   */
+  baseSupply?: Partial<Record<InfraNeed, number>>;
   /** 当前满足度（0~1，含封顶），用来反推基地 / 住房等非基建供给 */
   fulfillment: Record<Need, number>;
   /** 从 from 级升到 to 级这一段的材料成本 */
@@ -69,13 +79,18 @@ export function recommendLevels(input: RecommendInput): RecommendResult {
     target[need] = needed[need];
     // 已有供给 = 当前满足度 × 需求量；其中**真实现有等级**带来的部分先扣掉，剩下的
     // （基地 +50/座、住房等）视为「不是本次要建的东西」。
+    //
+    // 反推值只在送料充足时准确（实际产出 ≈ 额定产出），送料不足时会偏小，所以与已知的
+    // 基地供给取较大者：基地数是确定值，不该被一次没喂料的统计压小。
     const now = Math.max(0, (input.fulfillment[need] ?? 0) * needed[need]);
     let existingSupply = 0;
     for (const code of usableBuildings) {
       const per = BUILDING_NEEDS.get(code)?.[need] ?? 0;
       existingSupply += per * Math.min(existingLevels[code] ?? 0, BUILDING_MAX_LEVEL);
     }
-    const baseline = Math.max(0, now - existingSupply);
+    const inferred = Math.max(0, now - existingSupply);
+    const known = Math.max(0, input.baseSupply?.[need] ?? 0);
+    const baseline = Math.max(inferred, known);
     // 起点为 0 时，本次要新建的供给从零算起；基线里只剩基地 / 住房那部分。
     let fromOrigin = 0;
     for (const code of usableBuildings) {

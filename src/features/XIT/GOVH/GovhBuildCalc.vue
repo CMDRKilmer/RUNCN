@@ -23,7 +23,14 @@ import {
   computeBuildMaterials,
   levelCost,
 } from './govh-buildings';
-import { NEED_LABELS, UPKEEP_BUILDINGS, type InfraNeed } from './govh-model';
+import {
+  INFRA_NEEDS,
+  NEED_LABELS,
+  UPKEEP_BUILDINGS,
+  applyCapping,
+  type InfraNeed,
+  type Need,
+} from './govh-model';
 import { recommendLevels } from './govh-recommend';
 import { readWarehouseLevel, readBuiltPlanetProjects } from './govh-dom';
 
@@ -35,6 +42,8 @@ const props = defineProps<{
   governments?: readonly { label: string; value: string }[];
   government?: string;
   governmentPlaceholder?: string;
+  /** 整星基地数（含其他公司），基地给安全 / 健康各 +50，推荐要把它算成基线供给 */
+  baseCount?: number;
 }>();
 const emit = defineEmits<{ 'update:government': [value: string] }>();
 
@@ -138,7 +147,14 @@ let warehouseSeq = 0;
 // 路上，不能让它去读「当前选中星球」（那已经是另一个星球了）。
 async function loadWarehouseLevel(planetInput: string) {
   const planet = planetInput.trim();
+  // 每次调用都要推进序号——包括下面命中缓存直接返回的分支。否则「A 读取中 → 切到
+  // 有缓存的 B（不推进序号）→ A 的结果回来通过序号校验」会把 A 的等级写到 B 上
+  // （A 10 级 / B 1 级时，B 会凭空多出 9 级仓库升级）。
+  const seq = ++warehouseSeq;
   warehouseStart.value = undefined;
+  // 这一路都不需要再等窗口了（空星球 / 命中缓存），把上一次还在路上的读取留下的
+  // 「读取中…」清掉，否则那个被作废的读取不会再回来关这个标志。
+  warehouseReading.value = false;
   if (planet === '') {
     return;
   }
@@ -150,7 +166,6 @@ async function loadWarehouseLevel(planetInput: string) {
     }
     return;
   }
-  const seq = ++warehouseSeq;
   warehouseReading.value = true;
   const level = await readWarehouseLevel(planet);
   if (seq !== warehouseSeq) {
@@ -420,12 +435,16 @@ function applyRecommend() {
     return;
   }
   recommendApplied.value = true;
+  // 基地给安全 / 健康各 +50（与 govh-model 的 computeProvided 同口径）。这是确定值，
+  // 交给推荐当基线，避免「现有基建没喂饱」时把基地供给反推小了、进而多建一座建筑。
+  const basePoints = 50 * Math.max(0, props.baseCount ?? 0);
   const result = recommendLevels({
     population: snapshot.population,
     origin: startLevels.value,
     // 真实现有等级：选「0 级起」时起点全 0，但星球上的基建还在贡献满足度，
     // 不能被当成基地给的免费基线（否则推荐会认为需求已满足、返回空清单）。
     existing: snapshot.levels,
+    baseSupply: { SAFETY: basePoints, HEALTH: basePoints },
     fulfillment: snapshot.fulfillment,
     cost: stepCost,
   });
@@ -436,17 +455,35 @@ function applyRecommend() {
       Math.max(startLevels.value[building.code] ?? 0, result.levels[building.code] ?? 0),
     ]),
   );
-  const parts = (Object.keys(result.needs) as InfraNeed[]).map(need => {
-    const item = result.needs[need];
-    const total = item.provided + item.added;
-    const percent = item.needed > 0 ? Math.min(100, Math.round((total / item.needed) * 100)) : 100;
-    return `${NEED_LABELS[need]} ${percent}%`;
-  });
-  const tail =
-    result.unmet.length > 0
-      ? `；${result.unmet.map(need => NEED_LABELS[need]).join('、')}顶到 10 级仍不足，需要基地或其他来源`
-      : '（送料率不足时按同比例折算）';
-  recommendNote.value = `建议后满足度：${parts.join(' · ')}${tail}`;
+  // 建议后满足度要套游戏的四层封顶：基础建设只提供额定产出，但游戏里安全 / 健康不能
+  // 超过维生，舒适 / 文化不能超过安全 / 健康，教育不能超过舒适 / 文化。维生由住房和
+  // 星球决定、基建改不了，所以沿用当前值。不封顶的话，维生只有六成的星球会被报成
+  // 「五类全 100%」，那是实际达不到的。
+  const raw = Object.fromEntries(
+    INFRA_NEEDS.map(need => {
+      const item = result.needs[need];
+      const total = item.provided + item.added;
+      return [need, item.needed > 0 ? Math.min(1, total / item.needed) : 1];
+    }),
+  ) as Record<Need, number>;
+  raw.LIFE_SUPPORT = snapshot.fulfillment.LIFE_SUPPORT ?? 1;
+  const capped = applyCapping(raw);
+  const parts = INFRA_NEEDS.map(
+    need => `${NEED_LABELS[need]} ${Math.round(capped.fulfillment[need] * 100)}%`,
+  );
+  const notes: string[] = [];
+  if (result.unmet.length > 0) {
+    notes.push(
+      `${result.unmet.map(need => NEED_LABELS[need]).join('、')}顶到 10 级仍不足，需要基地或其他来源`,
+    );
+  }
+  if (INFRA_NEEDS.some(need => capped.capped[need])) {
+    notes.push(`受维生现值 ${Math.round(raw.LIFE_SUPPORT * 100)}% 层间封顶，实际达不到更高`);
+  }
+  if (notes.length === 0) {
+    notes.push('送料率不足时按同比例折算');
+  }
+  recommendNote.value = `建议后满足度：${parts.join(' · ')}（${notes.join('；')}）`;
 }
 
 // 进页面就把全部候选材料的价格订上（分批、自动关窗），之后清单变化只补新出现的。
