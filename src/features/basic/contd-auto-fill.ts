@@ -1364,7 +1364,11 @@ function buildPanel(tile: PrunTile) {
   // `draftId` 限定这份 JSON 属于哪份草案：CONTGEN 新建草案后，场里可能还开着
   // 另一份 CONTD 详情，它的面板先挂载就会把 JSON 抢过去，填到别人的草案上
   // （实测发生过）。带了 draftId 就只认命令匹配的那个磁贴；不带则保持旧行为。
-  // 超过 60 秒的残留（目标磁贴始终没挂载）直接丢弃，免得以后误填。
+  // 超过 TTL 的残留（目标磁贴始终没挂载）直接丢弃，免得以后误填。
+  //
+  // TTL 从 60 秒放宽到 5 分钟：实测新草案从创建到窗口就绪经常超过一分钟（服务器
+  // 数据未到时头部会连续重渲染），于是「发送到 CONTD」静默失效、页面上什么都不
+  // 发生。过期时也不再装没事，明确提示回生成器重发。
   const pendingContgen = getTileState<{ json?: string; draftId?: string; at?: number }>(
     'contgen-output',
   );
@@ -1373,16 +1377,18 @@ function buildPanel(tile: PrunTile) {
     pendingContgen.draftId === undefined ||
     (currentDraftId !== undefined &&
       pendingContgen.draftId.trim().toUpperCase() === currentDraftId);
-  const pendingFresh = pendingContgen.at === undefined || Date.now() - pendingContgen.at < 60_000;
+  const PENDING_TTL_MS = 5 * 60_000;
+  const pendingAgeMs = pendingContgen.at === undefined ? 0 : Date.now() - pendingContgen.at;
+  const pendingFresh = pendingAgeMs < PENDING_TTL_MS;
+  const pendingJson =
+    typeof pendingContgen.json === 'string' && pendingContgen.json.length > 0
+      ? pendingContgen.json
+      : undefined;
+  const pendingExpired = pendingJson !== undefined && pendingTargetsThisTile && !pendingFresh;
   let autoFilledFromContgen = false;
-  if (
-    typeof pendingContgen.json === 'string' &&
-    pendingContgen.json.length > 0 &&
-    pendingTargetsThisTile &&
-    pendingFresh
-  ) {
-    textarea.value = pendingContgen.json;
-    panelJsonCache.set(jsonCacheKey, pendingContgen.json);
+  if (pendingJson !== undefined && pendingTargetsThisTile && pendingFresh) {
+    textarea.value = pendingJson;
+    panelJsonCache.set(jsonCacheKey, pendingJson);
     delete pendingContgen.json;
     delete pendingContgen.draftId;
     delete pendingContgen.at;
@@ -1424,6 +1430,15 @@ function buildPanel(tile: PrunTile) {
     if (row.hasAttribute(HIDDEN_BY_EMBED)) {
       row.classList.toggle($style.hiddenLegacy, !isError);
     }
+  }
+
+  // 过期的生成器草稿：清掉残留，并在状态栏说明为什么没有自动填。
+  if (pendingExpired) {
+    const minutes = Math.max(1, Math.round(pendingAgeMs / 60_000));
+    setStatus(`上次从 XIT CONTGEN 发送的配置已过期（${minutes} 分钟前），请回到生成器重新发送`);
+    delete pendingContgen.json;
+    delete pendingContgen.draftId;
+    delete pendingContgen.at;
   }
 
   button.addEventListener('click', async () => {
