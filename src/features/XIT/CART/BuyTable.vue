@@ -94,16 +94,13 @@ const sfcDestination = computed(() => {
   return '';
 });
 
-// 补给目标天数：与 FLEET dispatch 的默认配置同源（createBaseConfig 用
-// getResupplyDays(naturalId)，再按该基地仓储容量上限钳制），保证
-// 「XIT CBUY <星球>」与 FLEET 执行预览对同一基地给出完全相同的采购量。
+const buyWithinStorageCap = ref(true);
 const burnTargetDays = computed(() => {
   const days = getResupplyDays(burnNaturalId.value) ?? 10;
-  return clampTargetDays(days, getSuppliesCap(burnSite.value));
+  return buyWithinStorageCap.value ? clampTargetDays(days, getSuppliesCap(burnSite.value)) : days;
 });
 
-// 缺口算法统一走 core/burn 的 computeNeed：只看 mat.inventory，不含
-// remainingAllocation，与 FLEET 账单 / BURN 需要列 / ACT Resupply 组同一口径。
+// 缺口在此扣基地库存，下游只扣交易所库存。
 const burnNeeds = computed(() => {
   const burn = planetBurn.value;
   if (!burnMode.value || !burn) {
@@ -855,6 +852,18 @@ function isBest(component: { bestExchange?: string }, code: string) {
         placeholder="搜索物品 ticker 或名称" />
       <PrunButton primary :disabled="noItems" @click="refreshPrices">更新价格</PrunButton>
       <label
+        v-if="burnMode"
+        :class="$style.control"
+        data-tooltip="勾选时按仓储上限计算采购量。取消勾选后按完整补给天数比价并生成采购清单。"
+        data-tooltip-position="bottom">
+        <input
+          id="cbu-storage-cap"
+          v-model="buyWithinStorageCap"
+          name="cbu-storage-cap"
+          type="checkbox" />
+        <span :class="$style.controlLabel">按限仓购买</span>
+      </label>
+      <label
         v-if="!cxBurnMode"
         :class="$style.control"
         data-tooltip="按各物品最优价分市场采购；不勾选则按选中卡片的交易所整单购买"
@@ -928,7 +937,7 @@ function isBest(component: { bestExchange?: string }, code: string) {
         基建补给清单为空：请先在 XIT GOVH 里勾选要补给的物料，再点「比价购买」。
       </template>
       <template v-else-if="burnMode">
-        {{ burnNaturalId }} 当前没有需要补给的消耗品（按补给天数过滤）。
+        {{ burnNaturalId }} 当前按{{ buyWithinStorageCap ? '限仓天数' : '目标天数' }}计算无需补给。
       </template>
       <template v-else>
         购物车是空的。请先到

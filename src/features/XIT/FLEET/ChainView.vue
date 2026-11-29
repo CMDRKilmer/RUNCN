@@ -100,6 +100,7 @@ const chainBaseIds = useTileState<string[] | undefined>('chainBaseIds', undefine
 const manualWaypointIds = useTileState<string[] | undefined>('chainWaypointOrder', undefined);
 // 循环模式（原生 RT Loop，v1 仅单船）：开启后按飞行周期重算运量，生成时打开游戏 Loop。
 const chainLoopMode = useTileState<boolean>('chainLoopMode', false);
+const allowPartialCargo = useTileState<boolean>('chainAllowPartialCargo', false);
 
 // 换分组时重置基地勾选（新分组默认全选）。
 watch(chainGroup, () => {
@@ -336,7 +337,14 @@ const nativeRouteDraft = computed(() => {
     cargo.weightLoad === 0 &&
     cargo.volumeLoad === 0;
   try {
-    return { waypoints: buildNativeWaypoints(candidate.plan, emptyCargo, chainLoopMode.value) };
+    return {
+      waypoints: buildNativeWaypoints(
+        candidate.plan,
+        emptyCargo,
+        chainLoopMode.value,
+        allowPartialCargo.value,
+      ),
+    };
   } catch (err) {
     return { error: err instanceof Error ? err.message : String(err) };
   }
@@ -957,11 +965,11 @@ function nativeRouteLoads(record: NativeRouteRecord): NativeRouteLoad[] {
         uncertain = false;
         continue;
       }
-      if (step.capacity) {
-        uncertain = true;
+      if (index === 0 && step.kind === 'unload' && step.minimum === 0) {
         continue;
       }
-      if (index === 0 && step.minimum === 0) {
+      if (step.capacity || step.minimum === 0) {
+        uncertain = true;
         continue;
       }
       const wv = matWeightVolume(step.ticker, step.amount);
@@ -1334,6 +1342,13 @@ function flightTotalText(shipId: string): string {
         :class="$style.groupSelect" />
       <div :class="$style.separator" />
       <RadioItem v-model="chainLoopMode" horizontal>循环模式</RadioItem>
+      <RadioItem
+        v-if="chainTab === 'plan'"
+        v-model="allowPartialCargo"
+        horizontal
+        data-tooltip="每条物料装卸最少 0、最多计划量，库存不足也可部分装卸。">
+        最小最大模式
+      </RadioItem>
       <div :class="$style.spacer" />
       <PrunButton
         v-if="chainTab === 'plan' && chainLoopMode"
@@ -1590,7 +1605,14 @@ function flightTotalText(shipId: string): string {
             <tr>
               <th :class="$style.narrowCol">序</th>
               <th :class="$style.narrowCol">星球/空间站</th>
-              <th>操作</th>
+              <th
+                :data-tooltip="
+                  allowPartialCargo && nativeRouteCandidate?.plan === sp.plan
+                    ? '写入原生 RT 时，每项装卸最少为 0，最多为表中的计划量。'
+                    : undefined
+                ">
+                操作
+              </th>
               <th
                 :data-tooltip="
                   isLoopPreview(sp.plan)
@@ -1935,7 +1957,7 @@ function flightTotalText(shipId: string): string {
                   <template v-if="entry.loads[index]">
                     <div
                       v-if="entry.loads[index]!.uncertain"
-                      data-tooltip="该航段含按容量装卸的步骤，载重无法精确计算"
+                      data-tooltip="货量随实际装卸变化，无法精确计算载重"
                       >—</div
                     >
                     <template v-else>

@@ -7,7 +7,8 @@ import { workforcesStore } from '@src/infrastructure/prun-api/data/workforces';
 import { productionStore } from '@src/infrastructure/prun-api/data/production';
 import { storagesStore } from '@src/infrastructure/prun-api/data/storage';
 import { configurableValue } from '@src/features/XIT/ACT/shared-types';
-import { calculatePlanetBurn } from '@src/core/burn';
+import { calculatePlanetBurn, computeNeed } from '@src/core/burn';
+import { clampTargetDays, getSuppliesCap } from '@src/features/XIT/FLEET/supplies-cap';
 import { watchWhile } from '@src/utils/watch';
 import {
   getEntityNameFromAddress,
@@ -21,7 +22,8 @@ act.addMaterialGroup<Config>({
       return '--';
     }
 
-    return `为 ${data.planet} 补给 ${data.days} 天的物资`;
+    const storageLimit = data.limitToStorage === true ? '（按限仓计算）' : '';
+    return `为 ${data.planet} 补给 ${data.days} 天的物资${storageLimit}`;
   },
   editComponent: Edit,
   configureComponent: Configure,
@@ -57,6 +59,9 @@ act.addMaterialGroup<Config>({
       );
     }
     const stores = storagesStore.getByAddressableId(site.siteId);
+    const days = typeof data.days === 'number' ? data.days : parseFloat(data.days);
+    const targetDays =
+      data.limitToStorage === true ? clampTargetDays(days, getSuppliesCap(site)) : days;
 
     const includeInputs = data.includeInputs !== false && !data.consumablesOnly;
 
@@ -88,15 +93,7 @@ act.addMaterialGroup<Config>({
       if (!data.consumablesOnly && !includeInputs && matBurn.type === 'input') {
         continue;
       }
-      const days = typeof data.days === 'number' ? data.days : parseFloat(data.days);
-      const dailyConsume = -matBurn.dailyAmount;
-      const inventory = matBurn.inventory;
-      if ((data.useBaseInv ?? true) && inventory >= days * dailyConsume) {
-        continue;
-      }
-      const rawRequired =
-        (data.useBaseInv ?? true) ? days * dailyConsume - inventory : days * dailyConsume;
-      const need = Math.ceil(Math.max(0, rawRequired));
+      const need = computeNeed(matBurn, targetDays, data.useBaseInv ?? true);
       if (need > 0) {
         parsedGroup[ticker] = need;
       }

@@ -238,6 +238,36 @@ await check('native RT clears the hold only when no cargo is meant for a later s
     { kind: 'load', ticker: 'FE', amount: 4 },
   ]);
   assert.ok(buildNativeWaypoints(plan).every(x => x.steps.every(s => s.kind !== 'unload-all')));
+
+  for (const loop of [false, true]) {
+    const bounded = buildNativeWaypoints(plan, true, loop, true);
+    assert.deepEqual(bounded, [
+      {
+        location: 'CX',
+        steps: [
+          ...(loop ? [{ kind: 'unload', ticker: 'FE', amount: 4, minimum: 0 }] : []),
+          { kind: 'load', ticker: 'H2O', amount: 100, minimum: 0 },
+          { kind: 'load', ticker: 'O', amount: 5, minimum: 0 },
+        ],
+      },
+      { location: 'A', steps: [{ kind: 'load', ticker: 'H2O', amount: 60, minimum: 0 }] },
+      {
+        location: 'B',
+        steps: [
+          { kind: 'unload', ticker: 'H2O', amount: 160, minimum: 0 },
+          { kind: 'unload', ticker: 'O', amount: 5, minimum: 0 },
+          { kind: 'load', ticker: 'FE', amount: 4, minimum: 0 },
+        ],
+      },
+      ...(loop
+        ? []
+        : [{ location: 'CX', steps: [{ kind: 'unload', ticker: 'FE', amount: 4, minimum: 0 }] }]),
+    ]);
+    assert.deepEqual(
+      bounded.map(x => editableNativeSteps(x.steps)),
+      bounded.map(x => x.steps),
+    );
+  }
 });
 
 await check('native RT legs use the load carried after each stop', () => {
@@ -2382,8 +2412,7 @@ await check(
         },
       ],
     };
-    // 循环与单趟同口径（用户 2026-11-21 定，取代 2026-11-19 的机会式 min=0/max=Q）：
-    // 装卸步骤一律 min=max=计划量，缺料/减产时由步骤原地等待；同 ticker 的采购与链上卸货合并。
+    // 默认模式的基地定量装卸使用 min=max=计划量，同料号的采购与链上卸货合并。
     const expected = [
       { location: 'CX', steps: [{ kind: 'load', ticker: 'RAT', amount: 14 }] },
       { location: 'A', steps: [{ kind: 'load', ticker: 'RAT', amount: 2 }] },
@@ -2457,7 +2486,7 @@ await check('RT preflight reports unresolved waypoints and materials before crea
 });
 
 await check(
-  'RT writer skips matching defaults, edits differences, and adds UNLOAD_ALL in one request',
+  'RT writer checks defaults, writes ranged load and unload, and adds UNLOAD_ALL directly',
   async () => {
     socketMessages.length = 0;
     fixture.stations.CX = { address: { encoded: 'HOME|STA,CX' } };
@@ -2470,6 +2499,7 @@ await check(
           { kind: 'unload', ticker: 'H2O', amount: 4, minimum: 0 },
           { kind: 'refuel', tank: 'STL' },
           { kind: 'load', ticker: 'H2O', amount: 10 },
+          { kind: 'load', ticker: 'H2O', amount: 8, minimum: 0 },
         ],
       },
       {
@@ -2546,6 +2576,20 @@ await check(
       retain: 0,
     });
     await reply('ADD_STEP');
+    const optionalLoad = {
+      id: 's4',
+      type: 'LOAD',
+      material: { id: 'water' },
+      minimum: { type: 'ABSOLUTE', units: 1 },
+      maximum: { type: 'ABSOLUTE', units: 8 },
+      retain: 0,
+    };
+    first.steps.push(optionalLoad);
+    await reply('ADD_STEP');
+    optionalLoad.minimum.units = 0;
+    await reply('EDIT_LOAD_STEP');
+    assert.deepEqual(socketMessages.at(-1).payload.minimum, { type: 'ABSOLUTE', units: 0 });
+    assert.deepEqual(socketMessages.at(-1).payload.maximum, { type: 'ABSOLUTE', units: 8 });
     route.waypoints.push(second);
     await reply('ADD_WAYPOINT');
     second.preferences.useGateways = true;
@@ -2569,7 +2613,7 @@ await check(
     assert.equal(result.routeId, 'r1');
     assert.equal(result.repeats, false);
     assert.deepEqual(completedWaypoints, [0, 0, 1, 2]);
-    assert.equal(socketMessages.length, 12);
+    assert.equal(socketMessages.length, 14);
   },
 );
 
@@ -2957,7 +3001,7 @@ await check('native RT merge: server repeats overrides local loop snapshot', () 
   assert.equal(fresh.cycleHours, undefined);
 });
 
-await check('native RT merge: load and exact unload amounts read from maximum', () => {
+await check('native RT merge preserves optional load and exact unload bounds', () => {
   const waypoint = steps => ({
     id: 'w0',
     destination: 'S|PLA|STA,B0',
@@ -2991,7 +3035,7 @@ await check('native RT merge: load and exact unload amounts read from maximum', 
   };
   const stepsOut = mergeRouteRecord(server, undefined, undefined).waypoints[0].steps;
   assert.deepEqual(stepsOut, [
-    { kind: 'load', ticker: 'RAT', amount: 50, capacity: undefined },
+    { kind: 'load', ticker: 'RAT', amount: 50, capacity: undefined, minimum: 0 },
     { kind: 'unload', ticker: 'RAT', amount: 50, capacity: undefined },
   ]);
 });

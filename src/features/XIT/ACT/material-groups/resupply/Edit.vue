@@ -32,6 +32,7 @@ const daysError = ref(false);
 const exclusions = ref(group.exclusions?.join(', ') ?? '');
 
 const useBaseInventory = ref(group.useBaseInv ?? true);
+const limitToStorage = ref(group.limitToStorage ?? false);
 
 const workforceOnly = ref(group.consumablesOnly ?? false);
 
@@ -52,6 +53,7 @@ function save() {
     .map(x => materialsStore.getByTicker(x.trim())?.ticker)
     .filter(x => x !== undefined);
   group.useBaseInv = useBaseInventory.value;
+  group.limitToStorage = limitToStorage.value;
   group.consumablesOnly = workforceOnly.value;
 }
 
@@ -64,6 +66,9 @@ defineExpose({ validate, save });
   </Active>
   <Active label="天数" tooltip="补充该星球所需的供应天数。" :error="daysError">
     <NumberInput v-model="days" />
+  </Active>
+  <Active label="按限仓购买" tooltip="开启时，按执行时的基地仓储上限计算补给量。">
+    <RadioItem v-model="limitToStorage">按限仓购买</RadioItem>
   </Active>
   <Active label="材料排除" tooltip="要从组中排除的材料。用逗号分隔材料代码。">
     <TextInput v-model="exclusions" />

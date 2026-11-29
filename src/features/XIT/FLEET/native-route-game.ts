@@ -821,12 +821,12 @@ function toStep(step: RouteStepData): NativeRouteStep | undefined {
   // CAPACITY（装载=装满 / 卸船=全部）没有绝对数量，标记出来避免按 0 吨计算。
   const capacity = step.maximum?.type === 'CAPACITY' || step.minimum?.type === 'CAPACITY';
   const amount = capacity ? 0 : (step.maximum?.units ?? step.minimum?.units ?? 0);
-  const optionalUnload = !capacity && step.type === 'UNLOAD' && step.minimum?.units === 0;
+  const optionalCargo = !capacity && step.minimum?.units === 0;
   return {
     kind: step.type === 'LOAD' ? 'load' : 'unload',
     ticker,
     amount,
     capacity: capacity || undefined,
-    ...(optionalUnload ? { minimum: 0 } : {}),
+    ...(optionalCargo ? { minimum: 0 } : {}),
   };
 }

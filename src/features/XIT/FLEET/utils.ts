@@ -137,9 +137,6 @@ export function computeResupplyBill(
     if (!isResupplyMaterial(matBurn, data)) {
       continue;
     }
-    // 缺口算法统一走 core/burn 的 computeNeed（只看 inventory，不含
-    // remainingAllocation）。BURN 的「需要」列、XIT CBUY 的比价清单都调用同一份，
-    // 三处数量因此必然一致；改公式只改那一个函数。
     const required = computeNeed(matBurn, targetDays, useBaseInv);
     if (required <= 0) {
       continue;
