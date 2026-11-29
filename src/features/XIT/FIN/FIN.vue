@@ -2,6 +2,7 @@
 import { calculateLocationAssets } from '@src/core/financials';
 import KeyFigures from '@src/features/XIT/FIN/KeyFigures.vue';
 import FinHeader from '@src/features/XIT/FIN/FinHeader.vue';
+import CashCalendar from './CashCalendar.vue';
 import {
   fixed0,
   fixed1,
@@ -140,6 +141,7 @@ const figures = computed(() => {
       </tr>
     </tbody>
   </table>
+  <CashCalendar />
 </template>
 
 <style scoped>
