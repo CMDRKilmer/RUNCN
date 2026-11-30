@@ -734,10 +734,14 @@ const repairMaterials = computed<{ ticker: string; need: number; have: number; m
             <!-- 气泡挂在「偏移」二字上时没人知道这里能悬停，单独给个感叹号图标做触发点。 -->
             <!-- 触发点是个装饰性的感叹号（aria-hidden），所以 Tooltip 根元素要自带
                  可访问名称，否则键盘聚焦到这里时读屏只会说「可聚焦元素」。 -->
+            <!-- Tooltip 的根是个可聚焦 span，隐式角色是 generic，generic 不允许用
+                 aria-label 命名。这里显式给 role="img"，让 aria-label 能生效；
+                 气泡正文仍由悬停 / 聚焦时的浮层提供。 -->
             <Tooltip
               tooltip="账单按飞船哪天抵达计算：今天直接取游戏给的维修材料，+1 天起按建筑老化公式估算。点哪档，看板费用与下方清单都按这档重算。"
               position="top"
               :max-width="300"
+              role="img"
               aria-label="偏移说明：账单按飞船抵达日计算"
               :class="$style.offsetLabelTip">
               <span :class="$style.offsetHintIcon" aria-hidden="true">!</span>
