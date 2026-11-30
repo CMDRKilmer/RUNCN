@@ -2,6 +2,7 @@
 import LoadingSpinner from '@src/components/LoadingSpinner.vue';
 import PrunLink from '@src/components/PrunLink.vue';
 import { showBuffer } from '@src/infrastructure/prun-ui/buffers';
+import { vFloatingTip } from '@src/utils/floating-tooltip';
 import { mountNativeInventory, type NativeInventoryState } from './native-inventory';
 
 const {
@@ -50,25 +51,27 @@ onBeforeUnmount(() => dispose?.());
   <div :class="$style.container">
     <div v-if="inlineTitle && status === 'ready'" :class="$style.inlineBar">
       <span v-if="inlineBadge" :class="$style.badge">{{ inlineBadge }}</span>
-      <PrunLink inline :command="command" :class="$style.title" :data-tooltip="shipRegistration">
+      <PrunLink
+        v-floating-tip.bottom="shipRegistration"
+        inline
+        :command="command"
+        :class="$style.title">
         {{ inlineTitle }}
       </PrunLink>
       <div v-if="shipRegistration" :class="$style.actions">
         <button
+          v-floating-tip.bottom="'卸货'"
           type="button"
           data-rp-shpi-action="unload"
           :class="[$style.actionButton, $style.unload]"
-          data-tooltip="卸货"
-          data-tooltip-position="bottom"
           @click="onUnloadClick">
           ⭳
         </button>
         <button
+          v-floating-tip.bottom="`打开 SFC ${shipRegistration}`"
           type="button"
           data-rp-shpi-action="flight"
           :class="[$style.actionButton, $style.flight]"
-          :data-tooltip="`打开 SFC ${shipRegistration}`"
-          data-tooltip-position="bottom"
           @click="onFlightClick">
           ✈
         </button>

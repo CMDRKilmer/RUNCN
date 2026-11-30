@@ -3,10 +3,15 @@ import { onBeforeUnmount, onMounted, ref } from 'vue';
 
 export type TooltipPosition = 'left' | 'right' | 'top' | 'bottom';
 
+const DEFAULT_MAX_WIDTH = '360px';
+const MARGIN = 8;
+const VIEWPORT_PADDING = 4;
+
 const {
   position = 'right',
   tooltip,
   noIcon = false,
+  maxWidth,
 } = defineProps<{
   position?: TooltipPosition;
   // 文本为空或 undefined 时不显示气泡;trigger 仍正常工作。
@@ -14,6 +19,8 @@ const {
   // 隐藏默认的 ⓘ 图标。当组件包裹了已有视觉的触发元素(如 cargo bar 段)
   // 时使用,避免图标与触发元素重叠。
   noIcon?: boolean;
+  // 气泡最大宽度（像素数或 CSS 长度）；未传时默认限制在 360px 且不超过视口宽度。
+  maxWidth?: number | string;
 }>();
 
 const containerRef = ref<HTMLElement | null>(null);
@@ -22,6 +29,29 @@ let ro: ResizeObserver | null = null;
 let hoveringTarget = false;
 let hoveringPortal = false;
 let hideTimeout: number | null = null;
+
+function resolveMaxWidth() {
+  const limit =
+    maxWidth === undefined
+      ? DEFAULT_MAX_WIDTH
+      : typeof maxWidth === 'number'
+        ? `${maxWidth}px`
+        : maxWidth;
+  return `min(${limit}, calc(100vw - ${MARGIN * 2}px))`;
+}
+
+function onPortalEnter() {
+  hoveringPortal = true;
+  if (hideTimeout !== null) {
+    clearTimeout(hideTimeout);
+    hideTimeout = null;
+  }
+}
+
+function onPortalLeave() {
+  hoveringPortal = false;
+  scheduleHide();
+}
 
 function createEl() {
   el = document.createElement('div');
@@ -40,9 +70,15 @@ function createEl() {
   el.style.padding = '6px 8px';
   el.style.borderRadius = '4px';
   el.style.fontSize = '12px';
-  el.style.whiteSpace = 'nowrap';
+  el.style.lineHeight = '1.35';
+  el.style.width = 'max-content';
+  el.style.whiteSpace = 'pre-wrap';
+  el.style.overflowWrap = 'break-word';
+  el.style.boxSizing = 'border-box';
   el.style.transform = 'translateY(4px)';
   el.style.boxShadow = '0 2px 6px rgba(0,0,0,0.4)';
+  el.addEventListener('mouseenter', onPortalEnter);
+  el.addEventListener('mouseleave', onPortalLeave);
   document.body.appendChild(el);
 }
 
@@ -50,21 +86,21 @@ function show() {
   if (!tooltip) {
     return;
   }
-  if (!el) {
+  if (!el || !el.isConnected) {
     createEl();
   }
   if (!el || !containerRef.value) {
     return;
   }
   el.textContent = tooltip;
+  el.style.maxWidth = resolveMaxWidth();
   const rect = containerRef.value.getBoundingClientRect();
-  const margin = 8;
   const vw = window.innerWidth;
   const vh = window.innerHeight;
 
   const tryPositions: TooltipPosition[] = [position, 'top', 'bottom', 'left', 'right'];
   let placed = false;
-  // temporarily make visible to measure
+  // Temporarily make visible off-screen to measure wrapped size.
   el.style.left = '0px';
   el.style.top = '-9999px';
   el.style.opacity = '0';
@@ -75,38 +111,48 @@ function show() {
   for (const pos of tryPositions) {
     let calcLeft = 0;
     let calcTop = 0;
-    if (pos === 'right') {
-      calcLeft = rect.right + margin;
-      calcTop = rect.top + (rect.height - eh) / 2;
-    } else if (pos === 'left') {
-      calcLeft = rect.left - ew - margin;
-      calcTop = rect.top + (rect.height - eh) / 2;
-    } else if (pos === 'top') {
-      calcLeft = rect.left + (rect.width - ew) / 2;
-      calcTop = rect.top - eh - margin;
+    let fitsHoriz = false;
+    let fitsVert = false;
+    if (pos === 'right' || pos === 'left') {
+      calcLeft = pos === 'right' ? rect.right + MARGIN : rect.left - ew - MARGIN;
+      calcTop = Math.max(
+        VIEWPORT_PADDING,
+        Math.min(rect.top + (rect.height - eh) / 2, vh - eh - VIEWPORT_PADDING),
+      );
+      fitsHoriz = calcLeft >= VIEWPORT_PADDING && calcLeft + ew <= vw - VIEWPORT_PADDING;
+      fitsVert = eh <= vh - VIEWPORT_PADDING * 2;
     } else {
-      calcLeft = rect.left + (rect.width - ew) / 2;
-      calcTop = rect.bottom + margin;
+      calcLeft = Math.max(
+        VIEWPORT_PADDING,
+        Math.min(rect.left + (rect.width - ew) / 2, vw - ew - VIEWPORT_PADDING),
+      );
+      calcTop = pos === 'top' ? rect.top - eh - MARGIN : rect.bottom + MARGIN;
+      fitsHoriz = ew <= vw - VIEWPORT_PADDING * 2;
+      fitsVert = calcTop >= VIEWPORT_PADDING && calcTop + eh <= vh - VIEWPORT_PADDING;
     }
 
-    const fitsHoriz = calcLeft >= 0 && calcLeft + ew <= vw;
-    const fitsVert = calcTop >= 0 && calcTop + eh <= vh;
     if (fitsHoriz && fitsVert) {
-      el.style.left = `${Math.max(4, calcLeft)}px`;
-      el.style.top = `${Math.max(4, calcTop)}px`;
+      el.style.left = `${Math.round(calcLeft)}px`;
+      el.style.top = `${Math.round(calcTop)}px`;
       placed = true;
       break;
     }
   }
 
   if (!placed) {
-    const calcLeft = Math.min(Math.max(4, rect.left + (rect.width - ew) / 2), vw - ew - 4);
-    const calcTop = Math.min(Math.max(4, rect.bottom + margin), vh - eh - 4);
-    el.style.left = `${calcLeft}px`;
-    el.style.top = `${calcTop}px`;
+    const calcLeft = Math.max(
+      VIEWPORT_PADDING,
+      Math.min(rect.left + (rect.width - ew) / 2, vw - ew - VIEWPORT_PADDING),
+    );
+    const calcTop = Math.max(
+      VIEWPORT_PADDING,
+      Math.min(rect.bottom + MARGIN, vh - eh - VIEWPORT_PADDING),
+    );
+    el.style.left = `${Math.round(calcLeft)}px`;
+    el.style.top = `${Math.round(calcTop)}px`;
   }
 
-  // If a hide was scheduled, cancel it
+  // If a hide was scheduled, cancel it.
   if (hideTimeout !== null) {
     clearTimeout(hideTimeout);
     hideTimeout = null;
@@ -142,7 +188,8 @@ function scheduleHide(delay = 80) {
 }
 
 function hide() {
-  // immediate hide (used for blur/scroll/resize)
+  // Immediate hide (used for blur/scroll/resize).
+  hoveringPortal = false;
   if (hideTimeout !== null) {
     clearTimeout(hideTimeout);
     hideTimeout = null;
@@ -156,10 +203,34 @@ function hide() {
 }
 
 function removeEl() {
-  if (el && el.parentElement) {
-    el.parentElement.removeChild(el);
+  if (el) {
+    el.removeEventListener('mouseenter', onPortalEnter);
+    el.removeEventListener('mouseleave', onPortalLeave);
+    if (el.parentElement) {
+      el.parentElement.removeChild(el);
+    }
   }
   el = null;
+}
+
+function onTargetEnter() {
+  hoveringTarget = true;
+  show();
+}
+
+function onTargetLeave() {
+  hoveringTarget = false;
+  scheduleHide();
+}
+
+function onTargetFocus() {
+  hoveringTarget = true;
+  show();
+}
+
+function onTargetBlur() {
+  hoveringTarget = false;
+  scheduleHide(0);
 }
 
 onMounted(() => {
@@ -167,49 +238,23 @@ onMounted(() => {
   if (!node) {
     return;
   }
-  node.addEventListener('mouseenter', () => {
-    hoveringTarget = true;
-    show();
-  });
-  node.addEventListener('mouseleave', () => {
-    hoveringTarget = false;
-    scheduleHide();
-  });
-  node.addEventListener('focus', () => {
-    hoveringTarget = true;
-    show();
-  });
-  node.addEventListener('blur', () => {
-    hoveringTarget = false;
-    scheduleHide(0);
-  });
+  node.addEventListener('mouseenter', onTargetEnter);
+  node.addEventListener('mouseleave', onTargetLeave);
+  node.addEventListener('focus', onTargetFocus);
+  node.addEventListener('blur', onTargetBlur);
   window.addEventListener('scroll', hide, true);
   window.addEventListener('resize', hide);
   ro = new ResizeObserver(hide);
   ro.observe(node);
-  // attach portal listeners when created
-  if (el) {
-    el.addEventListener('mouseenter', () => {
-      hoveringPortal = true;
-      if (hideTimeout !== null) {
-        clearTimeout(hideTimeout);
-        hideTimeout = null;
-      }
-    });
-    el.addEventListener('mouseleave', () => {
-      hoveringPortal = false;
-      scheduleHide();
-    });
-  }
 });
 
 onBeforeUnmount(() => {
   const node = containerRef.value;
   if (node) {
-    node.removeEventListener('mouseenter', show);
-    node.removeEventListener('mouseleave', hide);
-    node.removeEventListener('focus', show);
-    node.removeEventListener('blur', hide);
+    node.removeEventListener('mouseenter', onTargetEnter);
+    node.removeEventListener('mouseleave', onTargetLeave);
+    node.removeEventListener('focus', onTargetFocus);
+    node.removeEventListener('blur', onTargetBlur);
   }
   window.removeEventListener('scroll', hide, true);
   window.removeEventListener('resize', hide);

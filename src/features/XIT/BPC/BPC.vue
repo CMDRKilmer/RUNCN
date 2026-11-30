@@ -9,8 +9,7 @@ import { materialsStore } from '@src/infrastructure/prun-api/data/materials';
 import { getMaterialName } from '@src/infrastructure/prun-ui/i18n';
 import { showBuffer } from '@src/infrastructure/prun-ui/buffers';
 import { fixed0, fixed2 } from '@src/utils/format';
-import { attachFloatingTooltip } from '@src/utils/floating-tooltip';
-import type { Directive } from 'vue';
+import { vFloatingTip } from '@src/utils/floating-tooltip';
 import PrunButton from '@src/components/PrunButton.vue';
 import ProjectResupply from './ProjectResupply.vue';
 import { userData } from '@src/store/user-data';
@@ -23,29 +22,6 @@ import {
   computeTotals,
   type BpcExchange,
 } from './bp-utils';
-
-// 物料名被 max-width: 96px 截断，完整名只能靠悬停提示。游戏原生的 data-tooltip
-// 是元素上的绝对定位伪元素，会被本表单元格（以及 span 自己）的 overflow: hidden 裁掉，
-// 所以改用 body 级 fixed 浮层，与原生 CONTS / CONT 详情里起飞按钮同一套。
-const FLOATING_TIP = 'data-rp-floating-tip';
-const tipUnbinds = new WeakMap<HTMLElement, () => void>();
-
-const vFloatingTip: Directive<HTMLElement, string | undefined> = {
-  mounted(el, binding) {
-    el.setAttribute(FLOATING_TIP, binding.value ?? '');
-    tipUnbinds.set(
-      el,
-      attachFloatingTooltip(el, () => el.getAttribute(FLOATING_TIP) ?? ''),
-    );
-  },
-  updated(el, binding) {
-    el.setAttribute(FLOATING_TIP, binding.value ?? '');
-  },
-  unmounted(el) {
-    tipUnbinds.get(el)?.();
-    tipUnbinds.delete(el);
-  },
-};
 
 const search = ref('');
 const projectMode = ref(false);
@@ -397,9 +373,8 @@ function isBest(component: { bestExchange?: string }, code: string) {
         placeholder="搜索配件 ticker 或名称" />
       <PrunButton primary @click="refreshPrices">更新价格</PrunButton>
       <label
-        :class="$style.control"
-        data-tooltip="整单统一从指定交易所采购；不勾选则按各配件最优价分市场购买"
-        data-tooltip-position="bottom">
+        v-floating-tip.bottom="'整单统一从指定交易所采购；不勾选则按各配件最优价分市场购买'"
+        :class="$style.control">
         <input
           id="bpc-single-market"
           v-model="singleMarketMode"
@@ -420,10 +395,9 @@ function isBest(component: { bestExchange?: string }, code: string) {
         >生成 ACT</PrunButton
       >
       <PrunButton
+        v-floating-tip.bottom="'把当前已选配件清单发送到 CONTGEN 用于起草合同'"
         primary
         :disabled="!canSendToContgen"
-        data-tooltip="把当前已选配件清单发送到 CONTGEN 用于起草合同"
-        data-tooltip-position="bottom"
         @click="sendToContgen"
         >导入到 CONTGEN</PrunButton
       >
@@ -609,16 +583,14 @@ function isBest(component: { bestExchange?: string }, code: string) {
                   </PrunLink>
                   <span
                     v-if="c.bestAmount !== undefined && c.bestAmount > 0"
+                    v-floating-tip="'该价位挂单量'"
                     :class="$style.sourceQty"
-                    data-tooltip="该价位挂单量"
-                    data-tooltip-position="top"
                     >×{{ fixed0(c.bestAmount) }}</span
                   >
                   <span
                     v-if="c.bestLive"
-                    :class="$style.liveDot"
-                    data-tooltip="实时订单簿"
-                    data-tooltip-position="top"></span>
+                    v-floating-tip="'实时订单簿'"
+                    :class="$style.liveDot"></span>
                 </template>
                 <span v-else :class="$style.muted">--</span>
               </td>
@@ -730,19 +702,6 @@ function isBest(component: { bestExchange?: string }, code: string) {
 .currentMarket {
   color: rgb(var(--rp-accent-rgb));
   font-weight: 700;
-}
-
-/* 控件栏在最顶部，游戏原生 tooltip 的 z-index 只有 50，往上弹会被标题栏 /
-   汇总栏盖住（与 XIT CBUY 同样的修复）。统一下压为向下弹并抬高浮层层级。 */
-.controls [data-tooltip]::before,
-.controls [data-tooltip]::after {
-  z-index: 200 !important;
-}
-
-.controls [data-tooltip]::before {
-  white-space: normal;
-  max-width: 260px;
-  line-height: 1.35;
 }
 
 .tableWrap {

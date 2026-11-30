@@ -1,5 +1,7 @@
+import type { ComponentPublicInstance } from 'vue';
 import { showBuffer } from '@src/infrastructure/prun-ui/buffers';
 import { applyRawCssRule } from '@src/infrastructure/prun-ui/refined-prun-css';
+import { attachFloatingTooltip } from '@src/utils/floating-tooltip';
 import { hasMountedUi } from '@src/utils/mount-ui-once';
 import $style from './shpi-header-actions.module.css';
 
@@ -16,6 +18,23 @@ function clickNativeUnload(tile: PrunTile) {
   button?.click();
 }
 
+function bindFloatingTip(text: string) {
+  let current: HTMLElement | undefined;
+  let detach: (() => void) | undefined;
+  return (el: Element | ComponentPublicInstance | null) => {
+    if (el === current) {
+      return;
+    }
+    detach?.();
+    detach = undefined;
+    current = undefined;
+    if (el instanceof HTMLElement) {
+      current = el;
+      detach = attachFloatingTooltip(el, () => text, { position: 'bottom' });
+    }
+  };
+}
+
 function onTileReady(tile: PrunTile) {
   // FB 面板把内嵌磁贴的 TileFrame.controls（窗口按钮区）整体 display:none，
   // 图标挂在那里会完全看不见；TileFrame.header 在独立窗口和 FB 内嵌磁贴里
@@ -24,23 +43,23 @@ function onTileReady(tile: PrunTile) {
   if (!header || hasMountedUi(header, 'shpi-header-actions')) {
     return;
   }
+  const unloadTipRef = bindFloatingTip('卸货');
+  const flightTipRef = bindFloatingTip(`打开 SFC ${tile.parameter}`);
   createFragmentApp(() => (
     <div data-rp-ui="shpi-header-actions" class={$style.group}>
       <button
+        ref={unloadTipRef}
         type="button"
         data-rp-shpi-action="unload"
         class={[$style.button, $style.unload]}
-        data-tooltip="卸货"
-        data-tooltip-position="bottom"
         onClick={() => clickNativeUnload(tile)}>
         ⭳
       </button>
       <button
+        ref={flightTipRef}
         type="button"
         data-rp-shpi-action="flight"
         class={[$style.button, $style.flight]}
-        data-tooltip={`打开 SFC ${tile.parameter}`}
-        data-tooltip-position="bottom"
         onClick={() => showBuffer(`SFC ${tile.parameter}`)}>
         ✈
       </button>
