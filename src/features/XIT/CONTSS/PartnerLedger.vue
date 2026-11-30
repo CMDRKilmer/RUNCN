@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import ContractLink from '@src/features/XIT/CONTS/ContractLink.vue';
 import { getStatusText } from '@src/features/XIT/CONTS/utils';
-import { contractsStore } from '@src/infrastructure/prun-api/data/contracts';
+import { contractsStore, isFactionContract } from '@src/infrastructure/prun-api/data/contracts';
 import { ddmmyyyy, fixed02 } from '@src/utils/format';
 
 const selected = ref('');
@@ -26,38 +26,53 @@ const activeIds = computed(() => new Set((contractsStore.active.value ?? []).map
 const active = computed(() => recent.value.filter(x => activeIds.value.has(x.id)));
 const history = computed(() => recent.value.filter(x => !activeIds.value.has(x.id)).slice(0, 20));
 const displayedContracts = computed(() => [...active.value, ...history.value]);
+const materialActions: Partial<Record<PrunApi.ContractConditionType, string>> = {
+  DELIVERY: '待交付',
+  PROVISION: '待供货',
+  PROVISION_SHIPMENT: '待供货',
+  PICKUP: '待提货',
+  COMEX_PURCHASE_PICKUP: '待提货',
+};
 const outstanding = computed(() =>
   active.value.flatMap(contract =>
     contract.conditions.flatMap(condition => {
       if (condition.status === 'FULFILLED' || condition.status === 'VIOLATED') {
         return [];
       }
+      if (condition.status === 'PARTLY_FULFILLED' && condition.pickedUp == null) {
+        return [];
+      }
+
+      const party = condition.party === contract.party ? '我方' : '对方';
       const cash =
         condition.type === 'PAYMENT' || condition.type === 'LOAN_PAYOUT'
           ? condition.amount
           : undefined;
-      const quantity = ['DELIVERY', 'PROVISION', 'PICKUP'].includes(condition.type)
-        ? condition.quantity
-        : undefined;
       const loan =
         condition.type === 'LOAN_INSTALLMENT'
           ? (condition.total ?? condition.repayment)
           : undefined;
       const payment = cash ?? loan;
-      const material = quantity?.material.ticker;
-      const remaining = quantity ? quantity.amount - (condition.pickedUp?.amount ?? 0) : undefined;
-      const unknownPartial = condition.status === 'PARTLY_FULFILLED' && condition.pickedUp == null;
+      if (payment) {
+        const detail = `${fixed02(payment.amount)} ${payment.currency}`;
+        return [{ contract, condition, action: `${party}待付`, detail }];
+      }
+
+      const action = materialActions[condition.type];
+      const quantity = condition.quantity;
       if (
-        unknownPartial ||
-        (!payment && (!material || remaining === undefined || remaining <= 0))
+        action === undefined ||
+        !quantity?.material.ticker ||
+        (condition.type === 'PROVISION_SHIPMENT' && !isFactionContract(contract))
       ) {
         return [];
       }
-      const action = condition.party === contract.party ? '我方待付／交付' : '对方待付／交付';
-      const detail = payment
-        ? `${fixed02(payment.amount)} ${payment.currency}`
-        : `${fixed02(remaining ?? 0)} ${material}`;
-      return [{ contract, condition, action, detail }];
+      const remaining = quantity.amount - (condition.pickedUp?.amount ?? 0);
+      if (remaining <= 0) {
+        return [];
+      }
+      const detail = `${fixed02(remaining)} ${quantity.material.ticker}`;
+      return [{ contract, condition, action: `${party}${action}`, detail }];
     }),
   ),
 );
