@@ -646,155 +646,166 @@ onUnmounted(() => {
       </button>
     </div>
 
-    <div :class="$style.sectionBar">
-      <SectionHeader
-        >基础设施建筑与仓库（{{ fromCurrent ? '当前等级起' : '0 级起' }}）</SectionHeader
-      >
-      <PrunButton
-        :primary="recommendApplied"
-        :dark="!recommendApplied"
-        :class="recommendApplied && $style.recommendOn"
-        data-govh-build-recommend
-        :data-govh-build-recommended="recommendApplied ? '1' : '0'"
-        @click="applyRecommend">
-        按人口与满足度推荐
-      </PrunButton>
-    </div>
-    <div v-if="recommendNote" :class="$style.recommendNote">{{ recommendNote }}</div>
+    <div :class="$style.columns">
+      <div :class="[$style.column, $style.columnLeft]">
+        <div :class="$style.sectionBar">
+          <SectionHeader
+            >基础设施建筑与仓库（{{ fromCurrent ? '当前等级起' : '0 级起' }}）</SectionHeader
+          >
+          <PrunButton
+            :primary="recommendApplied"
+            :dark="!recommendApplied"
+            :class="recommendApplied && $style.recommendOn"
+            data-govh-build-recommend
+            :data-govh-build-recommended="recommendApplied ? '1' : '0'"
+            @click="applyRecommend">
+            按人口与满足度推荐
+          </PrunButton>
+        </div>
+        <div v-if="recommendNote" :class="$style.recommendNote">{{ recommendNote }}</div>
 
-    <table :class="$style.table">
-      <thead>
-        <tr>
-          <th>建筑</th>
-          <th>每级提供</th>
-          <th :class="$style.num">当前</th>
-          <th :class="$style.num">目标</th>
-          <th :class="$style.num">差额</th>
-        </tr>
-      </thead>
-      <tbody>
-        <template v-for="group in buildingGroups" :key="group.need">
-          <tr :class="$style.groupRow" :data-govh-build-group="group.need">
-            <td colspan="5">{{ group.label }}</td>
-          </tr>
-          <tr v-for="building in group.buildings" :key="building.code">
-            <td>{{ building.code }} · {{ building.name }}</td>
-            <td :class="$style.hintCell">{{ needSummary(building.code) }}</td>
-            <td :class="$style.num">{{ startLevels[building.code] }}</td>
-            <td :class="$style.num">
-              <input
-                v-model.lazy="levels[building.code]"
-                type="number"
-                min="0"
-                :max="BUILDING_MAX_LEVEL"
-                :class="$style.levelInput"
-                :data-govh-build-level="building.code"
-                @change="normalizeLevels" />
-            </td>
-            <td :class="$style.num">
-              {{ Math.max(0, (levels[building.code] ?? 0) - (startLevels[building.code] ?? 0)) }}
-            </td>
-          </tr>
-        </template>
+        <table :class="[$style.table, $style.compact]">
+          <thead>
+            <tr>
+              <th>建筑</th>
+              <th>每级提供</th>
+              <th :class="$style.num">当前</th>
+              <th :class="$style.num">目标</th>
+              <th :class="$style.num">差额</th>
+            </tr>
+          </thead>
+          <tbody>
+            <template v-for="group in buildingGroups" :key="group.need">
+              <tr :class="$style.groupRow" :data-govh-build-group="group.need">
+                <td colspan="5">{{ group.label }}</td>
+              </tr>
+              <tr v-for="building in group.buildings" :key="building.code">
+                <td>{{ building.code }} · {{ building.name }}</td>
+                <td :class="$style.hintCell">{{ needSummary(building.code) }}</td>
+                <td :class="$style.num">{{ startLevels[building.code] }}</td>
+                <td :class="$style.num">
+                  <input
+                    v-model.lazy="levels[building.code]"
+                    type="number"
+                    min="0"
+                    :max="BUILDING_MAX_LEVEL"
+                    :class="$style.levelInput"
+                    :data-govh-build-level="building.code"
+                    @change="normalizeLevels" />
+                </td>
+                <td :class="$style.num">
+                  {{
+                    Math.max(0, (levels[building.code] ?? 0) - (startLevels[building.code] ?? 0))
+                  }}
+                </td>
+              </tr>
+            </template>
 
-        <tr :class="$style.groupRow"><td colspan="5">仓库</td></tr>
-        <tr>
-          <td>WAR · 仓库</td>
-          <td :class="$style.hintCell">
-            可租单元 · 每单元 {{ WAREHOUSE_CAPACITY_PER_LEVEL }} t / m³
-            <template v-if="warehouseReading"> · 读取中…</template>
-          </td>
-          <td :class="$style.num" data-govh-build-warehouse-start>
-            {{ fromCurrent ? (warehouseStart ?? '—') : 0 }}
-          </td>
-          <td :class="$style.num">
-            <input
-              v-model.lazy="warehouseLevel"
-              type="number"
-              min="0"
-              :max="WAREHOUSE_MAX_LEVEL"
-              :class="$style.levelInput"
-              data-govh-build-warehouse
-              @change="normalizeLevels" />
-          </td>
-          <td :class="$style.num">
-            {{ warehouseOriginUnknown ? '—' : Math.max(0, warehouseLevel - warehouseStartLevel) }}
-          </td>
-        </tr>
-      </tbody>
-    </table>
-
-    <SectionHeader>物料清单</SectionHeader>
-    <div :class="$style.toolbar">
-      <Active label="送货星球">
-        <TextInput
-          v-model="destination"
-          :class="$style.planetInput"
-          placeholder="留空则不指定"
-          data-govh-build-planet />
-      </Active>
-      <div :class="$style.actionBar">
-        <PrunButton dark @click="refreshPrices">更新价格</PrunButton>
-        <PrunButton dark @click="resetAll">清空</PrunButton>
-        <PrunButton
-          primary
-          :disabled="isEmpty || exportBlocked"
-          data-govh-build-cbuy
-          @click="openCbuy">
-          CBUY 比价
-        </PrunButton>
+            <tr :class="$style.groupRow"><td colspan="5">仓库</td></tr>
+            <tr>
+              <td>WAR · 仓库</td>
+              <td :class="$style.hintCell">
+                可租单元 · 每单元 {{ WAREHOUSE_CAPACITY_PER_LEVEL }} t / m³
+                <template v-if="warehouseReading"> · 读取中…</template>
+              </td>
+              <td :class="$style.num" data-govh-build-warehouse-start>
+                {{ fromCurrent ? (warehouseStart ?? '—') : 0 }}
+              </td>
+              <td :class="$style.num">
+                <input
+                  v-model.lazy="warehouseLevel"
+                  type="number"
+                  min="0"
+                  :max="WAREHOUSE_MAX_LEVEL"
+                  :class="$style.levelInput"
+                  data-govh-build-warehouse
+                  @change="normalizeLevels" />
+              </td>
+              <td :class="$style.num">
+                {{
+                  warehouseOriginUnknown ? '—' : Math.max(0, warehouseLevel - warehouseStartLevel)
+                }}
+              </td>
+            </tr>
+          </tbody>
+        </table>
       </div>
-    </div>
 
-    <div v-if="exportBlocked" :class="$style.warn" data-govh-build-pending>
-      {{ exportBlockedReason }}读完才能按「当前等级起」算增量（也可切「0 级起」按全新星球规划）。
-    </div>
+      <div :class="[$style.column, $style.columnRight]">
+        <SectionHeader>物料清单</SectionHeader>
+        <div :class="$style.toolbar">
+          <Active label="送货星球">
+            <TextInput
+              v-model="destination"
+              :class="$style.planetInput"
+              placeholder="留空则不指定"
+              data-govh-build-planet />
+          </Active>
+          <div :class="$style.actionBar">
+            <PrunButton dark @click="refreshPrices">更新价格</PrunButton>
+            <PrunButton dark @click="resetAll">清空</PrunButton>
+            <PrunButton
+              primary
+              :disabled="isEmpty || exportBlocked"
+              data-govh-build-cbuy
+              @click="openCbuy">
+              CBUY 比价
+            </PrunButton>
+          </div>
+        </div>
 
-    <div v-if="isEmpty" :class="$style.empty">
-      选择行星项目、或把某个建筑 / 仓库的目标等级调到 0 以上，右侧物料清单会自动算出。
-    </div>
-    <div v-else :class="$style.tableWrap">
-      <table :class="$style.table">
-        <thead>
-          <tr>
-            <th>物料</th>
-            <th :class="$style.num">数量</th>
-            <th :class="$style.num">单价</th>
-            <th :class="$style.num">小计</th>
-            <th :class="$style.num">重量</th>
-            <th :class="$style.num">体积</th>
-            <th>市场</th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr v-for="row in rows" :key="row.ticker" :data-govh-build-row="row.ticker">
-            <td :class="$style.materialCol">
-              <div :class="$style.materialCell">
-                <MaterialIcon :ticker="row.ticker" size="medium" />
-              </div>
-            </td>
-            <td :class="$style.num">{{ row.amount }}</td>
-            <td :class="$style.num">
-              {{ row.price === undefined ? '—' : formatCurrency(row.price) }}
-            </td>
-            <td :class="$style.num">{{ formatCurrency(row.subtotal) }}</td>
-            <td :class="$style.num">{{ row.weight.toFixed(2) }} t</td>
-            <td :class="$style.num">{{ row.volume.toFixed(2) }} m³</td>
-            <td>{{ row.exchange }}</td>
-          </tr>
-        </tbody>
-        <tfoot>
-          <tr :class="$style.totalRow">
-            <td>合计（{{ rows.length }} 种）</td>
-            <td :class="$style.num" />
-            <td :class="$style.num" />
-            <td :class="$style.num" data-govh-build-total>{{ formatCurrency(totalCost) }}</td>
-            <td :class="$style.num">{{ totalWeight.toFixed(2) }} t</td>
-            <td :class="$style.num">{{ totalVolume.toFixed(2) }} m³</td>
-            <td />
-          </tr>
-        </tfoot>
-      </table>
+        <div v-if="exportBlocked" :class="$style.warn" data-govh-build-pending>
+          {{ exportBlockedReason }}读完才能按「当前等级起」算增量（也可切「0
+          级起」按全新星球规划）。
+        </div>
+
+        <div v-if="isEmpty" :class="$style.empty">
+          选择行星项目、或把某个建筑 / 仓库的目标等级调到 0 以上，右侧物料清单会自动算出。
+        </div>
+        <div v-else :class="$style.tableWrap">
+          <table :class="[$style.table, $style.compact]">
+            <thead>
+              <tr>
+                <th>物料</th>
+                <th :class="$style.num">数量</th>
+                <th :class="$style.num">单价</th>
+                <th :class="$style.num">小计</th>
+                <th :class="$style.num">重量t</th>
+                <th :class="$style.num">体积m³</th>
+                <th>市场</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="row in rows" :key="row.ticker" :data-govh-build-row="row.ticker">
+                <td :class="$style.materialCol">
+                  <div :class="$style.materialCell">
+                    <MaterialIcon :ticker="row.ticker" size="medium" />
+                  </div>
+                </td>
+                <td :class="$style.num">{{ row.amount }}</td>
+                <td :class="$style.num">
+                  {{ row.price === undefined ? '—' : formatCurrency(row.price) }}
+                </td>
+                <td :class="$style.num">{{ formatCurrency(row.subtotal) }}</td>
+                <td :class="$style.num">{{ row.weight.toFixed(2) }}</td>
+                <td :class="$style.num">{{ row.volume.toFixed(2) }}</td>
+                <td>{{ row.exchange }}</td>
+              </tr>
+            </tbody>
+            <tfoot>
+              <tr :class="$style.totalRow">
+                <td>合计（{{ rows.length }} 种）</td>
+                <td :class="$style.num" />
+                <td :class="$style.num" />
+                <td :class="$style.num" data-govh-build-total>{{ formatCurrency(totalCost) }}</td>
+                <td :class="$style.num">{{ totalWeight.toFixed(2) }}</td>
+                <td :class="$style.num">{{ totalVolume.toFixed(2) }}</td>
+                <td />
+              </tr>
+            </tfoot>
+          </table>
+        </div>
+      </div>
     </div>
 
     <div :class="$style.note">
@@ -837,8 +848,39 @@ onUnmounted(() => {
 }
 
 /* 标题行右侧放推荐按钮：SectionHeader 本身是块级标签，包一层 flex 让按钮贴右。 */
+/* 建筑与仓库 / 物料清单左右两栏：窄窗口自动上下堆叠（wrap），不硬挤。 */
+.columns {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 0.75rem;
+}
+
+.column {
+  display: flex;
+  flex: 1 1 360px;
+  flex-direction: column;
+  gap: 0.35rem;
+  min-width: 0;
+}
+
+.columnLeft {
+  flex-grow: 1.05;
+}
+
+.columnRight {
+  flex-grow: 1;
+}
+
+/* 两栏并排后表格要更紧：左右各缩 2px 内边距，数字列不换行。 */
+.compact td,
+.compact th {
+  padding: 1px 4px;
+}
+
 .sectionBar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 0.5rem;
