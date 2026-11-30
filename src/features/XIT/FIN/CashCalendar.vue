@@ -52,7 +52,7 @@ const items = computed<CashItem[]>(() =>
       if (
         !amount ||
         amount.amount <= 0 ||
-        !['PENDING', 'IN_PROGRESS', 'FULFILLMENT_ATTEMPTED'].includes(condition.status)
+        !['PENDING', 'IN_PROGRESS', 'FULFILLMENT_ATTEMPTED', 'VIOLATED'].includes(condition.status)
       ) {
         return [];
       }
