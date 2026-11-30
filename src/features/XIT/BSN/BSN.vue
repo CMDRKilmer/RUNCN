@@ -373,6 +373,7 @@ function resetFilters() {
             :class="$style.clear"
             :title="`清除 ${row.alias || row.planetName} 的别名 / 产物 / 分组`"
             :aria-label="`清除 ${row.planetName} 的别名、产物与分组`"
+            @mousedown.prevent
             @click="onClear(row.siteId)">
             清除
           </button>
@@ -477,6 +478,16 @@ function resetFilters() {
   border-radius: 2px;
   background: rgba(128, 128, 128, 0.06);
   padding: 0 6px;
+}
+
+/* 键盘 Tab 到搜索框时要有可见焦点：input 自己的 outline / 边框都被清掉了，
+   焦点样式只能由外层容器给（与 .ghost:focus 同一套颜色）。 */
+.search:focus-within {
+  --rp-cc-control-bg: rgba(128, 128, 128, 0.14);
+  --rp-cc-border-default: rgba(112, 160, 214, 0.9);
+  border-color: rgba(112, 160, 214, 0.9);
+  outline: 1px solid rgba(112, 160, 214, 0.55);
+  outline-offset: 1px;
 }
 
 .search input {
