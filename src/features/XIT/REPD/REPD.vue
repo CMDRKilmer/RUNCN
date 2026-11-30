@@ -800,11 +800,19 @@ const repairMaterials = computed<{ ticker: string; need: number; have: number; m
 .layout {
   display: flex;
   align-items: stretch;
+  /* 窄窗口自动上下堆叠（参照 XIT GOVH 的两栏）：两栏 min-width 之和 + gap 撑不下时
+     右栏就落到左栏下方，各自保留内部滚动。宽窗行为不变（仍是一条线里的两栏）。 */
+  flex-wrap: wrap;
   gap: 0.5rem;
   height: 100%;
   min-height: 0;
   box-sizing: border-box;
   padding: 0.125rem 0.25rem;
+  /* 供下面 @container 用：堆叠时不画竖线，改成两栏之间的横线。 */
+  container-type: inline-size;
+  /* 堆叠（单栏）时两栏按内容高度排下来会超出窗口，靠这里滚动；
+     宽窗下两栏正好铺满，不会出现滚动条。 */
+  overflow-y: auto;
   /* REPD 整体字号过小：根上比游戏原生基准 +2px。用 1em（= 继承来的基准）
      而不是写死 14px，换主题 / 换游戏字号时仍能稳定「加 2 个字号」。
      组件内其余 6 处 font-size 都是 em，会跟着一起等比放大。 */
@@ -827,7 +835,8 @@ const repairMaterials = computed<{ ticker: string; need: number; have: number; m
   flex: 1 1 0;
   flex-direction: column;
   gap: 0.25rem;
-  min-width: 0;
+  /* 320 + 右栏 300 + gap 8 = 628：容器窄于这个值就换行堆叠。 */
+  min-width: 320px;
   min-height: 0;
 }
 
@@ -880,8 +889,37 @@ const repairMaterials = computed<{ ticker: string; need: number; have: number; m
   flex: 1 1 0;
   flex-direction: column;
   gap: 0.5rem;
-  min-width: 0;
+  min-width: 300px;
   min-height: 0;
+  /* 两栏分界：原来只靠 .layout 的 8px gap 留白，窗口一宽就看不出边界。
+     中性灰细线不参与主题配色改写，深浅主题都成立；.layout 是 stretch，
+     这条线自然贯穿整栏高度。 */
+  border-left: 1px solid var(--rp-cc-border-strong, rgba(90, 110, 128, 0.45));
+}
+
+/* 堆叠成单栏时：
+   1) 竖线改成上下分界（横线）；
+   2) 两块按内容自然高度（不设 max-height）——之前按 50% 卡高度，右栏里的
+      「明细」先占满，「购物清单」是 flex: 1 1 0 + min-height: 0，被压成 0 高，
+      整张表直接不见；
+   3) 购物清单改成不伸缩，保证它按自身内容占高；
+   4) 溢出交给 .layout 的 overflow-y 滚动，两栏内容都能滚到。
+   阈值 628 = 左栏 min-width 320 + 右栏 300 + gap 8，与上面的换行点一致。 */
+@container (max-width: 627px) {
+  .overview,
+  .side {
+    max-height: none;
+  }
+
+  .side .cart {
+    flex: 0 0 auto;
+  }
+
+  .side {
+    border-left: 0;
+    border-top: 1px solid var(--rp-cc-border-strong, rgba(90, 110, 128, 0.45));
+    padding-top: 0.375rem;
+  }
 }
 
 /* ── 统计条 ── */
