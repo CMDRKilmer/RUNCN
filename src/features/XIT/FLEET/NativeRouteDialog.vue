@@ -467,10 +467,9 @@ function describe(item: NativeRouteStep) {
   if (item.kind === 'unload-all') {
     return '卸载全部';
   }
-  if (item.minimum === 0) {
-    return `最多卸 ${item.amount} ${item.ticker}`;
-  }
-  return `${item.kind === 'load' ? '装' : '卸'} ${item.amount} ${item.ticker}`;
+  const action = item.kind === 'load' ? '装' : '卸';
+  const quantity = item.minimum === 0 ? `0–${item.amount}` : item.amount;
+  return `${action} ${quantity} ${item.ticker}`;
 }
 
 const actionLabel = computed(() => {

@@ -13,6 +13,7 @@ import { getTileState } from '@src/store/user-data-tiles';
 import { getWarehouseName } from '@src/features/XIT/CART/cart-utils';
 import { repairQuoteRef, REPD_QUOTE_PARAM } from '@src/features/XIT/CART/repair-quote';
 import { govhQuoteRef, GOVH_QUOTE_PARAM } from '@src/features/XIT/GOVH/govh-quote';
+import { recipeQuoteRef, RECIPE_QUOTE_PARAM } from '@src/features/XIT/RECIPE/recipe-quote';
 import {
   deductNeeds,
   getBaseStoreInventory,
@@ -58,12 +59,13 @@ const cxBurnItems = computed(() =>
 );
 const repairMode = computed(() => parameters[0] === REPD_QUOTE_PARAM);
 const govhMode = computed(() => parameters[0] === GOVH_QUOTE_PARAM);
+const recipeMode = parameters[0] === RECIPE_QUOTE_PARAM;
 const burnNaturalId = computed(() =>
-  cxBurnMode || repairMode.value || govhMode.value ? '' : (parameters[0] ?? ''),
+  cxBurnMode || recipeMode || repairMode.value || govhMode.value ? '' : (parameters[0] ?? ''),
 );
 const burnMode = computed(() => burnNaturalId.value !== '');
 const deductInventory = computed(() => burnMode.value || repairMode.value || govhMode.value);
-const tempMode = computed(() => cxBurnMode || deductInventory.value);
+const tempMode = computed(() => cxBurnMode || recipeMode || deductInventory.value);
 // 读响应式 ref，而不是一次性取模块变量：CBUY 窗口会被复用，
 // 每次点「比价」都要立刻反映最新勾选的临时清单。
 const repairQuote = computed(() => (repairMode.value ? repairQuoteRef.value : undefined));
@@ -94,16 +96,13 @@ const sfcDestination = computed(() => {
   return '';
 });
 
-// 补给目标天数：与 FLEET dispatch 的默认配置同源（createBaseConfig 用
-// getResupplyDays(naturalId)，再按该基地仓储容量上限钳制），保证
-// 「XIT CBUY <星球>」与 FLEET 执行预览对同一基地给出完全相同的采购量。
+const buyWithinStorageCap = ref(true);
 const burnTargetDays = computed(() => {
   const days = getResupplyDays(burnNaturalId.value) ?? 10;
-  return clampTargetDays(days, getSuppliesCap(burnSite.value));
+  return buyWithinStorageCap.value ? clampTargetDays(days, getSuppliesCap(burnSite.value)) : days;
 });
 
-// 缺口算法统一走 core/burn 的 computeNeed：只看 mat.inventory，不含
-// remainingAllocation，与 FLEET 账单 / BURN 需要列 / ACT Resupply 组同一口径。
+// 缺口在此扣基地库存，下游只扣交易所库存。
 const burnNeeds = computed(() => {
   const burn = planetBurn.value;
   if (!burnMode.value || !burn) {
@@ -138,6 +137,9 @@ const grossNeeds = computed(() => {
   if (cxBurnMode) {
     return cxBurnItems.value;
   }
+  if (recipeMode) {
+    return recipeQuoteRef.value?.items ?? [];
+  }
   return repairMode.value
     ? repairNeeds.value
     : govhMode.value
@@ -151,6 +153,9 @@ const grossNeeds = computed(() => {
 const listName = computed(() => {
   if (cxBurnMode) {
     return `BURN CX ${cxBurnCode}`;
+  }
+  if (recipeMode) {
+    return `RECIPE ${recipeQuoteRef.value?.ticker ?? ''}`;
   }
   return repairMode.value
     ? `REPD ${repairQuote.value?.naturalId ?? ''}`
@@ -684,24 +689,25 @@ async function autoRefreshPrices() {
   if (refreshing || disposed.value) {
     return;
   }
-  const keys = pendingCxobKeys().filter(key => !subscribedKeys.has(key));
-  if (keys.length === 0) {
-    return;
-  }
-  for (const key of keys) {
-    subscribedKeys.add(key);
-  }
   refreshing = true;
-  if (autoTimer === undefined) {
-    autoTimedOut.value = false;
-    autoTimer = window.setTimeout(() => (autoTimedOut.value = true), 60000);
-  }
   try {
-    for (let i = 0; i < keys.length && !disposed.value; i += 6) {
-      for (const key of keys.slice(i, i + 6)) {
-        if (cxobStore.getByTicker(key) === undefined) {
-          openCxob(key, autoTimedOut);
-        }
+    while (!disposed.value) {
+      const keys = pendingCxobKeys()
+        .filter(key => !subscribedKeys.has(key))
+        .slice(0, 6);
+      if (keys.length === 0) {
+        break;
+      }
+      if (autoTimer === undefined) {
+        autoTimedOut.value = false;
+        autoTimer = window.setTimeout(() => {
+          autoTimer = undefined;
+          autoTimedOut.value = true;
+        }, 60000);
+      }
+      for (const key of keys) {
+        subscribedKeys.add(key);
+        openCxob(key, autoTimedOut);
       }
       await new Promise(resolve => window.setTimeout(resolve, 600));
     }
@@ -726,7 +732,10 @@ onMounted(() => {
     );
   }
   watch(
-    () => (deductInventory.value ? pricedComponents.value.map(c => c.ticker).join('|') : ''),
+    () =>
+      recipeMode || deductInventory.value
+        ? pricedComponents.value.map(c => c.ticker).join('|')
+        : '',
     key => {
       if (key) {
         void autoRefreshPrices();
@@ -831,6 +840,9 @@ function isBest(component: { bestExchange?: string }, code: string) {
             目标 {{ Math.round((govhQuote?.target ?? 0) * 100) }}% · {{ needs.length }} 种基建补给
           </template>
         </template>
+        <template v-else-if="recipeMode">
+          <strong>配方拆料 {{ recipeQuoteRef?.ticker }}</strong> · {{ needs.length }} 种外购物料
+        </template>
         <template v-else-if="burnMode">
           <strong>XIT BURN {{ burnNaturalId }}</strong> · {{ needs.length }} 种需补物资
         </template>
@@ -860,6 +872,18 @@ function isBest(component: { bestExchange?: string }, code: string) {
         :class="$style.input"
         placeholder="搜索物品 ticker 或名称" />
       <PrunButton primary :disabled="noItems" @click="refreshPrices">更新价格</PrunButton>
+      <label
+        v-if="burnMode"
+        :class="$style.control"
+        data-tooltip="勾选时按仓储上限计算采购量。取消勾选后按完整补给天数比价并生成采购清单。"
+        data-tooltip-position="bottom">
+        <input
+          id="cbu-storage-cap"
+          v-model="buyWithinStorageCap"
+          name="cbu-storage-cap"
+          type="checkbox" />
+        <span :class="$style.controlLabel">按限仓购买</span>
+      </label>
       <label
         v-if="!cxBurnMode"
         :class="$style.control"
@@ -933,8 +957,9 @@ function isBest(component: { bestExchange?: string }, code: string) {
       <template v-else-if="govhMode">
         基建补给清单为空：请先在 XIT GOVH 里勾选要补给的物料，再点「比价购买」。
       </template>
+      <template v-else-if="recipeMode">请先从 XIT RECIPE 发送外购清单。</template>
       <template v-else-if="burnMode">
-        {{ burnNaturalId }} 当前没有需要补给的消耗品（按补给天数过滤）。
+        {{ burnNaturalId }} 当前按{{ buyWithinStorageCap ? '限仓天数' : '目标天数' }}计算无需补给。
       </template>
       <template v-else>
         购物车是空的。请先到
@@ -1101,7 +1126,7 @@ function isBest(component: { bestExchange?: string }, code: string) {
                   @change="toggleTicker(c.ticker)" />
               </td>
               <td :class="$style.materialCell">
-                <MaterialIcon :ticker="c.ticker" size="medium" />
+                <MaterialIcon :ticker="c.ticker" size="inline-table" />
                 <span :class="$style.materialName" :title="`${c.ticker} · ${localized(c)}`">{{
                   localized(c)
                 }}</span>
@@ -1396,7 +1421,7 @@ function isBest(component: { bestExchange?: string }, code: string) {
 
 .sourceCol {
   text-align: center;
-  min-width: 110px;
+  min-width: 72px;
 }
 
 .sourceCell {
@@ -1407,8 +1432,8 @@ function isBest(component: { bestExchange?: string }, code: string) {
 
 .sourceBadge {
   display: inline-block;
-  min-width: 32px;
-  padding: 0 6px;
+  min-width: 28px;
+  padding: 0 4px;
   border-radius: 2px;
   background: rgba(126, 217, 87, 0.2);
   color: rgb(126, 217, 87);

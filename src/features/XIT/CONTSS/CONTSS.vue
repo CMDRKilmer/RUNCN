@@ -2,6 +2,8 @@
 import { ref, computed } from 'vue';
 import LoadingSpinner from '@src/components/LoadingSpinner.vue';
 import StatusFilter from '@src/components/StatusFilter.vue';
+import PrunButton from '@src/components/PrunButton.vue';
+import PartnerLedger from './PartnerLedger.vue';
 import { contractsStore } from '@src/infrastructure/prun-api/data/contracts';
 import { buildShipmentIndex } from '@src/core/contract-shipment';
 import ContractOverviewRow from '@src/features/XIT/CONTS/ContractOverviewRow.vue';
@@ -20,6 +22,7 @@ const activeFilters = ref(
   new Set<string>(['OPEN', 'CLOSED', 'PARTIALLY_FULFILLED', 'DEADLINE_EXCEEDED']),
 );
 const showFilters = ref(true);
+const ledger = ref(false);
 
 const filtered = computed(() =>
   (contractsStore.all.value ?? [])
@@ -84,54 +87,60 @@ function deadlineText(ms?: number) {
 <template>
   <LoadingSpinner v-if="!contractsStore.fetched" />
   <div v-else :class="[$style.container, C.type.typeRegular, C.fonts.fontRegular]">
-    <!-- 筛选栏 -->
-    <StatusFilter v-model="activeFilters" v-model:show-filters="showFilters" />
+    <PrunButton :primary="ledger" :neutral="!ledger" @click="ledger = !ledger">
+      合作方往来
+    </PrunButton>
+    <PartnerLedger v-if="ledger" />
+    <template v-else>
+      <!-- 筛选栏 -->
+      <StatusFilter v-model="activeFilters" v-model:show-filters="showFilters" />
 
-    <!-- 汇总栏 -->
-    <div v-if="totals.currency" :class="$style.totalsBar">
-      <span>共 {{ filtered.length }} 单</span>
+      <!-- 汇总栏 -->
+      <div v-if="totals.currency" :class="$style.totalsBar">
+        <span>共 {{ filtered.length }} 单</span>
 
-      <!-- 混合货币警告 -->
-      <span v-if="totals.hasMixedCurrency" :class="$style.warningText">
-        检测到不同货币，金额统计可能不准确
-      </span>
+        <!-- 混合货币警告 -->
+        <span v-if="totals.hasMixedCurrency" :class="$style.warningText">
+          检测到不同货币，金额统计可能不准确
+        </span>
 
-      <span v-if="totals.receivable > 0" :class="$style.receivableText">
-        待收: {{ formatAmount(totals.receivable, totals.currency) }}
-      </span>
-      <span v-if="totals.payable > 0" :class="$style.payableText">
-        应付: {{ formatAmount(totals.payable, totals.currency) }}
-      </span>
-    </div>
+        <span v-if="totals.receivable > 0" :class="$style.receivableText">
+          待收: {{ formatAmount(totals.receivable, totals.currency) }}
+        </span>
+        <span v-if="totals.payable > 0" :class="$style.payableText">
+          应付: {{ formatAmount(totals.payable, totals.currency) }}
+        </span>
+      </div>
 
-    <table>
-      <thead>
-        <tr>
-          <th>合同</th>
-          <th>物品</th>
-          <th>对方</th>
-          <th>待收款</th>
-          <th>应付款</th>
-          <th>进度</th>
-          <th>状态</th>
-          <th>截止</th>
-          <th>指令</th>
-        </tr>
-      </thead>
-      <tbody>
-        <tr v-if="isEmpty(filtered)">
-          <td colspan="9" :class="$style.empty">没有活动合同</td>
-        </tr>
-        <template v-else>
-          <ContractOverviewRow
-            v-for="contract in filtered"
-            :key="contract.id"
-            :contract="contract"
-            :deadline="deadlineText(contractDeadlines.get(contract.id))"
-            :deadline-style="deadlineStyle(contractDeadlines.get(contract.id))"
-            :ship-index="shipIndex" />
-        </template>
-      </tbody>
-    </table>
+      <table>
+        <thead>
+          <tr>
+            <th>合同</th>
+            <th>物品</th>
+            <th>对方</th>
+            <th>待收款</th>
+            <th>应付款</th>
+            <th>进度</th>
+            <th>状态</th>
+            <th>截止</th>
+            <th>指令</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr v-if="isEmpty(filtered)">
+            <td colspan="9" :class="$style.empty">没有活动合同</td>
+          </tr>
+          <template v-else>
+            <ContractOverviewRow
+              v-for="contract in filtered"
+              :key="contract.id"
+              :contract="contract"
+              :deadline="deadlineText(contractDeadlines.get(contract.id))"
+              :deadline-style="deadlineStyle(contractDeadlines.get(contract.id))"
+              :ship-index="shipIndex" />
+          </template>
+        </tbody>
+      </table>
+    </template>
   </div>
 </template>

@@ -4,7 +4,6 @@ import { correctPlanetCommand } from './planet-commands';
 import { correctShipCommand } from './ship-commands';
 import { correctSystemCommand } from './system-commands';
 import { correctXitWeb } from './xit-web';
-import { correctXitWinv } from './xit-winv';
 import { correctXitArgs } from '@src/infrastructure/prun-ui/buffers';
 
 const transformers = [
@@ -13,7 +12,6 @@ const transformers = [
   correctShipCommand,
   correctSystemCommand,
   correctXitWeb,
-  correctXitWinv,
   correctXitArgs,
 ];
 

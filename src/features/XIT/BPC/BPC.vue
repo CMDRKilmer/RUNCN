@@ -9,6 +9,8 @@ import { materialsStore } from '@src/infrastructure/prun-api/data/materials';
 import { getMaterialName } from '@src/infrastructure/prun-ui/i18n';
 import { showBuffer } from '@src/infrastructure/prun-ui/buffers';
 import { fixed0, fixed2 } from '@src/utils/format';
+import { attachFloatingTooltip } from '@src/utils/floating-tooltip';
+import type { Directive } from 'vue';
 import PrunButton from '@src/components/PrunButton.vue';
 import ProjectResupply from './ProjectResupply.vue';
 import { userData } from '@src/store/user-data';
@@ -21,6 +23,29 @@ import {
   computeTotals,
   type BpcExchange,
 } from './bp-utils';
+
+// 物料名被 max-width: 96px 截断，完整名只能靠悬停提示。游戏原生的 data-tooltip
+// 是元素上的绝对定位伪元素，会被本表单元格（以及 span 自己）的 overflow: hidden 裁掉，
+// 所以改用 body 级 fixed 浮层，与原生 CONTS / CONT 详情里起飞按钮同一套。
+const FLOATING_TIP = 'data-rp-floating-tip';
+const tipUnbinds = new WeakMap<HTMLElement, () => void>();
+
+const vFloatingTip: Directive<HTMLElement, string | undefined> = {
+  mounted(el, binding) {
+    el.setAttribute(FLOATING_TIP, binding.value ?? '');
+    tipUnbinds.set(
+      el,
+      attachFloatingTooltip(el, () => el.getAttribute(FLOATING_TIP) ?? ''),
+    );
+  },
+  updated(el, binding) {
+    el.setAttribute(FLOATING_TIP, binding.value ?? '');
+  },
+  unmounted(el) {
+    tipUnbinds.get(el)?.();
+    tipUnbinds.delete(el);
+  },
+};
 
 const search = ref('');
 const projectMode = ref(false);
@@ -534,7 +559,12 @@ function isBest(component: { bestExchange?: string }, code: string) {
                   @change="toggleTicker(c.ticker)" />
               </td>
               <td :class="$style.materialCell">
-                <MaterialIcon :ticker="c.ticker" size="medium" />
+                <MaterialIcon :ticker="c.ticker" size="inline-table" />
+                <span
+                  v-floating-tip="`${c.ticker} · ${localized(c)}`"
+                  :class="$style.materialName"
+                  >{{ localized(c) }}</span
+                >
               </td>
               <td :class="$style.numCell">{{ fixed0(c.amount) }}</td>
               <td :class="[$style.priceCell, isBest(c, 'AI1') ? $style.best : '']">
@@ -773,13 +803,27 @@ function isBest(component: { bestExchange?: string }, code: string) {
 }
 
 .materialCol {
-  text-align: center;
+  /* 表头与单元格同向左对齐（.materialCell 是左对齐 flex），
+     与 XIT CBUY 的 BuyTable 保持一致。 */
+  text-align: left;
   min-width: 60px;
 }
 
 .materialCell {
-  text-align: center;
+  display: flex;
+  align-items: center;
+  gap: 6px;
   border-bottom: 1px solid rgb(36, 44, 52);
+}
+
+/* 参照 XIT CBUY：图标右边跟物料中文名，列宽不够时省略号截断，完整名在悬停提示里。 */
+.materialName {
+  display: inline-block;
+  max-width: 96px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  opacity: 0.9;
 }
 
 .numCol {
@@ -824,7 +868,7 @@ function isBest(component: { bestExchange?: string }, code: string) {
 
 .sourceCol {
   text-align: center;
-  min-width: 110px;
+  min-width: 72px;
 }
 
 .sourceCell {
@@ -835,8 +879,8 @@ function isBest(component: { bestExchange?: string }, code: string) {
 
 .sourceBadge {
   display: inline-block;
-  min-width: 32px;
-  padding: 0 6px;
+  min-width: 28px;
+  padding: 0 4px;
   border-radius: 2px;
   background: rgba(126, 217, 87, 0.2);
   color: rgb(126, 217, 87);

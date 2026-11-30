@@ -89,6 +89,7 @@ import './lm-item-icons/lm-item-icons';
 import './macos-antialiased-font';
 import './mat-linkify-category';
 import './mat-refined-prun-price';
+import './mat-recipe-breakdown';
 import './material-price-tooltips';
 import './mtra-auto-focus-amount';
 import './mtra-transfer-on-enter';

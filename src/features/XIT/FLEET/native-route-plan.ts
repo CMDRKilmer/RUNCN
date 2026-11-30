@@ -75,15 +75,21 @@ export function percentAtLeast(value: number, minimum = 0) {
   return Math.min(100, Math.max(1, percent));
 }
 
-export function buildNativeWaypoints(plan: ChainPlan, startsWithEmptyCargo = false, loop = false) {
+export function buildNativeWaypoints(
+  plan: ChainPlan,
+  startsWithEmptyCargo = false,
+  loop = false,
+  allowPartialCargo = false,
+) {
   if (plan.stops.length === 0 || plan.overCapacity || plan.hasUnmetChainDemand === true) {
     throw new Error('环线缺少可执行站点、超出舱容或有未满足的产业链需求。');
   }
   const origin = plan.originNaturalId;
+  const minimum = allowPartialCargo ? 0 : undefined;
   const waypoints: NativeWaypoint[] = [
     {
       location: origin,
-      steps: materialSteps('load', plan.cxBill),
+      steps: materialSteps('load', plan.cxBill, minimum),
     },
   ];
   for (const stop of plan.stops) {
@@ -96,14 +102,13 @@ export function buildNativeWaypoints(plan: ChainPlan, startsWithEmptyCargo = fal
     );
     waypoints.push({
       location: stop.naturalId,
-      steps: [...materialSteps('unload', unload), ...materialSteps('load', load)],
+      steps: [...materialSteps('unload', unload, minimum), ...materialSteps('load', load, minimum)],
     });
   }
-  const returnSteps = materialSteps('unload', plan.finalUnload);
   // 首次到达仓库时尚未从基地取货，卸货步骤必须能在空舱时完成。
   waypoints.push({
     location: origin,
-    steps: loop ? returnSteps.map(step => ({ ...step, minimum: 0 as const })) : returnSteps,
+    steps: materialSteps('unload', plan.finalUnload, loop ? 0 : minimum),
   });
   for (const [index, waypoint] of waypoints.entries()) {
     const from = waypoints[index - 1]?.location;
@@ -111,7 +116,7 @@ export function buildNativeWaypoints(plan: ChainPlan, startsWithEmptyCargo = fal
       throw new Error('航线包含空地址或连续重复的航点。');
     }
   }
-  const route = startsWithEmptyCargo ? withFullUnloads(waypoints) : waypoints;
+  const route = startsWithEmptyCargo && !allowPartialCargo ? withFullUnloads(waypoints) : waypoints;
   if (loop) {
     const first = route[0]!;
     first.steps = [...route.pop()!.steps, ...first.steps];
@@ -210,11 +215,12 @@ export function legLoadWeight(plan: ChainPlan, index: number, legCount: number) 
 function materialSteps(
   kind: 'load' | 'unload',
   bill: Record<string, number>,
+  minimum?: 0,
 ): NativeRouteMaterialStep[] {
   return Object.entries(bill).flatMap(([ticker, amount]) => {
     if (!Number.isSafeInteger(amount) || amount < 0) {
       throw new Error(`${ticker} 的货量无法写入原生 RT。`);
     }
-    return amount === 0 ? [] : [{ kind, ticker, amount }];
+    return amount === 0 ? [] : [{ kind, ticker, amount, ...(minimum === 0 ? { minimum } : {}) }];
   });
 }

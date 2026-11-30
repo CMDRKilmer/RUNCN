@@ -37,6 +37,12 @@ import SelectInput from '@src/components/forms/SelectInput.vue';
 import NumberInput from '@src/components/forms/NumberInput.vue';
 import SavePlanOverlay from '@src/features/XIT/PLAN/SavePlanOverlay.vue';
 import { withOptionalRareExchanges } from '@src/core/exchange-options';
+import {
+  migrateBuilding,
+  planBatchRuns,
+  planEfficiency,
+  planWorkforceConsumption,
+} from './plan-production';
 
 // 从 XIT 参数中读取初始星球。
 const parameters = useXitParameters();
@@ -86,13 +92,7 @@ const EXPERTISE_CATEGORIES = [
 ] as const;
 
 function getEfficiencyMultiplier(expertise: string | null | undefined): number {
-  if (!expertise) {
-    return 1;
-  }
-  const expertCount = Math.min(5, Math.max(0, experts.value[expertise] ?? 0));
-  const expertBonus = EXPERT_BONUSES[expertCount];
-  const cogcBonus = cogcIndustry.value === expertise ? 0.25 : 0;
-  return (1 + expertBonus) * (1 + cogcBonus);
+  return planEfficiency(expertise, experts.value, cogcIndustry.value);
 }
 
 function onExpertChange(category: string, value: number) {
@@ -174,20 +174,6 @@ function isProductionBuilding(ticker: string): boolean {
   }
   const fb = findFioBuilding(ticker);
   return fb ? fb.Recipes.length > 0 : false;
-}
-
-// 迁移旧格式（recipeIdx + count）到新格式（recipes 数组）。
-function migrateBuilding(pb: PlannedBuilding): PlannedBuilding {
-  if (pb.recipes !== undefined) {
-    return pb;
-  }
-  return {
-    ...pb,
-    recipes:
-      pb.recipeIdx !== undefined && pb.recipeIdx >= 0
-        ? [{ recipeIdx: pb.recipeIdx, count: pb.count }]
-        : [],
-  };
 }
 
 function isHabitationBuilding(ticker: string): boolean {
@@ -401,21 +387,12 @@ function onResetWfPrice(ticker: string) {
 
 // 计算建筑的批次周期数据（PRUNplanner 模型：配方顺序执行）。
 function calcBatchRuns(fb: FioBuilding, recipes: PlannedRecipe[], buildingCount: number) {
-  const eff = getEfficiencyMultiplier(fb.Expertise);
-  const effectiveRecipes = getEffectiveRecipes(fb);
-  let totalBatchTime = 0;
-  for (const r of recipes) {
-    if (r.recipeIdx < 0 || r.recipeIdx >= effectiveRecipes.length) {
-      continue;
-    }
-    const recipe = effectiveRecipes[r.recipeIdx];
-    totalBatchTime += (recipe.DurationMs * r.count) / eff;
-  }
-  if (totalBatchTime === 0) {
-    return undefined;
-  }
-  const batchRuns = (86400000 * buildingCount) / totalBatchTime;
-  return { batchRuns, eff };
+  return planBatchRuns(
+    recipes,
+    getEffectiveRecipes(fb),
+    buildingCount,
+    getEfficiencyMultiplier(fb.Expertise),
+  );
 }
 
 function calcDailyProfit(
@@ -641,22 +618,7 @@ const dailyWorkforceConsumption = computed<Record<string, number>>(() => {
     SCIENTIST: workforceNeeded.value.Scientists,
   };
 
-  const result: Record<string, number> = {};
-  for (const tierNeeds of needs) {
-    const count = wfCounts[tierNeeds.WorkforceType] ?? 0;
-    if (count <= 0) {
-      continue;
-    }
-    for (const need of tierNeeds.Needs) {
-      const ticker = need.MaterialTicker;
-      result[ticker] = (result[ticker] ?? 0) + (need.Amount * count) / 100;
-    }
-  }
-  // 不足1个取整为1。
-  for (const ticker of Object.keys(result)) {
-    result[ticker] = Math.max(1, Math.ceil(result[ticker]));
-  }
-  return result;
+  return planWorkforceConsumption(needs, wfCounts);
 });
 
 const sortedWorkforceConsumption = computed(() => {

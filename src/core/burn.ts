@@ -243,15 +243,11 @@ export function getResupplyDays(planetNaturalId?: string | null) {
 /**
  * 补给缺口：把该物料补到「总目标天数」还差多少（向上取整）。
  *
- * 库存口径只看 `mat.inventory`，**不计 `remainingAllocation`**。后者是已分配给
- * 生产队列、但尚未被消耗的料，FLEET 的补给账单与 ACT 的 Resupply 组一直按
- * 「不算它」执行（保守多买）；若这里改成算它，同一个基地在 BURN / CBUY / FLEET
- * 三处会给出不同的采购量。历史上 BURN 的「需要」列与 CBUY 用 daysLeft（算了
- * remainingAllocation），比 FLEET 少买 1 个单位，就是这么来的。
+ * 库存抵扣使用 `mat.inventory`。BURN 的库存与剩余天数还会计入已分配给生产队列的
+ * `remainingAllocation`。
  *
  * @param mat 该物料的消耗数据
- * @param resupplyDays 目标总天数（补到第 N 天，不是「再补 N 天」）；调用方负责
- *   先按基地仓储容量上限钳制（见 clampTargetDays）
+ * @param resupplyDays 补给后的目标总天数；需要限仓的调用方先应用仓储上限。
  * @param useBaseInv 是否用基地现有库存抵扣；false 时按「从零补满」计算
  */
 export function computeNeed(
