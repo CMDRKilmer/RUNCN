@@ -129,12 +129,24 @@ const warehouseUnknown = computed(() => warehouseOriginUnknown.value && warehous
 // 含「当前等级未就绪」的导出统一拦截：几个未知任一命中都不能按当前等级算增量。
 // 行星项目的建成状态也算一条：状态还没读到（PLI 未回）时勾的项目可能其实已建成，
 // 那时放行导出会把整张建造单（整座船厂）重复采购一遍。状态到了再放行。
+// 同一颗星球点「刷新数据」时，父组件会保留旧快照直到新的 POPI 读完：这段窗口里
+// 「当前等级」是旧值，若玩家刚升过级、目标又正好等于新等级，导出会按旧等级算出一张
+// 已经修完的账单。所以刷新期间也拦住「当前等级起」的导出（0 级起不受影响）。
+const snapshotRefreshing = computed(() => props.snapshotLoading === true);
+
 const exportBlocked = computed(
-  () => currentLevelsUnknown.value || warehouseUnknown.value || projectsUnknown.value,
+  () =>
+    (snapshotRefreshing.value && fromCurrent.value) ||
+    currentLevelsUnknown.value ||
+    warehouseUnknown.value ||
+    projectsUnknown.value,
 );
 // 提示文案要能区分「正在读」和「读失败」：前者等一下就好，后者得点「刷新数据」重试。
 const exportBlockedHint = computed(() => {
   const planet = selectedPlanet.value;
+  if (snapshotRefreshing.value && fromCurrent.value) {
+    return `正在刷新 ${planet} 的现有基建等级，读完才能按「当前等级起」算增量（也可切「0 级起」）。`;
+  }
   if (currentLevelsUnknown.value) {
     return `正在读取 ${planet} 的现有基建等级，读完才能按「当前等级起」算增量（也可切「0 级起」按全新星球规划）。`;
   }
@@ -323,7 +335,7 @@ function reloadPlanetData(planet: string, force = false) {
   projectsSeq++;
   void (async () => {
     await loadWarehouseLevel(target);
-    if (seq !== reloadSeq || metadataPlanet.value !== target) {
+    if (seq !== reloadSeq || metadataPlanet.value !== target || disposed.value) {
       return;
     }
     await loadBuiltProjects(target, force);
@@ -344,9 +356,9 @@ watch(
     reloadPlanetData(metadataPlanet.value, true);
   },
 );
-const destination = ref(
-  props.committedPlanet?.trim() || props.planet?.trim() || props.defaultPlanet || '',
-);
+// 只认「已提交星球」或父组件给的默认值，**不认手输草稿**：自定义模式下草稿是逐字
+// 变的（可能只有 `VH-`），拿它当送货星球会在导出的 CBUY 清单里写出半个编码。
+const destination = ref(props.committedPlanet?.trim() || props.defaultPlanet?.trim() || '');
 // 送货星球跟着「已提交星球」走，而不是跟着快照或手输草稿：切到 B 时快照要先清空再读，
 // 只认 snapshot.planet 的话，那几秒里送货星球还停在 A，导出的 CBUY 清单（含 OPEN SFC
 // 那一步）就会指向 A；跟着手输草稿又会在编码只敲了一半时把 CBUY 指向不存在的星球。
@@ -686,6 +698,9 @@ watch(
 
 onUnmounted(() => {
   disposed.value = true;
+  // 作废还在跑的读取链：WAR 返回后如果只判断 reloadSeq / metadataPlanet，
+  // 面板已经关掉了仍会去开 PLI 隐藏窗口，白占窗口队列、拖慢别的操作。
+  reloadSeq++;
 });
 </script>
 
