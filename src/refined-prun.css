@@ -639,48 +639,46 @@ html[data-rp-theme][data-rp-theme][data-rp-theme]
   opacity: 1 !important;
 }
 
-/* ── 6b) 插件面板统一细滚动条（细、不带上下箭头） ────────────────────
+/* ── 6b) 插件自绘面板统一细滚动条（细、不带上下箭头） ─────────────────
    主题引擎有一条 html[data-rp-theme] * { scrollbar-color: … }。只要这个标准属性
    不是 auto，Chromium 就会忽略 ::-webkit-scrollbar，改画 ≈10px、两端带箭头的
    标准滚动条——插件自绘面板里那些又宽又亮的滚动条就是这么来的。
-   做法：在插件窗口作用域内把两个标准属性清回 auto，恢复 ::-webkit-scrollbar
-   生效，再画 6px 无箭头细条；滑块色走 --rp-skin-scroll-thumb，与主题一致。
-   作用域用 [class*='rp-command-']：独立窗口与 FB 内嵌磁贴的 frame 都带这个类。
-   INV / SHPI 的 4px 特例在下一节，写在后面，优先级更高。 */
-:is([class*='rp-command-'], [class*='rp-command-'] *) {
+   做法：把两个标准属性清回 auto，恢复 ::-webkit-scrollbar 生效，再画 6px 无箭头
+   细条；滑块色走 --rp-skin-scroll-thumb，与主题一致。
+
+   **只作用于插件自己的元素**（类名含 rp-，且不是 rp-command-* 的窗口 frame）：
+   游戏原生 ScrollView__view 靠 -15px 负边距把 ~15px 的滚动条推到磁贴可视区之外，
+   滚动条一旦变窄，内容区会右移约 9px 并被磁贴的 overflow: hidden 裁掉。
+   原生视图的滚动条由下一节（INV / SHPI）单独处理，这里一个都不碰。 */
+[class*='rp-']:not([class*='rp-command-']) {
   scrollbar-width: auto !important;
   scrollbar-color: auto !important;
 }
 
-[class*='rp-command-']::-webkit-scrollbar,
-[class*='rp-command-'] ::-webkit-scrollbar {
+[class*='rp-']:not([class*='rp-command-'])::-webkit-scrollbar {
   width: 6px;
   height: 6px;
   background: transparent;
 }
 
 /* 上下箭头一律不渲染。 */
-[class*='rp-command-']::-webkit-scrollbar-button,
-[class*='rp-command-'] ::-webkit-scrollbar-button {
+[class*='rp-']:not([class*='rp-command-'])::-webkit-scrollbar-button {
   display: none !important;
   width: 0;
   height: 0;
 }
 
-[class*='rp-command-']::-webkit-scrollbar-track,
-[class*='rp-command-'] ::-webkit-scrollbar-track {
+[class*='rp-']:not([class*='rp-command-'])::-webkit-scrollbar-track {
   background: transparent;
 }
 
-[class*='rp-command-']::-webkit-scrollbar-thumb,
-[class*='rp-command-'] ::-webkit-scrollbar-thumb {
+[class*='rp-']:not([class*='rp-command-'])::-webkit-scrollbar-thumb {
   background-color: var(--rp-skin-scroll-thumb, rgba(90, 110, 128, 0.4));
   border: 0 !important;
   border-radius: 3px;
 }
 
-[class*='rp-command-']::-webkit-scrollbar-corner,
-[class*='rp-command-'] ::-webkit-scrollbar-corner {
+[class*='rp-']:not([class*='rp-command-'])::-webkit-scrollbar-corner {
   background: transparent;
 }
 
