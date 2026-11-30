@@ -9,7 +9,10 @@ import removeArrayElement from '@src/utils/remove-array-element';
 import { ddmmyyyy, hhmm } from '@src/utils/format';
 import GenerateConstructionActDialog from '@src/features/XIT/PLAN/GenerateConstructionActDialog.vue';
 
+import PlanComparison from './PlanComparison.vue';
+
 const plans = computed(() => userData.basePlans);
+const comparison = ref(false);
 
 function onNewClick() {
   // 清空工作区 tileState，打开空白 BPLAN。
@@ -65,8 +68,12 @@ function formatDate(ts: number) {
 <template>
   <ActionBar>
     <PrunButton primary @click="onNewClick">新建计划</PrunButton>
+    <PrunButton :primary="comparison" :neutral="!comparison" @click="comparison = !comparison"
+      >方案对比</PrunButton
+    >
   </ActionBar>
-  <table>
+  <PlanComparison v-if="comparison" />
+  <table v-else>
     <thead>
       <tr>
         <th>名称</th>
