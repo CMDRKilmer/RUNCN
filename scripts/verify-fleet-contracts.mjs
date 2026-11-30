@@ -5,6 +5,7 @@
 // Native RT merge cases check flight duration and resupply snapshots against fixture route payloads.
 // Native RT writer cases check preflight, material step limits and skipping edits for matching responses.
 // The fill-inventory cases cover how a ship's fitted days become each base's planned days.
+// Resupply cases check the rounded bill against actual warehouse headroom.
 // CX BURN cases cover deduplicating route bases and replacing their inventory with CX stock.
 // This does not execute browser actions or contact a server.
 import assert from 'node:assert/strict';
@@ -27,7 +28,8 @@ const { collectChainPlanningSnapshot } = await import('../src/features/XIT/FLEET
 const { computeChainPlan } = await import('../src/features/XIT/FLEET/chain-plan-core.ts');
 const { useChainPlanning } = await import('../src/features/XIT/FLEET/use-chain-planning.ts');
 const { computeLoopPlan } = await import('../src/features/XIT/FLEET/use-chain-loop-planning.ts');
-const { fillInventoryDays } = await import('../src/features/XIT/FLEET/supplies-cap.ts');
+const { fillInventoryDays, fitResupplyDays } =
+  await import('../src/features/XIT/FLEET/supplies-cap.ts');
 const { planChainRoute } = await import('../src/features/XIT/FLEET/chain-planner.ts');
 const { planFastestChainSegments, splitChainPlanAcrossShips } =
   await import('../src/features/XIT/FLEET/chain-allocation.ts');
@@ -1912,6 +1914,33 @@ await check('fill inventory: fitted days clamp to each base cap', () => {
   assert.equal(fillInventoryDays(undefined, 25, 10), 25);
   assert.equal(fillInventoryDays(undefined, Infinity, 10), 10);
   assert.equal(fillInventoryDays(undefined, 0, 10), 0);
+});
+
+await check('limited resupply fits the additional bill on top of current stock', () => {
+  const site = { siteId: 'A' };
+  fixture.analyses.A = {
+    suppliesCapDays: 9.5,
+    suppliesReserveFraction: 0.05,
+    weightCapacity: 100,
+    weightLoad: 50,
+    volumeCapacity: 100,
+    volumeLoad: 50,
+  };
+  fixture.materials.H2O = { weight: 1, volume: 1 };
+  assert.equal(
+    fitResupplyDays(site, 10, days => ({ H2O: Math.ceil(days * 10) })),
+    4.5,
+  );
+  assert.equal(
+    fitResupplyDays(site, 10, days => ({ H2O: Math.max(0, Math.ceil(days * 10 - 50)) })),
+    9.5,
+  );
+
+  fixture.materials.H2O.volume = 2;
+  assert.equal(
+    fitResupplyDays(site, 10, days => ({ H2O: Math.ceil(days * 10) })),
+    2.2,
+  );
 });
 
 // ---- 原生 RT 循环：周期、每轮账单、备货/支撑轮数、资格、min/max ----

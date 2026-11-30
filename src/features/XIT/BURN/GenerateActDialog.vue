@@ -26,7 +26,7 @@ import { persistedRef } from '@src/utils/persisted-ref';
 import { showBuffer } from '@src/infrastructure/prun-ui/buffers';
 import { serializeStorage } from '@src/features/XIT/ACT/actions/utils';
 import { withOptionalRareExchanges } from '@src/core/exchange-options';
-import { clampTargetDays, getSuppliesCap } from '@src/features/XIT/FLEET/supplies-cap';
+import { fitResupplyDays } from '@src/features/XIT/FLEET/supplies-cap';
 
 const parameters = useXitParameters();
 const planetName = computed(() => parameters.join(' '));
@@ -40,7 +40,9 @@ const includeInputs = persistedRef('genact-burn-inputs', true);
 const useBaseInv = persistedRef('genact-burn-base-inv', true);
 const limitToStorage = persistedRef('genact-burn-limit-to-storage', true);
 const effectiveDays = computed(() =>
-  limitToStorage.value ? clampTargetDays(days.value, getSuppliesCap(site.value)) : days.value,
+  limitToStorage.value
+    ? fitResupplyDays(site.value, days.value, x => calcLoadAmounts(x).loadAmounts)
+    : days.value,
 );
 
 const burn = computed(() => {
@@ -328,7 +330,7 @@ const packageName = computed(() => {
   return `${name} Resupply ${days.value}d`;
 });
 
-const loadResult = computed(() => calcLoadAmounts(effectiveDays.value));
+const loadResult = computed(() => calcLoadAmounts(effectiveDays.value ?? 0));
 const materialBill = computed(() => {
   if (!burn.value || days.value <= 0) {
     return undefined;
@@ -364,6 +366,9 @@ function onPreviewClick() {
 }
 
 function onGenerateClick() {
+  if (effectiveDays.value === undefined) {
+    return;
+  }
   if (days.value <= 0) {
     daysError.value = true;
     return;
@@ -497,7 +502,8 @@ function onGenerateClick() {
       </Active>
       <Active label="按限仓购买" tooltip="开启时，预览和生成的补给包都按基地仓储上限计算。">
         <RadioItem v-model="limitToStorage">按限仓购买</RadioItem>
-        <span v-if="effectiveDays < days">按约 {{ fixed02(effectiveDays) }} 天计算</span>
+        <span v-if="effectiveDays === undefined">等待基地仓储数据</span>
+        <span v-else-if="effectiveDays < days">按约 {{ fixed02(effectiveDays) }} 天计算</span>
       </Active>
       <Active label="消耗品" tooltip="包含劳动力消耗品（食物、饮料等）。">
         <RadioItem v-model="includeConsumables">消耗品</RadioItem>
@@ -552,7 +558,9 @@ function onGenerateClick() {
         <span>{{ packageName }}</span>
       </Active>
       <Commands>
-        <PrunButton primary @click="onGenerateClick">生成</PrunButton>
+        <PrunButton primary :disabled="effectiveDays === undefined" @click="onGenerateClick"
+          >生成</PrunButton
+        >
         <PrunButton primary @click="onPreviewClick">
           {{ showPreview ? '隐藏预览' : '预览' }}
         </PrunButton>

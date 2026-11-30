@@ -9,6 +9,7 @@
 //   max(0, min(days, cap))。UI 输入框额外做两位小数向下截断（与适配精度对齐）。
 
 import { getBaseStorageAnalysis } from '@src/core/storage-analysis';
+import { materialsStore } from '@src/infrastructure/prun-api/data/materials';
 
 /** 归一化容量上限：undefined / NaN / Infinity 一律视为不限制。 */
 export function normalizeSuppliesCap(capDays: number | undefined): number {
@@ -42,6 +43,39 @@ export function fillInventoryDays(
 /** 钳制目标天数到容量上限内（保留精度）。 */
 export function clampTargetDays(days: number, capDays: number | undefined): number {
   return Math.max(0, Math.min(days, normalizeSuppliesCap(capDays)));
+}
+
+export function fitResupplyDays(
+  site: PrunApi.Site | undefined,
+  days: number,
+  billForDays: (days: number) => Readonly<Record<string, number>>,
+): number | undefined {
+  const storage = getBaseStorageAnalysis(site);
+  if (!storage) {
+    return undefined;
+  }
+  if (!Number.isFinite(days) || days <= 0) {
+    return 0;
+  }
+
+  // The warehouse still holds its current stock even when the bill ignores it.
+  const usable = 1 - storage.suppliesReserveFraction;
+  const freeWeight = Math.max(0, storage.weightCapacity * usable - storage.weightLoad);
+  const freeVolume = Math.max(0, storage.volumeCapacity * usable - storage.volumeLoad);
+  const target = clampTargetDays(days, storage.suppliesCapDays);
+  return fitTargetDays(target, candidate => {
+    let weight = 0;
+    let volume = 0;
+    for (const [ticker, amount] of Object.entries(billForDays(candidate))) {
+      const material = materialsStore.getByTicker(ticker);
+      if (!material) {
+        return false;
+      }
+      weight += material.weight * amount;
+      volume += material.volume * amount;
+    }
+    return weight <= freeWeight && volume <= freeVolume;
+  });
 }
 
 /**

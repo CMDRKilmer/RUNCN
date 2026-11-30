@@ -8,7 +8,7 @@ import { productionStore } from '@src/infrastructure/prun-api/data/production';
 import { storagesStore } from '@src/infrastructure/prun-api/data/storage';
 import { configurableValue } from '@src/features/XIT/ACT/shared-types';
 import { calculatePlanetBurn, computeNeed } from '@src/core/burn';
-import { clampTargetDays, getSuppliesCap } from '@src/features/XIT/FLEET/supplies-cap';
+import { fitResupplyDays } from '@src/features/XIT/FLEET/supplies-cap';
 import { watchWhile } from '@src/utils/watch';
 import {
   getEntityNameFromAddress,
@@ -60,44 +60,48 @@ act.addMaterialGroup<Config>({
     }
     const stores = storagesStore.getByAddressableId(site.siteId);
     const days = typeof data.days === 'number' ? data.days : parseFloat(data.days);
-    const targetDays =
-      data.limitToStorage === true ? clampTargetDays(days, getSuppliesCap(site)) : days;
-
     const includeInputs = data.includeInputs !== false && !data.consumablesOnly;
+    const useBaseInv = data.useBaseInv ?? true;
 
     const planetBurn = calculatePlanetBurn(
       includeInputs ? production.value : undefined,
       workforce.value,
-      (data.useBaseInv ?? true) ? stores : undefined,
+      useBaseInv ? stores : undefined,
     );
 
-    const parsedGroup = {};
-    for (const ticker of Object.keys(planetBurn)) {
-      if (exclusions.includes(ticker)) {
-        continue;
+    function billForDays(targetDays: number) {
+      const bill: Record<string, number> = {};
+      for (const [ticker, matBurn] of Object.entries(planetBurn)) {
+        if (exclusions.includes(ticker) || matBurn.dailyAmount >= 0) {
+          continue;
+        }
+        if (data.consumablesOnly && matBurn.type !== 'workforce') {
+          continue;
+        }
+        if (
+          !data.consumablesOnly &&
+          data.includeConsumables === false &&
+          matBurn.type === 'workforce'
+        ) {
+          continue;
+        }
+        if (!data.consumablesOnly && !includeInputs && matBurn.type === 'input') {
+          continue;
+        }
+        const need = computeNeed(matBurn, targetDays, useBaseInv);
+        if (need > 0) {
+          bill[ticker] = need;
+        }
       }
-      const matBurn = planetBurn[ticker];
-      if (matBurn.dailyAmount >= 0) {
-        continue;
-      }
-      if (data.consumablesOnly && matBurn.type !== 'workforce') {
-        continue;
-      }
-      if (
-        !data.consumablesOnly &&
-        data.includeConsumables === false &&
-        matBurn.type === 'workforce'
-      ) {
-        continue;
-      }
-      if (!data.consumablesOnly && !includeInputs && matBurn.type === 'input') {
-        continue;
-      }
-      const need = computeNeed(matBurn, targetDays, data.useBaseInv ?? true);
-      if (need > 0) {
-        parsedGroup[ticker] = need;
-      }
+      return bill;
     }
-    return parsedGroup;
+
+    const targetDays =
+      data.limitToStorage === true ? fitResupplyDays(site, days, billForDays) : days;
+    if (targetDays === undefined) {
+      log.error('基地仓储数据未就绪，无法按限仓计算');
+      return undefined;
+    }
+    return billForDays(targetDays);
   },
 });
