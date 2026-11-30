@@ -51,6 +51,7 @@ import './NX/NX';
 import './ORG/ORG';
 import './PLAN/PLAN';
 import './WFOR/WFOR';
+import './WINV/WINV';
 import './PLAN/JH';
 import './PROD/PROD';
 import './PWARN/PWARN';
