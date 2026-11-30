@@ -725,7 +725,7 @@ function localizedCategory(o: ArbOpportunity): string {
                 @change="toggleChecked(o.ticker, $event)" />
             </td>
             <td :class="$style.materialCell">
-              <MaterialIcon :ticker="o.ticker" size="medium" />
+              <MaterialIcon :ticker="o.ticker" size="inline-table" />
             </td>
             <td :class="$style.categoryCell">{{ localizedCategory(o) }}</td>
             <td :class="[$style.marketCell, $style.marketCellBuy]">

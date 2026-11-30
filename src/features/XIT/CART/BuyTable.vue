@@ -1120,7 +1120,7 @@ function isBest(component: { bestExchange?: string }, code: string) {
                   @change="toggleTicker(c.ticker)" />
               </td>
               <td :class="$style.materialCell">
-                <MaterialIcon :ticker="c.ticker" size="medium" />
+                <MaterialIcon :ticker="c.ticker" size="inline-table" />
                 <span :class="$style.materialName" :title="`${c.ticker} · ${localized(c)}`">{{
                   localized(c)
                 }}</span>
@@ -1415,7 +1415,7 @@ function isBest(component: { bestExchange?: string }, code: string) {
 
 .sourceCol {
   text-align: center;
-  min-width: 110px;
+  min-width: 72px;
 }
 
 .sourceCell {
@@ -1426,8 +1426,8 @@ function isBest(component: { bestExchange?: string }, code: string) {
 
 .sourceBadge {
   display: inline-block;
-  min-width: 32px;
-  padding: 0 6px;
+  min-width: 28px;
+  padding: 0 4px;
   border-radius: 2px;
   background: rgba(126, 217, 87, 0.2);
   color: rgb(126, 217, 87);
