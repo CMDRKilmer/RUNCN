@@ -14,9 +14,7 @@ const { alwaysVisible, burn, material, naturalId } = defineProps<{
   alwaysVisible?: boolean;
   burn: BurnReportRow;
   material: PrunApi.Material;
-  // 所属星球编码：用于读取该星球的补给天数覆盖与仓储容量上限，
-  // 使「需要」列与 FLEET 执行预览、XIT CBUY 的数量完全一致。
-  // 「整体消耗」等虚拟汇总行没有该值，退回全局补给天数。
+  // 星球编码用于读取该基地的补给天数与仓储上限。
   naturalId?: string;
 }>();
 
@@ -95,13 +93,18 @@ const outClass = computed(() => ({
   [C.ColoredValue.positive]: (outAmount.value ?? 0) > 0,
 }));
 
-// 「需要」列：补到目标天数的缺口。目标天数 = 该星球的补给天数（含单星球
-// 覆盖），再按基地仓储容量上限钳制；缺口算法统一走 core/burn 的 computeNeed
-// （只看 inventory，不含 remainingAllocation），与 FLEET 账单口径一致。
-const needAmt = computed(() => {
+const targetDays = computed(() => getResupplyDays(naturalId) ?? 10);
+const needAmt = computed(() => burnReportNeed(burn, targetDays.value));
+const storageDays = computed(() => {
   const site = naturalId ? sitesStore.getByPlanetNaturalIdOrName(naturalId) : undefined;
-  const targetDays = clampTargetDays(getResupplyDays(naturalId) ?? 10, getSuppliesCap(site));
-  return burnReportNeed(burn, targetDays);
+  return clampTargetDays(targetDays.value, getSuppliesCap(site));
+});
+const limitedNeed = computed(() => {
+  if (storageDays.value >= targetDays.value) {
+    return undefined;
+  }
+  const amount = burnReportNeed(burn, storageDays.value);
+  return amount === needAmt.value ? undefined : amount;
 });
 </script>
 
@@ -131,6 +134,12 @@ const needAmt = computed(() => {
     </td>
     <td>
       <span>{{ needAmt === undefined ? '—' : fixed0(needAmt) }}</span>
+      <small
+        v-if="limitedNeed !== undefined"
+        :class="$style.limitedNeed"
+        :data-tooltip="`目标 ${fixed02(targetDays)} 天，仓储上限约 ${fixed02(storageDays)} 天。`">
+        限仓 {{ fixed0(limitedNeed) }}
+      </small>
     </td>
     <DaysCell v-if="days !== undefined" :days="days" />
     <td v-else>—</td>
@@ -144,6 +153,12 @@ const needAmt = computed(() => {
 }
 
 .fraction {
+  color: #999;
+}
+
+.limitedNeed {
+  margin-left: 0.35em;
+  white-space: nowrap;
   color: #999;
 }
 </style>

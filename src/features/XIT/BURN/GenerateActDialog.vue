@@ -7,7 +7,7 @@ import ExchangeSelector from '@src/components/forms/ExchangeSelector.vue';
 import RadioItem from '@src/components/forms/RadioItem.vue';
 import Commands from '@src/components/forms/Commands.vue';
 import { userData } from '@src/store/user-data';
-import { calculatePlanetBurn, MaterialBurn } from '@src/core/burn';
+import { calculatePlanetBurn, computeNeed } from '@src/core/burn';
 import { configurableValue } from '@src/features/XIT/ACT/shared-types';
 import { useXitParameters } from '@src/hooks/use-xit-parameters';
 import { sitesStore } from '@src/infrastructure/prun-api/data/sites';
@@ -21,16 +21,29 @@ import {
   getEntityNameFromAddress,
   getEntityNaturalIdFromAddress,
 } from '@src/infrastructure/prun-api/data/addresses';
-import { fixed2 } from '@src/utils/format';
+import { fixed02, fixed2 } from '@src/utils/format';
 import { persistedRef } from '@src/utils/persisted-ref';
 import { showBuffer } from '@src/infrastructure/prun-ui/buffers';
 import { serializeStorage } from '@src/features/XIT/ACT/actions/utils';
 import { withOptionalRareExchanges } from '@src/core/exchange-options';
+import { fitResupplyDays } from '@src/features/XIT/FLEET/supplies-cap';
 
 const parameters = useXitParameters();
 const planetName = computed(() => parameters.join(' '));
 
 const site = computed(() => sitesStore.getByPlanetNaturalIdOrName(planetName.value));
+
+const days = persistedRef('genact-burn-days', 7);
+const daysError = ref(false);
+const includeConsumables = persistedRef('genact-burn-consumables', true);
+const includeInputs = persistedRef('genact-burn-inputs', true);
+const useBaseInv = persistedRef('genact-burn-base-inv', true);
+const limitToStorage = persistedRef('genact-burn-limit-to-storage', true);
+const effectiveDays = computed(() =>
+  limitToStorage.value
+    ? fitResupplyDays(site.value, days.value, x => calcLoadAmounts(x).loadAmounts)
+    : days.value,
+);
 
 const burn = computed(() => {
   if (!site.value) {
@@ -39,21 +52,15 @@ const burn = computed(() => {
   const id = site.value.siteId;
   const workforce = workforcesStore.getById(id)?.workforces;
   const production = productionStore.getBySiteId(id);
-  const storage = storagesStore.getByAddressableId(id);
+  const storage = useBaseInv.value ? storagesStore.getByAddressableId(id) : undefined;
   if (!workforce || !production) {
     return undefined;
   }
   return {
     planetName: getEntityNameFromAddress(site.value.address) ?? planetName.value,
-    burn: calculatePlanetBurn(production, workforce, storage ?? []),
+    burn: calculatePlanetBurn(includeInputs.value ? production : undefined, workforce, storage),
   };
 });
-
-const days = persistedRef('genact-burn-days', 7);
-const daysError = ref(false);
-const includeConsumables = persistedRef('genact-burn-consumables', true);
-const includeInputs = persistedRef('genact-burn-inputs', true);
-const useBaseInv = persistedRef('genact-burn-base-inv', true);
 
 // Exchange code to station name mapping. CI2（Arclight）与 NC2（Hubur）属于冷门站点，
 // 默认不在列表里显示；需要时在 XIT SET → 游戏设置 → 交易所 打开开关。
@@ -100,23 +107,8 @@ interface LoadResult {
   volume: number;
 }
 
-function getFilteredBurnData(): Record<string, MaterialBurn> {
-  if (!burn.value) {
-    return {} as Record<string, MaterialBurn>;
-  }
-  const consumablesOnly = includeConsumables.value && !includeInputs.value;
-  let burnData = burn.value.burn;
-  if (!useBaseInv.value && site.value) {
-    const id = site.value.siteId;
-    const wf = workforcesStore.getById(id)?.workforces;
-    const prod = productionStore.getBySiteId(id);
-    burnData = calculatePlanetBurn(consumablesOnly ? undefined : prod, wf, undefined);
-  }
-  return burnData;
-}
-
 function calcLoadAmounts(targetDays: number): LoadResult {
-  const burnData = getFilteredBurnData();
+  const burnData = burn.value?.burn ?? {};
   const loadAmounts: Record<string, number> = {};
   let totalWeight = 0;
   let totalVolume = 0;
@@ -135,22 +127,10 @@ function calcLoadAmounts(targetDays: number): LoadResult {
       continue;
     }
 
-    const dailyConsume = -matBurn.dailyAmount;
-    const inventory = matBurn.inventory;
-
-    if (useBaseInv.value && inventory >= targetDays * dailyConsume) {
+    const loadAmount = computeNeed(matBurn, targetDays, useBaseInv.value);
+    if (loadAmount <= 0) {
       continue;
     }
-
-    const rawRequired = useBaseInv.value
-      ? targetDays * dailyConsume - inventory
-      : targetDays * dailyConsume;
-    const required = Math.max(0, rawRequired);
-    if (required <= 0) {
-      continue;
-    }
-
-    const loadAmount = Math.ceil(required);
     loadAmounts[ticker] = loadAmount;
 
     const mat = materialsStore.getByTicker(ticker);
@@ -350,19 +330,17 @@ const packageName = computed(() => {
   return `${name} Resupply ${days.value}d`;
 });
 
-// Calculate material bill for preview.
+const loadResult = computed(() => calcLoadAmounts(effectiveDays.value ?? 0));
 const materialBill = computed(() => {
   if (!burn.value || days.value <= 0) {
     return undefined;
   }
-  const { loadAmounts } = calcLoadAmounts(days.value);
+  const { loadAmounts } = loadResult.value;
   return Object.keys(loadAmounts).length > 0 ? loadAmounts : undefined;
 });
 
 // Preview: total volume and weight.
 const showPreview = ref(false);
-
-const loadResult = computed(() => calcLoadAmounts(days.value));
 
 const previewTotalWeight = computed(() => {
   if (!materialBill.value || days.value <= 0) {
@@ -388,6 +366,9 @@ function onPreviewClick() {
 }
 
 function onGenerateClick() {
+  if (effectiveDays.value === undefined) {
+    return;
+  }
   if (days.value <= 0) {
     daysError.value = true;
     return;
@@ -415,6 +396,7 @@ function onGenerateClick() {
         name: groupName,
         planet: name,
         days: days.value,
+        limitToStorage: limitToStorage.value,
         useBaseInv: useBaseInv.value,
         consumablesOnly,
         includeConsumables: includeConsumables.value,
@@ -478,7 +460,7 @@ function onGenerateClick() {
         {
           type: 'Manual',
           name: 'Unload',
-          materials: calcLoadAmounts(days.value).loadAmounts,
+          materials: loadResult.value.loadAmounts,
         },
       ],
       actions: [
@@ -517,6 +499,11 @@ function onGenerateClick() {
       </Active>
       <Active label="补充天数" :error="daysError">
         <NumberInput v-model="days" />
+      </Active>
+      <Active label="按限仓购买" tooltip="开启时，预览和生成的补给包都按基地仓储上限计算。">
+        <RadioItem v-model="limitToStorage">按限仓购买</RadioItem>
+        <span v-if="effectiveDays === undefined">等待基地仓储数据</span>
+        <span v-else-if="effectiveDays < days">按约 {{ fixed02(effectiveDays) }} 天计算</span>
       </Active>
       <Active label="消耗品" tooltip="包含劳动力消耗品（食物、饮料等）。">
         <RadioItem v-model="includeConsumables">消耗品</RadioItem>
@@ -571,7 +558,9 @@ function onGenerateClick() {
         <span>{{ packageName }}</span>
       </Active>
       <Commands>
-        <PrunButton primary @click="onGenerateClick">生成</PrunButton>
+        <PrunButton primary :disabled="effectiveDays === undefined" @click="onGenerateClick"
+          >生成</PrunButton
+        >
         <PrunButton primary @click="onPreviewClick">
           {{ showPreview ? '隐藏预览' : '预览' }}
         </PrunButton>

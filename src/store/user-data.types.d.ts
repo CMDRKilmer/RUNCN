@@ -70,6 +70,7 @@ declare namespace UserData {
     advanceDays?: number | string;
     planet?: string;
     useBaseInv?: boolean;
+    limitToStorage?: boolean;
     materials?: Record<string, number>;
     exclusions?: string[];
     consumablesOnly?: boolean;
