@@ -1006,25 +1006,27 @@ onUnmounted(() => {
    在浅底上等于隐形；border 走的是另一条重写路径，落成 rgba(187,187,187,.42)（与
    REPD 分界线同款，肉眼可辨）。阈值 740px：.column 是 flex-basis 360 + gap 12，
    并排至少要 732px，堆叠时不画线。 */
+/* 错误条不是 .columns 的子节点，不能写进容器查询里：容器查询只对容器的后代生效，
+   写在里面会导致窄面板下这条提示完全没有样式。 */
+.snapshotError {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 6px;
+  border: 1px solid rgba(196, 92, 84, 0.45);
+  border-left-width: 3px;
+  border-radius: 2px;
+  background: rgba(196, 92, 84, 0.08);
+  color: rgb(160, 62, 56);
+  font-size: 11px;
+}
+
+.snapshotError span {
+  flex: 1;
+  min-width: 0;
+}
+
 @container (min-width: 740px) {
-  .snapshotError {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    padding: 4px 6px;
-    border: 1px solid rgba(196, 92, 84, 0.45);
-    border-left-width: 3px;
-    border-radius: 2px;
-    background: rgba(196, 92, 84, 0.08);
-    color: rgb(160, 62, 56);
-    font-size: 11px;
-  }
-
-  .snapshotError span {
-    flex: 1;
-    min-width: 0;
-  }
-
   .columnRight {
     border-left: 1px solid var(--rp-cc-border-strong, rgba(90, 110, 128, 0.45));
     padding-left: 8px;
