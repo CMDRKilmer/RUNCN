@@ -57,6 +57,7 @@ import './PLAN/JH';
 import './PROD/PROD';
 import './PWARN/PWARN';
 import './PROFIT';
+import './RECIPE/RECIPE';
 import './REP/REP';
 import './REPD/REPD';
 import './SELL/SELL';
