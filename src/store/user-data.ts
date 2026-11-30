@@ -47,7 +47,10 @@ export const initialUserData = deepFreeze({
       arrivalDays: 0,
       subtractStore: true,
     },
-    repairPlan: {},
+    repairPlan: {} as Record<string, string[]>,
+    // 上次在 XIT REPD 查看的基地（siteId）。维修方案要跨窗口、跨设备，所以放账号设置
+    // 而不是磁贴状态：磁贴状态在关掉磁贴时会被游戏一并删掉。
+    repairSite: undefined as string | undefined,
     sidebar: [
       ['基地', 'BS'],
       ['总部', 'XIT HQUC'],
