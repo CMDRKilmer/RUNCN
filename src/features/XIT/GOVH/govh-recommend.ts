@@ -10,6 +10,7 @@
 
 import {
   INFRA_NEEDS,
+  applyCapping,
   computeNeeded,
   type InfraNeed,
   type Need,
@@ -107,8 +108,26 @@ export function recommendLevels(input: RecommendInput): RecommendResult {
   // 不会出现「把 SST 清零、改建 SDP」这种方案——现有建筑的等级只会被保留或提高。
   // 反过来，如果另一类建筑从 0 建到 1 级更划算（需求增长、现有等级已很高时常见），
   // 允许直接新建，不受「必须沿用现有类型」的限制。
+  // 目标不是无条件 100%：五类需求按层级封顶（上一层不超过下面各层的最低值）。
+  // 维生只有 60% 时，安全 / 健康 / 舒适…建到 100% 也换不来任何幸福度——原来的做法是
+  // 先把料全加上、再在预览里 applyCapping 把结果压回去，等于先算出多余的账单。
+  // 这里每轮按「当前供给比例」重算一次可达上限，贪心只补到上限为止。
+  const reachableCeil = (): Record<InfraNeed, number> => {
+    const ratio = Object.fromEntries(
+      INFRA_NEEDS.map(need => [
+        need,
+        target[need] > 0 ? Math.max(0, added[need]) / target[need] : 1,
+      ]),
+    ) as Record<Need, number>;
+    const capped = applyCapping(ratio).fulfillment;
+    return Object.fromEntries(
+      INFRA_NEEDS.map(need => [need, target[need] * capped[need]]),
+    ) as Record<InfraNeed, number>;
+  };
+
   for (let guard = 0; guard < usableBuildings.length * BUILDING_MAX_LEVEL + 1; guard++) {
-    const deficits = INFRA_NEEDS.filter(need => added[need] < target[need]);
+    const ceil = reachableCeil();
+    const deficits = INFRA_NEEDS.filter(need => added[need] + 1e-9 < ceil[need]);
     if (deficits.length === 0) {
       break;
     }
@@ -129,12 +148,8 @@ export function recommendLevels(input: RecommendInput): RecommendResult {
         if (per <= 0) {
           continue;
         }
-        const gap = Math.max(0, target[need] - added[need]);
-        if (gap <= 0) {
-          continue;
-        }
-        // 只算「还缺的」那部分，避免为已经满足的需求多花钱。
-        gain += Math.min(per, gap);
+        // 只算「还缺的」那部分，且不超过可达上限，避免为已经满足或被封顶的需求多花钱。
+        gain += Math.min(per, Math.max(0, ceil[need] - added[need]));
       }
       if (gain <= 0) {
         continue;

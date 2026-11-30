@@ -53,6 +53,11 @@ const props = defineProps<{
   governmentPlaceholder?: string;
   /** 整星基地数（含其他公司），基地给安全 / 健康各 +50，推荐要把它算成基线供给 */
   baseCount?: number;
+  /**
+   * baseCount 是否已确认是「整星」口径。未确认时父组件退化成自有基地数，
+   * 只统计本公司的基地会把基线算小、导致推荐多建一座建筑。
+   */
+  baseCountConfirmed?: boolean;
   /** 面板「刷新数据」的次数：变化即作废本组件缓存的仓库等级，重新开 WAR 读一次 */
   refreshToken?: number;
   /** 父组件读 POPR / POPI 快照失败时的错误文案（补给页原来的提示只在那一页显示） */
@@ -637,14 +642,17 @@ function applyRecommend() {
   recommendApplied.value = true;
   // 基地给安全 / 健康各 +50（与 govh-model 的 computeProvided 同口径）。这是确定值，
   // 交给推荐当基线，避免「现有基建没喂饱」时把基地供给反推小了、进而多建一座建筑。
-  const basePoints = 50 * Math.max(0, props.baseCount ?? 0);
+  // 基地数是整星口径时才当确定值用：父组件的 fallback 只数自有基地，
+  // 拿它当整星基线会把供给算小，进而多推荐一座建筑。
+  const baseConfirmed = props.baseCountConfirmed !== false;
+  const basePoints = baseConfirmed ? 50 * Math.max(0, props.baseCount ?? 0) : undefined;
   const result = recommendLevels({
     population: snapshot.population,
     origin: startLevels.value,
     // 真实现有等级：选「0 级起」时起点全 0，但星球上的基建还在贡献满足度，
     // 不能被当成基地给的免费基线（否则推荐会认为需求已满足、返回空清单）。
     existing: snapshot.levels,
-    baseSupply: { SAFETY: basePoints, HEALTH: basePoints },
+    baseSupply: basePoints === undefined ? undefined : { SAFETY: basePoints, HEALTH: basePoints },
     fulfillment: snapshot.fulfillment,
     cost: stepCost,
   });
@@ -679,6 +687,11 @@ function applyRecommend() {
   }
   if (INFRA_NEEDS.some(need => capped.capped[need])) {
     notes.push(`受维生现值 ${Math.round(raw.LIFE_SUPPORT * 100)}% 层间封顶，实际达不到更高`);
+  }
+  if (!baseConfirmed) {
+    // 让用户知道这次推荐的基线是反推的：整星基地数还没读到，只能用自有基地或
+    // 现有满足度估算，多建 / 少建一座都可能。
+    notes.push('整星基地数未确认，基线按现有满足度反推');
   }
   if (notes.length === 0) {
     notes.push('送料率不足时按同比例折算');

@@ -1519,6 +1519,7 @@ onUnmounted(() => {
       :committed-planet="committedPlanet"
       :snapshot="snapshot"
       :base-count="baseCount"
+      :base-count-confirmed="planetBaseCount !== undefined"
       :refresh-token="buildRefreshToken"
       :governments="governmentOptions"
       :government="selectedGovernment"
