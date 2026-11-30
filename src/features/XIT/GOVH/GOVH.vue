@@ -187,6 +187,10 @@ const selectedGovernment = computed<string>({
       // 已提交星球也要清：建造页的仓库等级 / 行星项目 / 送货星球都跟着它走，
       // 留着旧值就会出现「界面选了自定义、清单还按上一颗星球算」。
       committedPlanet.value = '';
+      // 在途的 POPR 读取也必须作废：它回来时序号仍是最新的，会把上一颗星球的快照
+      // 写回 snapshot，于是「还没提交任何星球」的建造页拿着 A 的等级算材料。
+      loadSeq++;
+      loading.value = false;
       return;
     }
     customMode.value = false;
@@ -331,6 +335,12 @@ function applyCustomPlanet() {
   customPlanet.value = canonical;
   planetInput.value = canonical;
   userSelected.value = undefined;
+  // 空编码不退出编辑态：直接落回普通模式会让输入框消失、错误提示也变成
+  // 「选择我管理的政府」，用户不知道自己少填了什么。
+  if (canonical === '') {
+    void refreshData();
+    return;
+  }
   // 落回普通模式：selectedGovernment 改回返回真实编码，建造页的下拉框才能对上
   // governmentOptions 里那条「自定义：<planet>」；否则它拿到的是 '__custom__'，
   // 而选项里没有这个值，下拉框就空着。输入行随之收起，要改再选「自定义编码…」。

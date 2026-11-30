@@ -146,6 +146,10 @@ const exportBlockedHint = computed(() => {
 // 把某一项往上调才产生增量材料。
 // 换星球时目标整体归位到新星球的起点——否则上一个星球调高的目标会留在这里，
 // 按不存在的等级算材料。
+// 推荐结果说明文案。声明必须在最早那个 immediate watcher 之前：换星球的分支会清它，
+// 声明放在后面就会撞上暂时性死区（挂载时直接 ReferenceError）。
+const recommendNote = ref('');
+
 let lastPlanet = '';
 watch(
   [metadataPlanet, startLevels],
@@ -261,6 +265,17 @@ async function loadWarehouseLevel(planetInput: string) {
 // 窗口关闭动画期间会复用同一个壳，并发时后一个会拿到前一个正在关闭的窗口，解析必然
 // 失败（表现为状态一直「—」）。每步之后都要确认「选的还是这个星球」：切星球时旧的
 // 一条链可能还在等窗口，它的返回值会盖掉新星球的状态。
+// ── 行星项目建成状态 ──
+// 数据来自 PLI 窗口的「行星项目」区块：那里**只列已建成的项目**，命中即代表已建成。
+// 读不到（窗口超时 / 星球无效）时统一显示「—」，不猜。
+type BuildStatus = 'built' | 'missing' | 'unknown';
+
+const builtProjects = ref<Set<string> | undefined>(undefined);
+// 读取是「还没回来」还是「回来了但没有」（PLI 窗口超时 / 星球无效）：两者都拿不到状态，
+// 但提示文案与补救动作不同，所以要分开记。
+const projectsFailed = ref(false);
+let projectsSeq = 0;
+
 // 整条读取链的守卫：切星球、连点「刷新数据」都会重开一条链，旧链的每一步都不许再
 // 写状态（否则 A 的结果会盖掉 B 的）。
 let reloadSeq = 0;
@@ -385,17 +400,6 @@ function normalizeLevels() {
   );
 }
 
-// ── 行星项目建成状态 ──
-// 数据来自 PLI 窗口的「行星项目」区块：那里**只列已建成的项目**，命中即代表已建成。
-// 读不到（窗口超时 / 星球无效）时统一显示「—」，不猜。
-type BuildStatus = 'built' | 'missing' | 'unknown';
-
-const builtProjects = ref<Set<string> | undefined>(undefined);
-// 读取是「还没回来」还是「回来了但没有」（PLI 窗口超时 / 星球无效）：两者都拿不到状态，
-// 但提示文案与补救动作不同，所以要分开记。
-const projectsFailed = ref(false);
-let projectsSeq = 0;
-
 async function loadBuiltProjects(planet: string) {
   if (planet === '') {
     builtProjects.value = undefined;
@@ -471,11 +475,14 @@ function toggleProject(id: string) {
 // 从「0 级起」切回「当前等级起」：源星球上已建成、刚才按全新星球勾上的项目要摘掉，
 // 否则清单里会多出根本不需要采购的项目。
 watch(fromCurrent, current => {
-  // 从「0 级起」切回「当前等级起」：源星球的起点回来了，目标和仓库都要抬回起点，
+  // 两个方向都要撤掉推荐结果：切到「0 级起」后材料清单换了起点，旧推荐的高亮与
+  // 满足度说明已经不成立；切回「当前等级起」时同样。
+  recommendApplied.value = false;
+  recommendNote.value = '';
+  // 切回「当前等级起」：源星球的起点回来了，目标和仓库都要抬回起点，
   // 否则会出现「当前 3 / 目标 0」这种倒挂（目标按 0 级算，等于少算一整段材料）。
   if (current) {
     normalizeLevels();
-    recommendNote.value = '';
   }
   if (!current || builtProjects.value === undefined) {
     return;
@@ -582,10 +589,6 @@ function resetAll() {
   );
   warehouseLevel.value = warehouseStartLevel.value;
 }
-
-// ── 按人口与满足度推荐配置 ──
-// 成本口径：这一级所需材料的本地买价合计；缺报价的物料按 1 计价，只用于相对排序。
-const recommendNote = ref('');
 
 function stepCost(code: string, from: number, to: number): number {
   const building = SCALABLE_BUILDINGS.find(item => item.code === code);
@@ -899,10 +902,21 @@ onUnmounted(() => {
             </tbody>
             <tfoot>
               <tr :class="$style.totalRow">
-                <td>合计（{{ rows.length }} 种）</td>
+                <td>
+                  合计（{{ rows.length }} 种）
+                  <!-- 有物料没有买价时，这个合计只统计有报价的部分，必须标出来，
+                       否则会被当成「全部材料的采购成本」。 -->
+                  <span
+                    v-if="pricedCount > 0 && pricedCount < rows.length"
+                    :class="$style.totalNote">
+                    已报价小计 · {{ rows.length - pricedCount }} 种缺价
+                  </span>
+                </td>
                 <td :class="$style.num" />
                 <td :class="$style.num" />
-                <td :class="$style.num" data-govh-build-total>{{ formatCurrency(totalCost) }}</td>
+                <td :class="$style.num" data-govh-build-total>
+                  {{ pricedCount === 0 ? '—' : formatCurrency(totalCost) }}
+                </td>
                 <td :class="$style.num">{{ totalWeight.toFixed(2) }}</td>
                 <td :class="$style.num">{{ totalVolume.toFixed(2) }}</td>
                 <td />
