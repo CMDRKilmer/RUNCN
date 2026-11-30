@@ -17,6 +17,7 @@ import PrunButton from '@src/components/PrunButton.vue';
 import BaseAlias from '@src/components/BaseAlias.vue';
 import { showBuffer } from '@src/infrastructure/prun-ui/buffers';
 import { useTileState } from '@src/store/user-data-tiles';
+import { fixed0 } from '@src/utils/format';
 import fa from '@src/utils/font-awesome.module.css';
 
 type InvType = 'BASE' | 'SHIP' | 'WAREHOUSE' | 'CX';
@@ -35,6 +36,7 @@ interface InvRow {
   label: string;
   naturalId?: string;
   warehousePlanetId?: string;
+  shipLocation?: string;
   onClickCmd: string;
 }
 
@@ -44,6 +46,27 @@ const showWarehouse = useTileState('invShowWarehouse', true);
 const showCx = useTileState('invShowCx', true);
 const showBaseWar = useTileState('invShowBaseWar', true);
 const locationFilter = ref('');
+const materialFilter = ref('');
+const ticker = computed(() => materialFilter.value.trim().toUpperCase());
+
+const stock = computed(() => {
+  const quantities = new Map<string, number>();
+  if (!ticker.value) {
+    return quantities;
+  }
+  for (const store of storagesStore.nonFuelStores.value ?? []) {
+    let amount = 0;
+    for (const item of store.items) {
+      if (item.type === 'INVENTORY' && item.quantity?.material.ticker === ticker.value) {
+        amount += item.quantity.amount;
+      }
+    }
+    if (amount > 0) {
+      quantities.set(store.id, amount);
+    }
+  }
+  return quantities;
+});
 
 const basePlanetIds = computed(() => {
   const sites = sitesStore.all.value;
@@ -95,6 +118,7 @@ const allRows = computed<InvRow[] | undefined>(() => {
         storeId: store.id,
         type: 'SHIP',
         label: ship.name || ship.registration,
+        shipLocation: ship.flightId ? '在途' : getEntityNameFromAddress(ship.address ?? undefined),
         onClickCmd: `SHPI ${ship.registration}`,
       });
     } else if (store.type === 'WAREHOUSE_STORE') {
@@ -138,6 +162,9 @@ const filteredRows = computed(() => {
   const query = locationFilter.value.trim().toUpperCase();
 
   return rows.filter(row => {
+    if (ticker.value && !stock.value.has(row.storeId)) {
+      return false;
+    }
     if (row.type === 'BASE' && !showBase.value) {
       return false;
     }
@@ -158,6 +185,7 @@ const filteredRows = computed(() => {
     if (
       query &&
       !row.label.toUpperCase().includes(query) &&
+      !(row.shipLocation ?? '').toUpperCase().includes(query) &&
       !(row.naturalId ?? '').toUpperCase().includes(query)
     ) {
       return false;
@@ -165,6 +193,10 @@ const filteredRows = computed(() => {
     return true;
   });
 });
+const matchingTotal = computed(
+  () =>
+    filteredRows.value?.reduce((total, row) => total + (stock.value.get(row.storeId) ?? 0), 0) ?? 0,
+);
 </script>
 
 <template>
@@ -179,6 +211,12 @@ const filteredRows = computed(() => {
         <div :class="$style.separator" />
         <RadioItem v-model="showBaseWar" horizontal>基地仓储</RadioItem>
         <div :class="$style.spacer" />
+        <div :class="$style.searchContainer">
+          <SearchInput
+            v-model="materialFilter"
+            placeholder="物料代码"
+            :class="$style.searchInput" />
+        </div>
         <div :class="$style.searchContainer">
           <SearchInput
             v-model="locationFilter"
@@ -199,10 +237,14 @@ const filteredRows = computed(() => {
             <tr>
               <th :class="$style.nameCol">名称</th>
               <th :class="$style.typeCol">类型</th>
+              <th v-if="ticker">{{ ticker }} 数量 · 合计 {{ fixed0(matchingTotal) }}</th>
               <th :class="$style.barCol">库存</th>
             </tr>
           </thead>
           <tbody>
+            <tr v-if="ticker && filteredRows.length === 0">
+              <td colspan="4">当前筛选范围内没有该物料。</td>
+            </tr>
             <tr v-for="row in filteredRows" :key="row.storeId" :class="$style.row">
               <td :class="$style.nameCell">
                 <span :class="$style.nameText" @click="showBuffer(row.onClickCmd)">
@@ -213,6 +255,10 @@ const filteredRows = computed(() => {
                 </span>
               </td>
               <td :class="$style.typeCell">{{ TYPE_LABELS[row.type] }}</td>
+              <td v-if="ticker">
+                {{ fixed0(stock.get(row.storeId) ?? 0) }}
+                <span v-if="row.shipLocation"> · {{ row.shipLocation }}</span>
+              </td>
               <td :class="$style.barCell">
                 <InvBar
                   :store-id="row.storeId"
