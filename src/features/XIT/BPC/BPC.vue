@@ -527,6 +527,9 @@ function isBest(component: { bestExchange?: string }, code: string) {
               </td>
               <td :class="$style.materialCell">
                 <MaterialIcon :ticker="c.ticker" size="inline-table" />
+                <span :class="$style.materialName" :title="`${c.ticker} · ${localized(c)}`">{{
+                  localized(c)
+                }}</span>
               </td>
               <td :class="$style.numCell">{{ fixed0(c.amount) }}</td>
               <td :class="[$style.priceCell, isBest(c, 'AI1') ? $style.best : '']">
@@ -770,8 +773,20 @@ function isBest(component: { bestExchange?: string }, code: string) {
 }
 
 .materialCell {
-  text-align: center;
+  display: flex;
+  align-items: center;
+  gap: 6px;
   border-bottom: 1px solid rgb(36, 44, 52);
+}
+
+/* 参照 XIT CBUY：图标右边跟物料中文名，列宽不够时省略号截断，完整名在悬停提示里。 */
+.materialName {
+  display: inline-block;
+  max-width: 96px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  opacity: 0.9;
 }
 
 .numCol {
@@ -816,7 +831,7 @@ function isBest(component: { bestExchange?: string }, code: string) {
 
 .sourceCol {
   text-align: center;
-  min-width: 110px;
+  min-width: 72px;
 }
 
 .sourceCell {
@@ -827,8 +842,8 @@ function isBest(component: { bestExchange?: string }, code: string) {
 
 .sourceBadge {
   display: inline-block;
-  min-width: 32px;
-  padding: 0 6px;
+  min-width: 28px;
+  padding: 0 4px;
   border-radius: 2px;
   background: rgba(126, 217, 87, 0.2);
   color: rgb(126, 217, 87);
