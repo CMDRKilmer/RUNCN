@@ -18,6 +18,7 @@
 // CSS module hash；解析失败给出明确错误，由面板层降级提示，绝不连 FIO。
 
 import { showBuffer } from '@src/infrastructure/prun-ui/buffers';
+import { getI18nValue } from '@src/infrastructure/prun-ui/i18n';
 import { sleep } from '@src/utils/sleep';
 import {
   LEVELS,
@@ -284,14 +285,22 @@ export async function readWarehouseLevel(planet: string): Promise<number | undef
   return withBuffer(`WAR ${code}`, 9000, parseWarehouseLevel);
 }
 
-// 行星项目 id → 原生显示名的匹配规则。PLI 的「行星项目」区块**只列已建成的项目**，
+// 行星项目 id → 原生显示名。PLI 的「行星项目」区块**只列已建成的项目**，
 // 所以命中即代表已建成；名称以 PLI 为准（PPS 里 CoGC 写「全球商会」，PLI 写「CoGC」）。
-const PLANET_PROJECT_PATTERNS: readonly [string, RegExp][] = [
-  ['planetaryAdmin', /行星监管中心|Administration Cent(er|re)/i],
-  ['cogc', /CoGC|Chamber of Global Commerce/i],
-  ['shipyard', /船厂|Shipyard/i],
-  ['localMarket', /本地市场|Local Market/i],
-];
+//
+// CoGC 要额外认原生本地化名：advanced 里的 pli-cogc-label 只在它自己开启时把行标签
+// 改写成「CoGC (…)」，中文界面 + BASIC 模式下 PLI 显示的是游戏原文「全球商业商会」。
+// 只认 CoGC / Chamber of Global Commerce 会把已建成的 CoGC 判成未建成，
+// 于是把整张建造单再导出一遍。原生名取 i18n，另附中文原文兜底。
+function planetProjectLabels(): [string, string[]][] {
+  const nativeCogc = getI18nValue('PlanetaryProjects.COGC', '');
+  return [
+    ['planetaryAdmin', ['行星监管中心', 'Administration Center', 'Administration Centre']],
+    ['cogc', [nativeCogc, '全球商业商会', 'Chamber of Global Commerce', 'CoGC']],
+    ['shipyard', ['船厂', 'Shipyard']],
+    ['localMarket', ['本地市场', 'Local Market']],
+  ];
+}
 
 function parsePlanetProjects(window: HTMLElement): string | undefined {
   for (const label of window.querySelectorAll('label')) {
@@ -318,9 +327,10 @@ export async function readBuiltPlanetProjects(planet: string): Promise<Set<strin
   if (text === undefined) {
     return undefined;
   }
+  const haystack = text.toLowerCase();
   const built = new Set<string>();
-  for (const [id, pattern] of PLANET_PROJECT_PATTERNS) {
-    if (pattern.test(text)) {
+  for (const [id, labels] of planetProjectLabels()) {
+    if (labels.some(label => label !== '' && haystack.includes(label.toLowerCase()))) {
       built.add(id);
     }
   }

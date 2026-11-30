@@ -40,6 +40,11 @@ const props = defineProps<{
   defaultPlanet?: string;
   /** 已选中 / 正在读取的星球（行星编码），不依赖快照是否读完 */
   planet?: string;
+  /**
+   * 已提交的星球：只有真正发起读取（选政府 / 应用自定义编码 / 刷新数据）时父组件才更新。
+   * 手输框的草稿每敲一个字都会改 planet，按草稿读会为每个前缀各开一次隐藏窗口。
+   */
+  committedPlanet?: string;
   snapshot?: GovhSnapshot;
   governments?: readonly { label: string; value: string }[];
   government?: string;
@@ -71,6 +76,12 @@ const selectedPlanet = computed(
   () => props.planet?.trim() || props.snapshot?.planet || props.government || '',
 );
 
+// WAR / PLI 按「已提交星球」读，不跟手输草稿：自定义编码是逐字输入的自由文本，
+// 每敲一个字符 planet 就变一次，按它读会给每个前缀排队开 WAR / PLI 窗口（游戏只认
+// 完整编码，这些读取全部无效），真正的读取反而被推迟到队列末尾。
+// 父组件只在真正发起读取时更新 committedPlanet，刷新按钮也走这条路。
+const metadataPlanet = computed(() => (props.committedPlanet ?? props.planet ?? '').trim());
+
 const startLevels = computed<Record<string, number>>(() => {
   const source = fromCurrent.value ? (props.snapshot?.levels ?? {}) : {};
   return Object.fromEntries(
@@ -95,15 +106,28 @@ const warehouseOriginUnknown = computed(
 );
 const warehouseUnknown = computed(() => warehouseOriginUnknown.value && warehouseLevel.value > 0);
 
-// 含「当前等级未就绪」的导出统一拦截：两种未知任一命中都不能按当前等级算增量。
-const exportBlocked = computed(() => currentLevelsUnknown.value || warehouseUnknown.value);
-const exportBlockedReason = computed(() =>
-  currentLevelsUnknown.value
-    ? `正在读取 ${selectedPlanet.value} 的现有基建等级…`
-    : warehouseUnknown.value
-      ? `正在读取 ${selectedPlanet.value} 的仓库等级…`
-      : '',
+// 含「当前等级未就绪」的导出统一拦截：几个未知任一命中都不能按当前等级算增量。
+// 行星项目的建成状态也算一条：状态还没读到（PLI 未回）时勾的项目可能其实已建成，
+// 那时放行导出会把整张建造单（整座船厂）重复采购一遍。状态到了再放行。
+const exportBlocked = computed(
+  () => currentLevelsUnknown.value || warehouseUnknown.value || projectsUnknown.value,
 );
+// 提示文案要能区分「正在读」和「读失败」：前者等一下就好，后者得点「刷新数据」重试。
+const exportBlockedHint = computed(() => {
+  const planet = selectedPlanet.value;
+  if (currentLevelsUnknown.value) {
+    return `正在读取 ${planet} 的现有基建等级，读完才能按「当前等级起」算增量（也可切「0 级起」按全新星球规划）。`;
+  }
+  if (warehouseUnknown.value) {
+    return `正在读取 ${planet} 的仓库等级，读完才能按「当前等级起」算增量（也可切「0 级起」按全新星球规划）。`;
+  }
+  if (projectsUnknown.value) {
+    return projectsFailed.value
+      ? `${planet} 的行星项目建成状态没读到（PLI 窗口超时），勾选的项目可能其实已建成——点「刷新数据」重试后再导出，或切「0 级起」按全新星球规划。`
+      : `正在读取 ${planet} 的行星项目建成状态，读完才能确认勾选的项目是否已经建成。`;
+  }
+  return '';
+});
 
 // 读到的当前等级直接作为目标下限：打开面板先看到「现状（0 材料）」，
 // 把某一项往上调才产生增量材料。
@@ -111,7 +135,7 @@ const exportBlockedReason = computed(() =>
 // 按不存在的等级算材料。
 let lastPlanet = '';
 watch(
-  [selectedPlanet, startLevels],
+  [metadataPlanet, startLevels],
   ([planet, next]) => {
     const fresh = planet !== lastPlanet;
     lastPlanet = planet;
@@ -227,17 +251,17 @@ function reloadPlanetData(planet: string) {
   const target = planet.trim();
   void (async () => {
     await loadWarehouseLevel(target);
-    if (selectedPlanet.value.trim() !== target) {
+    if (metadataPlanet.value !== target) {
       return;
     }
     await loadBuiltProjects(target);
-    if (selectedPlanet.value.trim() !== target) {
+    if (metadataPlanet.value !== target) {
       return;
     }
   })();
 }
 
-watch(selectedPlanet, planet => reloadPlanetData(planet), { immediate: true });
+watch(metadataPlanet, planet => reloadPlanetData(planet), { immediate: true });
 
 // 「刷新数据」之后仓库可能刚升过级：清掉本组件的仓库等级缓存并重读，否则切走再切回
 // 仍然用升级前的等级，把已经完成的升级再报一遍（1 级 → 2 级凭空多算 600 BBH）。
@@ -248,21 +272,20 @@ watch(
       return;
     }
     warehouseLevels.clear();
-    reloadPlanetData(selectedPlanet.value);
+    reloadPlanetData(metadataPlanet.value);
   },
 );
-const destination = ref(props.planet?.trim() || props.defaultPlanet || '');
-// 送货星球跟着「选中的政府」走，而不是跟着快照：切到 B 时快照要先清空再读，只认
-// snapshot.planet 的话，那几秒里送货星球还停在 A，导出的 CBUY 清单（含 OPEN SFC
-// 那一步）就会指向 A；读取失败时更会一直停在 A。
-watch(
-  () => props.planet?.trim() || props.defaultPlanet || '',
-  (next, prev) => {
-    if (next && next !== prev) {
-      destination.value = next;
-    }
-  },
+const destination = ref(
+  props.committedPlanet?.trim() || props.planet?.trim() || props.defaultPlanet || '',
 );
+// 送货星球跟着「已提交星球」走，而不是跟着快照或手输草稿：切到 B 时快照要先清空再读，
+// 只认 snapshot.planet 的话，那几秒里送货星球还停在 A，导出的 CBUY 清单（含 OPEN SFC
+// 那一步）就会指向 A；跟着手输草稿又会在编码只敲了一半时把 CBUY 指向不存在的星球。
+watch(metadataPlanet, (next, prev) => {
+  if (next && next !== prev) {
+    destination.value = next;
+  }
+});
 const priceNonce = ref(0);
 const info = ref('');
 const disposed = ref(false);
@@ -323,19 +346,28 @@ function normalizeLevels() {
 type BuildStatus = 'built' | 'missing' | 'unknown';
 
 const builtProjects = ref<Set<string> | undefined>(undefined);
+// 读取是「还没回来」还是「回来了但没有」（PLI 窗口超时 / 星球无效）：两者都拿不到状态，
+// 但提示文案与补救动作不同，所以要分开记。
+const projectsFailed = ref(false);
 let projectsSeq = 0;
 
 async function loadBuiltProjects(planet: string) {
   if (planet === '') {
     builtProjects.value = undefined;
+    projectsFailed.value = false;
     return;
   }
   const seq = ++projectsSeq;
+  // 开始读就把上一颗星球的结果丢掉：留着它会按旧星球的建成状态判断新星球的项目，
+  // 已建成的显示成「未建成」还能勾上，导出就是重复采购。
+  builtProjects.value = undefined;
+  projectsFailed.value = false;
   const result = await readBuiltPlanetProjects(planet);
   if (seq !== projectsSeq) {
     return;
   }
   builtProjects.value = result;
+  projectsFailed.value = result === undefined;
   // 状态可能比用户点击晚到：把已建成但仍被勾选的项目摘掉，避免清单里留下不需要的物料。
   // 「0 级起」是规划全新星球，源星球的建成状态与这次采购无关，不能拿它删用户的选择。
   if (fromCurrent.value && result !== undefined && selectedProjects.value.size > 0) {
@@ -368,6 +400,13 @@ const STATUS_LABELS: Record<BuildStatus, string> = {
 function statusLabel(id: string): string {
   return STATUS_LABELS[projectStatus(id)];
 }
+
+// 当前星球的行星项目建成状态还没读到，而清单里已经有勾选的项目：
+// 这些项目可能其实已经建好（PLI 只列已建成项），这时导出等于把整张建造单再买一遍。
+// 「0 级起」不认源星球的建成状态，不受这条约束。
+const projectsUnknown = computed(
+  () => fromCurrent.value && builtProjects.value === undefined && selectedProjects.value.size > 0,
+);
 
 // ── 行星项目卡片 ──
 // 已建成的项目不再计入购物清单（点了也没有材料要买），直接忽略点击。
@@ -460,7 +499,7 @@ async function refreshPrices() {
 
 function openCbuy() {
   if (exportBlocked.value) {
-    info.value = `${exportBlockedReason.value}读完再导出；或切到「0 级起」按全新星球规划。`;
+    info.value = exportBlockedHint.value;
     return;
   }
   if (rows.value.length === 0) {
@@ -755,8 +794,7 @@ onUnmounted(() => {
         </div>
 
         <div v-if="exportBlocked" :class="$style.warn" data-govh-build-pending>
-          {{ exportBlockedReason }}读完才能按「当前等级起」算增量（也可切「0
-          级起」按全新星球规划）。
+          {{ exportBlockedHint }}
         </div>
 
         <div v-if="isEmpty" :class="$style.empty">

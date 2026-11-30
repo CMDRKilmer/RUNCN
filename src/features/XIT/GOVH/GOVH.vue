@@ -82,6 +82,10 @@ const fillScope = useTileState<FillScope>('govh-fill-scope', 'both');
 if (parameters[0] && parameters[0].trim() !== '') {
   planetInput.value = parameters[0].trim();
 }
+// 建造页读 WAR / PLI 只认「已提交星球」：手输框的草稿（customPlanet → planetInput）每敲
+// 一个字都会改 planetInput，按草稿读会给每个前缀排队开一次隐藏窗口，而游戏只认完整编码，
+// 这些读取全是无效的。这里只在真正发起读取时更新，刷新按钮也走同一条路。
+const committedPlanet = ref(planetInput.value.trim());
 
 // 游戏本地「视图」菜单里，我作为管理者的政府 → 星球编码。零外部请求、零硬编码账号数据。
 const { governments, loaded: governmentsLoaded } = useManagedGovernments();
@@ -723,12 +727,16 @@ async function refreshBaseCount(planet: string, force: boolean, seq: number) {
 async function refreshData(force = false) {
   const planet = planetInput.value.trim();
   if (planet === '') {
+    // 清空输入 = 不再有已提交星球：建造页据此停止 WAR / PLI 读取并拦住导出。
+    committedPlanet.value = '';
     error.value = customMode.value
       ? '请先输入自定义星球编码（例如 VH-192b）'
       : '请先从表头下拉菜单选择我作为管理者的政府';
     info.value = undefined;
     return;
   }
+  // 走到这里才是一次真正的读取：建造页这时才需要读 WAR / PLI。
+  committedPlanet.value = planet;
   const seq = ++loadSeq;
   loading.value = true;
   error.value = undefined;
@@ -1486,6 +1494,7 @@ onUnmounted(() => {
       v-show="activeTab === 'build'"
       :default-planet="snapshot?.planet ?? ''"
       :planet="planetInput"
+      :committed-planet="committedPlanet"
       :snapshot="snapshot"
       :base-count="baseCount"
       :refresh-token="buildRefreshToken"
