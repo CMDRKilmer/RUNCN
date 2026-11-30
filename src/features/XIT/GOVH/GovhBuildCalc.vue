@@ -977,12 +977,20 @@ onUnmounted(() => {
    选择器带一个类型，特异性压过 ColoredIcon 自己的 .medium。 */
 .materialCell > div {
   width: 30px;
-  height: 30px;
+  height: 26px;
 }
 
 .levelInput {
   width: 3em;
   text-align: right;
+}
+
+/* 游戏的焦点样式是 4px 阴影 + 2px outline，比输入框本身高出一圈，会溢到上下相邻行。
+   单元格在表格里的绘制顺序靠后，聚焦的那一格会被下一行（或上一行的底色）盖掉一截
+   ——同一需求组里排在中间的行最明显。把聚焦的单元格抬到上一层即可。 */
+.table td:focus-within {
+  position: relative;
+  z-index: 1;
 }
 
 .toolbar {

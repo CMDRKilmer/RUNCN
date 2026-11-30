@@ -1908,7 +1908,7 @@ onUnmounted(() => {
 /* 物料图标再缩 2px（32 → 30）：与建造页保持一致。 */
 .materialCell > div {
   width: 30px;
-  height: 30px;
+  height: 26px;
 }
 /* 带 .table 前缀抬特异性（0,2,0 > `.table td` 的 0,1,1），确保合并单元格内
    纵向 flex 布局不被 td 的 white-space:nowrap 干扰。 */
