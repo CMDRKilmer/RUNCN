@@ -383,6 +383,28 @@ html[data-rp-theme][data-rp-theme][data-rp-theme] [data-rp-ui][data-rp-selected=
   right: 4px;
 }
 
+/* 内嵌原生库存分屏（BINV / DINV）：外层 XIT ScrollView 的 overflow:scroll 与
+   -15px 负边距会在右侧和底侧留出约 15px 空白，清零后分屏即可铺满整窗。 */
+.rp-command-XIT [class*='ScrollView__view']:has(> div > [data-rp-embedded-inv]) {
+  overflow: hidden !important;
+  margin-right: 0 !important;
+  margin-bottom: 0 !important;
+  padding-right: 0 !important;
+  padding-bottom: 0 !important;
+}
+
+.rp-command-XIT
+  [class*='ScrollView__view']:has(> div > [data-rp-embedded-inv])
+  ~ :is([class*='ScrollView__track'], [class*='ScrollView__thumb']) {
+  display: none !important;
+}
+
+[data-rp-embedded-inv] :is(.rp-command-INV, .rp-command-SHPI) [class*='ScrollView__view'] {
+  margin-right: 0 !important;
+  margin-bottom: 0 !important;
+  padding-right: 0 !important;
+}
+
 /* ── 可读性：同类界面的行分隔 ───────────────────────────────────────
    游戏原生给数据行设了 border-bottom 颜色却把宽度置 0，于是
    SFC 顶部飞船信息 / HQ 总部信息这类「表头多行信息」、HQ 库存分配表、

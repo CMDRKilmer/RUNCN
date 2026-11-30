@@ -2,15 +2,15 @@ import { showBuffer } from '@src/infrastructure/prun-ui/buffers';
 import { closePrunWindow } from '@src/infrastructure/prun-ui/utils/close-prun-window';
 import onNodeDisconnected from '@src/utils/on-node-disconnected';
 
-export type CargoPaneState = 'loading' | 'ready' | 'unavailable';
+export type NativeInventoryState = 'loading' | 'ready' | 'unavailable';
 
 let pending = Promise.resolve();
 
-export function mountNativeCargo(
+export function mountNativeInventory(
   host: HTMLElement,
   command: string,
   hiddenControlsClass: string,
-  status: Ref<CargoPaneState>,
+  status: Ref<NativeInventoryState>,
 ) {
   const closeWhen = shallowRef(false);
   let restore: (() => void) | undefined;
@@ -21,7 +21,7 @@ export function mountNativeCargo(
     closeWhen.value = true;
   };
 
-  // A departing ship can cancel its request before it enters the native window queue.
+  // Cancel queued requests if the host unmounts before entering the native window queue.
   pending = pending.then(async () => {
     if (closeWhen.value || !host.isConnected) {
       return;
@@ -29,7 +29,12 @@ export function mountNativeCargo(
 
     let shell: HTMLDivElement | undefined;
     try {
-      shell = await showBuffer(command, { force: true, autoClose: true, closeWhen });
+      shell = await showBuffer(command, {
+        force: true,
+        priority: true,
+        autoClose: true,
+        closeWhen,
+      });
       if (closeWhen.value || !host.isConnected) {
         dispose();
         return;
@@ -37,7 +42,9 @@ export function mountNativeCargo(
 
       const tile = _$(shell, C.Tile.tile);
       const parent = tile?.parentElement;
-      if (!tile || !parent) {
+      const frame = tile ? _$(tile, C.TileFrame.frame) : undefined;
+      const warning = tile ? _$(tile, C.Tile.warning) : undefined;
+      if (!tile || !parent || !frame || warning) {
         closePrunWindow(shell);
         dispose();
         status.value = 'unavailable';
@@ -78,7 +85,7 @@ export function mountNativeCargo(
         closePrunWindow(shell);
       }
       status.value = 'unavailable';
-      console.warn('DINV could not open native cargo', error);
+      console.warn(`Could not open native inventory for ${command}`, error);
     }
   });
 

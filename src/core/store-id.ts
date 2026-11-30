@@ -24,3 +24,12 @@ export function getInvStore(invParameter: string | null | undefined) {
   }
   return store;
 }
+
+export function getShortStoreId(storeId: string) {
+  const short = storeId.substring(0, 8);
+  const stores = storagesStore.all.value ?? [];
+  const hasCollision = stores.some(
+    x => x.id !== storeId && x.id.substring(0, 8).toLowerCase() === short.toLowerCase(),
+  );
+  return hasCollision ? storeId : short;
+}
