@@ -242,7 +242,9 @@ watch(
     // 价格 / 生产数据未就绪时 entries.ts 会把 dueIn 记成 Infinity，默认勾选变空集，
     // 于是玩家手动「全部取消」留下的 `[]` 会被当成冗余删掉，数据就绪后又自动勾回来。
     // persistSelection() 只记手动改动，所以这里存的每一条都是明确的意图。
-    if (stored === undefined) {
+    // 旧版 REPP 也用过 settings.repairPlan 这个键，读回来的不一定是数组：
+    // 不是数组就当没记录，别在 .filter 上炸掉整个看板。
+    if (!Array.isArray(stored)) {
       selectedTypes.value = defaultSelectedTypes(base);
       return;
     }
