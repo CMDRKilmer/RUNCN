@@ -1,22 +1,12 @@
 <script setup lang="ts">
-import GridMaterialIcon from '@src/components/GridMaterialIcon.vue';
 import LoadingSpinner from '@src/components/LoadingSpinner.vue';
-import PrunLink from '@src/components/PrunLink.vue';
-import SectionHeader from '@src/components/SectionHeader.vue';
 import { useXitParameters } from '@src/hooks/use-xit-parameters';
 import {
   getEntityNameFromAddress,
   getEntityNaturalIdFromAddress,
 } from '@src/infrastructure/prun-api/data/addresses';
 import { shipsStore } from '@src/infrastructure/prun-api/data/ships';
-import { storagesStore } from '@src/infrastructure/prun-api/data/storage';
-import { fixed02 } from '@src/utils/format';
-
-interface CargoItem {
-  id: string;
-  ticker: string;
-  amount: number | undefined;
-}
+import NativeShipCargo from './NativeShipCargo.vue';
 
 const query = useXitParameters().join(' ').trim().toUpperCase();
 const rows = computed(() =>
@@ -31,18 +21,7 @@ const rows = computed(() =>
       if (query && locationId.toUpperCase() !== query && location.toUpperCase() !== query) {
         return [];
       }
-      const store = storagesStore.getById(ship.idShipStore);
-      const cargo = store?.type === 'SHIP_STORE' ? store : undefined;
-      const items =
-        cargo?.items.flatMap<CargoItem>(({ id, type, quantity }) => {
-          if (type === 'SHIPMENT') {
-            return [{ id, ticker: 'SHPT', amount: undefined }];
-          }
-          return quantity
-            ? [{ id, ticker: quantity.material.ticker, amount: quantity.amount }]
-            : [];
-        }) ?? [];
-      return [{ ship, locationId, location, cargo, items }];
+      return [{ ship, locationId, location }];
     })
     .sort((a, b) => {
       const byLocation = a.locationId.localeCompare(b.locationId);
@@ -56,35 +35,12 @@ const rows = computed(() =>
   <p v-else-if="rows.length === 0">没有符合条件的靠港飞船。</p>
   <div v-else :class="$style.panel">
     <div :class="$style.layout">
-      <section
-        v-for="{ ship, locationId, location, cargo, items } in rows"
-        :key="ship.id"
-        :class="$style.ship">
-        <SectionHeader>
-          <div :class="$style.heading">
-            <PrunLink inline :command="`SHPI ${ship.registration}`">
-              {{ ship.name }} {{ ship.registration }}
-            </PrunLink>
-            <span :data-tooltip="locationId">{{ location }}</span>
-          </div>
-        </SectionHeader>
-        <div v-if="cargo" :class="$style.capacity">
-          <span>{{ fixed02(cargo.weightLoad) }} / {{ fixed02(cargo.weightCapacity) }} t</span>
-          <span>{{ fixed02(cargo.volumeLoad) }} / {{ fixed02(cargo.volumeCapacity) }} m³</span>
-        </div>
-        <div :class="$style.cargo">
-          <LoadingSpinner v-if="!cargo && !storagesStore.fetched.value" />
-          <p v-else-if="!cargo">货舱数据暂未载入。</p>
-          <p v-else-if="cargo.items.length === 0">货舱为空。</p>
-          <p v-else-if="items.length === 0">货物明细暂不可用。</p>
-          <div v-else :class="C.InventoryView.grid">
-            <GridMaterialIcon
-              v-for="item in items"
-              :key="item.id"
-              :ticker="item.ticker"
-              :amount="item.amount" />
-          </div>
-        </div>
+      <section v-for="{ ship, locationId, location } in rows" :key="ship.id" :class="$style.ship">
+        <div :class="$style.location" :data-tooltip="locationId">{{ location }}</div>
+        <NativeShipCargo
+          :key="ship.registration"
+          :name="ship.name"
+          :registration="ship.registration" />
       </section>
     </div>
   </div>
@@ -120,21 +76,10 @@ const rows = computed(() =>
   border: 1px solid var(--rp-skin-border-strong, #555);
 }
 
-.heading,
-.capacity {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: space-between;
-  gap: 2px 8px;
-}
-
-.capacity {
+.location {
   padding: 2px 4px;
-}
-
-.cargo {
-  flex: 1;
-  min-height: 0;
-  overflow: auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 </style>
