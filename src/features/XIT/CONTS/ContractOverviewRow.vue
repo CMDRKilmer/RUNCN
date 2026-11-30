@@ -21,6 +21,9 @@ import {
 import { attachFloatingTooltip } from '@src/utils/floating-tooltip';
 import $style from './conts-shared.module.css';
 import { onBeforeUnmount } from 'vue';
+import { getDeliveryEstimates } from '@src/features/XIT/CONTSS/delivery-eta';
+import { timestampEachMinute } from '@src/utils/dayjs';
+import { formatCountdown } from '@src/utils/format';
 
 const { contract, deadline, deadlineStyle, shipIndex } = defineProps<{
   contract: PrunApi.Contract;
@@ -116,6 +119,9 @@ async function onDepart(target: DepartTarget) {
 }
 
 const icons = computed(() => getContractIcons(contract));
+const deliveryEstimates = computed(() =>
+  shipIndex ? getDeliveryEstimates(contract, shipIndex, timestampEachMinute.value) : [],
+);
 
 // 待收款（对方需要付给我的）
 const receivable = computed(() => {
@@ -198,7 +204,20 @@ const statusClass = computed(() => getStatusClass(contract.status));
         :show-text="true" />
     </td>
     <td :class="statusClass">{{ statusText }}</td>
-    <td :style="deadlineStyle">{{ deadline ?? '--' }}</td>
+    <td>
+      <div :style="deadlineStyle">{{ deadline ?? '--' }}</div>
+      <div
+        v-for="estimate in deliveryEstimates"
+        :key="estimate.id"
+        :class="estimate.margin <= 0 ? C.ColoredValue.negative : undefined">
+        {{ estimate.ship }}：
+        <template v-if="estimate.margin === 0">预计在截止时到港</template>
+        <template v-else-if="estimate.margin < 0"
+          >预计晚到 {{ formatCountdown(-estimate.margin) }}</template
+        >
+        <template v-else>到港后余 {{ formatCountdown(estimate.margin) }} 交货</template>
+      </div>
+    </td>
     <td :class="$style.departCell">
       <button
         v-for="target in departTargets"
