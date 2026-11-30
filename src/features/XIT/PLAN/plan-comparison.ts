@@ -86,7 +86,7 @@ export function comparePlanAtMarket(
     net.set(ticker, (net.get(ticker) ?? 0) - amount);
   }
 
-  const prices = cxStore.prices.get(market);
+  const prices = cxStore.fetched ? cxStore.prices.get(market) : undefined;
   function value(materials: ReadonlyMap<string, number>) {
     let total = 0;
     for (const [ticker, amount] of materials) {
