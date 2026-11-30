@@ -526,7 +526,7 @@ function isBest(component: { bestExchange?: string }, code: string) {
                   @change="toggleTicker(c.ticker)" />
               </td>
               <td :class="$style.materialCell">
-                <MaterialIcon :ticker="c.ticker" size="medium" />
+                <MaterialIcon :ticker="c.ticker" size="inline-table" />
               </td>
               <td :class="$style.numCell">{{ fixed0(c.amount) }}</td>
               <td :class="[$style.priceCell, isBest(c, 'AI1') ? $style.best : '']">
