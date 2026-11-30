@@ -12,10 +12,30 @@ export function findNextBatchShortages(
 ) {
   const events: BatchEvent[] = [];
   for (const line of lines) {
-    const active = line.orders.filter(x => x.started !== null && !x.halted);
-    for (const order of active) {
-      const completion = order.completion?.timestamp;
-      if (completion !== undefined && Number.isFinite(completion) && completion >= now) {
+    if (line.capacity <= 0) {
+      continue;
+    }
+    let active = 0;
+    let firstCompletion = Infinity;
+    let nextRecurring: PrunApi.ProductionOrder | undefined;
+    let recurringReady = Infinity;
+    for (const order of line.orders) {
+      if (order.started === null || order.halted) {
+        continue;
+      }
+      active++;
+      const completion =
+        order.completion?.timestamp ??
+        order.started.timestamp + (order.duration?.millis ?? Infinity);
+      if (!Number.isFinite(completion)) {
+        continue;
+      }
+      firstCompletion = Math.min(firstCompletion, completion);
+      if (order.recurring && completion < recurringReady) {
+        nextRecurring = order;
+        recurringReady = completion;
+      }
+      if (completion >= now) {
         events.push({
           time: completion,
           kind: 'completion',
@@ -25,20 +45,16 @@ export function findNextBatchShortages(
       }
     }
 
-    const queued = line.orders.find(x => x.started === null);
-    if (queued === undefined || line.capacity <= 0) {
-      continue;
-    }
-    const firstFree =
-      active.length < line.capacity
-        ? now
-        : Math.min(...active.map(x => x.completion?.timestamp ?? Infinity));
-    if (Number.isFinite(firstFree)) {
+    const queued = line.orders.find(x => x.started === null && !x.halted);
+    const next = queued ?? nextRecurring;
+    const firstFree = active < line.capacity ? now : firstCompletion;
+    const start = Math.max(now, firstFree, queued === undefined ? recurringReady : now);
+    if (next !== undefined && Number.isFinite(start)) {
       events.push({
-        time: Math.max(now, firstFree),
+        time: start,
         kind: 'queue',
         lineId: line.id,
-        materials: queued.inputs,
+        materials: next.inputs,
       });
     }
   }
