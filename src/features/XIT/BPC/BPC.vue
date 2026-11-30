@@ -527,9 +527,11 @@ function isBest(component: { bestExchange?: string }, code: string) {
               </td>
               <td :class="$style.materialCell">
                 <MaterialIcon :ticker="c.ticker" size="inline-table" />
-                <span :class="$style.materialName" :title="`${c.ticker} · ${localized(c)}`">{{
-                  localized(c)
-                }}</span>
+                <span
+                  :class="$style.materialName"
+                  :data-tooltip="`${c.ticker} · ${localized(c)}`"
+                  >{{ localized(c) }}</span
+                >
               </td>
               <td :class="$style.numCell">{{ fixed0(c.amount) }}</td>
               <td :class="[$style.priceCell, isBest(c, 'AI1') ? $style.best : '']">
@@ -768,7 +770,9 @@ function isBest(component: { bestExchange?: string }, code: string) {
 }
 
 .materialCol {
-  text-align: center;
+  /* 表头与单元格同向左对齐（.materialCell 是左对齐 flex），
+     与 XIT CBUY 的 BuyTable 保持一致。 */
+  text-align: left;
   min-width: 60px;
 }
 
