@@ -3,6 +3,7 @@ import { watch, reactive } from 'vue';
 import { cxosStore } from '@src/infrastructure/prun-api/data/cxos';
 import DateRow from '@src/features/XIT/CXTS/DateRow.vue';
 import TradeRow from '@src/features/XIT/CXTS/TradeRow.vue';
+import TradeSummary from './TradeSummary.vue';
 import LoadingSpinner from '@src/components/LoadingSpinner.vue';
 import PrunButton from '@src/components/PrunButton.vue';
 import { isEmpty } from 'ts-extras';
@@ -13,6 +14,7 @@ const orders = computed(() => cxosStore.all.value);
 type Granularity = 'daily' | 'weekly' | 'monthly';
 
 const granularity = ref<Granularity>('weekly');
+const byMaterial = ref(false);
 
 interface OrderTrade {
   order: PrunApi.CXOrder;
@@ -137,26 +139,32 @@ stepRender();
   <LoadingSpinner v-if="orders === undefined" />
   <template v-else>
     <div :class="$style.controls">
-      <PrunButton
-        :neutral="granularity !== 'daily'"
-        :primary="granularity === 'daily'"
-        @click="granularity = 'daily'">
-        每日
+      <PrunButton :primary="byMaterial" :neutral="!byMaterial" @click="byMaterial = !byMaterial">
+        按物料
       </PrunButton>
-      <PrunButton
-        :neutral="granularity !== 'weekly'"
-        :primary="granularity === 'weekly'"
-        @click="granularity = 'weekly'">
-        每周
-      </PrunButton>
-      <PrunButton
-        :neutral="granularity !== 'monthly'"
-        :primary="granularity === 'monthly'"
-        @click="granularity = 'monthly'">
-        每月
-      </PrunButton>
+      <template v-if="!byMaterial">
+        <PrunButton
+          :neutral="granularity !== 'daily'"
+          :primary="granularity === 'daily'"
+          @click="granularity = 'daily'">
+          每日
+        </PrunButton>
+        <PrunButton
+          :neutral="granularity !== 'weekly'"
+          :primary="granularity === 'weekly'"
+          @click="granularity = 'weekly'">
+          每周
+        </PrunButton>
+        <PrunButton
+          :neutral="granularity !== 'monthly'"
+          :primary="granularity === 'monthly'"
+          @click="granularity = 'monthly'">
+          每月
+        </PrunButton>
+      </template>
     </div>
-    <table>
+    <TradeSummary v-if="byMaterial" :orders="orders" />
+    <table v-else>
       <thead>
         <tr>
           <th>时间</th>
