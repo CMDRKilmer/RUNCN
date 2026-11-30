@@ -33,6 +33,24 @@ const materialActions: Partial<Record<PrunApi.ContractConditionType, string>> = 
   PICKUP: '待提货',
   COMEX_PURCHASE_PICKUP: '待提货',
 };
+
+function paymentAmount(condition: PrunApi.ContractCondition) {
+  if (condition.type === 'PAYMENT' || condition.type === 'LOAN_PAYOUT') {
+    return condition.amount;
+  }
+  if (condition.type !== 'LOAN_INSTALLMENT') {
+    return undefined;
+  }
+  const { total, repayment, interest } = condition;
+  const currency = repayment?.currency ?? interest?.currency;
+  return (
+    total ??
+    (currency === undefined
+      ? undefined
+      : { currency, amount: (repayment?.amount ?? 0) + (interest?.amount ?? 0) })
+  );
+}
+
 const outstanding = computed(() =>
   active.value.flatMap(contract =>
     contract.conditions.flatMap(condition => {
@@ -44,15 +62,7 @@ const outstanding = computed(() =>
       }
 
       const party = condition.party === contract.party ? '我方' : '对方';
-      const cash =
-        condition.type === 'PAYMENT' || condition.type === 'LOAN_PAYOUT'
-          ? condition.amount
-          : undefined;
-      const loan =
-        condition.type === 'LOAN_INSTALLMENT'
-          ? (condition.total ?? condition.repayment)
-          : undefined;
-      const payment = cash ?? loan;
+      const payment = paymentAmount(condition);
       if (payment) {
         const detail = `${fixed02(payment.amount)} ${payment.currency}`;
         return [{ contract, condition, action: `${party}待付`, detail }];
