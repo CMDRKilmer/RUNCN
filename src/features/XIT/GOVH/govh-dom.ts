@@ -296,7 +296,7 @@ function planetProjectLabels(): [string, string[]][] {
   const nativeCogc = getI18nValue('PlanetaryProjects.COGC', '');
   return [
     ['planetaryAdmin', ['行星监管中心', 'Administration Center', 'Administration Centre']],
-    ['cogc', [nativeCogc, '全球商业商会', 'Chamber of Global Commerce', 'CoGC']],
+    ['cogc', [nativeCogc, '全球商会', '全球商业商会', 'Chamber of Global Commerce', 'CoGC']],
     ['shipyard', ['船厂', 'Shipyard']],
     ['localMarket', ['本地市场', 'Local Market']],
   ];
@@ -308,9 +308,17 @@ function parsePlanetProjects(window: HTMLElement): string | undefined {
     if (text !== '行星项目' && !/^planetary projects$/i.test(text)) {
       continue;
     }
-    const content = (label.parentElement?.textContent ?? '').trim();
-    if (content !== '') {
-      return content;
+    // parentElement.textContent 天然包含 label 自己的「行星项目」四个字，用它判空
+    // 永远为真：右侧项目列表还没渲染出来时就会立刻返回空串，于是已建成项目全被
+    // 判成「未建成」，CBUY 也不拦截。先看 label 的下一个兄弟（值节点），再退回
+    // 「父节点文字去掉 label 自身」。
+    const sibling = (label.nextElementSibling?.textContent ?? '').trim();
+    if (sibling !== '') {
+      return sibling;
+    }
+    const rest = (label.parentElement?.textContent ?? '').trim().replace(text, '').trim();
+    if (rest !== '') {
+      return rest;
     }
   }
   return undefined;

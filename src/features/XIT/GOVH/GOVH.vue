@@ -16,6 +16,7 @@ import { useTileState } from '@src/store/user-data-tiles';
 import { showBuffer } from '@src/infrastructure/prun-ui/buffers';
 import { getEntityNaturalIdFromAddress } from '@src/infrastructure/prun-api/data/addresses';
 import { sitesStore } from '@src/infrastructure/prun-api/data/sites';
+import { CUSTOM_PLANET } from '@src/features/XIT/GOVH/govh-constants';
 import { planetsStore } from '@src/infrastructure/prun-api/data/planets';
 import { materialsStore } from '@src/infrastructure/prun-api/data/materials';
 import { fixed0, fixed2, percent1 } from '@src/utils/format';
@@ -90,7 +91,6 @@ const committedPlanet = ref(planetInput.value.trim());
 // 游戏本地「视图」菜单里，我作为管理者的政府 → 星球编码。零外部请求、零硬编码账号数据。
 const { governments, loaded: governmentsLoaded } = useManagedGovernments();
 // 自定义兜底：仅当菜单尚未就绪或需要查非管理星球时使用，默认不显示输入框。
-const CUSTOM_PLANET = '__custom__';
 const customMode = ref(false);
 const customPlanet = ref('');
 const mounted = ref(false);
@@ -184,6 +184,9 @@ const selectedGovernment = computed<string>({
       snapshot.value = undefined;
       error.value = undefined;
       info.value = undefined;
+      // 已提交星球也要清：建造页的仓库等级 / 行星项目 / 送货星球都跟着它走，
+      // 留着旧值就会出现「界面选了自定义、清单还按上一颗星球算」。
+      committedPlanet.value = '';
       return;
     }
     customMode.value = false;
@@ -328,6 +331,10 @@ function applyCustomPlanet() {
   customPlanet.value = canonical;
   planetInput.value = canonical;
   userSelected.value = undefined;
+  // 落回普通模式：selectedGovernment 改回返回真实编码，建造页的下拉框才能对上
+  // governmentOptions 里那条「自定义：<planet>」；否则它拿到的是 '__custom__'，
+  // 而选项里没有这个值，下拉框就空着。输入行随之收起，要改再选「自定义编码…」。
+  customMode.value = false;
   void refreshData();
 }
 

@@ -67,10 +67,8 @@ export function recommendLevels(input: RecommendInput): RecommendResult {
   // 在贡献满足度，不能被当成基地 / 住房给的免费供给。
   const existingLevels = input.existing ?? input.origin;
   const levels: Record<string, number> = {};
-  const provided: Record<string, number> = {};
   for (const code of usableBuildings) {
     levels[code] = Math.min(input.origin[code] ?? 0, BUILDING_MAX_LEVEL);
-    provided[code] = levels[code];
   }
 
   const supply: Record<InfraNeed, number> = {} as Record<InfraNeed, number>;
@@ -124,13 +122,19 @@ export function recommendLevels(input: RecommendInput): RecommendResult {
         continue;
       }
       let gain = 0;
-      for (const need of deficits) {
+      // 遍历全部需求而不是 deficits：只遍历 deficits 会漏掉「这类建筑顺带供给的
+      // 第二需求」——它可能已经满足，也可能还差一点，漏算就会低估这栋楼的收益。
+      for (const need of INFRA_NEEDS) {
         const per = needs[need] ?? 0;
         if (per <= 0) {
           continue;
         }
+        const gap = Math.max(0, target[need] - added[need]);
+        if (gap <= 0) {
+          continue;
+        }
         // 只算「还缺的」那部分，避免为已经满足的需求多花钱。
-        gain += Math.min(per, target[need] - added[need]);
+        gain += Math.min(per, gap);
       }
       if (gain <= 0) {
         continue;
