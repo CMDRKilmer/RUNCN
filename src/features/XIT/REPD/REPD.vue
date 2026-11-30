@@ -331,6 +331,13 @@ const selectedAccentStyle = { boxShadow: 'inset 3px 0 0 #5aa9e6' };
 // 这一行是「飞船抵达」的唯一入口（原左栏设置项已删）：点哪档就写回设置，
 // 看板顶部的到期费用、购物清单、缺料表都按同一档重算。
 const offsetOptions = [0, 1, 2, 3, 5, 7];
+
+// 偏移说明的完整正文。Tooltip 的浮层是「首次显示时才创建」的 body 节点，
+// 直接给 aria-describedby 指向浮层 id，在未悬停前指向的是空节点；
+// 这里另放一个常驻的视觉隐藏文本，读屏聚焦时能把整段读完。
+const OFFSET_TIP_TEXT =
+  '账单按飞船哪天抵达计算：今天直接取游戏给的维修材料，+1 天起按建筑老化公式估算。点哪档，看板费用与下方清单都按这档重算。';
+const OFFSET_TIP_ID = `rp-repd-offset-tip-${Math.random().toString(36).slice(2, 8)}`;
 // 直接读写持久化设置，而不是各磁贴各存一份 ref：同一账户同时开两个 XIT REPD 时，
 // 在 A 里改偏移，B 的明细与比价报价也要跟着变——否则 B 会用新的 arrivalDays 算基准、
 // 却拿旧偏移算材料清单，预算自相矛盾。
@@ -738,12 +745,14 @@ const repairMaterials = computed<{ ticker: string; need: number; have: number; m
                  aria-label 命名。这里显式给 role="img"，让 aria-label 能生效；
                  气泡正文仍由悬停 / 聚焦时的浮层提供。 -->
             <Tooltip
-              tooltip="账单按飞船哪天抵达计算：今天直接取游戏给的维修材料，+1 天起按建筑老化公式估算。点哪档，看板费用与下方清单都按这档重算。"
+              :tooltip="OFFSET_TIP_TEXT"
               position="top"
               :max-width="300"
               role="img"
               aria-label="偏移说明：账单按飞船抵达日计算"
+              :aria-describedby="OFFSET_TIP_ID"
               :class="$style.offsetLabelTip">
+              <span :id="OFFSET_TIP_ID" :class="$style.srOnly">{{ OFFSET_TIP_TEXT }}</span>
               <span :class="$style.offsetHintIcon" aria-hidden="true">!</span>
             </Tooltip>
             <button
@@ -1110,6 +1119,19 @@ const repairMaterials = computed<{ ticker: string; need: number; have: number; m
 }
 
 /* 提示图标：圈起来的感叹号，和「维修设置」那几行的 ⓘ 同一尺寸口径。 */
+/* 只给读屏用的文本：不占布局、不进可视区。 */
+.srOnly {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+
 .offsetHintIcon {
   display: inline-flex;
   align-items: center;
