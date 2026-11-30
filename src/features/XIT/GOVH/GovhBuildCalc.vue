@@ -46,6 +46,8 @@ const props = defineProps<{
   governmentPlaceholder?: string;
   /** 整星基地数（含其他公司），基地给安全 / 健康各 +50，推荐要把它算成基线供给 */
   baseCount?: number;
+  /** 面板「刷新数据」的次数：变化即作废本组件缓存的仓库等级，重新开 WAR 读一次 */
+  refreshToken?: number;
 }>();
 const emit = defineEmits<{ 'update:government': [value: string] }>();
 
@@ -217,27 +219,37 @@ async function loadWarehouseLevel(planetInput: string) {
   }
 }
 
+// 读仓库等级 + 行星项目建成状态。两次 hidden 窗口读取必须串行：showBuffer 的队列在
+// 窗口关闭动画期间会复用同一个壳，并发时后一个会拿到前一个正在关闭的窗口，解析必然
+// 失败（表现为状态一直「—」）。每步之后都要确认「选的还是这个星球」：切星球时旧的
+// 一条链可能还在等窗口，它的返回值会盖掉新星球的状态。
+function reloadPlanetData(planet: string) {
+  const target = planet.trim();
+  void (async () => {
+    await loadWarehouseLevel(target);
+    if (selectedPlanet.value.trim() !== target) {
+      return;
+    }
+    await loadBuiltProjects(target);
+    if (selectedPlanet.value.trim() !== target) {
+      return;
+    }
+  })();
+}
+
+watch(selectedPlanet, planet => reloadPlanetData(planet), { immediate: true });
+
+// 「刷新数据」之后仓库可能刚升过级：清掉本组件的仓库等级缓存并重读，否则切走再切回
+// 仍然用升级前的等级，把已经完成的升级再报一遍（1 级 → 2 级凭空多算 600 BBH）。
 watch(
-  selectedPlanet,
-  planet => {
-    const target = planet.trim();
-    // 两次 hidden 窗口读取必须串行：showBuffer 的队列在窗口关闭动画期间会复用同一个壳，
-    // 并发时后一个会拿到前一个正在关闭的窗口，解析必然失败（表现为状态一直「—」）。
-    //
-    // 每步之后都要确认「选的还是这个星球」：切星球时旧的一条链可能还在等窗口，
-    // 它的返回值会盖掉新星球的状态（例如把 B 星球的船厂标成未建成）。
-    void (async () => {
-      await loadWarehouseLevel(target);
-      if (selectedPlanet.value.trim() !== target) {
-        return;
-      }
-      await loadBuiltProjects(target);
-      if (selectedPlanet.value.trim() !== target) {
-        return;
-      }
-    })();
+  () => props.refreshToken,
+  (next, prev) => {
+    if (next === undefined || next === prev) {
+      return;
+    }
+    warehouseLevels.clear();
+    reloadPlanetData(selectedPlanet.value);
   },
-  { immediate: true },
 );
 const destination = ref(props.planet?.trim() || props.defaultPlanet || '');
 // 送货星球跟着「选中的政府」走，而不是跟着快照：切到 B 时快照要先清空再读，只认

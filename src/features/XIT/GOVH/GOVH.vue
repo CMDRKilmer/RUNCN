@@ -56,6 +56,8 @@ const activeTab = useTileState<'supply' | 'build'>('govh-tab', 'supply');
 // 只用 v-show 隐藏——面板不变、星球不变时不该丢方案。
 // 不一开始就挂载：建造页会开 hidden 的 WAR / PLI 窗口读取，没进过这一页就不该读。
 const buildMounted = ref(activeTab.value === 'build');
+// 「刷新数据」的次数：建造页据此作废自己缓存的仓库等级（仓库可能刚升级过）。
+const buildRefreshToken = ref(0);
 watch(activeTab, tab => {
   if (tab === 'build') {
     buildMounted.value = true;
@@ -732,6 +734,10 @@ async function refreshData(force = false) {
   error.value = undefined;
   info.value = undefined;
   userSelected.value = undefined;
+  if (force) {
+    // 用户主动重读：仓库等级也可能变了（刚升级完），让建造页丢掉缓存重开 WAR。
+    buildRefreshToken.value++;
+  }
   if (snapshot.value && snapshot.value.planet !== planet) {
     snapshot.value = undefined;
   }
@@ -1482,6 +1488,7 @@ onUnmounted(() => {
       :planet="planetInput"
       :snapshot="snapshot"
       :base-count="baseCount"
+      :refresh-token="buildRefreshToken"
       :governments="governmentOptions"
       :government="selectedGovernment"
       :government-placeholder="governmentPlaceholder"
