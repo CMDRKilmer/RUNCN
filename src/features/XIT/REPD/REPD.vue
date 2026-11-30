@@ -274,7 +274,9 @@ watch(
   () => (selected.value?.siteId === undefined ? undefined : savedSelections[selected.value.siteId]),
   stored => {
     const base = selected.value;
-    if (!base || stored === undefined) {
+    // 旧版 REPP 也用过 settings.repairPlan，值可能是对象而不是数组。这里同样要
+    // 兜底：切到那台基地时监听源变成非数组，直接 .filter 会抛 TypeError。
+    if (!base || !Array.isArray(stored)) {
       return;
     }
     const known = new Set(base.types.map(type => type.ticker));
@@ -643,7 +645,11 @@ const repairMaterials = computed<{ ticker: string; need: number; have: number; m
                     position="top"
                     no-icon
                     :tooltip="allTypesSelected ? '清空选择' : '全选本基地类型'">
-                    <input type="checkbox" :checked="allTypesSelected" @change="toggleAllTypes" />
+                    <input
+                      type="checkbox"
+                      :checked="allTypesSelected"
+                      :aria-label="allTypesSelected ? '清空本基地类型选择' : '全选本基地类型'"
+                      @change="toggleAllTypes" />
                   </Tooltip>
                 </th>
                 <th>类型</th>
