@@ -47,7 +47,7 @@
 - `cycleHours = estimateChainFlightTimes({ ship, origin, stops, legPayloads, refuelAtOrigin: true, nativeRoute: true }).totalHours`。`legPayloads` 取计划的 `legLoadWeight(plan, i, legCount)`（逐段离站载重）；首段按出发地补满油罐、后续段按上一段余油递推（与原生 RT 只在出发地补满一致，`../../src/features/XIT/FLEET/chain-flight-time.ts`）。
 - 估时启用网关，按每段的起飞时刻及余油选择可行整数档位。向导沿用这份循环计划的装卸步骤、档位、出发地补满设置与逐段油耗，备货按同一份油耗计算。任一段缺输入或余油不足时列出航段和原因，并停用循环 RT 生成。
 - 配货天数为 `ceil(预计飞行小时 / 24)`，至少 1 天。先按 1 天配货，再按逐段载重估时。向上取整的结果变动时按新天数配货并重新估时，直到两者匹配。
-- 实际飞行时长随出发时刻变化，原生 Loop 每轮接着运行。生成后按写入的固定数量装卸。
+- 实际飞行时长随出发时刻变化，原生 Loop 每轮接着运行。实际装卸按写入的数量限制执行。
 - 逐站校验「卸货 − 取货 +（日产 − 日耗）× 配货天数」。每轮必需物资短缺、缺装卸物料尺寸、必需装载超出舱容或缺油时，显示对应基地、物料或航段。
 - 循环校验失败时，规划仍显示已计算的循环方案和归航数据。只有通过校验的方案可生成 RT。
 
@@ -57,19 +57,20 @@
 - 送达量按 `max(0, ceil(配货天数 × (input + workforce − output)))` 计算。自给材料不安排送达，基地库存保留为缓冲。账单由 `loopBurnBill` 生成。
 - 提取量按 `floor(配货天数 × (output − input − workforce))` 计算。实际提取可加回本轮送达的自产自耗量（`loopExtractable`），流量分配时先按全额自用扣除。
 
-- 链上产物提取（基地 LOAD）写成精确绝对量，减产轮库存不足该量时原地等待。必需的链上交付和下一轮的周转货优先占用舱容。可选回运用剩余舱容，并按基地和物料显示每轮留存量。
+- 默认模式下，链上产物提取（基地 LOAD）写成精确绝对量，减产轮库存不足该量时原地等待。必需的链上交付和下一轮的周转货优先占用舱容。可选回运用剩余舱容，并按基地和物料显示每轮留存量。
 - 组内产出按 BSN 白名单处理。从出发地送出的组内产物优先由同一航线归航补回，实际回运量算作周转货。产量或返航舱容不足的差额计入每轮外部采购，出发地装船量仍按完整需求。当前出发仓库库存和订单簿供给用于备货预览。
 - 「满载可用」表示船总舱容 ÷ Σ各基地净日耗，按重量与体积上限取较小值。规划表用 `ChainPlan.fullLoadUsableDays`，向导与运行中卡片用 `nativeRouteUsableDays`。缺少基地 BURN 或净消耗物料重量、体积时显示 —。
 
 **定量装卸与全舱卸载**
 
-- 基地定量装卸、仓库装载和单趟归航定量卸货使用 `min=max=计划量`，缺量时等待。循环仓库的逐项卸货使用 `min=0, max=计划量`，让首轮没有回运货也能开始装船。货舱已有同料号物料时，也会按该上限卸入仓库。
-- 同料号的采购卸货与链上卸货先合并。选船初始货舱确认为空且本站卸完后没有留船货物时，用一条原生 `UNLOAD_ALL`，预览仍显示预计清单。回退原生界面填写时使用逐项卸货清单，沿用各航点的最少数量。
+- 默认模式下，基地定量装卸、仓库装载和单趟归航定量卸货使用 `min=max=计划量`，缺量时等待。循环仓库的逐项卸货使用 `min=0, max=计划量`，让首轮没有回运货也能开始装船。货舱已有同料号物料时，也会按该上限卸入仓库。
+- 开启「最小最大模式」后，单趟和循环在各站逐项写入 `min=0, max=计划量`，库存不足时可部分装卸。仓库装载、基地装卸和归航卸货都遵守计划上限。
+- 同料号的采购卸货与链上卸货先合并。默认模式下，选船初始货舱确认为空且本站卸完后没有留船货物时，用一条原生 `UNLOAD_ALL`，预览仍显示预计清单。回退原生界面填写时使用逐项卸货清单，沿用各航点的最少数量。
 - `min=0` 已实采由 `EDIT_LOAD_STEP` 和 `EDIT_UNLOAD_STEP` 接受并回显。新建步骤默认 `min=1`。
 
 **仓储与慢基地**
 
-- 基地装不下或可装库存不足时，原生 RT 等待库存变化。航线运行间隔可能因此长于预计飞行时长。
+- 仓库空间不足或可装库存低于该步骤最少数量时，原生 RT 等待库存变化。航线运行间隔可能因此长于预计飞行时长。
 - 周期只含飞行，不含装卸停留；界面按「飞行周期」展示，不用它冒充精确到港时刻。
 
 ### 备货
@@ -152,7 +153,7 @@
 - `ChainPlan` 增加 `fullLoadUsableDays?`（满载可用天数，满载加权分摊展示口径：总舱容 ÷ Σ各基地净日耗 bundle）。
 - `NativeRouteRecord` 增加 `loop?: boolean`、`cycleHours?: number`。
 - `RouteData` / `NativeRouteView` 增加 `repeats?: boolean`，以游戏定义覆盖本地快照。
-- `computeChainPlan` 增加稳态 need 口径开关（loop）。`buildNativeWaypoints` 的清舱判断在循环与单趟共用。普通物料装卸按 `min=max=计划量`。
+- `computeChainPlan` 增加稳态 need 口径开关（loop）。`buildNativeWaypoints` 在默认模式下共用循环与单趟的清舱判断，普通物料按 `min=max=计划量` 装卸。
 - 新纯函数建议放 `native-route-loop.ts`：每轮装载账单、每轮 SF/FF 消耗、备货轮数上限、可支撑轮数、资格校验。
 - 复用 `native-route-purchase.ts` 的缺口算法，输入改为 N 轮账单。
 
@@ -160,7 +161,7 @@
 
 1. `native-route-socket.ts` 补 `RouteData.repeats` 与 `socketSetRouteRepeats`（`SHIP_ROUTES_SET_REPEAT`）；装卸步骤写 `minimum=maximum=数量`（报文均已实采）。
 2. `ChainFlightLeg` 补逐段油耗；新增 `native-route-loop.ts`（每轮账单、SF/FF 消耗、N 轮备货、资格校验）。
-3. `computeChainPlan` 加稳态 need 口径；`buildNativeWaypoints` 定量装卸写 `min=max`，满足清舱条件时写 `UNLOAD_ALL`。
+3. `computeChainPlan` 加稳态 need 口径；`buildNativeWaypoints` 默认定量装卸写 `min=max`，满足清舱条件时写 `UNLOAD_ALL`。
 4. `use-chain-loop-planning.ts` 生成按整天配货的循环计划和飞行估算；`ChainView.vue` 展示预览。
 5. `NativeRouteDialog.vue` 增加循环选项、写后开 Loop、N 轮备货与警告。
 6. `native-route-registry.ts` / `native-route-game.ts` 记录并合并循环状态；`native-route-rte.ts` 解析阻塞状态。

@@ -132,9 +132,7 @@ function onExpandAllClick() {
   }
 }
 
-// 「比价」按钮用 XIT CBUY <星球编码> 打开采购比价：CBUY 会按该星球消耗品报告的
-// 「需要」列生成临时清单，不读写 XIT CART 购物车。多星球 / 总览没有唯一的
-// 补货清单，这时不显示按钮。
+// 单星球比价用 XIT CBUY <星球编码>。
 const trialNaturalId = computed(() => {
   if (isExchange) {
     return undefined;
@@ -194,7 +192,11 @@ function onTrialClick() {
         primary
         :class="$style.compareButton"
         :disabled="isExchange && (exchangeNeeds === undefined || (!prod && !wf))"
-        data-tooltip="按「需要」清单，用游戏实时盘口对比各交易所采购成本"
+        :data-tooltip="
+          isExchange
+            ? '按需要量对比各交易所实时采购成本'
+            : '按需要量对比各交易所实时采购成本，可在比价页选择是否按限仓购买'
+        "
         data-tooltip-position="top"
         @click="onTrialClick"
         >比价购买</PrunButton
@@ -223,7 +225,9 @@ function onTrialClick() {
           <th>
             <InlineFlex>
               需要
-              <Tooltip position="bottom" tooltip="需要补给的材料量以实现完全供应。" />
+              <Tooltip
+                position="bottom"
+                tooltip="补足到设定天数的缺口。受基地仓储上限约束时，另显示限仓量。" />
             </InlineFlex>
           </th>
           <th>天数</th>
