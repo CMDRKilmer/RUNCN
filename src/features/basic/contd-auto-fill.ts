@@ -85,6 +85,10 @@ const EMBED_MARKER = '[data-rp-contd-embed-contgen]';
 // 标记面板「因为被嵌入生成器取代而隐藏」，供 setStatus 判断出错时要不要临时露出来。
 const HIDDEN_BY_EMBED = 'data-rprun-legacy-hidden';
 
+// 标记这一行当前显示的是错误状态。嵌入动作（hideLegacyPanel）可能晚于提示发生，
+// 那时不能再把它藏起来，否则「草稿已过期 / 填写失败」的原因永远看不见。
+const STATUS_ERROR = 'data-rprun-status-error';
+
 // Per-panel id for the injected textarea. The label's `for` must
 // point at a real element id so the browser associates them — the
 // DevTools accessibility check flags unassociated form fields. A
@@ -1301,6 +1305,11 @@ export function hideLegacyPanel(root: ParentNode): void {
   for (const row of root.querySelectorAll<HTMLElement>(`[${MARKER}]`)) {
     // 记下「这次隐藏是嵌入生成器要求的」，出错时 setStatus 才知道可以把面板临时放出来。
     row.setAttribute(HIDDEN_BY_EMBED, 'true');
+    // 这一行正在显示错误就不要藏：生成器晚于提示挂载时，藏起来等于把原因吞掉
+    // （草稿过期的提示就是这么消失的）。等它恢复成普通状态，setStatus 会重新藏好。
+    if (row.hasAttribute(STATUS_ERROR)) {
+      continue;
+    }
     row.classList.add($style.hiddenLegacy);
   }
 }
@@ -1422,6 +1431,12 @@ function buildPanel(tile: PrunTile) {
   function setStatus(text: string, isError = false) {
     status.textContent = text;
     status.classList.toggle($style.error, isError);
+    // 记在行上：hideLegacyPanel 可能在这之后才执行，它据此判断能不能藏。
+    if (isError) {
+      row.setAttribute(STATUS_ERROR, 'true');
+    } else {
+      row.removeAttribute(STATUS_ERROR);
+    }
     // 面板因被嵌入生成器取代而整行藏成 1×1 时，错误信息也会一起看不见。而
     // 「新建合同并填充 / 发送到 CONTD」的自动填充正是走这条链路（workspace 里
     // 放 JSON → 面板挂载后自动点「填写」），失败只写在这里，独立 CONTGEN 侧早已

@@ -238,14 +238,12 @@ watch(
       return;
     }
     const stored = savedSelections[siteId];
-    const defaults = defaultSelectedTypes(base);
-    if (stored === undefined || sameTickers(stored, defaults)) {
-      // 没手动改过（或存的和默认一致）：用默认值，并把这条冗余记录删掉——否则基地
-      // 以后新增「即将到期」的类型时，会被旧记录挡住、不再自动勾上。
-      if (stored !== undefined) {
-        delete savedSelections[siteId];
-      }
-      selectedTypes.value = defaults;
+    // 有记录就一律照用，**不拿「和默认值是否相等」去删**：默认值本身是暂定的——
+    // 价格 / 生产数据未就绪时 entries.ts 会把 dueIn 记成 Infinity，默认勾选变空集，
+    // 于是玩家手动「全部取消」留下的 `[]` 会被当成冗余删掉，数据就绪后又自动勾回来。
+    // persistSelection() 只记手动改动，所以这里存的每一条都是明确的意图。
+    if (stored === undefined) {
+      selectedTypes.value = defaultSelectedTypes(base);
       return;
     }
     // 存的是上次勾过的类型代码：基地可能新增了类型、也可能某种已拆掉，只保留当前
@@ -264,10 +262,6 @@ function persistSelection() {
     return;
   }
   savedSelections[siteId] = [...selectedTypes.value].sort();
-}
-
-function sameTickers(a: readonly string[], b: Set<string>): boolean {
-  return a.length === b.size && a.every(ticker => b.has(ticker));
 }
 
 function isTypeSelected(ticker: string) {
