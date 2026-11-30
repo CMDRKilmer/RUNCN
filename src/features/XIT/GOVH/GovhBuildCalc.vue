@@ -779,7 +779,7 @@ onUnmounted(() => {
               <tr v-for="row in rows" :key="row.ticker" :data-govh-build-row="row.ticker">
                 <td :class="$style.materialCol">
                   <div :class="$style.materialCell">
-                    <MaterialIcon :ticker="row.ticker" size="medium" />
+                    <MaterialIcon :ticker="row.ticker" size="inline-table" />
                   </div>
                 </td>
                 <td :class="$style.num">{{ row.amount }}</td>
@@ -971,13 +971,6 @@ onUnmounted(() => {
   display: flex;
   align-items: center;
   gap: 6px;
-}
-
-/* 物料图标再缩 2px（32 → 30）：两栏并排后物料列仍有富余，图标小一点更紧凑。
-   选择器带一个类型，特异性压过 ColoredIcon 自己的 .medium。 */
-.materialCell > div {
-  width: 30px;
-  height: 26px;
 }
 
 .levelInput {

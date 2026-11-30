@@ -1396,7 +1396,7 @@ onUnmounted(() => {
                   <!-- 物料列只留图标：ticker 文字与悬浮说明已删，列宽随之收窄。 -->
                   <td :class="$style.materialCol" data-govh-col="物料">
                     <div :class="$style.materialCell">
-                      <MaterialIcon :ticker="row.option.ticker" size="medium" />
+                      <MaterialIcon :ticker="row.option.ticker" size="inline-table" />
                     </div>
                   </td>
                   <td :class="$style.numCell" data-govh-col="满仓量">{{
@@ -1905,11 +1905,6 @@ onUnmounted(() => {
   gap: 6px;
 }
 
-/* 物料图标再缩 2px（32 → 30）：与建造页保持一致。 */
-.materialCell > div {
-  width: 30px;
-  height: 26px;
-}
 /* 带 .table 前缀抬特异性（0,2,0 > `.table td` 的 0,1,1），确保合并单元格内
    纵向 flex 布局不被 td 的 white-space:nowrap 干扰。 */
 .table .nameCell {
