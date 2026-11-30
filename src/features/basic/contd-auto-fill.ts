@@ -1378,9 +1378,16 @@ function buildPanel(tile: PrunTile) {
   // TTL 从 60 秒放宽到 5 分钟：实测新草案从创建到窗口就绪经常超过一分钟（服务器
   // 数据未到时头部会连续重渲染），于是「发送到 CONTD」静默失效、页面上什么都不
   // 发生。过期时也不再装没事，明确提示回生成器重发。
-  const pendingContgen = getTileState<{ json?: string; draftId?: string; at?: number }>(
-    'contgen-output',
-  );
+  const pendingContgen = getTileState<{
+    json?: string;
+    draftId?: string;
+    at?: number;
+    // 过期提示本身也要留在共享记录里：表头被服务器推送重建时整行会被换掉、buildPanel
+    // 再跑一遍，只把提示写在被销毁的那一行上，新面板就一无所知（见下方 pendingExpired）。
+    notice?: string;
+    noticeDraftId?: string;
+    noticeAt?: number;
+  }>('contgen-output');
   const currentDraftId = tile.parameter?.trim().toUpperCase();
   const pendingTargetsThisTile =
     pendingContgen.draftId === undefined ||
@@ -1394,6 +1401,21 @@ function buildPanel(tile: PrunTile) {
       ? pendingContgen.json
       : undefined;
   const pendingExpired = pendingJson !== undefined && pendingTargetsThisTile && !pendingFresh;
+  // 过期提示的重建窗口：提示只属于这次交接，半小时后连它一起忘掉，免得几天后重开
+  // 这份草案还挂着一条没头没尾的「上次发送已过期」。
+  const NOTICE_TTL_MS = 30 * 60_000;
+  const noticeTargetsThisTile =
+    pendingContgen.noticeDraftId === undefined ||
+    (currentDraftId !== undefined &&
+      pendingContgen.noticeDraftId.trim().toUpperCase() === currentDraftId);
+  const storedNotice =
+    typeof pendingContgen.notice === 'string' &&
+    pendingContgen.notice !== '' &&
+    pendingContgen.noticeAt !== undefined &&
+    Date.now() - pendingContgen.noticeAt < NOTICE_TTL_MS &&
+    noticeTargetsThisTile
+      ? pendingContgen.notice
+      : undefined;
   let autoFilledFromContgen = false;
   if (pendingJson !== undefined && pendingTargetsThisTile && pendingFresh) {
     textarea.value = pendingJson;
@@ -1401,6 +1423,10 @@ function buildPanel(tile: PrunTile) {
     delete pendingContgen.json;
     delete pendingContgen.draftId;
     delete pendingContgen.at;
+    // 新的有效交接到了，上一次的过期提示就不再成立。
+    delete pendingContgen.notice;
+    delete pendingContgen.noticeDraftId;
+    delete pendingContgen.noticeAt;
     // CONTGEN-driven mounts should not require the user to press the
     // "填写" button manually. The user just hit "新建合同并填充" /
     // "发送到 CONTD" in CONTGEN — the next thing they expect to see
@@ -1452,13 +1478,19 @@ function buildPanel(tile: PrunTile) {
   // 把行露出来，否则这句提示自己也看不见（审查指出）。
   if (pendingExpired) {
     const minutes = Math.max(1, Math.round(pendingAgeMs / 60_000));
-    setStatus(
-      `上次从 XIT CONTGEN 发送的配置已过期（${minutes} 分钟前），请回到生成器重新发送`,
-      true,
-    );
+    const text = `上次从 XIT CONTGEN 发送的配置已过期（${minutes} 分钟前），请回到生成器重新发送`;
+    setStatus(text, true);
+    // 提示写进共享记录：表头重建后 buildPanel 会再跑一遍，新面板据此把同一句提示放回去
+    // （isError 会重新挂到新行上，hideLegacyPanel 也就不会再把它藏掉）。
+    pendingContgen.notice = text;
+    pendingContgen.noticeDraftId = pendingContgen.draftId;
+    pendingContgen.noticeAt = Date.now();
     delete pendingContgen.json;
     delete pendingContgen.draftId;
     delete pendingContgen.at;
+  } else if (storedNotice !== undefined && !autoFilledFromContgen) {
+    // 重建出来的面板：把上次的过期提示原样放回去，不重复写记录。
+    setStatus(storedNotice, true);
   }
 
   button.addEventListener('click', async () => {
@@ -1483,6 +1515,10 @@ function buildPanel(tile: PrunTile) {
       // The fill consumed the config — a later rebuild of this draft's
       // panel should start fresh, not resurrect a stale JSON.
       panelJsonCache.delete(jsonCacheKey);
+      // 这次交接已经处理完了，过期提示也没必要再挂在这份草案上。
+      delete pendingContgen.notice;
+      delete pendingContgen.noticeDraftId;
+      delete pendingContgen.noticeAt;
     } catch (e) {
       setStatus(`Error: ${e instanceof Error ? e.message : String(e)}`, true);
     } finally {

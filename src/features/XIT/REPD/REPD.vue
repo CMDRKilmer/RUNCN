@@ -264,6 +264,30 @@ function persistSelection() {
   savedSelections[siteId] = [...selectedTypes.value].sort();
 }
 
+// 同一基地可能同时开着两个 XIT REPD（独立窗口 + FB 面板内嵌）：勾选是各磁贴的本地
+// 副本，只有写进 userData 的那份是共享的。一个磁贴改了勾选，另一个若还拿着旧副本，
+// 下次它写盘就会把别人刚勾上的类型整组覆盖掉（A 勾了 SE，B 再勾一样东西，SE 就没了）。
+// 这里盯住共享记录本身，外部改动一进来就同步到本磁贴；自己写盘时值相同，不会来回抖。
+watch(
+  () => (selected.value?.siteId === undefined ? undefined : savedSelections[selected.value.siteId]),
+  stored => {
+    const base = selected.value;
+    if (!base || stored === undefined) {
+      return;
+    }
+    const known = new Set(base.types.map(type => type.ticker));
+    const next = new Set(stored.filter(ticker => known.has(ticker)));
+    const same =
+      next.size === selectedTypes.value.size &&
+      [...next].every(ticker => selectedTypes.value.has(ticker));
+    if (same) {
+      return;
+    }
+    selectedTypes.value = next;
+  },
+  { deep: true },
+);
+
 function isTypeSelected(ticker: string) {
   return selectedTypes.value.has(ticker);
 }
