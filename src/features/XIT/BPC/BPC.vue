@@ -9,6 +9,8 @@ import { materialsStore } from '@src/infrastructure/prun-api/data/materials';
 import { getMaterialName } from '@src/infrastructure/prun-ui/i18n';
 import { showBuffer } from '@src/infrastructure/prun-ui/buffers';
 import { fixed0, fixed2 } from '@src/utils/format';
+import { attachFloatingTooltip } from '@src/utils/floating-tooltip';
+import type { Directive } from 'vue';
 import PrunButton from '@src/components/PrunButton.vue';
 import { userData } from '@src/store/user-data';
 import { getWarehouseName } from '@src/features/XIT/CART/cart-utils';
@@ -20,6 +22,29 @@ import {
   computeTotals,
   type BpcExchange,
 } from './bp-utils';
+
+// 物料名被 max-width: 96px 截断，完整名只能靠悬停提示。游戏原生的 data-tooltip
+// 是元素上的绝对定位伪元素，会被本表单元格（以及 span 自己）的 overflow: hidden 裁掉，
+// 所以改用 body 级 fixed 浮层，与原生 CONTS / CONT 详情里起飞按钮同一套。
+const FLOATING_TIP = 'data-rp-floating-tip';
+const tipUnbinds = new WeakMap<HTMLElement, () => void>();
+
+const vFloatingTip: Directive<HTMLElement, string | undefined> = {
+  mounted(el, binding) {
+    el.setAttribute(FLOATING_TIP, binding.value ?? '');
+    tipUnbinds.set(
+      el,
+      attachFloatingTooltip(el, () => el.getAttribute(FLOATING_TIP) ?? ''),
+    );
+  },
+  updated(el, binding) {
+    el.setAttribute(FLOATING_TIP, binding.value ?? '');
+  },
+  unmounted(el) {
+    tipUnbinds.get(el)?.();
+    tipUnbinds.delete(el);
+  },
+};
 
 const search = ref('');
 
@@ -528,8 +553,8 @@ function isBest(component: { bestExchange?: string }, code: string) {
               <td :class="$style.materialCell">
                 <MaterialIcon :ticker="c.ticker" size="inline-table" />
                 <span
+                  v-floating-tip="`${c.ticker} · ${localized(c)}`"
                   :class="$style.materialName"
-                  :data-tooltip="`${c.ticker} · ${localized(c)}`"
                   >{{ localized(c) }}</span
                 >
               </td>
