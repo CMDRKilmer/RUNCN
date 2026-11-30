@@ -1526,6 +1526,24 @@ onUnmounted(() => {
   box-sizing: border-box;
   min-width: 0;
 }
+
+/* GOVH 的表单行要「平」：控件本身保持主题的白色底（下拉框也是白的），
+   但那两圈装饰色要去掉——
+   · 行容器 FormComponent__containerActive 被主题刷了 --rp-skin-active-bg
+     （实测 rgb(207,224,238) 浅蓝），是「框外那块色」；
+   只清这一层；label 上的深色强调底保留（用户要求）。两个页签都在这个根里。 */
+.root :global([class*='FormComponent__containerActive']),
+.root :global([class*='forms__active']) {
+  --rp-skin-active-bg: transparent;
+  /* 主题里真正刷这块底的是 theme-ceramic 的另一条：
+     [class*='FormComponent__containerActive'] { background-color:
+     var(--rp-cc-table-row-selected) }，它直接引用色号、不走 --rp-skin-active-bg。
+     所以这个变量也得在本行上指成透明，否则改了 --rp-skin-active-bg 看不出变化。 */
+  --rp-cc-table-row-selected: transparent;
+}
+
+/* 标签（管理的政府 / 起点 / 送货星球…）的深色强调底保留：那是这一行的标题块，
+   去掉反而分不清标签和值。只清掉行容器的底色。 */
 .titleRow {
   display: flex;
   align-items: baseline;
@@ -1676,6 +1694,18 @@ onUnmounted(() => {
   gap: 10px;
   align-items: start;
   margin-bottom: 6px;
+  /* 供下面 @container 用：只有两栏真并排时才画分界线。 */
+  container-type: inline-size;
+}
+
+/* 补给页这两处的两栏原来只靠 10px gap 分隔，宽面板上边界很模糊。
+   auto-fit 在窄面板会落回单栏，此时第二列跑到下一行，不能画竖线——用容器查询
+   卡住阈值（330×2 + gap 10 = 670）。颜色与 REPD / 建造页同款中性灰。 */
+@container (min-width: 670px) {
+  .reportGrid > :nth-child(2) {
+    border-left: 1px solid var(--rp-cc-border-strong, rgba(90, 110, 128, 0.45));
+    padding-left: 8px;
+  }
 }
 .reportColumn {
   min-width: 0;
@@ -1794,6 +1824,15 @@ onUnmounted(() => {
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 330px), 1fr));
   gap: 2px 10px;
   align-items: start;
+  container-type: inline-size;
+}
+
+/* 两段注记在同款两栏里，同样只在并排时画分界线。 */
+@container (min-width: 670px) {
+  .notesGrid > :nth-child(2) {
+    border-left: 1px solid var(--rp-cc-border-strong, rgba(90, 110, 128, 0.45));
+    padding-left: 8px;
+  }
 }
 /* 维生来源提示 / 维生预期说明：文字走 ink（R02），11px 满足 R09，
    opacity 显式归 1 避免被全局可读性兜底压淡（R10）。色条由 .notes::before 提供。 */

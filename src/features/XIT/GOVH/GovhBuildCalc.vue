@@ -838,7 +838,7 @@ onUnmounted(() => {
       <div :class="[$style.column, $style.columnRight]">
         <SectionHeader>物料清单</SectionHeader>
         <div :class="$style.toolbar">
-          <Active label="送货星球">
+          <Active label="送货星球" :class="$style.planetField">
             <TextInput
               v-model="destination"
               :class="$style.planetInput"
@@ -957,8 +957,24 @@ onUnmounted(() => {
 .columns {
   display: flex;
   flex-wrap: wrap;
-  align-items: flex-start;
+  /* 两栏等高：分界线（右栏 border-left）要贯穿整栏，用 flex-start 时线只到右栏
+     自己内容的底部，看起来是半截线。 */
+  align-items: stretch;
   gap: 0.75rem;
+  /* 供下面的 @container 使用：只有两栏真并排时才画分界线，堆叠时不画。 */
+  container-type: inline-size;
+}
+
+/* 两栏分界：原来只有 12px gap，窗口一宽看不出边界。
+   不用渐变背景——主题引擎会把 background-image 里的颜色洗成 rgba(209,209,209,.45)，
+   在浅底上等于隐形；border 走的是另一条重写路径，落成 rgba(187,187,187,.42)（与
+   REPD 分界线同款，肉眼可辨）。阈值 740px：.column 是 flex-basis 360 + gap 12，
+   并排至少要 732px，堆叠时不画线。 */
+@container (min-width: 740px) {
+  .columnRight {
+    border-left: 1px solid var(--rp-cc-border-strong, rgba(90, 110, 128, 0.45));
+    padding-left: 8px;
+  }
 }
 
 .column {
@@ -1088,22 +1104,59 @@ onUnmounted(() => {
 
 .toolbar {
   display: flex;
-  align-items: flex-end;
+  /* 用 baseline 而不是 flex-end：输入框和按钮都是 19px 高，但 flex-end 对齐的是
+     整个「标签 + 输入框」字段的底边，按钮会低 3px（实测）。baseline 直接把按钮
+     文字基线对到输入框文字基线上，两行字才在同一水平线。 */
+  align-items: baseline;
   gap: 0.5rem;
   flex-wrap: wrap;
 }
 
 /* 按钮组靠右：与「送货星球」同一行，margin-left:auto 把它推到右侧；
    按钮高 19px、输入框连同 label 更高，用 flex-end 让底边对齐。 */
+/* 「送货星球」这一行很容易挤：标签 + 输入框 + 三个按钮。输入框原来写死 9em，
+   在右栏只有 360~410px 时凑不够一行，按钮就被挤到第二行，窗口一宽一窄来回跳。
+   改成可伸缩的字段：给按钮组让位，能一行就一行。 */
+.planetField {
+  /* 「送货星球」字段吃掉剩余宽度，按 140px 起算、并且不允许再往下压：
+     实测去掉下限后，靠 margin-left:auto 吃掉剩余空间，输入框会被挤到 10px。
+     140px 是「标签 + 还能看清一个编码」的下限。 */
+  flex: 1 1 150px;
+  min-width: 150px;
+}
+
+/* 游戏表单的 label 是固定 140px 宽（FormComponent 的栅格对齐用），在工具栏这一行里
+   它一个人就吃掉大半宽度，右栏 360px 时输入框只剩 10px。这里改成随文字宽度。 */
+.planetField label {
+  width: auto;
+  min-width: 0;
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+
+.planetField input {
+  width: 100%;
+  min-width: 0;
+}
+
+/* 按钮组永远不压缩、不换行：宁可整组落到下一行，也不能被挤扁。
+   不再用 margin-left:auto 顶到右边——那个 auto 会吃掉剩余空间，把输入框挤没；
+   改成让左边的字段 flex-grow 撑开，按钮自然被推到行尾。 */
 .actionBar {
   display: flex;
   align-items: center;
   gap: 0.4rem;
-  margin-left: auto;
+  flex: 0 0 auto;
+  flex-wrap: nowrap;
+}
+
+.actionBar :global(button) {
+  flex: 0 0 auto;
+  white-space: nowrap;
 }
 
 .planetInput {
-  width: 9em;
+  width: 100%;
 }
 
 .tableWrap {
