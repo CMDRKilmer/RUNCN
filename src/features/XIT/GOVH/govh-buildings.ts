@@ -159,11 +159,27 @@ export const SCALABLE_BUILDINGS: readonly ScalableBuilding[] = [
   },
 ];
 
-/** 单级成本：round(基准 × 1.15^(level-1))，从 from+1 级累加到 to 级。 */
+/**
+ * 单级成本：基准 × 1.15^(level-1)，按十进制精确值四舍五入（.5 进位），
+ * 再从 from+1 级逐级累加。
+ *
+ * 不能用 `Math.round(base * Math.pow(1.15, n))`：1.15 在二进制浮点里是无限循环小数，
+ * 该进位的地方会被舍掉。例如 600 × 1.15² 的精确值是 793.5，浮点算出来是
+ * 793.4999999999999，`Math.round` 得 793（少一个物料）。
+ * 这里用有理数：1.15 = 23/20，所以 base × 23^n / 20^n 是精确整数比，
+ * 再按「2×num + den 的一半」做半进位，级别上限 10 时分子最大约 1e15，仍在 2^53 内。
+ */
+function levelCostExact(base: number, exponent: number): number {
+  const num = base * 23 ** exponent;
+  const den = 20 ** exponent;
+  return Math.floor((2 * num + den) / (2 * den));
+}
+
+/** 从 from 级升到 to 级的总成本。 */
 export function levelCost(base: number, from: number, to: number): number {
   let total = 0;
   for (let level = from + 1; level <= to; level++) {
-    total += Math.round(base * Math.pow(1.15, level - 1));
+    total += levelCostExact(base, level - 1);
   }
   return total;
 }

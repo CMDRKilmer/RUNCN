@@ -55,8 +55,15 @@ const props = defineProps<{
   baseCount?: number;
   /** 面板「刷新数据」的次数：变化即作废本组件缓存的仓库等级，重新开 WAR 读一次 */
   refreshToken?: number;
+  /** 父组件读 POPR / POPI 快照失败时的错误文案（补给页原来的提示只在那一页显示） */
+  snapshotError?: string;
+  /** 父组件是否正在读快照 */
+  snapshotLoading?: boolean;
 }>();
-const emit = defineEmits<{ 'update:government': [value: string] }>();
+const emit = defineEmits<{
+  'update:government': [value: string];
+  refresh: [];
+}>();
 
 const selectedProjects = ref<Set<string>>(new Set());
 const levels = ref<Record<string, number>>(
@@ -284,20 +291,27 @@ let reloadSeq = 0;
 // 排 3~9 秒的 hidden 窗口队列，后一次会整体推迟真正的结果。
 const projectsInFlight = new Map<string, Promise<Set<string> | undefined>>();
 
-function readProjectsOnce(planet: string) {
+function readProjectsOnce(planet: string, force = false) {
   const key = planet.trim().toUpperCase();
-  const running = projectsInFlight.get(key);
-  if (running !== undefined) {
-    return running;
+  // force：手动刷新时不吃在途结果。旧读取可能正在关窗、也解析得比「刚建成」更早，
+  // 复用它会把刷新前拿到的项目状态当成最新的。
+  if (!force) {
+    const running = projectsInFlight.get(key);
+    if (running !== undefined) {
+      return running;
+    }
   }
   const task = readBuiltPlanetProjects(planet).finally(() => {
-    projectsInFlight.delete(key);
+    // 只清自己这一条：force 期间可能已经被新的一条替换掉了。
+    if (projectsInFlight.get(key) === task) {
+      projectsInFlight.delete(key);
+    }
   });
   projectsInFlight.set(key, task);
   return task;
 }
 
-function reloadPlanetData(planet: string) {
+function reloadPlanetData(planet: string, force = false) {
   const target = planet.trim();
   const seq = ++reloadSeq;
   // 入口就把上一颗星球的建成状态清掉：WAR 读完（1~9 秒）之前状态一直挂着旧值，
@@ -312,7 +326,7 @@ function reloadPlanetData(planet: string) {
     if (seq !== reloadSeq || metadataPlanet.value !== target) {
       return;
     }
-    await loadBuiltProjects(target);
+    await loadBuiltProjects(target, force);
   })();
 }
 
@@ -327,7 +341,7 @@ watch(
       return;
     }
     warehouseLevels.clear();
-    reloadPlanetData(metadataPlanet.value);
+    reloadPlanetData(metadataPlanet.value, true);
   },
 );
 const destination = ref(
@@ -400,7 +414,7 @@ function normalizeLevels() {
   );
 }
 
-async function loadBuiltProjects(planet: string) {
+async function loadBuiltProjects(planet: string, force = false) {
   if (planet === '') {
     builtProjects.value = undefined;
     projectsFailed.value = false;
@@ -411,7 +425,7 @@ async function loadBuiltProjects(planet: string) {
   // 已建成的显示成「未建成」还能勾上，导出就是重复采购。
   builtProjects.value = undefined;
   projectsFailed.value = false;
-  const result = await readProjectsOnce(planet);
+  const result = await readProjectsOnce(planet, force);
   if (seq !== projectsSeq) {
     return;
   }
@@ -677,6 +691,14 @@ onUnmounted(() => {
 
 <template>
   <div :class="$style.root" data-govh-build>
+    <!-- 快照读取失败时，建造页原来只显示「正在读取现有基建等级…」，用户看不出是读失败了。
+         错误条与重试入口放在这里，和补给页那一处共用同一条 error。 -->
+    <div v-if="snapshotError" :class="$style.snapshotError" data-govh-build-error>
+      <span>{{ snapshotError }}</span>
+      <PrunButton dark :disabled="snapshotLoading" @click="emit('refresh')">
+        {{ snapshotLoading ? '读取中…' : '重试' }}
+      </PrunButton>
+    </div>
     <div :class="$style.lead">
       默认按「政府当前等级 → 目标等级」算增量；切到「0 级起」就是规划一座全新星球。
       行星项目一次性建造，基础设施建筑与仓库逐级累加，价格来自本地订单簿。
@@ -985,6 +1007,24 @@ onUnmounted(() => {
    REPD 分界线同款，肉眼可辨）。阈值 740px：.column 是 flex-basis 360 + gap 12，
    并排至少要 732px，堆叠时不画线。 */
 @container (min-width: 740px) {
+  .snapshotError {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 4px 6px;
+    border: 1px solid rgba(196, 92, 84, 0.45);
+    border-left-width: 3px;
+    border-radius: 2px;
+    background: rgba(196, 92, 84, 0.08);
+    color: rgb(160, 62, 56);
+    font-size: 11px;
+  }
+
+  .snapshotError span {
+    flex: 1;
+    min-width: 0;
+  }
+
   .columnRight {
     border-left: 1px solid var(--rp-cc-border-strong, rgba(90, 110, 128, 0.45));
     padding-left: 8px;

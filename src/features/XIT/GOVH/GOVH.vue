@@ -1523,7 +1523,10 @@ onUnmounted(() => {
       :governments="governmentOptions"
       :government="selectedGovernment"
       :government-placeholder="governmentPlaceholder"
-      @update:government="selectedGovernment = $event" />
+      :snapshot-error="error"
+      :snapshot-loading="loading"
+      @update:government="selectedGovernment = $event"
+      @refresh="refreshData(true)" />
   </div>
 </template>
 
