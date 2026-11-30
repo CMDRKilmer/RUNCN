@@ -973,6 +973,13 @@ onUnmounted(() => {
   gap: 6px;
 }
 
+/* 物料图标再缩 2px（32 → 30）：两栏并排后物料列仍有富余，图标小一点更紧凑。
+   选择器带一个类型，特异性压过 ColoredIcon 自己的 .medium。 */
+.materialCell > div {
+  width: 30px;
+  height: 30px;
+}
+
 .levelInput {
   width: 3em;
   text-align: right;
