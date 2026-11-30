@@ -248,6 +248,14 @@ function onClear(siteId: string) {
   clearBaseGroups(siteId);
 }
 
+// 「只看未设」按下态用内联样式：主题引擎会把带色背景/边框按角色降饱和（浅色主题下
+// 开/关几乎同色），只靠 class 分不出来。这里用 currentColor 的描边环 + 加粗 + ✓，
+// 颜色全部跟随当前字色，深浅主题都成立；!important 是为了压过皮肤对 button 的重写。
+const onlyUnsetOnStyle =
+  'box-shadow: inset 0 0 0 1.5px currentColor !important;' +
+  'background-color: rgba(128, 128, 128, 0.22) !important;' +
+  'opacity: 1 !important;font-weight: 600 !important;';
+
 // 过滤后一行都不剩时给一键复位，免得以为基地丢了。
 function resetFilters() {
   query.value = '';
@@ -264,8 +272,10 @@ function resetFilters() {
     <button
       type="button"
       :class="[$style.chip, onlyUnset && $style.chipOn]"
+      :style="onlyUnset ? onlyUnsetOnStyle : undefined"
       :aria-pressed="onlyUnset"
       @click="onlyUnset = !onlyUnset">
+      <span :class="$style.chipMark" aria-hidden="true">{{ onlyUnset ? '✓' : '' }}</span>
       只看未设 {{ unsetCount }}
     </button>
     <span :class="$style.search">
@@ -445,6 +455,15 @@ function resetFilters() {
   opacity: 1;
   background: rgba(128, 128, 128, 0.22);
   border-color: rgba(128, 128, 128, 0.55);
+}
+
+/* 固定宽度的勾选位：开/关切换时按钮宽度不跳。 */
+.chipMark {
+  display: inline-block;
+  width: 11px;
+  text-align: center;
+  font-size: 10px;
+  line-height: 1;
 }
 
 .search {
