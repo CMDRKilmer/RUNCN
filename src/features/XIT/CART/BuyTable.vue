@@ -689,24 +689,25 @@ async function autoRefreshPrices() {
   if (refreshing || disposed.value) {
     return;
   }
-  const keys = pendingCxobKeys().filter(key => !subscribedKeys.has(key));
-  if (keys.length === 0) {
-    return;
-  }
-  for (const key of keys) {
-    subscribedKeys.add(key);
-  }
   refreshing = true;
-  if (autoTimer === undefined) {
-    autoTimedOut.value = false;
-    autoTimer = window.setTimeout(() => (autoTimedOut.value = true), 60000);
-  }
   try {
-    for (let i = 0; i < keys.length && !disposed.value; i += 6) {
-      for (const key of keys.slice(i, i + 6)) {
-        if (cxobStore.getByTicker(key) === undefined) {
-          openCxob(key, autoTimedOut);
-        }
+    while (!disposed.value) {
+      const keys = pendingCxobKeys()
+        .filter(key => !subscribedKeys.has(key))
+        .slice(0, 6);
+      if (keys.length === 0) {
+        break;
+      }
+      if (autoTimer === undefined) {
+        autoTimedOut.value = false;
+        autoTimer = window.setTimeout(() => {
+          autoTimer = undefined;
+          autoTimedOut.value = true;
+        }, 60000);
+      }
+      for (const key of keys) {
+        subscribedKeys.add(key);
+        openCxob(key, autoTimedOut);
       }
       await new Promise(resolve => window.setTimeout(resolve, 600));
     }
@@ -731,7 +732,10 @@ onMounted(() => {
     );
   }
   watch(
-    () => (deductInventory.value ? pricedComponents.value.map(c => c.ticker).join('|') : ''),
+    () =>
+      recipeMode || deductInventory.value
+        ? pricedComponents.value.map(c => c.ticker).join('|')
+        : '',
     key => {
       if (key) {
         void autoRefreshPrices();
