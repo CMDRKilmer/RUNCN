@@ -702,6 +702,11 @@ function restoreFromCache(): boolean {
   snapshot.value = cached.snapshot;
   planetBaseCount.value = cached.planetBaseCount;
   lastBaseCountPlanet = planet.toUpperCase();
+  // 命中缓存时 onMounted 不再走 refreshData（那是为了不重建整表），但建造页的
+  // WAR / PLI 读取只认 committedPlanet——这里不同步的话，没有存档星球的首次打开
+  // （政府列表就绪后才自动选中第一颗）会让建造页永远读不到仓库与行星项目状态，
+  // 勾了项目也一直卡在「正在读取…」不能导出。
+  committedPlanet.value = planet;
   info.value = snapshotInfo(
     cached.snapshot,
     `本地缓存（${cacheAge(cached.savedAt)}，点「刷新数据」重读）`,
