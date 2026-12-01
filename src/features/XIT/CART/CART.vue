@@ -81,24 +81,18 @@ const cartRows = computed(() =>
   })),
 );
 
-// 清掉历史脏数据：旧版拖拽排序会把一段文本当 ticker 写进购物车，物料表加载后剔除这些行，
-// 顺带保证 CBUY 拿到的是干净清单。
-watch(
-  () => materialsStore.fetched.value,
-  fetched => {
-    if (!fetched) {
-      return;
-    }
-    const items = cart.value.items;
-    const valid = items.filter(item => materialsStore.getByTicker(item.ticker));
-    if (valid.length === items.length) {
-      return;
-    }
-    replaceCartItems(valid);
-    setStatus(`已清理 ${items.length - valid.length} 条无效物品。`, true);
-  },
-  { immediate: true },
-);
+// 无效行（物料表里查不到的 ticker）不自动删除：它可能来自导入或历史数据，交给用户主动清理，
+// 避免物料表刚加载就把保存的购物车改掉。
+const invalidRows = computed(() => cartRows.value.filter(row => row.material === undefined));
+
+function cleanInvalidItems() {
+  const removed = invalidRows.value.length;
+  if (removed === 0) {
+    return;
+  }
+  replaceCartItems(cart.value.items.filter(item => materialsStore.getByTicker(item.ticker)));
+  setStatus(`已清理 ${removed} 条无效物品。`, true);
+}
 
 const allSelected = computed(
   () =>
@@ -317,6 +311,8 @@ function sanitizeActName(name: string): string {
 function generateAct() {
   cart.value.name = sanitizeActName(normalizeCartName(cart.value.name));
   replaceCartItems(normalizeCartItems(cart.value.items));
+  // 物料表里查不到的 ticker 不会进 ACT 包，提示里要说清楚，避免「生成成功但少了几种料」。
+  const ignored = cart.value.items.filter(item => !materialsStore.getByTicker(item.ticker)).length;
 
   const pkg = buildActionPackage(cart.value);
   if (!pkg) {
@@ -334,7 +330,12 @@ function generateAct() {
 
   const commandName = pkg.global.name.trim().replace(/\s+/g, '_');
   showBuffer(`XIT ACT_${commandName}`);
-  setStatus(`已生成 ACT 包 ${pkg.global.name}。`);
+  setStatus(
+    ignored > 0
+      ? `已生成 ACT 包 ${pkg.global.name}，已忽略 ${ignored} 条未知物料。`
+      : `已生成 ACT 包 ${pkg.global.name}。`,
+    ignored > 0,
+  );
 }
 
 // 打开 XIT CBUY 购物车购买表：对购物车物品做各交易所比价与最优采购。
@@ -358,6 +359,9 @@ function setStatus(message: string, isError = false) {
       <PrunButton primary @click="importFromText">识别 JSON</PrunButton>
       <PrunButton primary @click="uploadImportJson">上传 JSON</PrunButton>
       <PrunButton dark :disabled="!hasSelection" @click="removeSelectedItems">删除选中</PrunButton>
+      <PrunButton v-if="invalidRows.length > 0" danger @click="cleanInvalidItems"
+        >清理 {{ invalidRows.length }} 条无效物品</PrunButton
+      >
       <PrunButton dark :disabled="cart.items.length === 0" @click="clearCart">清空全部</PrunButton>
     </ActionBar>
 
