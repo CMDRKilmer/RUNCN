@@ -139,6 +139,26 @@ const warehouseUnknown = computed(() => warehouseOriginUnknown.value && warehous
 // 已经修完的账单。所以刷新期间也拦住「当前等级起」的导出（0 级起不受影响）。
 const snapshotRefreshing = computed(() => props.snapshotLoading === true);
 
+// ── 行星项目建成状态 ──
+// 数据来自 PLI 窗口的「行星项目」区块：那里**只列已建成的项目**，命中即代表已建成。
+// 读不到（窗口超时 / 星球无效）时统一显示「—」，不猜。
+type BuildStatus = 'built' | 'missing' | 'unknown';
+
+const builtProjects = ref<Set<string> | undefined>(undefined);
+let projectsSeq = 0;
+
+// 行星项目的建成状态还没读到（PLI 未回）：在 exportBlocked 之前声明，
+// 避免 computed 之间出现「先引用、后定义」的顺序依赖。
+// 读取是「还没回来」还是「回来了但没有」（PLI 窗口超时 / 星球无效）：两者都拿不到状态，
+// 但提示文案与补救动作不同，所以要分开记。
+const projectsFailed = ref(false);
+// 当前星球的行星项目建成状态还没读到，而清单里已经有勾选的项目：
+// 这些项目可能其实已经建好（PLI 只列已建成项），这时导出等于把整张建造单再买一遍。
+// 「0 级起」不认源星球的建成状态，不受这条约束。
+const projectsUnknown = computed(
+  () => fromCurrent.value && builtProjects.value === undefined && selectedProjects.value.size > 0,
+);
+
 const exportBlocked = computed(
   () =>
     (snapshotRefreshing.value && fromCurrent.value) ||
@@ -289,17 +309,6 @@ async function loadWarehouseLevel(planetInput: string) {
 // 窗口关闭动画期间会复用同一个壳，并发时后一个会拿到前一个正在关闭的窗口，解析必然
 // 失败（表现为状态一直「—」）。每步之后都要确认「选的还是这个星球」：切星球时旧的
 // 一条链可能还在等窗口，它的返回值会盖掉新星球的状态。
-// ── 行星项目建成状态 ──
-// 数据来自 PLI 窗口的「行星项目」区块：那里**只列已建成的项目**，命中即代表已建成。
-// 读不到（窗口超时 / 星球无效）时统一显示「—」，不猜。
-type BuildStatus = 'built' | 'missing' | 'unknown';
-
-const builtProjects = ref<Set<string> | undefined>(undefined);
-// 读取是「还没回来」还是「回来了但没有」（PLI 窗口超时 / 星球无效）：两者都拿不到状态，
-// 但提示文案与补救动作不同，所以要分开记。
-const projectsFailed = ref(false);
-let projectsSeq = 0;
-
 // 整条读取链的守卫：切星球、连点「刷新数据」都会重开一条链，旧链的每一步都不许再
 // 写状态（否则 A 的结果会盖掉 B 的）。
 let reloadSeq = 0;
@@ -480,13 +489,6 @@ const STATUS_LABELS: Record<BuildStatus, string> = {
 function statusLabel(id: string): string {
   return STATUS_LABELS[projectStatus(id)];
 }
-
-// 当前星球的行星项目建成状态还没读到，而清单里已经有勾选的项目：
-// 这些项目可能其实已经建好（PLI 只列已建成项），这时导出等于把整张建造单再买一遍。
-// 「0 级起」不认源星球的建成状态，不受这条约束。
-const projectsUnknown = computed(
-  () => fromCurrent.value && builtProjects.value === undefined && selectedProjects.value.size > 0,
-);
 
 // ── 行星项目卡片 ──
 // 已建成的项目不再计入购物清单（点了也没有材料要买），直接忽略点击。

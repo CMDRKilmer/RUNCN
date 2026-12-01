@@ -316,7 +316,8 @@ function parsePlanetProjects(window: HTMLElement): string | undefined {
     if (sibling !== '') {
       return sibling;
     }
-    const rest = (label.parentElement?.textContent ?? '').trim().replace(text, '').trim();
+    // 父节点里可能不止一处「行星项目」（如旁边的说明文字），全去掉再判空。
+    const rest = (label.parentElement?.textContent ?? '').split(text).join('').trim();
     if (rest !== '') {
       return rest;
     }
