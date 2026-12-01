@@ -10,6 +10,7 @@ import PrunButton from '@src/components/PrunButton.vue';
 import ColoredIcon from '@src/components/ColoredIcon.vue';
 import TextInput from '@src/components/forms/TextInput.vue';
 import { showBuffer } from '@src/infrastructure/prun-ui/buffers';
+import { vFloatingTip } from '@src/utils/floating-tooltip';
 import { materialsStore } from '@src/infrastructure/prun-api/data/materials';
 import { getMaterialName } from '@src/infrastructure/prun-ui/i18n';
 import { ensureSitesLoaded, hasBase, openPlanet } from '@src/features/XIT/PLAN/open-plan';
@@ -903,7 +904,12 @@ function topResources(planet: SearchPlanet) {
           </div>
         </div>
         <div :class="$style.field">
-          <span>必须有</span>
+          <span
+            v-floating-tip.bottom="
+              '按索引里的设施标记筛选；索引缺项时（少数星球没有 WAR / ADM）可能漏掉，详情加载后以结果行标签为准'
+            "
+            >必须有</span
+          >
           <div :class="$style.chips">
             <button
               type="button"

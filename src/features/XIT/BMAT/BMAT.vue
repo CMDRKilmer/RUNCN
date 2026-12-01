@@ -65,20 +65,28 @@ function latestPlanForPlanet(planet: string): string {
 }
 
 const selectedTickers = ref<Set<string>>(new Set());
+// `pendingPlanId`（JH 传进来要打开的那份）只在第一次生效：之后用户保存了新计划，
+// 它仍然存在，不能一直把选择按回旧方案。
+let pendingUsed = false;
 watch(
   plans,
   list => {
     if (list.length === 0) {
       return;
     }
+    const pending = !pendingUsed && list.some(p => p.id === pendingPlanId) ? pendingPlanId : '';
+    if (pending !== '') {
+      pendingUsed = true;
+    }
+    if (planetParam.value !== '') {
+      // 带星球参数时下拉是隐藏的，只能跟随该星球最新保存的计划：
+      // 否则同星球新存一份 P2，窗口还停在 P1，需求与 ACT 都来自旧方案。
+      // 找不到该星球的计划就清空，不能退回 list[0]（那是别的星球的数据）。
+      selectedPlanId.value = pending !== '' ? pending : latestPlanForPlanet(planetParam.value);
+      return;
+    }
     if (!list.some(p => p.id === selectedPlanId.value)) {
-      const preferred =
-        (list.some(p => p.id === pendingPlanId) ? pendingPlanId : '') ||
-        latestPlanForPlanet(planetParam.value);
-      // 带星球参数时只认该星球的计划：找不到就清空，不能退回 list[0]，
-      // 否则界面显示 A 星球、需求与 ACT 却来自 B 星球。
-      selectedPlanId.value =
-        preferred !== '' ? preferred : planetParam.value === '' ? list[0].id : '';
+      selectedPlanId.value = pending !== '' ? pending : list[0].id;
     }
   },
   { immediate: true },
