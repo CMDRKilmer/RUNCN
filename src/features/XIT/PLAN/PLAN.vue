@@ -406,7 +406,7 @@ function calcBatchRuns(fb: FioBuilding, recipes: PlannedRecipe[], buildingCount:
   );
 }
 
-function calcDailyProfit(
+function calcDailyGrossMargin(
   fb: FioBuilding,
   recipes: PlannedRecipe[],
   buildingCount: number,
@@ -1034,7 +1034,7 @@ function getRecipeOutputs(fb: FioBuilding, recipeIdx: number): FioRecipeIO[] {
   return recipes[recipeIdx].Outputs.filter(out => out.CommodityTicker);
 }
 
-function rowProfitText(pb: PlannedBuilding): string {
+function rowGrossMarginText(pb: PlannedBuilding): string {
   const fb = findFioBuilding(pb.ticker);
   if (!fb || !isProductionBuilding(pb.ticker)) {
     return '--';
@@ -1043,11 +1043,11 @@ function rowProfitText(pb: PlannedBuilding): string {
   if (migrated.recipes.length === 0) {
     return '--';
   }
-  const profit = calcDailyProfit(fb, migrated.recipes, pb.count);
-  if (profit === undefined) {
+  const margin = calcDailyGrossMargin(fb, migrated.recipes, pb.count);
+  if (margin === undefined) {
     return '?';
   }
-  return formatCurrency(profit);
+  return formatCurrency(margin);
 }
 
 function wfOk(tier: WfTier): boolean {
@@ -1114,7 +1114,11 @@ function wfOk(tier: WfTier): boolean {
           <span :class="$style.colCount">数量</span>
           <span :class="$style.colRecipe">配方（槽数 × 配方）</span>
           <span :class="$style.colArea">面积</span>
-          <span :class="$style.colProfit">每日利润</span>
+          <span
+            :class="$style.colProfit"
+            data-tooltip="仅含配方产出 − 原料消耗，不含人口消耗品、建筑折损和生产税"
+            >每日毛利</span
+          >
           <span :class="$style.colDel"></span>
         </div>
 
@@ -1190,7 +1194,7 @@ function wfOk(tier: WfTier): boolean {
           <span :class="$style.colArea">
             {{ (findFioBuilding(pb.ticker)?.AreaCost ?? 0) * pb.count }}
           </span>
-          <span :class="$style.colProfit">{{ rowProfitText(pb) }}</span>
+          <span :class="$style.colProfit">{{ rowGrossMarginText(pb) }}</span>
           <span :class="$style.colDel">
             <PrunButton danger inline @click="onRemoveBuilding(idx)">✕</PrunButton>
           </span>
