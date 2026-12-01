@@ -81,6 +81,25 @@ const cartRows = computed(() =>
   })),
 );
 
+// 清掉历史脏数据：旧版拖拽排序会把一段文本当 ticker 写进购物车，物料表加载后剔除这些行，
+// 顺带保证 CBUY 拿到的是干净清单。
+watch(
+  () => materialsStore.fetched.value,
+  fetched => {
+    if (!fetched) {
+      return;
+    }
+    const items = cart.value.items;
+    const valid = items.filter(item => materialsStore.getByTicker(item.ticker));
+    if (valid.length === items.length) {
+      return;
+    }
+    replaceCartItems(valid);
+    setStatus(`已清理 ${items.length - valid.length} 条无效物品。`, true);
+  },
+  { immediate: true },
+);
+
 const allSelected = computed(
   () =>
     cart.value.items.length > 0 &&
@@ -105,18 +124,26 @@ const stationName = computed(() => getStationName(cart.value.exchange) ?? '--');
 const warehouseName = computed(() => getWarehouseName(cart.value.exchange));
 
 function addMaterial(ticker: string, amount = 1) {
+  // 只接受物料表里真实存在的 ticker：拖拽排序等场景可能把一段文本当成 ticker 传进来，
+  // 以前会变成「未知物品」排在明细末尾，并跟着进 CBUY 的物料清单。
+  const material = materialsStore.getByTicker(ticker.trim().toUpperCase());
+  if (!material) {
+    setStatus(`无法添加 ${ticker}：不是已知物料。`, true);
+    return;
+  }
+  const normalizedTicker = material.ticker;
   const normalizedAmount = Math.max(1, Math.ceil(amount));
-  const existing = cart.value.items.find(item => item.ticker === ticker);
+  const existing = cart.value.items.find(item => item.ticker === normalizedTicker);
   if (existing) {
     existing.amount += normalizedAmount;
   } else {
     cart.value.items.push({
-      ticker,
+      ticker: normalizedTicker,
       amount: normalizedAmount,
     });
   }
 
-  setStatus(`已加入 ${ticker} x${normalizedAmount}。`);
+  setStatus(`已加入 ${normalizedTicker} x${normalizedAmount}。`);
 }
 
 function addFirstFilteredMaterial() {
@@ -129,18 +156,39 @@ function addFirstFilteredMaterial() {
   addMaterial(first.ticker);
 }
 
+// 自定义 MIME 区分「从物料目录拖进来」和「表内拖手柄排序」：
+// 两者都会在购物车容器上触发 drop，只认带这个类型的拖拽，排序就不会再往购物车里塞垃圾行。
+const CART_DRAG_MIME = 'application/x-runcn-cart-material';
+const catalogDragging = ref<string | undefined>();
+
 function onCatalogDragStart(event: DragEvent, ticker: string) {
+  catalogDragging.value = ticker;
+  event.dataTransfer?.setData(CART_DRAG_MIME, ticker);
   event.dataTransfer?.setData('text/plain', ticker);
   if (event.dataTransfer) {
     event.dataTransfer.effectAllowed = 'copy';
   }
 }
 
+function onCatalogDragEnd() {
+  catalogDragging.value = undefined;
+  cartDropActive.value = false;
+}
+
+function onCartDragOver(event: DragEvent) {
+  if (event.dataTransfer?.types.includes(CART_DRAG_MIME)) {
+    cartDropActive.value = true;
+  }
+}
+
 function onCartDrop(event: DragEvent) {
   event.preventDefault();
   cartDropActive.value = false;
-  const ticker = event.dataTransfer?.getData('text/plain')?.trim().toUpperCase();
-  if (!ticker) {
+  // 只认目录拖拽；表内排序（handle）没有这个类型，直接忽略。
+  const ticker =
+    event.dataTransfer?.getData(CART_DRAG_MIME)?.trim() || catalogDragging.value?.trim() || '';
+  catalogDragging.value = undefined;
+  if (ticker === '') {
     return;
   }
 
@@ -366,7 +414,8 @@ function setStatus(message: string, isError = false) {
               :key="material.ticker"
               :class="$style.materialRow"
               draggable="true"
-              @dragstart="onCatalogDragStart($event, material.ticker)">
+              @dragstart="onCatalogDragStart($event, material.ticker)"
+              @dragend="onCatalogDragEnd">
               <div :class="$style.materialMeta">
                 <strong :class="$style.materialTicker">{{ material.ticker }}</strong>
                 <span :class="$style.materialName">{{ localizedMaterialName(material) }}</span>
@@ -384,7 +433,7 @@ function setStatus(message: string, isError = false) {
         <SectionHeader>购物车明细</SectionHeader>
         <div
           :class="[$style.panel, $style.dropzone, cartDropActive ? $style.dropActive : '']"
-          @dragover.prevent="cartDropActive = true"
+          @dragover.prevent="onCartDragOver"
           @dragleave="onCartDragLeave"
           @drop="onCartDrop">
           <table :class="$style.cartTable">
