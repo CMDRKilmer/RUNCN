@@ -221,9 +221,14 @@ check('未指定星球：按基础建材折损，生产税为 0', failures => {
 check('指定星球缺少生产税规则时利润置空', failures => {
   resetStores();
   const result = comparePlanAtMarket(makeBasePlan(), makeEnv({ productionFees: undefined }), 'AI1');
-  expectEqual(failures, '生产税为空', undefined, result?.productionFees);
-  expectEqual(failures, '税额汇总为空', undefined, result?.feeTotal);
-  expectEqual(failures, '日利润置空', undefined, result?.profit);
+  expectEqual(failures, '比较结果存在', true, result !== undefined);
+  if (result === undefined) {
+    return;
+  }
+  expectClose(failures, '折损仍正常计算', 16.444444444444443, result.maintenance);
+  expectEqual(failures, '生产税为空', undefined, result.productionFees);
+  expectEqual(failures, '税额汇总为空', undefined, result.feeTotal);
+  expectEqual(failures, '日利润置空', undefined, result.profit);
 });
 
 check('开采建筑 EXT 计入折损与生产税', failures => {
@@ -245,8 +250,13 @@ check('开采建筑 EXT 计入折损与生产税', failures => {
 check('畸形生产税数组项安全返回待核算而不抛错', failures => {
   resetStores();
   const result = comparePlanAtMarket(makeBasePlan(), makeEnv({ productionFees: [null] }), 'AI1');
-  expectEqual(failures, '生产税为空', undefined, result?.productionFees);
-  expectEqual(failures, '日利润置空', undefined, result?.profit);
+  expectEqual(failures, '比较结果存在', true, result !== undefined);
+  if (result === undefined) {
+    return;
+  }
+  expectClose(failures, '折损仍正常计算', 16.444444444444443, result.maintenance);
+  expectEqual(failures, '生产税为空', undefined, result.productionFees);
+  expectEqual(failures, '日利润置空', undefined, result.profit);
 });
 
 console.log(
