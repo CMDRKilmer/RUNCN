@@ -29,6 +29,7 @@ export function useChainPlanning(input: {
   ships: () => DispatchShip[];
   bases: () => ChainPlannerBase[];
   manualBaseOrder?: () => boolean;
+  maxSupplyDays?: () => number | undefined;
 }) {
   const selectedShips = computed(input.ships);
   const selectedBases = computed(input.bases);
@@ -189,9 +190,14 @@ export function useChainPlanning(input: {
     };
     const resupplyBases = bases.filter(base => base.config.resupply);
     if (resupplyBases.length === 0) {
-      return planAt();
+      return { ...planAt(), fittedDays: undefined };
     }
-    const cap = Math.max(...resupplyBases.map(base => getSuppliesCap(base.site)));
+    const storageCap = Math.max(...resupplyBases.map(base => getSuppliesCap(base.site)));
+    const requestedDays = input.maxSupplyDays?.();
+    const cap =
+      requestedDays !== undefined && Number.isFinite(requestedDays)
+        ? Math.max(0, Math.min(requestedDays, storageCap))
+        : storageCap;
     const days = fitTargetDays(cap, target => {
       const candidate = planAt(target);
       if (!candidate.plan || !fitsChainPlan(candidate.plan)) {
@@ -204,7 +210,7 @@ export function useChainPlanning(input: {
         parts.every(shipPlan => fitsChainPlan(shipPlan.plan))
       );
     });
-    return planAt(days);
+    return { ...planAt(days), fittedDays: days };
   }
 
   // 基础规划（未含到达时刻产出）：决定站点顺序，供飞行预估与「站→船」映射。
@@ -482,6 +488,7 @@ export function useChainPlanning(input: {
     return hours.size === 0 ? fittedBaseRoute.value : fitChainRoute(hours);
   });
   const plan = computed(() => fittedRoute.value?.plan);
+  const fittedSupplyDays = computed(() => fittedRoute.value?.fittedDays);
 
   const loading = computed(
     () =>
@@ -660,6 +667,7 @@ export function useChainPlanning(input: {
     timeAlloc,
     shipPlans,
     basePlan,
+    fittedSupplyDays,
     loading,
     unusedShipCount,
     allocBanner,

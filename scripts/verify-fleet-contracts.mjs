@@ -1143,6 +1143,78 @@ await check('a disposed planning scope cannot publish its pending result', async
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(planning.flightEstimates.value.size, 0);
 });
+await check(
+  'single-trip maxSupplyDays caps target days while respecting ship and base capacities',
+  () => {
+    const bs = bases();
+    for (const base of bs) {
+      base.config.resupply = true;
+      fixture.analyses[base.siteId] = { suppliesCapDays: 30 };
+      fixture.bills[base.siteId] = config => {
+        const cap = fixture.analyses[base.siteId]?.suppliesCapDays ?? Infinity;
+        const days = Math.max(0, Math.min(config.days, cap));
+        return days > 0 ? { RAT: Math.ceil(days) } : {};
+      };
+    }
+    const vessel = ship('S1');
+    Object.assign(vessel.cargoStore, { weightCapacity: 12, volumeCapacity: 12 });
+    const maxDays = ref(5);
+    const scope = effectScope();
+    try {
+      const planning = scope.run(() =>
+        useChainPlanning({
+          ships: () => [vessel],
+          bases: () => bs,
+          maxSupplyDays: () => maxDays.value,
+        }),
+      );
+      // Requested 5d fits both ship (12t = 6d for 2 bases) and storage cap (30d).
+      assert.equal(planning.fittedSupplyDays.value, 5);
+      assert.equal(planning.shipPlans.value[0].plan.stops[0].days, 5);
+      assert.equal(planning.shipPlans.value[0].plan.stops[0].unloadCx.RAT, 5);
+      assert.equal(planning.shipPlans.value[0].plan.stops[1].unloadCx.RAT, 5);
+
+      // Requested 20d exceeds ship remaining capacity (12t -> 6d): clamped to 6d.
+      maxDays.value = 20;
+      assert.equal(planning.fittedSupplyDays.value, 6);
+      assert.equal(planning.shipPlans.value[0].plan.stops[0].unloadCx.RAT, 6);
+      assert.equal(planning.shipPlans.value[0].plan.stops[1].unloadCx.RAT, 6);
+
+      // Clearing to undefined restores auto-fit (still 6d under 12t ship).
+      maxDays.value = undefined;
+      assert.equal(planning.fittedSupplyDays.value, 6);
+
+      // Lowering to 3d reactively shrinks the plan.
+      maxDays.value = 3;
+      assert.equal(planning.fittedSupplyDays.value, 3);
+      assert.equal(planning.shipPlans.value[0].plan.stops[0].unloadCx.RAT, 3);
+    } finally {
+      scope.stop();
+    }
+
+    // Large ship (100t) with tighter base storage caps (A=8d, B=4d): requested 20d clamps to 8d overall and 4d for B.
+    fixture.analyses.A = { suppliesCapDays: 8 };
+    fixture.analyses.B = { suppliesCapDays: 4 };
+    const bigShip = ship('S2');
+    const scope2 = effectScope();
+    try {
+      const planning = scope2.run(() =>
+        useChainPlanning({
+          ships: () => [bigShip],
+          bases: () => bs,
+          maxSupplyDays: () => 20,
+        }),
+      );
+      assert.equal(planning.fittedSupplyDays.value, 8);
+      assert.equal(planning.shipPlans.value[0].plan.stops[0].days, 8);
+      assert.equal(planning.shipPlans.value[0].plan.stops[0].unloadCx.RAT, 8);
+      assert.equal(planning.shipPlans.value[0].plan.stops[1].days, 4);
+      assert.equal(planning.shipPlans.value[0].plan.stops[1].unloadCx.RAT, 4);
+    } finally {
+      scope2.stop();
+    }
+  },
+);
 // 原生 RT：服务器航线（玩家可能改过）与本地记录合并时，只有输入完全一致才沿用预计时长。
 // refuels 项可以是油罐名（补满），也可以是 { tank, limited }（游戏里改成固定数量）。
 const refuelsOf = waypoint =>
