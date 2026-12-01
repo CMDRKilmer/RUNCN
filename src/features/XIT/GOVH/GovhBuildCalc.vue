@@ -952,7 +952,7 @@ onUnmounted(() => {
               data-govh-build-planet />
           </Active>
           <div :class="$style.actionBar">
-            <PrunButton dark @click="refreshPrices">更新价格</PrunButton>
+            <PrunButton primary @click="refreshPrices">更新价格</PrunButton>
             <PrunButton dark @click="resetAll">清空</PrunButton>
             <PrunButton
               primary
