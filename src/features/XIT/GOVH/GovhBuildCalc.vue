@@ -139,6 +139,12 @@ const warehouseUnknown = computed(() => warehouseOriginUnknown.value && warehous
 // 已经修完的账单。所以刷新期间也拦住「当前等级起」的导出（0 级起不受影响）。
 const snapshotRefreshing = computed(() => props.snapshotLoading === true);
 
+/** 目标星球与读数星球不同时的满足度占位：不能借源星球的数，也不能假定已有供给。 */
+const ZERO_FULFILLMENT = Object.fromEntries(INFRA_NEEDS.map(need => [need, 0])) as Record<
+  Need,
+  number
+>;
+
 // ── 行星项目建成状态 ──
 // 数据来自 PLI 窗口的「行星项目」区块：那里**只列已建成的项目**，命中即代表已建成。
 // 读不到（窗口超时 / 星球无效）时统一显示「—」，不猜。
@@ -663,6 +669,12 @@ function stepCost(code: string, from: number, to: number): number {
 }
 
 async function applyRecommend() {
+  // 同星球刷新期间父组件会保留旧快照：这时推荐用的是旧人口 / 满足度，刷新完成后
+  // 也不会自动重算，旧目标会一直留着并可导出。等新数据到了再推。
+  if (props.snapshotLoading === true) {
+    info.value = '正在刷新星球数据，读完再推荐（否则会按旧人口与满足度计算）。';
+    return;
+  }
   // 首次点「推荐」时才订报价：stepCost 要按市价排序，没有报价只能按占位价。
   if (!pricesSubscribed.value) {
     await settlePrices(priceTickers.value);
@@ -697,9 +709,12 @@ async function applyRecommend() {
     origin: startLevels.value,
     // 真实现有等级：选「0 级起」时起点全 0，但星球上的基建还在贡献满足度，
     // 不能被当成基地给的免费基线（否则推荐会认为需求已满足、返回空清单）。
-    existing: snapshot.levels,
+    // 目标星球与读数星球不同（foreignTarget）时不能再借源星球的等级与满足度：
+    // 那边的基地 / 住房供给不属于目标星球，反推出来的基线会让「1 座基地的新星球」
+    // 看起来已经满足，从而漏掉该建的建筑。此时按零基线算，宁可多建也不少建。
+    existing: foreignTarget ? {} : snapshot.levels,
     baseSupply: basePoints === undefined ? undefined : { SAFETY: basePoints, HEALTH: basePoints },
-    fulfillment: snapshot.fulfillment,
+    fulfillment: foreignTarget ? ZERO_FULFILLMENT : snapshot.fulfillment,
     cost: stepCost,
   });
   // 只升不降：已建成的等级是硬下限，推荐结果永远不能把它调低（拆建筑 = 白扔材料）。
