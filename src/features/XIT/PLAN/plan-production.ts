@@ -1,7 +1,17 @@
 import { EXPERT_BONUSES } from '@src/core/experts';
-import type { FioRecipe } from './fio-buildings';
+import type { FioBuilding, FioRecipe } from './fio-buildings';
+import { tierToLevel, wfTiers } from './plan-housing';
+import type { PlanetProductionFee } from './plan-planet';
 import type { PlannedBuilding, PlannedRecipe } from './tile-state';
 import type { WorkforceNeed } from './workforce-needs';
+
+const DAY_MS = 86_400_000;
+export const BUILDING_DEGRADATION_DAYS = 180;
+const RESOURCE_BUILDINGS = new Set(['EXT', 'RIG', 'COL']);
+
+export function isProductionBuildingInfo(building: FioBuilding) {
+  return building.Recipes.length > 0 || RESOURCE_BUILDINGS.has(building.Ticker);
+}
 
 export function migrateBuilding(pb: PlannedBuilding): PlannedBuilding {
   if (pb.recipes !== undefined) {
@@ -64,4 +74,80 @@ export function planWorkforceConsumption(
     result[ticker] = Math.max(1, Math.ceil(result[ticker]));
   }
   return result;
+}
+
+export interface ProductionFeeLine {
+  building: FioBuilding;
+  recipe: FioRecipe;
+  batches: number;
+}
+
+export function getPlanProductionFees(
+  lines: ProductionFeeLine[],
+  rules: PlanetProductionFee[] | undefined,
+) {
+  const total = new Map<string, number>();
+  for (const { building, recipe, batches } of lines) {
+    const fees = getDailyProductionFees(building, recipe.DurationMs, batches, rules);
+    if (fees === undefined) {
+      return undefined;
+    }
+    for (const [currency, amount] of fees) {
+      total.set(currency, (total.get(currency) ?? 0) + amount);
+    }
+  }
+  return total;
+}
+
+export function getDailyProductionFees(
+  building: FioBuilding,
+  durationMs: number,
+  dailyBatches: number,
+  rules: PlanetProductionFee[] | undefined,
+) {
+  const fees = new Map<string, number>();
+  const workers = wfTiers.reduce((total, tier) => total + building[tier], 0);
+  if (building.Expertise === null || workers === 0 || rules?.length === 0) {
+    return fees;
+  }
+  if (rules === undefined) {
+    return undefined;
+  }
+
+  const standardDays = (durationMs * dailyBatches) / DAY_MS;
+  for (const tier of wfTiers) {
+    if (building[tier] === 0) {
+      continue;
+    }
+    const rule = rules.find(
+      x => x.Category === building.Expertise && x.WorkforceLevel === tierToLevel[tier],
+    );
+    if (rule === undefined || !Number.isFinite(rule.FeeAmount) || rule.FeeAmount < 0) {
+      return undefined;
+    }
+    if (rule.FeeAmount === 0) {
+      continue;
+    }
+    if (!rule.FeeCurrency) {
+      return undefined;
+    }
+    const fee = (building[tier] / workers) * rule.FeeAmount * standardDays;
+    fees.set(rule.FeeCurrency, (fees.get(rule.FeeCurrency) ?? 0) + fee);
+  }
+  return fees;
+}
+
+export function hasFeeCurrencyMismatch(
+  fees: ReadonlyMap<string, number> | undefined,
+  currency: string | undefined,
+) {
+  if (fees === undefined) {
+    return false;
+  }
+  for (const code of fees.keys()) {
+    if (code !== currency) {
+      return true;
+    }
+  }
+  return false;
 }
