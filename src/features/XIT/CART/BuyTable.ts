@@ -26,8 +26,8 @@ xit.add({
   optionalParameters:
     '星球编码、CX <交易所代码>、REPD、GOVH 或 RECIPE。留空则使用 XIT CART 购物车。',
   contextItems: () => [{ cmd: 'XIT CART' }],
-  // 4 个交易所卡片并排不换行的最小可用宽度：卡片 132px × 4 + 3 个 6px 间距
-  // ≈ 546px，再加窗口内边距与右侧滚动条；高度给足表格可见行数。
-  bufferSize: [700, 560],
+  // 925×560：四张交易所卡片并排后，明细表的价格列与「最优来源」仍能完整显示，
+  // 高度给足常见的十几行物料。
+  bufferSize: [925, 560],
   component: () => BuyTable,
 });

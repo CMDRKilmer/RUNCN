@@ -301,6 +301,16 @@ html[data-rp-theme][data-rp-theme][data-rp-theme] [class*="ShipFuel__container"]
 html[data-rp-theme][data-rp-theme][data-rp-theme] [class*="ShipFuel__container"] [class*="ProgressBar__secondary"]::-webkit-progress-value {
   background-color: var(--rp-skin-sfc-fuel-ftl, var(--rp-skin-ink, currentColor)) !important;
 }
+/* XIT PSEARCH 筛选 chip 选中态：通用降饱和会把带色背景洗成近透明、
+   边框洗成灰白，选中和未选中几乎看不出差别。这里给回实底 + 深墨字 + 实边框，
+   并保证「任意 / 低 / 中 / 高」全选时四个都同样明显。 */
+html[data-rp-theme] [class*='rp-PSEARCH__chipOn'] {
+  background-color: var(--rp-skin-active-bg) !important;
+  border-color: var(--rp-skin-selection) !important;
+  color: var(--rp-skin-ink) !important;
+  -webkit-text-fill-color: var(--rp-skin-ink) !important;
+  font-weight: 600 !important;
+}
 html[data-rp-theme] * { scrollbar-color: var(--rp-skin-scroll-thumb) var(--rp-skin-bg); }
 `;
 
