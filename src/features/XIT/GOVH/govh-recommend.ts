@@ -10,6 +10,7 @@
 
 import {
   INFRA_NEEDS,
+  NEEDS,
   applyCapping,
   computeNeeded,
   type InfraNeed,
@@ -108,25 +109,24 @@ export function recommendLevels(input: RecommendInput): RecommendResult {
   // 不会出现「把 SST 清零、改建 SDP」这种方案——现有建筑的等级只会被保留或提高。
   // 反过来，如果另一类建筑从 0 建到 1 级更划算（需求增长、现有等级已很高时常见），
   // 允许直接新建，不受「必须沿用现有类型」的限制。
-  // 目标不是无条件 100%：五类需求按层级封顶（上一层不超过下面各层的最低值）。
-  // 维生只有 60% 时，安全 / 健康 / 舒适…建到 100% 也换不来任何幸福度——原来的做法是
-  // 先把料全加上、再在预览里 applyCapping 把结果压回去，等于先算出多余的账单。
-  // 这里每轮按「当前供给比例」重算一次可达上限，贪心只补到上限为止。
-  const reachableCeil = (): Record<InfraNeed, number> => {
-    const ratio = Object.fromEntries(
-      INFRA_NEEDS.map(need => [
-        need,
-        target[need] > 0 ? Math.max(0, added[need]) / target[need] : 1,
-      ]),
-    ) as Record<Need, number>;
-    const capped = applyCapping(ratio).fulfillment;
-    return Object.fromEntries(
-      INFRA_NEEDS.map(need => [need, target[need] * capped[need]]),
-    ) as Record<InfraNeed, number>;
-  };
+  // 目标不是无条件 100%：维生现值（POPR）是硬上限，五类需求再按层级互相封顶
+  // （上一层不超过下面各层的最低值）。维生只有 60% 时，安全 / 健康 / 舒适…
+  // 建到 100% 也换不来任何幸福度，先把料全加上再在预览里压回去等于多算账单。
+  //
+  // 上限必须由「想要 100% + 实际维生现值」推出来，不能用当前 added 的比例推：
+  // applyCapping 只会降低比例，用当前值反推得到的上限永远不高于已有供给，
+  // 空星球会因此一步都加不上去。
+  const lifeCap = Math.max(0, Math.min(1, input.fulfillment.LIFE_SUPPORT ?? 1));
+  const desired = Object.fromEntries(
+    NEEDS.map(need => [need, need === 'LIFE_SUPPORT' ? lifeCap : 1]),
+  ) as Record<Need, number>;
+  const cappedRatio = applyCapping(desired).fulfillment;
+  const ceiling = Object.fromEntries(
+    INFRA_NEEDS.map(need => [need, target[need] * cappedRatio[need]]),
+  ) as Record<InfraNeed, number>;
 
   for (let guard = 0; guard < usableBuildings.length * BUILDING_MAX_LEVEL + 1; guard++) {
-    const ceil = reachableCeil();
+    const ceil = ceiling;
     const deficits = INFRA_NEEDS.filter(need => added[need] + 1e-9 < ceil[need]);
     if (deficits.length === 0) {
       break;
@@ -175,7 +175,8 @@ export function recommendLevels(input: RecommendInput): RecommendResult {
     }
   }
 
-  const unmet = INFRA_NEEDS.filter(need => added[need] < target[need]);
+  // 「顶到 10 级仍不足」按可达上限判断：维生 60% 时停在 60% 是预期结果，不该报不足。
+  const unmet = INFRA_NEEDS.filter(need => added[need] + 1e-9 < ceiling[need]);
   return {
     levels,
     needs: Object.fromEntries(
