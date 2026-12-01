@@ -2,16 +2,16 @@
 //
 // 数据来源（仅开发期一次性查阅，运行时零网络）：
 //   - 需求分层 / 封顶 / 幸福度：https://pct.fnar.net/population-infrastructure/
-//   - 基建表 UPKEEP_BUILDINGS / 权重 HAPPINESS_WEIGHTS：oogcapitalmanagement.com/infra-data.js
-//   - 求解算法 computeCheapestFulfillment：oogcapitalmanagement.com/governor-calc.js
-//   - 计算示例：https://oogcapitalmanagement.com/governor-helper/?planet=EUU
+//   - 基建表 UPKEEP_BUILDINGS / 权重 HAPPINESS_WEIGHTS：外部基建计算器的 infra-data
+//   - 求解算法 computeCheapestFulfillment：外部基建计算器的 governor-calc
+//   - 计算示例：外部基建计算器的 governor-helper 示例
 // 抓取日期 2026-11-10，与 docs/game/governor-helper-plan.md 同步维护。
 //
 // 本文件只放纯数据与纯函数：不 import Vue / DOM / FIO / 游戏 store。
 // 运行时输入全部由 govh-dom.ts（POPR / POPI / POPID DOM）与调用方
 // （sitesStore 基地数、cxobStore 价格）从游戏本地补入。绝不回退外部价格源。
 //
-// 核心机制（与 oog 官方一致）：
+// 核心机制（与外部基建计算器一致）：
 //   - 每种物料独立提供其建筑需求贡献的 1/n（n=该建筑物料数）；
 //   - fulfillment = provided / needed；满足度按 4 层封顶；
 //   - 维生由住房 / 星球肥沃度决定，政府补给改变不了它；求解时按
@@ -125,7 +125,7 @@ export const HAPPINESS_WEIGHTS: Record<WorkforceLevel, Record<Need, number>> = {
 // 游戏显示的幸福度 = 最近 5 周加权平均（v1 展示游戏给定值，此表供参考）。
 export const HAPPINESS_WEEK_WEIGHTS = [0.4, 0.25, 0.2, 0.1, 0.05] as const;
 
-// ── 14 座基建建筑（实机 POPI 列表，顺序与游戏 / oog infra-data.js 一致）──
+// ── 14 座基建建筑（实机 POPI 列表，顺序与游戏内的基本一致）──
 // materials 是这座建筑维护要用的物料清单（不含任何消耗速率）；
 // needs 是全部物料供给时每 1 级提供的需求单位。
 // 本插件不涉及「日耗」：备货是一次性填满两格仓，容量直接查
@@ -571,7 +571,7 @@ export function computeHappiness(
   return result;
 }
 
-// 生成全部 (building, material) 选项（与 oog allOptions 对应）。
+// 生成全部 (building, material) 选项（与外部基建计算器的 allOptions 对应）。
 function buildOptions(input: GovhInput): SupplyOption[] {
   const options: SupplyOption[] = [];
   for (const building of UPKEEP_BUILDINGS) {
@@ -805,7 +805,7 @@ export function solve(input: GovhInput): GovhResult {
   } else if (input.fillAll) {
     selected = new Set(options.filter(o => o.capacityKnown).map(o => o.key));
   } else {
-    // ── Phase 1：逐需求贪心（沿用 oog 两阶段思路）──────────────────────
+    // ── Phase 1：逐需求贪心（沿用两阶段思路）──────────────────────
     // 免费基线（已满仓的物料）由 computeProvided 自动计入，不需要采购，
     // 因此不进入 selected；selected 始终表示「这次真正要买的物料」。
     selected = new Set();

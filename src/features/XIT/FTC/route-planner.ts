@@ -653,7 +653,7 @@ export function buildEstimatedSegmentRows(
   const tank = ship.stlFuelCapacity;
 
   // 记录的原生秒数合理性校验：stlSegmentsStore 不区分飞船/配置，可能混入其它船
-  // 甚至旧配置的记录（如 OOG LCB 曾出现 71.6M km / 2h58m = 6708 km/s 的异常记录，
+  // 甚至旧配置的记录（如 LCB 曾出现 71.6M km / 2h58m = 6708 km/s 的异常记录，
   // 而本船段模型速度 ~19.8k/33.9k km/s）。记录速度若偏离本船段模型速度过远
   // （<0.5× 或 >2×），判为非同船记录，回退模型时长。
   function recordedSeconds(
