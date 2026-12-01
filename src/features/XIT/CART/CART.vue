@@ -83,7 +83,11 @@ const cartRows = computed(() =>
 
 // 无效行（物料表里查不到的 ticker）不自动删除：它可能来自导入或历史数据，交给用户主动清理，
 // 避免物料表刚加载就把保存的购物车改掉。
-const invalidRows = computed(() => cartRows.value.filter(row => row.material === undefined));
+// 物料表没加载完时 getByTicker 全部返回 undefined，此时不能把它当「无效行」，
+// 否则清理按钮会把整个购物车清空。
+const invalidRows = computed(() =>
+  materialsStore.fetched.value ? cartRows.value.filter(row => row.material === undefined) : [],
+);
 
 function cleanInvalidItems() {
   const removed = invalidRows.value.length;
