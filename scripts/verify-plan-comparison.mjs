@@ -2,10 +2,10 @@
 // JH 方案对比（真实模块 src/features/XIT/PLAN/plan-comparison.ts 与 plan-production.ts）。
 // 退出码：0 = 全通过（末行 PASS n/n）；1 = 有失败（FAIL <场景> expected=… actual=…）。
 //
-// 覆盖（6 个场景）：① 生产税 + 生产建筑折损（1/180）计入日利润，非生产建筑不计折损；
+// 覆盖（7 个场景）：① 生产税 + 生产建筑折损（1/180）计入日利润，非生产建筑不计折损；
 //      ② CoGC 效率提升同步放大生产税而不放大折损；③ 生产税币种与交易所不一致时利润置空并告警；
 //      ④ 未指定星球按基础建材折损且生产税为 0；⑤ 指定星球缺少生产税规则时利润置空；
-//      ⑥ 开采建筑（EXT）FIO 配方为空时仍计入折损与生产税。
+//      ⑥ 开采建筑（EXT）FIO 配方为空时仍计入折损与生产税；⑦ 畸形费率项安全置空不抛错。
 // 局限：不覆盖 Vue 面板渲染与实时 FIO 网络拉取。
 import { register } from 'node:module';
 
@@ -240,6 +240,13 @@ check('开采建筑 EXT 计入折损与生产税', failures => {
   expectClose(failures, 'EXT 每日生产税', 50, result?.feeTotal);
   // 产出 18×(86400000/44434286)×50 ≈ 1749.99998875，人口 60 Pioneer 消耗 ceil(2.4)=3 DW → 60，净 1689.99998875 - 折损 - 50。
   expectClose(failures, 'EXT 日利润估算', 1630.2222109696504, result?.profit);
+});
+
+check('畸形生产税数组项安全返回待核算而不抛错', failures => {
+  resetStores();
+  const result = comparePlanAtMarket(makeBasePlan(), makeEnv({ productionFees: [null] }), 'AI1');
+  expectEqual(failures, '生产税为空', undefined, result?.productionFees);
+  expectEqual(failures, '日利润置空', undefined, result?.profit);
 });
 
 console.log(

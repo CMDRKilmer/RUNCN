@@ -110,7 +110,7 @@ export function getDailyProductionFees(
   if (building.Expertise === null || workers === 0 || rules?.length === 0) {
     return fees;
   }
-  if (rules === undefined) {
+  if (rules === undefined || rules.some(x => typeof x !== 'object' || x === null)) {
     return undefined;
   }
 

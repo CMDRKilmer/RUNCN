@@ -288,6 +288,12 @@ const workforceProvided = computed(() => {
   return result;
 });
 
+function readValidQuote(value: number | null | undefined) {
+  return value !== undefined && value !== null && Number.isFinite(value) && value > 0
+    ? value
+    : undefined;
+}
+
 // 使用 PLAN 磁贴的交易所设置获取价格
 function getPlanPrice(ticker?: string | null): number | undefined {
   if (!ticker) {
@@ -311,34 +317,33 @@ function getPlanPrice(ticker?: string | null): number | undefined {
   }
 
   if (mmMaterials.has(upper)) {
-    return exchangeData.get(ticker)?.MMBuy ?? 0;
+    return readValidQuote(exchangeData.get(ticker)?.MMBuy);
   }
 
   const tickerInfo = exchangeData.get(ticker);
   if (!tickerInfo) {
-    return 0;
+    return undefined;
   }
 
   const method = userData.settings.pricing.method;
   switch (method) {
     case 'ASK':
-      return tickerInfo.Ask ?? 0;
+      return readValidQuote(tickerInfo.Ask);
     case 'BID':
-      return tickerInfo.Bid ?? 0;
+      return readValidQuote(tickerInfo.Bid);
     case 'AVG':
-      return tickerInfo.PriceAverage ?? 0;
+      return readValidQuote(tickerInfo.PriceAverage);
     case 'VWAP7D':
-      return tickerInfo.VWAP7D ?? 0;
+      return readValidQuote(tickerInfo.VWAP7D);
     case 'VWAP30D':
-      return tickerInfo.VWAP30D ?? 0;
+      return readValidQuote(tickerInfo.VWAP30D);
     case 'DEFAULT':
       return (
-        tickerInfo.VWAP7D ??
-        tickerInfo.VWAP30D ??
-        tickerInfo.PriceAverage ??
-        tickerInfo.Ask ??
-        tickerInfo.Bid ??
-        0
+        readValidQuote(tickerInfo.VWAP7D) ??
+        readValidQuote(tickerInfo.VWAP30D) ??
+        readValidQuote(tickerInfo.PriceAverage) ??
+        readValidQuote(tickerInfo.Ask) ??
+        readValidQuote(tickerInfo.Bid)
       );
   }
   return undefined;
@@ -561,6 +566,9 @@ const exchangeCurrency = computed(() => exchangesStore.getByCode(exchange.value)
 
 // 每日建筑折损（仅生产/开采建筑，按建造建材估值 ÷ 180）。
 const dailyMaintenance = computed<number | undefined>(() => {
+  if (planet.value.trim() && planetEnv.value === undefined) {
+    return undefined;
+  }
   const prodBuildings = buildings.value.filter(pb => isProductionBuilding(pb.ticker));
   const mats = collectPlanMaterials({ buildings: prodBuildings }, planetEnv.value);
   let total = 0;
@@ -692,6 +700,10 @@ const sortedWorkforceConsumption = computed(() => {
 });
 
 const dailyWorkforceCost = computed<number | undefined>(() => {
+  const needsWorkers = Object.values(workforceNeeded.value).some(x => x > 0);
+  if (needsWorkers && !workforceNeedsStore.fetched) {
+    return undefined;
+  }
   let total = 0;
   for (const [ticker, amount] of Object.entries(dailyWorkforceConsumption.value)) {
     const price = getWfPrice(ticker);
