@@ -248,31 +248,36 @@ watch(singleMarketMode, enabled => {
   }
 });
 
+/** 已勾选建材的合计用量。一个都没勾时是空对象。 */
+function collectSelected(): Record<string, number> {
+  const bucket: Record<string, number> = {};
+  for (const c of components.value) {
+    if (selectedTickers.value.has(c.ticker)) {
+      bucket[c.ticker] = (bucket[c.ticker] ?? 0) + c.amount;
+    }
+  }
+  return bucket;
+}
+
 const actGroups = computed(() => {
   const forced = forcedExchange.value;
   if (forced !== '') {
-    const bucket: Record<string, number> = {};
-    for (const c of components.value) {
-      if (!selectedTickers.value.has(c.ticker)) {
-        continue;
-      }
-      bucket[c.ticker] = (bucket[c.ticker] ?? 0) + c.amount;
-    }
-    return new Map([[forced, bucket]]);
+    // 一个建材都没勾时不能返回「指定市场 + 空清单」：Map.size 会是 1，
+    // 「生成 ACT」照常可点，生成出 materials 为空的包，还可能覆盖同名包。
+    const bucket = collectSelected();
+    return Object.keys(bucket).length === 0
+      ? new Map<string, Record<string, number>>()
+      : new Map([[forced, bucket]]);
   }
   if (singleMarketMode.value) {
     const code = cheapestSingleExchange.value;
     if (!code) {
       return new Map<string, Record<string, number>>();
     }
-    const bucket: Record<string, number> = {};
-    for (const c of components.value) {
-      if (!selectedTickers.value.has(c.ticker)) {
-        continue;
-      }
-      bucket[c.ticker] = (bucket[c.ticker] ?? 0) + c.amount;
-    }
-    return new Map([[code, bucket]]);
+    const bucket = collectSelected();
+    return Object.keys(bucket).length === 0
+      ? new Map<string, Record<string, number>>()
+      : new Map([[code, bucket]]);
   }
   return selectedByExchange.value;
 });
