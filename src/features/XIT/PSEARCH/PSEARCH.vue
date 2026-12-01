@@ -40,6 +40,10 @@ const keyword = ref('');
 const surfaceMode = ref<'any' | 'rock' | 'gas'>('any');
 const fertilityMin = ref<number | undefined>();
 const freePlotsMin = ref<number | undefined>();
+// v-model.number 在输入框被清空时给出 ''（不是 undefined），直接当条件用会把
+// 「清空了」当成「填了 0」——统一规范化成 number | undefined。
+const fertilityMinValue = computed(() => asNumber(fertilityMin.value));
+const freePlotsMinValue = computed(() => asNumber(freePlotsMin.value));
 const gravityFilter = ref(new Set<PlanetTrait>());
 const pressureFilter = ref(new Set<PlanetTrait>());
 const temperatureFilter = ref(new Set<PlanetTrait>());
@@ -103,7 +107,7 @@ const detailsLoading = ref(false);
 const detailRequested = new Set<string>();
 
 const hasPopr = computed(() => Object.keys(popr.value).length > 0);
-const wfActive = computed(() => WF_KEYS.some(key => wfFilter.value[key] !== undefined));
+const wfActive = computed(() => WF_KEYS.some(key => asNumber(wfFilter.value[key]) !== undefined));
 
 const sortKey = ref<'fertility' | 'plots' | 'jumps'>('fertility');
 const limit = ref(120);
@@ -346,10 +350,10 @@ const activeFilterCount = computed(() => {
   if (surfaceMode.value !== 'any') {
     n++;
   }
-  if (fertilityMin.value !== undefined) {
+  if (fertilityMinValue.value !== undefined) {
     n++;
   }
-  if (freePlotsMin.value !== undefined) {
+  if (freePlotsMinValue.value !== undefined) {
     n++;
   }
   // 三档全选等于不过滤，和「任意」一样不计入条件数。
@@ -446,8 +450,8 @@ const wfUnread = computed(() => {
 const matched = computed<SearchPlanet[]>(() => {
   const all = cache.value?.planets ?? [];
   const word = keyword.value.trim().toLowerCase();
-  const fert = fertilityMin.value;
-  const plots = freePlotsMin.value;
+  const fert = fertilityMinValue.value;
+  const plots = freePlotsMinValue.value;
   const ticker = resourceTicker.value;
   const rows = all.filter(p => {
     if (surfaceMode.value === 'rock' && !p.surface) {
@@ -481,19 +485,21 @@ const matched = computed<SearchPlanet[]>(() => {
         return false;
       }
     }
-    if (needLocalMarket.value && !p.hasLocalMarket) {
+    // 设施以 facilityOf 为准（有详情用详情，否则退索引）：索引里的 WAR/ADM
+    // 会缺项，若筛选只看索引，会把实际有仓库/监管中心的星球漏掉。
+    if (needLocalMarket.value && !facilityOf(p).hasLocalMarket) {
       return false;
     }
-    if (needCogc.value && !p.hasCogc) {
+    if (needCogc.value && !facilityOf(p).hasCogc) {
       return false;
     }
-    if (needWarehouse.value && !p.hasWarehouse) {
+    if (needWarehouse.value && !facilityOf(p).hasWarehouse) {
       return false;
     }
-    if (needAdm.value && !p.hasAdm) {
+    if (needAdm.value && !facilityOf(p).hasAdm) {
       return false;
     }
-    if (needShipyard.value && !p.hasShipyard) {
+    if (needShipyard.value && !facilityOf(p).hasShipyard) {
       return false;
     }
     if (ticker !== '' && dailyOf(p, ticker) <= 0) {
@@ -545,7 +551,7 @@ const filtered = computed<SearchPlanet[]>(() => {
       return false;
     }
     return WF_KEYS.every(key => {
-      const min = wfFilter.value[key];
+      const min = asNumber(wfFilter.value[key]);
       return min === undefined || wf[key] >= min;
     });
   });
@@ -562,7 +568,7 @@ async function ensureDetails(planets: readonly SearchPlanet[]) {
         .map(planet => planet.id)
         .filter(id => details.value[id] === undefined && !detailRequested.has(id)),
     ),
-  ].slice(0, 200);
+  ];
   if (missing.length === 0) {
     return;
   }
@@ -674,12 +680,16 @@ async function loadPopr() {
   }
   poprLoading.value = true;
   poprProgress.value = { done: 0, total: cache.value.planets.length };
+  error.value = undefined;
   try {
     const ids = cache.value.planets.map(planet => planet.id);
     const result = await refreshPopr(ids, (done, total) => {
       poprProgress.value = { done, total };
     });
     popr.value = result.byPlanet;
+  } catch (e) {
+    // 网络/接口失败要告诉用户：否则进度条走完但没有失业数据，也看不到原因。
+    error.value = e instanceof Error ? e.message : '读取失业数据失败';
   } finally {
     poprLoading.value = false;
   }

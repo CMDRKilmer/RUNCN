@@ -75,7 +75,10 @@ watch(
       const preferred =
         (list.some(p => p.id === pendingPlanId) ? pendingPlanId : '') ||
         latestPlanForPlanet(planetParam.value);
-      selectedPlanId.value = preferred !== '' ? preferred : list[0].id;
+      // 带星球参数时只认该星球的计划：找不到就清空，不能退回 list[0]，
+      // 否则界面显示 A 星球、需求与 ACT 却来自 B 星球。
+      selectedPlanId.value =
+        preferred !== '' ? preferred : planetParam.value === '' ? list[0].id : '';
     }
   },
   { immediate: true },
@@ -83,10 +86,11 @@ watch(
 
 // 窗口复用、命令行参数换成另一颗星球时，跟着切到那颗星球的计划。
 watch(planetParam, planet => {
-  const id = latestPlanForPlanet(planet);
-  if (id !== '') {
-    selectedPlanId.value = id;
+  if (planet === '') {
+    return;
   }
+  // 换星球时同样不允许沿用旧星球的计划：没有就清空，走「该星球还没有计划」提示。
+  selectedPlanId.value = latestPlanForPlanet(planet);
 });
 
 const selectedPlan = computed(() => plans.value.find(p => p.id === selectedPlanId.value));
@@ -557,9 +561,11 @@ function isBest(component: { bestExchange?: string }, code: string) {
 
       <!-- 总额卡片紧跟汇总栏（与 XIT CBUY 一致）：点击卡片强制该市场采购，再点一次取消。 -->
       <div :class="$style.exchangeTotals">
-        <div
+        <button
           v-for="et in totals.exchanges"
           :key="et.code"
+          type="button"
+          :aria-pressed="singleMarketMode && chosenSingleExchange === et.code"
           :class="[
             $style.exchangeCard,
             totals.cheapestSingle && totals.cheapestSingle.code === et.code
@@ -602,7 +608,7 @@ function isBest(component: { bestExchange?: string }, code: string) {
               ✓ 已指定
             </span>
           </div>
-        </div>
+        </button>
       </div>
 
       <div :class="$style.tableWrap">
@@ -998,6 +1004,12 @@ function isBest(component: { bestExchange?: string }, code: string) {
 
 .exchangeCard {
   position: relative;
+  display: block;
+  width: 100%;
+  text-align: left;
+  font: inherit;
+  color: inherit;
+  appearance: none;
   padding: 6px 8px;
   border: 1px solid rgb(61, 74, 84);
   border-radius: 4px;

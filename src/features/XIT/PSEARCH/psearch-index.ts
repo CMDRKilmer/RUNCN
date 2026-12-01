@@ -218,6 +218,8 @@ export interface PlanetDetail {
   /** ticker → factor（0~1） */
   factors: Record<string, number>;
   facilities: PlanetFacilities;
+  /** 该条目的抓取时间：TTL 按条目算，补取新星球不会给旧条目续期。 */
+  savedAt: number;
 }
 
 export interface DetailCache {
@@ -269,9 +271,14 @@ export async function refreshDetails(
   planetIds: readonly string[],
   onProgress?: (done: number, total: number) => void,
 ): Promise<DetailCache> {
-  const byPlanet: Record<string, PlanetDetail> = {
-    ...(readDetailStorage()?.byPlanet ?? {}),
-  };
+  const now = Date.now();
+  const byPlanet: Record<string, PlanetDetail> = {};
+  for (const [id, detail] of Object.entries(readDetailStorage()?.byPlanet ?? {})) {
+    // 逐条判过期：补取几颗新星球不能把整份缓存的 30 天重新计时。
+    if (now - (detail.savedAt ?? 0) < DETAIL_TTL_MS) {
+      byPlanet[id] = detail;
+    }
+  }
   let done = 0;
   for (let i = 0; i < planetIds.length; i += DETAIL_BATCH) {
     const chunk = planetIds.slice(i, i + DETAIL_BATCH);
@@ -280,7 +287,11 @@ export async function refreshDetails(
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(chunk),
     });
-    if (res.ok) {
+    if (!res.ok) {
+      // 失败要冒泡：调用方据此撤销「已请求」标记并提示，不能把失败当成功写缓存。
+      throw new Error(`星球详情接口返回 HTTP ${res.status}`);
+    }
+    {
       const rows = (await res.json()) as RawPlanetDetail[];
       for (const row of rows) {
         const factors: Record<string, number> = {};
@@ -291,6 +302,7 @@ export async function refreshDetails(
         }
         byPlanet[row.planet_natural_id] = {
           factors,
+          savedAt: now,
           facilities: {
             hasLocalMarket: row.has_localmarket === true,
             hasCogc: row.has_chamberofcommerce === true,
@@ -318,6 +330,8 @@ export async function refreshDetails(
  * 比「23.6%」有用——总人口不在表里，看到比例也没法换算。
  */
 export interface Workforce {
+  /** 该条目的抓取时间：TTL 按条目算。 */
+  savedAt?: number;
   pioneer: number;
   settler: number;
   technician: number;
@@ -383,7 +397,13 @@ export async function refreshPopr(
   planetIds: readonly string[],
   onProgress?: (done: number, total: number) => void,
 ): Promise<PoprCache> {
-  const byPlanet: Record<string, Workforce> = { ...(readPoprStorage()?.byPlanet ?? {}) };
+  const now = Date.now();
+  const byPlanet: Record<string, Workforce> = {};
+  for (const [id, wf] of Object.entries(readPoprStorage()?.byPlanet ?? {})) {
+    if (now - (wf.savedAt ?? 0) < POPR_TTL_MS) {
+      byPlanet[id] = wf;
+    }
+  }
   const rate = (v: number) => (typeof v === 'number' && v > 0 ? Math.min(v, 1) : 0);
   // 失业人数 = 人口 × 失业率；接口只给比例，这里换算成绝对人数。
   const free = (population: number, ratio: number) =>
@@ -396,10 +416,14 @@ export async function refreshPopr(
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(chunk),
     });
-    if (res.ok) {
+    if (!res.ok) {
+      throw new Error(`人口报告接口返回 HTTP ${res.status}`);
+    }
+    {
       const rows = (await res.json()) as RawPopr[];
       for (const row of rows) {
         byPlanet[row.planet_natural_id] = {
+          savedAt: now,
           pioneer: free(row.next_population_pioneer, row.unemployment_rate_pioneer),
           settler: free(row.next_population_settler, row.unemployment_rate_settler),
           technician: free(row.next_population_technician, row.unemployment_rate_technician),
