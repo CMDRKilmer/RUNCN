@@ -2,9 +2,12 @@
 import PrunButton from '@src/components/PrunButton.vue';
 import LoadingSpinner from '@src/components/LoadingSpinner.vue';
 import BaseAlias from '@src/components/BaseAlias.vue';
+import Tooltip from '@src/components/Tooltip.vue';
+import NumberInput from '@src/components/forms/NumberInput.vue';
 import RadioItem from '@src/components/forms/RadioItem.vue';
 import filterToolbarStyle from '@src/components/filter-toolbar.module.css';
 import SelectInput from '@src/components/forms/SelectInput.vue';
+import { getResupplyDays } from '@src/core/burn';
 import { useChainPlanning } from './use-chain-planning';
 import { useChainLoopPlanning } from './use-chain-loop-planning';
 import { shipLabel, formatFlightDuration } from './chain-format';
@@ -101,6 +104,27 @@ const manualWaypointIds = useTileState<string[] | undefined>('chainWaypointOrder
 // 循环模式（原生 RT Loop，v1 仅单船）：开启后按飞行周期重算运量，生成时打开游戏 Loop。
 const chainLoopMode = useTileState<boolean>('chainLoopMode', false);
 const allowPartialCargo = useTileState<boolean>('chainAllowPartialCargo', false);
+// 单趟补给天数上限：undefined 沿用全局 BURN 补给天数；null 表示清空（自动按舱容与仓储上限适配）。
+const savedChainSupplyDays = useTileState<number | null | undefined>('chainSupplyDays', undefined);
+const chainSupplyDays = computed<number | undefined>({
+  get: () => {
+    if (savedChainSupplyDays.value === null) {
+      return undefined;
+    }
+    if (savedChainSupplyDays.value !== undefined) {
+      return savedChainSupplyDays.value;
+    }
+    const fallback = getResupplyDays() ?? 10;
+    return Number.isFinite(fallback) && fallback >= 0 ? fallback : 10;
+  },
+  set: value => {
+    if (value === undefined || !Number.isFinite(value)) {
+      savedChainSupplyDays.value = null;
+      return;
+    }
+    savedChainSupplyDays.value = Math.max(0, value);
+  },
+});
 
 // 换分组时重置基地勾选（新分组默认全选）。
 watch(chainGroup, () => {
@@ -214,6 +238,7 @@ function clearAllShips() {
 
 const {
   basePlan,
+  fittedSupplyDays,
   flightEstimates,
   flightTimesLoading,
   timeAlloc,
@@ -226,6 +251,26 @@ const {
   ships: () => selectedShips.value,
   bases: () => selectedBases.value,
   manualBaseOrder: () => manualWaypointIds.value !== undefined,
+  maxSupplyDays: () => chainSupplyDays.value,
+});
+
+const cappedSupplyDaysText = computed(() => {
+  const requested = chainSupplyDays.value;
+  const fitted = fittedSupplyDays.value;
+  if (requested === undefined || fitted === undefined || !Number.isFinite(fitted)) {
+    return '';
+  }
+  return fitted < requested - 1e-6 ? `实配 ${fixed02(fitted)} 天` : '';
+});
+
+const supplyDaysTooltip = computed(() => {
+  const fitted = fittedSupplyDays.value;
+  const fittedText =
+    fitted !== undefined && Number.isFinite(fitted) ? `，当前实配 ${fixed02(fitted)} 天` : '';
+  if (chainSupplyDays.value === undefined) {
+    return `单趟补给天数：自动按飞船剩余舱容与基地仓储上限适配最大天数${fittedText}。`;
+  }
+  return `单趟补给天数上限（受飞船剩余舱容与基地仓储上限影响${fittedText}；清空恢复自动适配）。`;
 });
 
 // ── 循环模式（单船）─────────────────────────────────────
@@ -1349,6 +1394,20 @@ function flightTotalText(shipId: string): string {
         data-tooltip="每条物料装卸最少 0、最多计划量，库存不足也可部分装卸。">
         最小最大模式
       </RadioItem>
+      <div v-if="chainTab === 'plan' && !chainLoopMode" :class="$style.supplyDaysControl">
+        <span :class="$style.barLabel">补给天数</span>
+        <Tooltip position="top" :tooltip="supplyDaysTooltip" no-icon>
+          <NumberInput
+            v-model="chainSupplyDays"
+            optional
+            :min="0"
+            placeholder="自动"
+            :class="$style.supplyDaysInput" />
+        </Tooltip>
+        <span v-if="cappedSupplyDaysText" :class="$style.supplyDaysActual">
+          {{ cappedSupplyDaysText }}
+        </span>
+      </div>
       <div :class="$style.spacer" />
       <PrunButton
         v-if="chainTab === 'plan' && chainLoopMode"
@@ -2046,6 +2105,36 @@ function flightTotalText(shipId: string): string {
   color: #8a9aa8;
   white-space: nowrap;
   margin-right: 0.25rem;
+}
+
+.supplyDaysControl {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: 0.25rem;
+  white-space: nowrap;
+}
+
+.supplyDaysInput :global(input) {
+  width: 52px;
+  box-sizing: border-box;
+  padding: 2px 6px;
+  border: 1px solid rgb(61, 74, 84);
+  background: rgb(26, 33, 38);
+  color: rgb(226, 230, 233);
+  font: inherit;
+  outline: none;
+}
+
+.supplyDaysInput :global(input:focus) {
+  border-color: rgb(var(--rp-accent-rgb));
+  box-shadow: inset 0 0 0 1px rgb(var(--rp-accent-rgb));
+  background: rgb(30, 38, 44);
+}
+
+.supplyDaysActual {
+  color: #e8a33d;
+  font-size: 11px;
 }
 
 .separator {

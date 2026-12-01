@@ -910,7 +910,7 @@ return formatCurrency(price, format);
 FLEET 基地规划的计划天数有两个来源，由第二行工具栏的全局「填满库存」开关选择（默认关）：
 关闭时沿用每基地手填天数（改派船只**不会**再自动改写天数——旧的写回路径 `fitShip`/`pendingShipFits` 已删除）；开启后各基地按仓储安全上限补满，并优先取该船按剩余载重、容积和维修占用能装的补给天数（`FLEET.vue` 的 `fittedDaysByShip` 逐船调 `utils.fitDaysForShip`；天数上限统一由 `supplies-cap` 按各基地 cap 收紧——`clampTargetDays` 用于补给账单、`fitTargetDays` 用于环线试算）。
 基地规划和环线补给都计算消耗品和原料，顶部「CX 购买」控制两种规划生成的采购步骤。
-环线规划使用自身勾选的船只和基地试算补给天数，并按分段结果检查每艘船的舱容。
+环线单趟规划提供「补给天数」设置（位于「最小最大模式」右侧，默认沿用全局 BURN 补给天数，清空恢复自动适配），作为单趟补给目标天数上限；试算同时受飞船剩余舱容、多船分段单船舱容和各基地仓储上限约束，超出时自动压低到可装下的最大天数并展示实际配货天数。循环模式不受此设置影响，仍按飞行周期向上取整配货。
 两种规划都应用各基地的仓储上限：适配值还要按本基地 cap 再钳一次（`supplies-cap.fillInventoryDays`——一船挂多个补给基地时 `fitDaysForShip` 的饱和点取各基地 cap 的最大值，不钳会显示「目标 40 天 > 本基地上限 25 天」）；环线试算不写回主页面的天数；开关打开期间天数输入框只读，`PlanetRow` 的 clamp watch 也不再回写 `config.days`（否则关掉开关会跳出一个用户没设过的数字）。
 
 环线单船规划入口在 `chain-planner.ts`，`chain-data.ts` 采集输入快照，`chain-plan-core.ts` 负责计算；多船分配在 `chain-allocation.ts`，`use-chain-planning.ts` 编排响应式规划与异步估时，界面在 `ChainView.vue`。多船可以预览分段，生成原生 RT 时需选择一艘船。循环模式另由 `native-route-loop.ts`（零依赖循环数学）与 `use-chain-loop-planning.ts`（单船配货和估时）承载。模块边界见 `docs/architecture.md` 的 FLEET 小节。
