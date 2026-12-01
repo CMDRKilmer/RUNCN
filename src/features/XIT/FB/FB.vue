@@ -2,16 +2,22 @@
 import { screenVariables } from '@src/core/screen-variables';
 import { writeScreenVariable } from '@src/features/basic/screen-variables';
 import FLEET from '@src/features/XIT/FLEET/FLEET.vue';
-import { getBaseStoreCommand, resolvePlanetNaturalId } from '@src/core/base-store-map';
+import { resolvePlanetNaturalId } from '@src/core/base-store-map';
 import { getBaseShipEntries } from '@src/core/base-ship-map';
 import { UI_TILES_CHANGE_COMMAND } from '@src/infrastructure/prun-api/client-messages';
 import { dispatchClientPrunMessage } from '@src/infrastructure/prun-api/prun-api-listener';
-import { getEntityNaturalIdFromAddress } from '@src/infrastructure/prun-api/data/addresses';
+import {
+  getEntityNaturalIdFromAddress,
+  getLocationLineFromAddress,
+  isPlanetLine,
+} from '@src/infrastructure/prun-api/data/addresses';
 import { sitesStore } from '@src/infrastructure/prun-api/data/sites';
+import { warehousesStore } from '@src/infrastructure/prun-api/data/warehouses';
 import { getPrunId } from '@src/infrastructure/prun-ui/attributes';
 import { showBuffer } from '@src/infrastructure/prun-ui/buffers';
 import { closePrunWindow } from '@src/infrastructure/prun-ui/utils/close-prun-window';
 import { useTile } from '@src/hooks/use-tile';
+import { useXitParameters } from '@src/hooks/use-xit-parameters';
 
 const $style = useCssModule();
 const tile = useTile();
@@ -78,6 +84,10 @@ function hostOf(key: SlotKey): HTMLElement | undefined {
 // 只认当前账号真实存在的基地。插件会分享给不同玩家：如果对方导入了别人的
 // 配置、或配置里残留了已不属于自己的星球编码，这里自动落回自己账号的基地，
 // 而不是拿一个无效编码去开窗口。数据未就绪时返回 undefined，巡检会稍后重试。
+// 浮动缓存窗口里没有屏幕变量栏，`$BS` 解析不出来，只能落到「第一个基地」。
+// 给命令加一个可选星球参数，用户开 `XIT ABCC OF-443b` 就能固定看某个基地。
+const requestedPlanet = useXitParameters()[0]?.trim() ?? '';
+
 const selectedNaturalId = computed<string | undefined>(() => {
   const sites = sitesStore.all.value ?? [];
   if (sites.length === 0) {
@@ -88,6 +98,14 @@ const selectedNaturalId = computed<string | undefined>(() => {
     .filter((id): id is string => !!id);
   if (naturalIds.length === 0) {
     return undefined;
+  }
+  // 命令行参数最优先：浮动窗口里没有变量栏，这是唯一能指定基地的方式。
+  const requested = requestedPlanet === '' ? undefined : resolvePlanetNaturalId(requestedPlanet);
+  const requestedMatch = requested
+    ? naturalIds.find(id => id.toLowerCase() === requested.toLowerCase())
+    : undefined;
+  if (requestedMatch) {
+    return requestedMatch;
   }
   // 沿用插件原有的兜底（游戏下发顺序里的第一个基地），避免改变刷新后的落点。
   const fallback = getEntityNaturalIdFromAddress(sites[0].address) ?? naturalIds[0];
@@ -150,6 +168,22 @@ function applyChineseTitle(element: HTMLElement) {
 // 不读 FLEET「分配」列（那只是出发时的临时指派）。列表为空时所有子槽收起，
 // 既不会开空白窗口，也不会把上一艘船的货舱留在屏幕上。
 const shipEntries = computed(() => getBaseShipEntries(selectedNaturalId.value));
+
+// 当前基地有没有租用仓库：决定 XIT BINV 是一格还是两格，进而决定主仓库槽要不要加高。
+// 与 BINV 自己的判定同源（warehousesStore 的地址行星），不另存一份状态。
+const hasRentedWarehouse = computed(() => {
+  const planet = selectedNaturalId.value?.toLowerCase();
+  if (!planet) {
+    return false;
+  }
+  for (const warehouse of warehousesStore.all.value ?? []) {
+    const location = getLocationLineFromAddress(warehouse.address);
+    if (isPlanetLine(location) && location.entity.naturalId?.toLowerCase() === planet) {
+      return true;
+    }
+  }
+  return false;
+});
 const shipEntryKey = computed(() =>
   shipEntries.value.map(entry => `${entry.status}:${entry.command}`).join('|'),
 );
@@ -182,7 +216,7 @@ function commandOf(key: SlotKey, naturalId?: string): string | undefined {
       case 'bs':
         return 'BS $BS';
       case 'inv':
-        return 'INV $BS';
+        return 'XIT BINV $BS';
       default:
         return 'XIT BURN $BS';
     }
@@ -194,9 +228,9 @@ function commandOf(key: SlotKey, naturalId?: string): string | undefined {
     case 'bs':
       return `BS ${naturalId}`;
     case 'inv':
-      // INV <星球编码> 在该星球有多个仓库(基地/租的仓库/停靠飞船货舱)时
-      // 只会显示仓库列表；用基地仓库 id 前 8 位才能直接看到内容物。
-      return getBaseStoreCommand(naturalId) ?? `INV ${naturalId}`;
+      // 用 XIT BINV 而不是 INV：它直接渲染基地仓库内容物，有租用仓库时同屏多一格，
+      // 不会像 INV <星球编码> 那样在多仓库时退化成仓库列表。
+      return `XIT BINV ${naturalId}`;
     default:
       // 中间栏最下面显示消耗品剩余天数（XIT BURN <星球编码>）。
       return `XIT BURN ${naturalId}`;
@@ -219,7 +253,12 @@ function matchesSlot(key: SlotKey, command: string) {
     // 这样刷新后既不会留下孤儿磁贴，也不用重开一个窗口（无闪烁）。
     return value.startsWith('XIT BURN ') || value.startsWith('XIT PROD ');
   }
-  return value.startsWith(key === 'bs' ? 'BS ' : 'INV ');
+  if (key === 'bs') {
+    return value.startsWith('BS ');
+  }
+  // 旧布局里这一槽是 INV（可能是 INV <storeId> 或 INV <星球>）：一并认领，
+  // syncCommand 会把它原地改成 XIT BINV，刷新后不留孤儿磁贴。
+  return value.startsWith('XIT BINV ') || value.startsWith('INV ');
 }
 
 // ── 严格认领 ──────────────────────────────────────────────────
@@ -451,9 +490,13 @@ function adopt(key: SlotKey, element: HTMLElement) {
   }
   // 每次认领都校准高度：React 重建磁贴 inline style 后节点可能仍在同一槽位，
   // 只靠搬移分支里的 FILL_STYLES 会漏掉这种情况。
+  // 那 16px 是给原生 INV 磁贴的 ScrollView 负 margin 补偿；有租仓时主槽放的是
+  // XIT BINV（NativeInventoryGrid 自己 overflow:auto），再补 16px 只会把两格里
+  // 第二格的底边顶到槽外，所以这时按 100% 填满。
+  const invExtra = key === 'inv' && !hasRentedWarehouse.value ? INV_TILE_EXTRA_PX : 0;
   element.style.setProperty(
     'height',
-    key === 'inv' ? `calc(100% + ${INV_TILE_EXTRA_PX}px)` : '100%',
+    invExtra > 0 ? `calc(100% + ${invExtra}px)` : '100%',
     'important',
   );
   // 槽位里只留一块可见：改命令后游戏可能生成新节点，两块叠一起会变成白块。
@@ -634,19 +677,8 @@ const missingSince = new Map<SlotKey, number>();
 // 槽位空着一大段时间。稳定之后仍用 1.5 秒宽限，防止命令栏改写瞬间误开窗口。
 let startupUntil = 0;
 
-// 每个 XIT FB 面板各自驱动自己的 tick。早期用「全文档第一个 layout」判主实例，
-// 会让同时打开的第二个 XIT FB 窗口整块停摆（所有槽位永远全空）。
-function tick() {
-  if (!tile.frame?.isConnected || !rootElement.value?.isConnected) {
-    return;
-  }
-  // 铺满整屏、隐藏白条、接管停靠布局只对游戏内标签页有意义；浮动缓存窗口
-  // 必须保留自己的标题栏和关闭按钮，否则窗口关不掉。
-  if (!isFloating.value) {
-    expandSelf();
-    hideTileChrome();
-  }
-  syncDockItems();
+// 槽位认领：五种面板各归各位，缺窗口的按需补开。
+function adoptSlots() {
   const now = Date.now();
   const claimed = new Set<HTMLElement>();
   for (const key of SLOT_KEYS) {
@@ -697,6 +729,22 @@ function tick() {
     // 不再隐藏任何「多余」磁贴：其它停靠格已被 expandSelf 藏住，
     // 而用户自己开的浮动窗口必须原样留在屏幕上。
   }
+}
+
+// 每个 XIT FB 面板各自驱动自己的 tick。早期用「全文档第一个 layout」判主实例，
+// 会让同时打开的第二个 XIT FB 窗口整块停摆（所有槽位永远全空）。
+function tick() {
+  if (!tile.frame?.isConnected || !rootElement.value?.isConnected) {
+    return;
+  }
+  // 铺满整屏、隐藏白条只对游戏内标签页有意义；浮动缓存窗口必须保留
+  // 自己的标题栏和关闭按钮，否则窗口关不掉。
+  if (!isFloating.value) {
+    expandSelf();
+    hideTileChrome();
+  }
+  syncDockItems();
+  adoptSlots();
 }
 
 let timer: ReturnType<typeof setInterval> | undefined;
@@ -807,9 +855,12 @@ defineExpose({ tileIds: () => Array.from(moved.keys()) });
     <div :class="$style.fleet">
       <FLEET compact-ship />
     </div>
-    <div :class="$style.middle">
+    <div :class="[$style.middle, hasRentedWarehouse && $style.middleWide]">
       <div ref="bsHost" :class="$style.slot" data-fb-slot="bs" />
-      <div ref="invHost" :class="[$style.slot, $style.mainInvSlot]" data-fb-slot="inv" />
+      <div
+        ref="invHost"
+        :class="[$style.slot, $style.mainInvSlot, hasRentedWarehouse && $style.invSlotWide]"
+        data-fb-slot="inv" />
       <div ref="burnHost" :class="$style.slot" data-fb-slot="burn" />
     </div>
     <div :class="$style.right">
@@ -857,6 +908,13 @@ defineExpose({ tileIds: () => Array.from(moved.keys()) });
   gap: 2px;
   min-width: 0;
   min-height: 0;
+}
+
+/* 有租用仓库时 XIT BINV 是两格（基地 + 租仓）：中间栏从 1 份提到 1.2 份，
+   左侧 FLEET 与右侧 XIT FLT 各让约 5%。中间超过约 520px 后，BINV 的网格
+   （每格最小 16rem）自动并排两列，不用再上下滚动找第二格。 */
+.middleWide {
+  flex: 1.2 1 0;
 }
 
 .right {
@@ -919,6 +977,16 @@ defineExpose({ tileIds: () => Array.from(moved.keys()) });
 
 .slot.mainInvSlot [class*='Tile__tile'] {
   margin: 0 !important;
+}
+
+/* 有租用仓库时 XIT BINV 是两格（基地 + 租仓，各 12rem = 192px，合计约 385px），
+   按三槽均分只能滚着看第二格。改成 1.7 : 1 : 1，主仓库槽拿到约 390px，
+   BS / BURN 各让出约 68px。
+   同时去掉 16px 的 padding-bottom：那是给原生 INV 的 ScrollView 负 margin 留的，
+   BINV 的网格自己会滚动，不需要这段留白。
+   紧凑排列下内容只需约 160px，仍走下面 :has() 那条 0.8（特异性更高，不会被这条盖掉）。 */
+.slot.invSlotWide {
+  padding-bottom: 0;
 }
 
 .slot.fltSlot [class*='ScrollView__view'] {
@@ -1029,19 +1097,27 @@ defineExpose({ tileIds: () => Array.from(moved.keys()) });
 }
 
 /* 内嵌 INV / SHPI 的图标尺寸不再由 FB 单独缩小：默认必须保持游戏原版 48px。
-   紧凑模式下的 32px 图标、42px 格子和竖排分组，统一由 refined-prun.css 中带
-   [data-rp-inv-compact='on'] 的逐磁贴规则提供（属性由 inv-compact-layout.tsx
-   写在每个磁贴自己的 frame 上）；
-   紧凑排列及其按钮只作用于 XIT FB 面板内部，独立 INV / SHPI 窗口始终是原版。 */
+   紧凑模式下的 34px 图标、格子和竖排分组，统一由 refined-prun.css 中以
+   [data-rp-inv-compact='on'] 开头的规则提供——该属性由 inv-compact-layout.tsx
+   写在每个磁贴自己的 frame 上（R51），因此面板里每个 INV / SHPI 磁贴按自己的
+   基地走，与独立窗口共享同一状态；没有开启紧凑的磁贴保持原版。 */
 
 /* ── 主 INV 槽布局 ──────────────────────────────────────────────────
    .slot.mainInvSlot 是 FB 组件自己的局部类，本就只存在于 XIT FB 面板内，
    再显式加 [data-rp-fb-panel] 前缀与 refined-prun.css 的作用域保持一致。
-   下面这条高度分配只在紧凑模式下生效：紧凑后内容只需约 160px，按三槽均分
-   （292px）会在下方留一大片空白，收掉约 40px 让给 BS / BURN。
-   默认（原版排列）保持三槽均分不动。 */
+   下面这条高度分配只在该槽位自己的 INV 磁贴开启紧凑时生效：紧凑后内容只需约
+   160px，按三槽均分（292px）会在下方留一大片空白，收掉约 40px 让给 BS / BURN。
+   默认（原版排列）保持三槽均分不动。
+   属性在槽位内部的 INV 磁贴 frame 上（R51 起逐磁贴），所以用 :has() 判断，
+   不能像以前那样读 html 上的全局属性。 */
 html [data-rp-fb-panel] .slot.mainInvSlot:has([data-rp-inv-compact='on']) {
   flex: 0.8 1 0;
+}
+
+/* 有租用仓库时不套紧凑那档 0.8（两格需要更多高度），改由下面 .middleWide
+   加宽中间栏让两格并排，高度按正常三槽均分即可。 */
+html [data-rp-fb-panel] .slot.mainInvSlot.invSlotWide {
+  flex: 1 1 0;
 }
 
 /* 主题注入的 html[data-rp-theme] * { scrollbar-color: ... } 会让 Chromium
