@@ -266,7 +266,7 @@ let warehouseSeq = 0;
 
 // 读某个星球的仓库等级。planet 由调用方显式传入：切星球时旧的一次读取可能还在
 // 路上，不能让它去读「当前选中星球」（那已经是另一个星球了）。
-async function loadWarehouseLevel(planetInput: string) {
+async function loadWarehouseLevel(planetInput: string, force = false) {
   const planet = planetInput.trim();
   // 每次调用都要推进序号——包括下面命中缓存直接返回的分支。否则「A 读取中 → 切到
   // 有缓存的 B（不推进序号）→ A 的结果回来通过序号校验」会把 A 的等级写到 B 上
@@ -278,6 +278,11 @@ async function loadWarehouseLevel(planetInput: string) {
   warehouseReading.value = false;
   if (planet === '') {
     return;
+  }
+  // 刷新数据时这只是「刚才读的」，仓库可能已经在别处升过级：丢掉这颗星球的旧值重读，
+  // 否则切走再切回仍按升级前的等级算账单（1 级 → 2 级凭空多算 600 BBH）。
+  if (force) {
+    warehouseLevels.delete(planet.toUpperCase());
   }
   const cached = warehouseLevels.get(planet.toUpperCase());
   if (cached !== undefined) {
@@ -348,7 +353,7 @@ function reloadPlanetData(planet: string, force = false) {
   // 作废还在路上的 PLI 读取：它的结果属于上一条链。
   projectsSeq++;
   void (async () => {
-    await loadWarehouseLevel(target);
+    await loadWarehouseLevel(target, force);
     if (seq !== reloadSeq || metadataPlanet.value !== target || disposed.value) {
       return;
     }
@@ -540,6 +545,10 @@ const prices = computed<Record<string, number | undefined>>(() =>
 // 候选报价还在排队读取。此时 stepCost 会把未到货的物料按单价 1 计分，推荐出来的
 // 顺序是「用料多少」而不是市价；订阅完成后由 watch 解除，推荐按钮才放行。
 const pricesSettling = ref(false);
+// 订单簿是「点一下才读」的：打开面板就自动订阅会向服务器请求 CXOB，不符合
+// 「除登记例外外，触发服务器通信的操作必须由用户显式点击」的规范。
+// 点过「更新价格」或第一次点「推荐」之后才置 true，之后清单变化只补新材料。
+const pricesSubscribed = ref(false);
 const unpricedCount = computed(
   () => priceTickers.value.filter(ticker => prices.value[ticker] === undefined).length,
 );
@@ -603,6 +612,7 @@ const isEmpty = computed(() => rows.value.length === 0);
 
 async function refreshPrices() {
   priceNonce.value++;
+  pricesSubscribed.value = true;
   info.value = '正在从本地订单簿更新价格（不会连接任何外部网站）…';
   // 订阅候选全量而不是「已选物料」：一个都没勾时 tickers 为空，会清掉订阅并报 0 / 0。
   await settlePrices(priceTickers.value, true);
@@ -652,7 +662,15 @@ function stepCost(code: string, from: number, to: number): number {
   return total;
 }
 
-function applyRecommend() {
+async function applyRecommend() {
+  // 首次点「推荐」时才订报价：stepCost 要按市价排序，没有报价只能按占位价。
+  if (!pricesSubscribed.value) {
+    await settlePrices(priceTickers.value);
+    if (disposed.value) {
+      return;
+    }
+    pricesSubscribed.value = true;
+  }
   const snapshot = props.snapshot;
   if (!snapshot) {
     info.value = '先在上方选择政府 / 星球，读到人口数据后才能推荐。';
@@ -734,15 +752,14 @@ function applyRecommend() {
   recommendNote.value = `建议后满足度：${parts.join(' · ')}（${notes.join('；')}）`;
 }
 
-// 进页面就把全部候选材料的价格订上（分批、自动关窗），之后清单变化只补新出现的。
-// subscribePrices 内部按「物料.市场」去重，重复调用不会重开窗口。
-watch(
-  priceTickers,
-  next => {
-    void settlePrices(next);
-  },
-  { immediate: true },
-);
+// 用户显式开启过订阅后，清单变化只补新出现的物料（subscribePrices 内部按
+// 「物料.市场」去重，重复调用不会重开窗口）；没点过就不触发，等「更新价格」或「推荐」。
+watch(priceTickers, () => {
+  if (!pricesSubscribed.value) {
+    return;
+  }
+  void settlePrices(priceTickers.value);
+});
 
 onUnmounted(() => {
   disposed.value = true;
