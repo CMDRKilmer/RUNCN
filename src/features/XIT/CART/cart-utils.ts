@@ -263,6 +263,10 @@ function toMaterialRecord(items: Iterable<UserData.CartItem>) {
     if (!ticker || amount === undefined || amount === null || amount <= 0) {
       continue;
     }
+    // 只收物料表里存在的 ticker：购物车若有历史脏行，不能跟着进 CX Buy / MTRA。
+    if (!materialsStore.getByTicker(ticker)) {
+      continue;
+    }
     materials[ticker] = (materials[ticker] ?? 0) + amount;
   }
 
