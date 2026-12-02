@@ -254,7 +254,7 @@ background-color: rgb(217, 83, 79);
 
 Use `data-tooltip` attribute for instant tooltips (PrUn-style). Don't use `title` attribute — browser tooltips have a ~2 second delay, and most players will never see them.
 
-Because `data-tooltip` is a `position: absolute` pseudo-element on the trigger itself, any ancestor with `overflow: hidden`/`auto` or a tile edge will clip it. For triggers inside tables, `overflow: hidden` text/panes, or near tile borders, use a body-portal tooltip instead: `<Tooltip>` (`src/components/Tooltip.vue`, supports `:max-width`) or `vFloatingTip` / `attachFloatingTooltip` (`src/utils/floating-tooltip.ts`, `.bottom` modifier prefers below).
+Because `data-tooltip` is a `position: absolute` pseudo-element on the trigger itself, any ancestor with `overflow: hidden`/`auto` or a tile edge will clip it. Also never place `data-tooltip` directly on `<th>`/`<td>`: the game's `[data-tooltip]` rule overrides `display: table-cell`, so consecutive tooltipped cells collapse into a single anonymous cell and shift subsequent columns left. For triggers inside tables, `overflow: hidden` text/panes, or near tile borders, use a body-portal tooltip instead: `<Tooltip>` (`src/components/Tooltip.vue`, supports `:max-width`) or `vFloatingTip` / `attachFloatingTooltip` (`src/utils/floating-tooltip.ts`, `.bottom` modifier prefers below).
 
 ### Server Communication & ToS
 
