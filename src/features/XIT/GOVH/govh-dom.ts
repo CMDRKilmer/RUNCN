@@ -18,6 +18,7 @@
 // CSS module hash；解析失败给出明确错误，由面板层降级提示，绝不连 FIO。
 
 import { showBuffer } from '@src/infrastructure/prun-ui/buffers';
+import { getI18nValue } from '@src/infrastructure/prun-ui/i18n';
 import { sleep } from '@src/utils/sleep';
 import {
   LEVELS,
@@ -209,17 +210,18 @@ async function withBuffer<T>(
 ): Promise<T | undefined> {
   const ready = ref(false);
   const deadline = Date.now() + timeout;
-  // 兜底：showBuffer 内部还要等 Dock 的「新建」按钮与串行队列，极端情况下可能
-  // 久等不到。超时后先返回，finally 里的 ready=true 仍会让它自己开完再关掉。
-  const created = await Promise.race([
-    showBuffer(command, {
-      force: true,
-      autoClose: true,
-      closeWhen: computed(() => ready.value),
-    }),
-    sleep(timeout).then(() => undefined),
-  ]);
+  let created: HTMLElement | undefined;
   try {
+    // 兜底：showBuffer 内部还要等 Dock 的「新建」按钮与串行队列，极端情况下可能
+    // 久等不到或因窗口结构异常抛错。超时/抛错都收敛为 undefined，保证 finally 必执行。
+    created = await Promise.race([
+      showBuffer(command, {
+        force: true,
+        autoClose: true,
+        closeWhen: computed(() => ready.value),
+      }).catch(() => undefined),
+      sleep(timeout).then(() => undefined),
+    ]);
     if (!created) {
       return undefined;
     }
@@ -254,6 +256,106 @@ async function withBuffer<T>(
       await sleep(250);
     }
   }
+}
+
+// 解析 WAR（仓库）窗口的「等级」字段：标签文本 + 相邻的数值节点。
+// 面板结构是 `label 等级` + 兄弟节点 `1`，与人口表无关，单独解析。
+function parseWarehouseLevel(window: HTMLElement): number | undefined {
+  for (const label of window.querySelectorAll('label')) {
+    const text = (label.textContent ?? '').trim();
+    if (text !== '等级' && !/^level$/i.test(text)) {
+      continue;
+    }
+    const value = parseNumber(label.nextElementSibling?.textContent ?? undefined);
+    if (value !== undefined) {
+      return value;
+    }
+  }
+  return undefined;
+}
+
+// 读取政府仓库（WAR）等级：hidden 窗口打开 → 解析 → 自动关闭。
+// 仓库不是 POPI 基建列表里的一项，只能走 WAR 这个原生窗口。
+export async function readWarehouseLevel(planet: string): Promise<number | undefined> {
+  // 星球编码原样传：naturalId 是 VH-192b 这种「大写-数字+小写字母」，
+  // 转成全大写会把结尾字母改掉，游戏就认不出这条指令。
+  const code = planet.trim();
+  if (code === '') {
+    return undefined;
+  }
+  return withBuffer(`WAR ${code}`, 9000, parseWarehouseLevel);
+}
+
+// 行星项目 id → 原生显示名。PLI 的「行星项目」区块**只列已建成的项目**，
+// 所以命中即代表已建成；名称以 PLI 为准（PPS 里 CoGC 写「全球商会」，PLI 写「CoGC」）。
+//
+// CoGC 要额外认原生本地化名：advanced 里的 pli-cogc-label 只在它自己开启时把行标签
+// 改写成「CoGC (…)」，中文界面 + BASIC 模式下 PLI 显示的是游戏原文「全球商业商会」。
+// 只认 CoGC / Chamber of Global Commerce 会把已建成的 CoGC 判成未建成，
+// 于是把整张建造单再导出一遍。原生名取 i18n，另附中文原文兜底。
+function planetProjectLabels(): [string, string[]][] {
+  const nativeCogc = getI18nValue('PlanetaryProjects.COGC', '');
+  return [
+    ['planetaryAdmin', ['行星监管中心', 'Administration Center', 'Administration Centre']],
+    ['cogc', [nativeCogc, '全球商会', '全球商业商会', 'Chamber of Global Commerce', 'CoGC']],
+    ['shipyard', ['船厂', 'Shipyard']],
+    ['localMarket', ['本地市场', 'Local Market']],
+  ];
+}
+
+function parsePlanetProjects(window: HTMLElement): string | undefined {
+  // 优先认原生 PlanetaryProjectsList 容器：只有项目区块实际渲染出来后才存在。
+  const list = C.PlanetaryProjectsList.container
+    ? _$(window, C.PlanetaryProjectsList.container)
+    : undefined;
+  if (list) {
+    const text = (list.textContent ?? '').trim();
+    if (text !== '') {
+      return text;
+    }
+  }
+  for (const label of window.querySelectorAll('label')) {
+    const text = (label.textContent ?? '').trim();
+    if (text !== '行星项目' && !/^planetary projects$/i.test(text)) {
+      continue;
+    }
+    // 只读该表单行的值容器（FormComponent__input 或紧邻兄弟值节点），绝不回退到
+    // parentElement.textContent：父节点里若带有说明文字，会在值节点尚未渲染时返回
+    // 非空串，进而把全部行星项目误判为「未建成」并放行 CBUY 导出。
+    const row =
+      (C.FormComponent.containerPassive
+        ? label.closest(`.${C.FormComponent.containerPassive}`)
+        : null) ?? label.parentElement;
+    const valueNode =
+      (row && C.FormComponent.input ? _$(row, C.FormComponent.input) : undefined) ??
+      label.nextElementSibling;
+    const value = (valueNode?.textContent ?? '').trim();
+    if (value !== '') {
+      return value;
+    }
+  }
+  return undefined;
+}
+
+// 读取该星球已建成的行星项目（PLI 窗口的「行星项目」区块）。
+// 返回值是命中的项目 id 集合；读不到时返回 undefined 由面板显示「—」。
+export async function readBuiltPlanetProjects(planet: string): Promise<Set<string> | undefined> {
+  const code = planet.trim();
+  if (code === '') {
+    return undefined;
+  }
+  const text = await withBuffer(`PLI ${code}`, 9000, parsePlanetProjects);
+  if (text === undefined) {
+    return undefined;
+  }
+  const haystack = text.toLowerCase();
+  const built = new Set<string>();
+  for (const [id, labels] of planetProjectLabels()) {
+    if (labels.some(label => label !== '' && haystack.includes(label.toLowerCase()))) {
+      built.add(id);
+    }
+  }
+  return built;
 }
 
 // 解析 POPR 人口报告。

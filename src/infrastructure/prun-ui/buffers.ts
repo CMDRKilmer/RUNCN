@@ -98,9 +98,12 @@ function releaseSlot() {
 }
 
 async function processWindow(window: HTMLDivElement, command: string, options?: ShowBufferOptions) {
-  const input = _$(window, C.PanelSelector.input) as HTMLInputElement;
-  const form = input.form;
-  if (!form?.isConnected) {
+  const input = _$(window, C.PanelSelector.input) as HTMLInputElement | undefined;
+  const form = input?.form;
+  if (!input || !form?.isConnected) {
+    if (options?.autoClose) {
+      void closeWhenDone(window, options);
+    }
     return;
   }
   if (!(options?.autoSubmit ?? true)) {
