@@ -8,6 +8,7 @@ import { materialsStore } from '@src/infrastructure/prun-api/data/materials';
 import { getMaterialName } from '@src/infrastructure/prun-ui/i18n';
 import { showBuffer } from '@src/infrastructure/prun-ui/buffers';
 import { fixed0, fixed2 } from '@src/utils/format';
+import { vFloatingTip } from '@src/utils/floating-tooltip';
 import { userData } from '@src/store/user-data';
 import { getTileState } from '@src/store/user-data-tiles';
 import { getWarehouseName } from '@src/features/XIT/CART/cart-utils';
@@ -874,9 +875,10 @@ function isBest(component: { bestExchange?: string }, code: string) {
       <PrunButton primary :disabled="noItems" @click="refreshPrices">更新价格</PrunButton>
       <label
         v-if="burnMode"
-        :class="$style.control"
-        data-tooltip="勾选时按仓储上限计算采购量。取消勾选后按完整补给天数比价并生成采购清单。"
-        data-tooltip-position="bottom">
+        v-floating-tip.bottom="
+          '勾选时按仓储上限计算采购量。取消勾选后按完整补给天数比价并生成采购清单。'
+        "
+        :class="$style.control">
         <input
           id="cbu-storage-cap"
           v-model="buyWithinStorageCap"
@@ -886,9 +888,8 @@ function isBest(component: { bestExchange?: string }, code: string) {
       </label>
       <label
         v-if="!cxBurnMode"
-        :class="$style.control"
-        data-tooltip="按各物品最优价分市场采购；不勾选则按选中卡片的交易所整单购买"
-        data-tooltip-position="bottom">
+        v-floating-tip.bottom="'按各物品最优价分市场采购；不勾选则按选中卡片的交易所整单购买'"
+        :class="$style.control">
         <input
           id="cbu-split-market"
           v-model="splitMarketMode"
@@ -898,9 +899,10 @@ function isBest(component: { bestExchange?: string }, code: string) {
       </label>
       <label
         v-if="!cxBurnMode"
-        :class="$style.control"
-        data-tooltip="生成 ACT 时追加 MTRA，把物料从交易所仓库搬进飞船货舱。基地 BURN 默认勾选。"
-        data-tooltip-position="bottom">
+        v-floating-tip.bottom="
+          '生成 ACT 时追加 MTRA，把物料从交易所仓库搬进飞船货舱。基地 BURN 默认勾选。'
+        "
+        :class="$style.control">
         <input
           id="cbu-transfer-ship"
           v-model="transferToShip"
@@ -910,9 +912,10 @@ function isBest(component: { bestExchange?: string }, code: string) {
       </label>
       <label
         v-if="tempMode && sfcDestination"
-        :class="[$style.control, transferToShip ? '' : $style.controlDisabled]"
-        data-tooltip="转移完成后自动打开 SFC 并输入目的地：目的地预填当前补给基地所在星球；分市场购买时以第一个转移动作的飞船为准"
-        data-tooltip-position="bottom">
+        v-floating-tip.bottom="
+          '转移完成后自动打开 SFC 并输入目的地：目的地预填当前补给基地所在星球；分市场购买时以第一个转移动作的飞船为准'
+        "
+        :class="[$style.control, transferToShip ? '' : $style.controlDisabled]">
         <input
           id="cbu-auto-sfc"
           v-model="autoOpenSfc"
@@ -925,10 +928,9 @@ function isBest(component: { bestExchange?: string }, code: string) {
         >生成 ACT</PrunButton
       >
       <PrunButton
+        v-floating-tip.bottom="'把当前已选物品清单发送到 CONTGEN 用于起草合同'"
         primary
         :disabled="!canSendToContgen"
-        data-tooltip="把当前已选物品清单发送到 CONTGEN 用于起草合同"
-        data-tooltip-position="top"
         @click="sendToContgen"
         >导入到 CONTGEN</PrunButton
       >
@@ -1167,16 +1169,14 @@ function isBest(component: { bestExchange?: string }, code: string) {
                   </PrunLink>
                   <span
                     v-if="c.bestAmount !== undefined && c.bestAmount > 0"
+                    v-floating-tip="'该价位挂单量'"
                     :class="$style.sourceQty"
-                    data-tooltip="该价位挂单量"
-                    data-tooltip-position="top"
                     >×{{ fixed0(c.bestAmount) }}</span
                   >
                   <span
                     v-if="c.bestLive"
-                    :class="$style.liveDot"
-                    data-tooltip="实时订单簿"
-                    data-tooltip-position="top"></span>
+                    v-floating-tip="'实时订单簿'"
+                    :class="$style.liveDot"></span>
                 </template>
                 <span v-else :class="$style.muted">--</span>
               </td>
@@ -1246,20 +1246,6 @@ function isBest(component: { bestExchange?: string }, code: string) {
 /* 依赖项未勾选时的禁用态：只降透明度，不引入新的裸色值（主题框架 R01）。 */
 .controlDisabled {
   opacity: 0.45;
-}
-
-/* 控件栏在最顶部，游戏原生 tooltip 的 z-index 只有 50，往上弹会被标题栏 /
-   汇总栏盖住。这里统一下压为向下弹（见模板的 data-tooltip-position="bottom"），
-   并抬高浮层层级，保证「分市场购买」「导入到 CONTGEN」的说明完整可读。 */
-.controls [data-tooltip]::before,
-.controls [data-tooltip]::after {
-  z-index: 200 !important;
-}
-
-.controls [data-tooltip]::before {
-  white-space: normal;
-  max-width: 260px;
-  line-height: 1.35;
 }
 
 .summaryBar {

@@ -12,6 +12,7 @@ import {
   type ExpenseGroup,
 } from '@src/core/accounting/account-labels';
 import { formatCurrency } from '@src/utils/format';
+import { vFloatingTip } from '@src/utils/floating-tooltip';
 
 // 利润表：收入/支出类科目的当期余额就是当期发生额（每期结转到利润），
 // 所以直接读会计期间余额即可，无需对流水做差。
@@ -187,7 +188,7 @@ function cell(value: number | undefined) {
           <td colspan="5">收入</td>
         </tr>
         <tr v-for="row in revenueRows" :key="row.type">
-          <td :data-tooltip="row.hint" :class="$style.groupRow">{{ row.name }}</td>
+          <td v-floating-tip="row.hint" :class="$style.groupRow">{{ row.name }}</td>
           <td v-for="(v, i) in row.values" :key="i" :class="$style.num">{{ cell(v) }}</td>
           <td :class="$style.num">{{ cell(row.total) }}</td>
         </tr>
@@ -203,10 +204,10 @@ function cell(value: number | undefined) {
         </tr>
         <template v-for="group in expenseGroups" :key="group.id">
           <tr :class="$style.group">
-            <td colspan="5" :data-tooltip="group.hint">{{ group.name }}</td>
+            <td v-floating-tip="group.hint" colspan="5">{{ group.name }}</td>
           </tr>
           <tr v-for="row in group.rows" :key="row.type">
-            <td :data-tooltip="row.hint" :class="$style.groupRow">{{ row.name }}</td>
+            <td v-floating-tip="row.hint" :class="$style.groupRow">{{ row.name }}</td>
             <td v-for="(v, i) in row.values" :key="i" :class="$style.num">{{ cell(v) }}</td>
             <td :class="$style.num">{{ cell(row.total) }}</td>
           </tr>

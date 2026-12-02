@@ -1081,7 +1081,7 @@ onUnmounted(() => {
           <PrunButton primary :disabled="loading || planetInput === ''" @click="refreshData(true)">
             {{ loading ? '读取中…' : '刷新数据' }}
           </PrunButton>
-          <PrunButton dark :disabled="!snapshot" @click="refreshPrices">更新价格</PrunButton>
+          <PrunButton primary :disabled="!snapshot" @click="refreshPrices">更新价格</PrunButton>
         </div>
       </div>
 

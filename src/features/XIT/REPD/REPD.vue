@@ -48,7 +48,17 @@ const bases = computed(() => calculateRepairBoard(timestampEachMinute.value));
 type FilterKey = 'all' | 'overdue' | 'soon' | 'later';
 const filter = ref<FilterKey>('all');
 
-const selectedSiteId = ref<string>();
+// 当前查看哪个基地 + 每个基地勾了哪些维修类型：存进**账号设置**（和上面的维修设置同一处），
+// 不用 useTileState——磁贴状态在关掉磁贴时会被游戏连 state 一起删掉（tileRemoved →
+// removeTileState），关窗重开其实保不住；维修方案通常隔一段时间才执行，必须跨窗口保留。
+userData.settings.repairPlan ??= {};
+const savedSelections = userData.settings.repairPlan;
+const selectedSiteId = computed<string | undefined>({
+  get: () => userData.settings.repairSite || undefined,
+  set: value => {
+    userData.settings.repairSite = value ?? '';
+  },
+});
 
 // 默认选中第一个（最紧急）基地，打开即可看到明细。
 const selected = computed<RepairBoardBase | undefined>(() => {
@@ -78,6 +88,12 @@ const statCards = computed(() => [
   },
   { key: 'later' as FilterKey, label: '正常', count: counts.value.later, tone: $style.green },
 ]);
+
+// 选中卡片的配色：边框 + 铺底都用内阴影，颜色写 inline（样式表里的会被主题降饱和）。
+const statActiveStyle = {
+  boxShadow: 'inset 0 0 0 1px #5aa9e6, inset 0 0 0 9999px rgba(90, 169, 230, 0.2)',
+  webkitTextFillColor: 'var(--rp-skin-ink, inherit)',
+} as const;
 
 function toggleFilter(key: FilterKey) {
   filter.value = filter.value === key ? 'all' : key;
@@ -110,18 +126,47 @@ const STATUS_COLORS: Record<RepairBoardStatus, string> = {
   unknown: 'rgba(0, 0, 0, 0)',
 };
 
-function statusStyle(status: RepairBoardStatus) {
+// 错过最优、但还有次优时点时的配色：整行暖黄。
+// 背景色不能直接写 background-color：主题引擎会按角色降饱和，浅色主题下橙色会被
+// 洗成灰白（实测 0.22 橙 → 0.15 灰）。改用内阴影铺满单元格，它不参与降饱和。
+const ALT_FILL = 'rgba(240, 173, 78, 0.18)';
+const altRowStyle = { '--rp-alt-fill': ALT_FILL };
+
+function statusStyle(status: RepairBoardStatus, alt = false) {
+  if (alt) {
+    // 整行已经用暖黄标出来了，天数保持正常字体——不再加粗、不换颜色。
+    return undefined;
+  }
   return status === 'overdue'
     ? { backgroundColor: STATUS_COLORS.overdue, color: '#d9534f', fontWeight: 'bold' }
     : { backgroundColor: STATUS_COLORS[status] };
 }
 
-function formatCost(value?: number) {
-  return value === undefined ? '--' : formatCurrency(value);
+/**
+ * 「最优」列的目标值文案。非盈利兜底（净收益 ≤ 0，按固定天数控）不是经济最优，
+ * 去掉浮窗后必须靠文案区分，否则会被当成算出来的最优日。
+ */
+function targetLabel(target: {
+  targetDay: number;
+  targetPending: boolean;
+  targetNonProfit: boolean;
+}) {
+  if (target.targetPending) {
+    return '—';
+  }
+  return target.targetNonProfit ? `${fixed0(target.targetDay)}（兜底）` : fixed0(target.targetDay);
 }
 
-function remainingText(dueIn: number) {
+/** 剩余天数文本：错过最优的按次优天数显示，前缀标注「（次优）」。 */
+function remainingLabel(dueIn: number, altDueIn?: number) {
+  if (altDueIn !== undefined) {
+    return `（次优）${Math.floor(altDueIn)}`;
+  }
   return String(Math.floor(dueIn));
+}
+
+function formatCost(value?: number) {
+  return value === undefined ? '--' : formatCurrency(value);
 }
 
 // 明细里的「整站目标」是整站统一口径（所有类型一起修的 sweep），
@@ -140,8 +185,9 @@ function typeStatus(type: RepairBoardType) {
 }
 
 // ── 明细勾选：只把勾中的建筑类型计入购物清单 ────────────────────────────
-// 默认勾「逾期 + 即将到期」的类型（与左侧三色判定同一口径），未到期的不选；
-// 切换基地时按新基地状态重置，之后用户手动改动一直保持到下次切换。
+// 默认勾「逾期 + 即将到期」的类型（与左侧三色判定同一口径），未到期的不选。
+// 勾选按基地分键持久化：维修方案通常要隔一段时间才执行（等船、等材料），关窗重开
+// 就清空等于每次都要重勾。第一次看某个基地时仍按默认口径勾，之后以你改的为准。
 const selectedTypes = ref<Set<string>>(new Set());
 const repairing = ref(false);
 const repairMessage = ref<string | undefined>(undefined);
@@ -190,11 +236,66 @@ function defaultSelectedTypes(base: RepairBoardBase | undefined): Set<string> {
 watch(
   () => selected.value?.siteId,
   siteId => {
-    selectedTypes.value = defaultSelectedTypes(siteId ? selected.value : undefined);
+    const base = selected.value;
     // 切换基地后，上一次维修的反馈文案不再适用，清空避免误导。
     repairMessage.value = undefined;
+    if (!base || siteId === undefined) {
+      selectedTypes.value = new Set();
+      return;
+    }
+    const stored = savedSelections[siteId];
+    // 有记录就一律照用，**不拿「和默认值是否相等」去删**：默认值本身是暂定的——
+    // 价格 / 生产数据未就绪时 entries.ts 会把 dueIn 记成 Infinity，默认勾选变空集，
+    // 于是玩家手动「全部取消」留下的 `[]` 会被当成冗余删掉，数据就绪后又自动勾回来。
+    // persistSelection() 只记手动改动，所以这里存的每一条都是明确的意图。
+    // 旧版 REPP 也用过 settings.repairPlan 这个键，读回来的不一定是数组：
+    // 不是数组就当没记录，别在 .filter 上炸掉整个看板。
+    if (!Array.isArray(stored)) {
+      selectedTypes.value = defaultSelectedTypes(base);
+      return;
+    }
+    // 存的是上次勾过的类型代码：基地可能新增了类型、也可能某种已拆掉，只保留当前
+    // 明细里仍然存在的，避免购物清单里出现点不到的行。
+    const known = new Set(base.types.map(type => type.ticker));
+    selectedTypes.value = new Set(stored.filter(ticker => known.has(ticker)));
   },
   { immediate: true },
+);
+
+// 只记「用户手动改过的」勾选：打开面板自动套默认值不写盘，否则每个看过的基地都会
+// 留下一条记录，等于把默认值固化成用户选择（新到期类型不再自动勾上）。
+function persistSelection() {
+  const siteId = selected.value?.siteId;
+  if (siteId === undefined) {
+    return;
+  }
+  savedSelections[siteId] = [...selectedTypes.value].sort();
+}
+
+// 同一基地可能同时开着两个 XIT REPD（独立窗口 + FB 面板内嵌）：勾选是各磁贴的本地
+// 副本，只有写进 userData 的那份是共享的。一个磁贴改了勾选，另一个若还拿着旧副本，
+// 下次它写盘就会把别人刚勾上的类型整组覆盖掉（A 勾了 SE，B 再勾一样东西，SE 就没了）。
+// 这里盯住共享记录本身，外部改动一进来就同步到本磁贴；自己写盘时值相同，不会来回抖。
+watch(
+  () => (selected.value?.siteId === undefined ? undefined : savedSelections[selected.value.siteId]),
+  stored => {
+    const base = selected.value;
+    // 旧版 REPP 也用过 settings.repairPlan，值可能是对象而不是数组。这里同样要
+    // 兜底：切到那台基地时监听源变成非数组，直接 .filter 会抛 TypeError。
+    if (!base || !Array.isArray(stored)) {
+      return;
+    }
+    const known = new Set(base.types.map(type => type.ticker));
+    const next = new Set(stored.filter(ticker => known.has(ticker)));
+    const same =
+      next.size === selectedTypes.value.size &&
+      [...next].every(ticker => selectedTypes.value.has(ticker));
+    if (same) {
+      return;
+    }
+    selectedTypes.value = next;
+  },
+  { deep: true },
 );
 
 function isTypeSelected(ticker: string) {
@@ -209,6 +310,7 @@ function toggleType(ticker: string) {
     next.add(ticker);
   }
   selectedTypes.value = next;
+  persistSelection();
 }
 
 const allTypesSelected = computed(
@@ -225,15 +327,38 @@ function toggleAllTypes() {
   selectedTypes.value = allTypesSelected.value
     ? new Set()
     : new Set(selected.value.types.map(type => type.ticker));
+  persistSelection();
 }
 
 const selectedRowStyle = { backgroundColor: 'rgba(255, 255, 255, 0.12)' };
-const selectedAccentStyle = { boxShadow: 'inset 3px 0 0 #5aa9e6' };
+// 首列的蓝色标记与「次优」黄底要叠在一起：普通选中行的 --rp-alt-fill 未定义，
+// 落到 transparent，外观不变；次优选中行则是蓝条 + 暖黄底。
+const selectedAccentStyle = {
+  boxShadow: 'inset 3px 0 0 #5aa9e6, inset 0 0 0 9999px var(--rp-alt-fill, transparent)',
+};
+
+// 行底色：选中态与「次优」黄底可以同时存在——只选一个的话，选中的次优行会丢掉
+// 黄色提示（单基地时默认就是选中，等于永远看不到）。蓝条仍在首列单独画。
+function rowStyleFor(base: RepairBoardBase) {
+  // 与模板原来的判定保持一致：selected 在 selectedSiteId 失效时会回退到第一行。
+  const isSelected = base.siteId === selected.value?.siteId;
+  if (isSelected) {
+    return base.altActive ? { ...selectedRowStyle, '--rp-alt-fill': ALT_FILL } : selectedRowStyle;
+  }
+  return base.altActive ? altRowStyle : undefined;
+}
 
 // ── 偏移天数：按「飞船 N 天后抵达」实时重算重量 / 体积 / 费用 ──
 // 这一行是「飞船抵达」的唯一入口（原左栏设置项已删）：点哪档就写回设置，
 // 看板顶部的到期费用、购物清单、缺料表都按同一档重算。
 const offsetOptions = [0, 1, 2, 3, 5, 7];
+
+// 偏移说明的完整正文。Tooltip 的浮层是「首次显示时才创建」的 body 节点，
+// 直接给 aria-describedby 指向浮层 id，在未悬停前指向的是空节点；
+// 这里另放一个常驻的视觉隐藏文本，读屏聚焦时能把整段读完。
+const OFFSET_TIP_TEXT =
+  '账单按飞船哪天抵达计算：今天直接取游戏给的维修材料，+1 天起按建筑老化公式估算。点哪档，看板费用与下方清单都按这档重算。';
+const OFFSET_TIP_ID = `rp-repd-offset-tip-${Math.random().toString(36).slice(2, 8)}`;
 // 直接读写持久化设置，而不是各磁贴各存一份 ref：同一账户同时开两个 XIT REPD 时，
 // 在 A 里改偏移，B 的明细与比价报价也要跟着变——否则 B 会用新的 arrivalDays 算基准、
 // 却拿旧偏移算材料清单，预算自相矛盾。
@@ -464,6 +589,7 @@ const repairMaterials = computed<{ ticker: string; need: number; have: number; m
           :key="card.key"
           type="button"
           :class="[$style.statCard, filter === card.key && $style.statCardActive]"
+          :style="filter === card.key ? statActiveStyle : undefined"
           @click="toggleFilter(card.key)">
           <span :class="$style.statLabel">{{ card.label }}</span>
           <span :class="[$style.statValue, card.count > 0 && card.tone]">{{ card.count }}</span>
@@ -503,7 +629,7 @@ const repairMaterials = computed<{ ticker: string; need: number; have: number; m
             <tr
               v-for="base in filteredBases"
               :key="base.siteId"
-              :style="base.siteId === selected?.siteId ? selectedRowStyle : undefined"
+              :style="rowStyleFor(base)"
               @click="selectedSiteId = base.siteId">
               <td :style="base.siteId === selected?.siteId ? selectedAccentStyle : undefined">
                 <PrunLink inline :command="`BRA ${base.naturalId}`">
@@ -511,21 +637,9 @@ const repairMaterials = computed<{ ticker: string; need: number; have: number; m
                 </PrunLink>
                 <BaseAlias :site-id="base.siteId" />
               </td>
-              <td
-                :class="$style.numeric"
-                :title="
-                  base.targetPending
-                    ? '价格/生产数据还没就绪，最优间隔稍后自动重算'
-                    : base.targetNonProfit
-                      ? '该类型建筑净收益 ≤ 0（闲置或亏损型），无经济最优，按保守的 90 天计'
-                      : base.targetIsOptimal
-                        ? `最早到期类型${base.targetTicker ? `（${base.targetTicker}）` : ''}的自有最优间隔；整站一次修的间隔见右侧明细「整站目标」`
-                        : '设置里的固定天数'
-                ">
-                {{ base.targetPending ? '—' : fixed0(base.targetDay) }}
-              </td>
-              <td :class="$style.numeric" :style="statusStyle(base.status)">
-                {{ base.targetPending ? '—' : remainingText(base.dueIn) }}
+              <td :class="$style.numeric">{{ targetLabel(base) }}</td>
+              <td :class="$style.numeric" :style="statusStyle(base.status, base.altActive)">
+                {{ base.targetPending ? '—' : remainingLabel(base.dueIn, base.altDueIn) }}
               </td>
               <td :class="$style.numeric">{{ percent1(base.condition) }}</td>
               <td :class="$style.numeric">{{ formatCost(base.billCost) }}</td>
@@ -552,17 +666,26 @@ const repairMaterials = computed<{ ticker: string; need: number; have: number; m
             <thead>
               <tr>
                 <th :class="$style.checkCol">
-                  <input
-                    type="checkbox"
-                    :checked="allTypesSelected"
-                    :title="allTypesSelected ? '清空选择' : '全选本基地类型'"
-                    @change="toggleAllTypes" />
+                  <Tooltip
+                    position="top"
+                    no-icon
+                    :tooltip="allTypesSelected ? '清空选择' : '全选本基地类型'">
+                    <input
+                      type="checkbox"
+                      :checked="allTypesSelected"
+                      :aria-label="allTypesSelected ? '清空本基地类型选择' : '全选本基地类型'"
+                      @change="toggleAllTypes" />
+                  </Tooltip>
                 </th>
                 <th>类型</th>
-                <th
-                  :class="$style.numeric"
-                  title="每种建筑类型各自算出的最优维修间隔；算不出时用维修设置里的固定天数">
-                  最优
+                <th :class="$style.numeric">
+                  <Tooltip
+                    position="top"
+                    no-icon
+                    :max-width="240"
+                    tooltip="每种建筑类型各自算出的最优维修间隔；算不出时用维修设置里的固定天数">
+                    最优
+                  </Tooltip>
                 </th>
                 <th :class="$style.numeric">数量</th>
                 <th :class="$style.numeric">年龄</th>
@@ -570,7 +693,11 @@ const repairMaterials = computed<{ ticker: string; need: number; have: number; m
               </tr>
             </thead>
             <tbody>
-              <tr v-for="type in selected.types" :key="type.ticker" :data-repd-type="type.ticker">
+              <tr
+                v-for="type in selected.types"
+                :key="type.ticker"
+                :data-repd-type="type.ticker"
+                :style="type.altActive ? altRowStyle : undefined">
                 <td :class="$style.checkCol">
                   <input
                     type="checkbox"
@@ -579,23 +706,11 @@ const repairMaterials = computed<{ ticker: string; need: number; have: number; m
                     @change="toggleType(type.ticker)" />
                 </td>
                 <td>{{ type.ticker }}</td>
-                <td
-                  :class="$style.numeric"
-                  :title="
-                    type.targetPending
-                      ? '价格/生产数据还没就绪，稍后自动重算'
-                      : type.targetNonProfit
-                        ? '该类型建筑净收益 ≤ 0（闲置或亏损型），无经济最优，按保守的 90 天计'
-                        : type.targetIsOptimal
-                          ? '按该类型产能收益与建设成本算出的最优间隔'
-                          : '维修设置里的固定天数'
-                  ">
-                  {{ type.targetPending ? '—' : fixed0(type.targetDay) }}
-                </td>
+                <td :class="$style.numeric">{{ targetLabel(type) }}</td>
                 <td :class="$style.numeric">{{ type.count }}</td>
                 <td :class="$style.numeric">{{ fixed1(type.ageDays) }}</td>
-                <td :class="$style.numeric" :style="statusStyle(typeStatus(type))">
-                  {{ type.targetPending ? '—' : remainingText(type.dueIn) }}
+                <td :class="$style.numeric" :style="statusStyle(typeStatus(type), type.altActive)">
+                  {{ type.targetPending ? '—' : remainingLabel(type.dueIn, type.altDueIn) }}
                 </td>
               </tr>
             </tbody>
@@ -640,12 +755,23 @@ const repairMaterials = computed<{ ticker: string; need: number; have: number; m
         </div>
         <div :class="$style.bottomGroup" data-rp-repd-bottom>
           <div :class="$style.offsetRow">
+            <span :class="$style.offsetLabel">偏移</span>
+            <!-- 气泡挂在「偏移」二字上时没人知道这里能悬停，单独给个感叹号图标做触发点。 -->
+            <!-- 触发点是个装饰性的感叹号（aria-hidden），所以 Tooltip 根元素要自带
+                 可访问名称，否则键盘聚焦到这里时读屏只会说「可聚焦元素」。 -->
+            <!-- Tooltip 的根是个可聚焦 span，隐式角色是 generic，generic 不允许用
+                 aria-label 命名。这里显式给 role="img"，让 aria-label 能生效；
+                 气泡正文仍由悬停 / 聚焦时的浮层提供。 -->
             <Tooltip
-              tooltip="账单按飞船哪天抵达计算：今天直接取游戏给的维修材料，+1 天起按建筑老化公式估算。点哪档，看板费用与下方清单都按这档重算。"
+              :tooltip="OFFSET_TIP_TEXT"
               position="top"
-              no-icon
+              :max-width="300"
+              role="img"
+              aria-label="偏移说明：账单按飞船抵达日计算"
+              :aria-describedby="OFFSET_TIP_ID"
               :class="$style.offsetLabelTip">
-              <span :class="$style.offsetLabel">偏移</span>
+              <span :id="OFFSET_TIP_ID" :class="$style.srOnly">{{ OFFSET_TIP_TEXT }}</span>
+              <span :class="$style.offsetHintIcon" aria-hidden="true">!</span>
             </Tooltip>
             <button
               v-for="day in offsetOptions"
@@ -683,7 +809,7 @@ const repairMaterials = computed<{ ticker: string; need: number; have: number; m
               no-icon
               :class="$style.repairTip">
               <PrunButton
-                dark
+                primary
                 inline
                 :disabled="!selectedTypes.size || !offsetBill?.load?.length"
                 data-rp-repd-compare
@@ -714,11 +840,19 @@ const repairMaterials = computed<{ ticker: string; need: number; have: number; m
 .layout {
   display: flex;
   align-items: stretch;
+  /* 窄窗口自动上下堆叠（参照 XIT GOVH 的两栏）：两栏 min-width 之和 + gap 撑不下时
+     右栏就落到左栏下方，各自保留内部滚动。宽窗行为不变（仍是一条线里的两栏）。 */
+  flex-wrap: wrap;
   gap: 0.5rem;
   height: 100%;
   min-height: 0;
   box-sizing: border-box;
   padding: 0.125rem 0.25rem;
+  /* 供下面 @container 用：堆叠时不画竖线，改成两栏之间的横线。 */
+  container-type: inline-size;
+  /* 堆叠（单栏）时两栏按内容高度排下来会超出窗口，靠这里滚动；
+     宽窗下两栏正好铺满，不会出现滚动条。 */
+  overflow-y: auto;
   /* REPD 整体字号过小：根上比游戏原生基准 +2px。用 1em（= 继承来的基准）
      而不是写死 14px，换主题 / 换游戏字号时仍能稳定「加 2 个字号」。
      组件内其余 6 处 font-size 都是 em，会跟着一起等比放大。 */
@@ -741,7 +875,8 @@ const repairMaterials = computed<{ ticker: string; need: number; have: number; m
   flex: 1 1 0;
   flex-direction: column;
   gap: 0.25rem;
-  min-width: 0;
+  /* 320 + 右栏 300 + gap 8 = 628：容器窄于这个值就换行堆叠。 */
+  min-width: 320px;
   min-height: 0;
 }
 
@@ -794,8 +929,37 @@ const repairMaterials = computed<{ ticker: string; need: number; have: number; m
   flex: 1 1 0;
   flex-direction: column;
   gap: 0.5rem;
-  min-width: 0;
+  min-width: 300px;
   min-height: 0;
+  /* 两栏分界：原来只靠 .layout 的 8px gap 留白，窗口一宽就看不出边界。
+     中性灰细线不参与主题配色改写，深浅主题都成立；.layout 是 stretch，
+     这条线自然贯穿整栏高度。 */
+  border-left: 1px solid var(--rp-cc-border-strong, rgba(90, 110, 128, 0.45));
+}
+
+/* 堆叠成单栏时：
+   1) 竖线改成上下分界（横线）；
+   2) 两块按内容自然高度（不设 max-height）——之前按 50% 卡高度，右栏里的
+      「明细」先占满，「购物清单」是 flex: 1 1 0 + min-height: 0，被压成 0 高，
+      整张表直接不见；
+   3) 购物清单改成不伸缩，保证它按自身内容占高；
+   4) 溢出交给 .layout 的 overflow-y 滚动，两栏内容都能滚到。
+   阈值 628 = 左栏 min-width 320 + 右栏 300 + gap 8，与上面的换行点一致。 */
+@container (max-width: 627px) {
+  .overview,
+  .side {
+    max-height: none;
+  }
+
+  .side .cart {
+    flex: 0 0 auto;
+  }
+
+  .side {
+    border-left: 0;
+    border-top: 1px solid var(--rp-cc-border-strong, rgba(90, 110, 128, 0.45));
+    padding-top: 0.375rem;
+  }
 }
 
 /* ── 统计条 ── */
@@ -821,9 +985,11 @@ const repairMaterials = computed<{ ticker: string; need: number; have: number; m
   background-color: rgba(255, 255, 255, 0.06);
 }
 
+/* 选中态：主题引擎会把**样式表里**的带色背景 / 边框 / 阴影颜色降饱和
+   （实测浅色主题下 #5aa9e6 被改成 rgb(169,190,205)），所以真正的配色走下面
+   statActiveStyle 的内联样式——内联颜色不会被改写。这里只留字重。 */
 .statCardActive {
-  border-color: #5aa9e6;
-  background-color: rgba(90, 169, 230, 0.12);
+  font-weight: 600;
 }
 
 .statBox {
@@ -972,6 +1138,34 @@ const repairMaterials = computed<{ ticker: string; need: number; have: number; m
   white-space: nowrap;
 }
 
+/* 提示图标：圈起来的感叹号，和「维修设置」那几行的 ⓘ 同一尺寸口径。 */
+/* 只给读屏用的文本：不占布局、不进可视区。 */
+.srOnly {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+
+.offsetHintIcon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  border: 1px solid #8a9aa8;
+  border-radius: 50%;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1;
+  color: #8a9aa8;
+}
+
 /* 「等待」合并到偏移行右侧：向左自动撑开，与偏移按钮拉开间距。 */
 .waitInline {
   margin-left: auto;
@@ -1016,6 +1210,12 @@ const repairMaterials = computed<{ ticker: string; need: number; have: number; m
   padding: 0 4px;
   line-height: 1.35;
   white-space: nowrap;
+}
+
+/* 「次优」行的整行底色：内阴影铺满每个单元格，--rp-alt-fill 只在那一行设置。
+   用阴影而不是 background-color，是因为主题引擎会把带色背景降饱和洗淡。 */
+.compact :global(td) {
+  box-shadow: inset 0 0 0 9999px var(--rp-alt-fill, transparent);
 }
 
 .numeric {

@@ -112,6 +112,12 @@ import { getBuildingLastRepair } from '@src/infrastructure/prun-api/data/sites';
 
 export interface OptimalRepair {
   optimalDay: number;
+  /**
+   * 次优日：整条利润曲线上**第二高**的日点（排除最优日前后 5 天的邻域）。
+   * 曲线是台阶状（维修成本按天取整），所以不用再平滑，排除邻域后的全局最大
+   * 就是玩家眼里的「第二高的那个小高峰」。
+   */
+  altDay?: number;
 }
 
 export interface RepairUnit {
@@ -169,11 +175,36 @@ export function calculateOptimalRepair(units: RepairUnit[]): OptimalRepair | und
   if (!isFinite(bestProfit)) {
     return undefined;
   }
-  return { optimalDay: bestDay };
+  // 次优只在最优**之后**找：玩家不会提前修，所以"下一次机会"必须是更晚的日期。
+  // 取最优之后各局部峰的利润最高者（曲线有台阶抖动，逐点取最大会落在下降段的
+  // 锯齿上，只有局部极大才是真正的"小高峰"）。
+  let altDay: number | undefined;
+  let altProfit = -Infinity;
+  for (let i = 1; i < profitCurve.length - 1; i++) {
+    const { day, profit } = profitCurve[i];
+    if (!Number.isFinite(profit) || day <= bestDay) {
+      continue;
+    }
+    const prev = profitCurve[i - 1].profit;
+    const next = profitCurve[i + 1].profit;
+    if (!Number.isFinite(prev) || !Number.isFinite(next)) {
+      continue;
+    }
+    if (profit < prev || profit < next) {
+      continue;
+    }
+    if (profit > altProfit) {
+      altProfit = profit;
+      altDay = day;
+    }
+  }
+  return { optimalDay: bestDay, altDay };
 }
 
 export interface OptimalDayInfo {
   day: number;
+  /** 次优日（见 OptimalRepair.altDay），没有可用的次高点时省略。 */
+  altDay?: number;
   /**
    * true = 该值来自「全部建筑净收益 ≤ 0」的满折旧兜底（180 天），不是 sweep 出的
    * 经济最优。调用方应据此说明来源，避免玩家把它当成算错。
@@ -253,8 +284,10 @@ function calculateOptimalDayFor(site: PrunApi.Site, ticker?: string): OptimalDay
   if (!dataIncomplete && units.length > 0 && units.every(u => u.dailyRevenue <= 0)) {
     return { day: NON_PROFIT_DAY, nonProfit: true };
   }
-  const optimalDay = calculateOptimalRepair(units)?.optimalDay;
-  return optimalDay === undefined ? undefined : { day: optimalDay, nonProfit: false };
+  const optimal = calculateOptimalRepair(units);
+  return optimal === undefined
+    ? undefined
+    : { day: optimal.optimalDay, altDay: optimal.altDay, nonProfit: false };
 }
 
 // 整站统一最优间隔（FLEET 维修列沿用，只要天数）。

@@ -131,6 +131,7 @@ export function computedTileState<T extends TileState, K extends keyof T>(
     },
     set: value => {
       if (
+        value !== null &&
         typeof value === 'object' &&
         !Array.isArray(value) &&
         Object.keys(value as object).length === 0

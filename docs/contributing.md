@@ -254,6 +254,8 @@ background-color: rgb(217, 83, 79);
 
 Use `data-tooltip` attribute for instant tooltips (PrUn-style). Don't use `title` attribute — browser tooltips have a ~2 second delay, and most players will never see them.
 
+Because `data-tooltip` is a `position: absolute` pseudo-element on the trigger itself, any ancestor with `overflow: hidden`/`auto` or a tile edge will clip it. Also never place `data-tooltip` directly on `<th>`/`<td>`: the game's `[data-tooltip]` rule overrides `display: table-cell`, so consecutive tooltipped cells collapse into a single anonymous cell and shift subsequent columns left. For triggers inside tables, `overflow: hidden` text/panes, or near tile borders, use a body-portal tooltip instead: `<Tooltip>` (`src/components/Tooltip.vue`, supports `:max-width`) or `vFloatingTip` / `attachFloatingTooltip` (`src/utils/floating-tooltip.ts`, `.bottom` modifier prefers below).
+
 ### Server Communication & ToS
 
 Every action that triggers server communication must require a user click, subject to the exceptions below.
@@ -266,6 +268,7 @@ Developer-approved exceptions (known ToS violations — do not extend this list 
 - `XIT BURN` opens invisible buffers.
 - CX BURN, BURNGEN and CBUY share the company route list. Opening one of these panels reads the list once if it is missing, deferring the read during RT writes. Later route messages update the list passively.
 - `XIT FLEET`「运行中」calibrates once when the panel opens with that tab active (or when the chain view is switched back to): `SHIP_ROUTES_GET_ROUTES` plus a hidden `RTE` read. Tab clicks and wizard writes still calibrate on demand; there is no polling. See `feature-patterns.md` (Chain Planner → 校准触发) for the data flow.
+- `XIT GOVH` opens hidden buffers once on panel open / planet switch when cached data is missing (`POPR`, `LR`/`POPI`, `POPID`, `COMG`, `CXOB`, plus `WAR` and `PLI` on the build tab). All reads are read-only with no server polling; writes and purchases still require explicit user clicks.
 
 ---
 

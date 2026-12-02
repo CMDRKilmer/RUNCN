@@ -170,8 +170,8 @@ const STL_ENGINE_SPEED: Record<
     loadExp: 0.5,
     landingLoadCoef: 2.2e-4,
   }, // HCB 实测
-  // fuelSaving（2026-08-27 OOG LCB 实测修正）：旧借值 167000/0.885/74500（v0.1≈21.8k）
-  // 严重低估——OOG 实测离港/进近按统一段模型反推巡航 v0.1≈65k、饱和 ~69.8k。
+  // fuelSaving（2026-08-27 LCB 实测修正）：旧借值 167000/0.885/74500（v0.1≈21.8k）
+  // 严重低估——实测离港/进近按统一段模型反推巡航 v0.1≈65k、饱和 ~69.8k。
   STL_ENGINE_FUEL_SAVING: {
     vBase: 246530,
     k: 0.578,
@@ -180,7 +180,7 @@ const STL_ENGINE_SPEED: Record<
     flow: 0.0075,
     loadExp: 0.87,
     landingLoadCoef: 2.7e-4,
-  }, // OOG LCB 实测
+  }, // LCB 实测
   STL_ENGINE_STANDARD: {
     vBase: 216000,
     k: 0.465,
@@ -302,13 +302,13 @@ export function stlSpeedFor(ship: ShipPerformance, fuel: number): number {
 //   模型：v_seg = V_SAT_seg × (1 − exp(−(Q/Q0)^k))（Weibull 饱和曲线，2-5% 误差）。
 //   各引擎 V_SAT（离/进近饱和，油箱无关）与 Weibull 参数（Q0/k）2026-08-27 实测标定：
 //     standard:      离 20938/94.6/1.216；进 38607/181/1.17   （3 油箱全档最全）
-//     fuelSaving:    离 18130/31.5/1.3；  进 33298/95/1.45    （OOG 中型+大型）
+//     fuelSaving:    离 18130/31.5/1.3；  进 33298/95/1.45    （中型+大型）
 //     advanced:      离 20937/105.9/1.2；进 38534/221.2/1.436 （大型油箱）
 //     hyperthrust:   离 20937/193.6/1.636；进 38534/328.2/1.217（大型油箱）
 //     glass:         离 12820/174.2/2.059；进 23447/256.5/1.303（大型油箱）
-//   ★ G 力修正：段速度饱和值 ∝ (G/8)^0.3（HCB G15 1.218×、OOG G10 1.089× vs G8 实测），
+//   ★ G 力修正：段速度饱和值 ∝ (G/8)^0.3（HCB G15 1.218×、G10 1.089× vs G8 实测），
 //   即 v = V_SAT_G8 × (G/8)^0.3 × (1−exp(−(Q/Q0)^k))。
-//   ⚠️ 旧"统一段模型（段=巡航比例）"只在大型油箱+特定引擎下偶然成立（HCB/OOG 罐大、
+//   ⚠️ 旧"统一段模型（段=巡航比例）"只在大型油箱+特定引擎下偶然成立（HCB/LCB 罐大、
 //   Q 充足段速度接近饱和），小型油箱（新手船 STS 1500 罐）彻底推翻 → 需按此重构。
 interface StlSegmentCurve {
   vSat: number;
@@ -340,7 +340,7 @@ const STL_SEGMENT_CURVES: Record<string, { depart: StlSegmentCurve; approach: St
 const DEFAULT_STL_SEGMENT_CURVE = STL_SEGMENT_CURVES.STL_ENGINE_STANDARD;
 
 // 段速度（km/s）：v = V_SAT_G8 × (G/8)^0.3 × (1 − exp(−(Q/Q0)^k))，Q 由 STL 罐容量×f 决定。
-// G 修正：段速度饱和值 ∝ (G/8)^0.3（HCB G15 1.218×、OOG G10 1.089× vs G8 实测）。
+// G 修正：段速度饱和值 ∝ (G/8)^0.3（HCB G15 1.218×、G10 1.089× vs G8 实测）。
 // 缺罐数据时回退饱和段速度（V_SAT，保守取上限——大多数跨星系船都有蓝图罐数据）。
 const STL_SEGMENT_G_REF = 8;
 const STL_SEGMENT_G_EXP = 0.3;
@@ -348,7 +348,7 @@ const STL_SEGMENT_G_EXP = 0.3;
 // 旧「推力受限」模型只在加速度 < G×9.81 时减速，且 G 受限船完全不减速。
 // 但 BTF 载重扫描（BP-OHMI standard G8，HRT→VH-331g / VH-192c）显示：
 //   - G 受限区（600/1200t，a 恒 78.5）转移速度已降 19%/38% → 载重直接影响段速度，不只是推力受限；
-//   - 节油引擎（OOG LCB 同款）载重指数 ≈0.87（四档几乎恒定），标准引擎 ≈0.6、超推力(HCB) ≈0.5。
+//   - 节油引擎（LCB 同款）载重指数 ≈0.87（四档几乎恒定），标准引擎 ≈0.6、超推力(HCB) ≈0.5。
 // 统一改为按质量比的平滑模型（引擎表 loadExp 标定）：
 //   v_load = v0 × (m0/m)^loadExp，m0=整备质量、m=当前质量（含载重+燃料）。
 //   空载（m=m0）因子=1，不影响既有空载标定；载重使转移/离港/进近段速度整体下降。
@@ -446,10 +446,10 @@ export function conditionFactor(condition: number): number {
   return Math.max(0.2, condition / CONDITION_THRESHOLD);
 }
 
-// 跨星系 STL 分段燃料（2026-08-26 新手船/HCB + 2026-08-27 WCB/OOG LCB 实测 + FIO 行星环境）：
+// 跨星系 STL 分段燃料（2026-08-26 新手船/HCB + 2026-08-27 WCB/LCB 实测 + FIO 行星环境）：
 // - 离港 = 0.49 × STL罐 × min(f, f_cap)（7 次验证；省油引擎离港燃料随 f 饱和，
-//   OOG LCB 四档实测 87@0.05 / 141@0.1+，f_cap ≈ 10.96×流量：标准 0.015→0.164 无实际影响）
-// - 进近 ≈ 0.49 × STL罐 × f + 进近差（不饱和；OOG LCB 178@f0.1 精确吻合，与引擎无关）
+//   LCB 四档实测 87@0.05 / 141@0.1+，f_cap ≈ 10.96×流量：标准 0.015→0.164 无实际影响）
+// - 进近 ≈ 0.49 × STL罐 × f + 进近差（不饱和；LCB 178@f0.1 精确吻合，与引擎无关）
 // - 起飞（行星出发特有）= 船体系数 × 0.455 × √(半径_km × P^(+0.2))   ★3 点 ±3%
 // - 着陆 = 船体系数 × 0.47 × √(半径_km × P^(-0.2))    ★终极模型（WCB 7 行星 ±0.7u）
 //   实测 WCB 7 行星（Boucher/Ashland/LS-231a/UQ-328b/Mimar/Euu/Sabaton）着陆燃料 =
@@ -782,7 +782,7 @@ const STL_TRANSIT_SPEED: Record<string, { vSat: number; fExp: number }> = {
   STL_ENGINE_FUEL_SAVING: { vSat: 97794, fExp: 0.59 },
 };
 const DEFAULT_STL_TRANSIT_SPEED = STL_TRANSIT_SPEED.STL_ENGINE_STANDARD;
-const STL_DEPARTURE_F_SAT_COEF = 10.96; // 离港 f 饱和系数：f_cap = 系数×流量（OOG LCB 0.0075→0.0822 实测）
+const STL_DEPARTURE_F_SAT_COEF = 10.96; // 离港 f 饱和系数：f_cap = 系数×流量（LCB 0.0075→0.0822 实测）
 
 // 离港段燃料在 f_cap = 系数×STL 流量处饱和：超过它离港只多烧油、不再加速。
 // 燃油档位的实际上限用它——玩家要的「省油」手感基本就是这个点（节油 8%、标准 16% 一类）。
@@ -809,8 +809,8 @@ const STL_LANDING_FLOW_REF = 0.015; // 着陆燃料流量基准（WCB 标准引�
 // ⚠️ 载重 = mass − operatingEmptyMass 含燃料重量（BTF 无燃料故等于纯载重；实船略高估，可接受）。
 const STL_LANDING_LOAD_COEF = 2.2e-4; // 默认值（超推力/未识别引擎回退）
 
-// 着陆船体系数（2026-08-27 OOG LCB 实测修正）：
-// - 主因子 = stlFuelFlowRate / 0.015（流量主导）：OOG LCB 省油引擎 0.0075 → 0.5，
+// 着陆船体系数（2026-08-27 LCB 实测修正）：
+// - 主因子 = stlFuelFlowRate / 0.015（流量主导）：LCB 省油引擎 0.0075 → 0.5，
 //   Euu 着陆实测 16 vs WCB(G8/标准引擎) 30 —— 同行星同 f=0.1 同距离，仅流量差 2 倍。
 //   纯 G 模型对省油船失效（G=10 预测 35 实测 16，方向反了：G 更高燃料反而更少）。
 // - 辅因子 = (G/8)^(1/6)（弱 G 修正）：把纯流量模型对 HCB(G15) 的 8% 低估补回
@@ -831,7 +831,7 @@ export function stlLandingFactor(ship: ShipPerformance): number {
   return 1;
 }
 
-// 离港燃料的 f 饱和上限（省油引擎实测：OOG LCB 离港 87@0.05 / 141@f≥0.1 饱和，
+// 离港燃料的 f 饱和上限（省油引擎实测：LCB 离港 87@0.05 / 141@f≥0.1 饱和，
 // f_cap = 0.49×罐 到 141 的拐点 ≈ 10.96×流量）。标准/超推力引擎 f_cap≈0.16-0.22，
 // 常规滑块（≤0.1）不触发；无流量数据不饱和。
 export function stlDepartureFSat(ship: ShipPerformance): number {

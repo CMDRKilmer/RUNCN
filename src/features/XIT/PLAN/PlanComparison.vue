@@ -83,6 +83,16 @@ function display(value?: number) {
   return value === undefined ? '—' : fixed02(value);
 }
 
+function displayFees(fees?: ReadonlyMap<string, number>) {
+  if (fees === undefined) {
+    return '—';
+  }
+  if (fees.size === 0) {
+    return fixed02(0);
+  }
+  return [...fees].map(([code, amount]) => `${fixed02(amount)} ${code}`).join(' + ');
+}
+
 function delta(a?: number, b?: number) {
   return a === undefined || b === undefined ? '—' : `${b > a ? '+' : ''}${fixed02(b - a)}`;
 }
@@ -119,7 +129,9 @@ function delta(a?: number, b?: number) {
   <p v-if="plans.length < 2">保存两个基地方案后即可比较。</p>
   <p v-else-if="firstId === secondId">请选择两个不同的方案。</p>
   <template v-else-if="left && right">
-    <p>统一按 {{ market }} 近 30 日加权均价估值，经营估算含生产和劳动力消耗品。</p>
+    <p
+      >统一按 {{ market }} 近 30 日加权均价估值，经营估算含生产、劳动力消耗品、建筑折损和生产税。</p
+    >
     <p v-if="loadingEnvironment">正在读取星球环境。</p>
     <p
       v-else-if="
@@ -150,16 +162,33 @@ function delta(a?: number, b?: number) {
           ><td>{{ delta(left.cost, right.cost) }}</td></tr
         >
         <tr
+          ><td>每日折损</td><td>{{ display(left.maintenance) }}</td
+          ><td>{{ display(right.maintenance) }}</td
+          ><td>{{ delta(left.maintenance, right.maintenance) }}</td></tr
+        >
+        <tr
+          ><td>每日生产税</td><td>{{ displayFees(left.productionFees) }}</td
+          ><td>{{ displayFees(right.productionFees) }}</td
+          ><td>{{ delta(left.feeTotal, right.feeTotal) }}</td></tr
+        >
+        <tr
           ><td>日利润估算</td><td>{{ display(left.profit) }}</td
           ><td>{{ display(right.profit) }}</td
           ><td>{{ delta(left.profit, right.profit) }}</td></tr
         >
       </tbody>
     </table>
+    <p v-if="left.feeCurrencyMismatch || right.feeCurrencyMismatch">
+      部分方案的星球生产税币种与 {{ market }} 不一致，日利润暂不折算。
+    </p>
     <p
       v-if="
         left.cost === undefined ||
         right.cost === undefined ||
+        left.maintenance === undefined ||
+        right.maintenance === undefined ||
+        left.productionFees === undefined ||
+        right.productionFees === undefined ||
         left.profit === undefined ||
         right.profit === undefined
       "

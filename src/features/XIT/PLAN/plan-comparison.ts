@@ -1,12 +1,18 @@
 import { cxStore } from '@src/infrastructure/fio/cx';
+import { exchangesStore } from '@src/infrastructure/prun-api/data/exchanges';
 import { fioBuildingsStore } from './fio-buildings';
 import { buildingCount, collectPlanMaterials } from './plan-materials';
 import { getPlanetRecipes, type PlanetEnvironment } from './plan-planet';
 import {
+  BUILDING_DEGRADATION_DAYS,
+  getPlanProductionFees,
+  hasFeeCurrencyMismatch,
+  isProductionBuildingInfo,
   migrateBuilding,
   planBatchRuns,
   planEfficiency,
   planWorkforceConsumption,
+  type ProductionFeeLine,
 } from './plan-production';
 import type { PlannedBuilding } from './tile-state';
 import { workforceNeedsStore } from './workforce-needs';
@@ -15,6 +21,7 @@ export function comparePlanAtMarket(
   plan: UserData.BasePlan,
   env: PlanetEnvironment | undefined,
   market: string,
+  marketCurrency = exchangesStore.getByCode(market)?.currency.code,
 ) {
   const buildings = fioBuildingsStore.buildings;
   if (buildings === undefined) {
@@ -24,6 +31,8 @@ export function comparePlanAtMarket(
   let area = 0;
   let incomplete = false;
   const net = new Map<string, number>();
+  const productionBuildings: PlannedBuilding[] = [];
+  const feeLines: ProductionFeeLine[] = [];
   const workforce = { PIONEER: 0, SETTLER: 0, TECHNICIAN: 0, ENGINEER: 0, SCIENTIST: 0 };
   for (const raw of plan.buildings) {
     const saved = migrateBuilding(raw as PlannedBuilding);
@@ -35,7 +44,8 @@ export function comparePlanAtMarket(
     const count = buildingCount(saved);
     area += building.AreaCost * count;
     const recipes = getPlanetRecipes(building, env);
-    if (building.Recipes.length > 0 || recipes.length > 0) {
+    if (isProductionBuildingInfo(building)) {
+      productionBuildings.push(saved);
       workforce.PIONEER += building.Pioneers * count;
       workforce.SETTLER += building.Settlers * count;
       workforce.TECHNICIAN += building.Technicians * count;
@@ -59,6 +69,7 @@ export function comparePlanAtMarket(
         continue;
       }
       const batches = entry.count * shift.batchRuns;
+      feeLines.push({ building, recipe, batches });
       for (const item of recipe.Inputs) {
         if (item.CommodityTicker) {
           net.set(
@@ -104,11 +115,35 @@ export function comparePlanAtMarket(
 
   const productionReady = !incomplete && workforceReady && (!plan.planet || env !== undefined);
   const constructionReady = !incomplete && (!plan.planet || env !== undefined);
+  const maintenanceValue = constructionReady
+    ? value(collectPlanMaterials({ buildings: productionBuildings }, env))
+    : undefined;
+  const maintenance =
+    maintenanceValue !== undefined ? maintenanceValue / BUILDING_DEGRADATION_DAYS : undefined;
+  const feeRules = plan.planet ? env?.productionFees : [];
+  const productionFees = productionReady ? getPlanProductionFees(feeLines, feeRules) : undefined;
+  const feeCurrencyMismatch = hasFeeCurrencyMismatch(productionFees, marketCurrency);
+  const feeTotal =
+    productionFees !== undefined && !feeCurrencyMismatch
+      ? marketCurrency !== undefined
+        ? (productionFees.get(marketCurrency) ?? 0)
+        : 0
+      : undefined;
+  const operatingValue = productionReady ? value(net) : undefined;
+  const profit =
+    operatingValue !== undefined && maintenance !== undefined && feeTotal !== undefined
+      ? operatingValue - maintenance - feeTotal
+      : undefined;
+
   return {
     area,
     incomplete,
     cost: constructionReady ? value(collectPlanMaterials(plan, env)) : undefined,
-    profit: productionReady ? value(net) : undefined,
+    maintenance,
+    productionFees,
+    feeTotal,
+    feeCurrencyMismatch,
+    profit,
     purchases: productionReady
       ? new Map(
           [...net].flatMap(([ticker, amount]) =>

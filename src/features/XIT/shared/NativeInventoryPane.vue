@@ -2,6 +2,7 @@
 import LoadingSpinner from '@src/components/LoadingSpinner.vue';
 import PrunLink from '@src/components/PrunLink.vue';
 import { showBuffer } from '@src/infrastructure/prun-ui/buffers';
+import { vFloatingTip } from '@src/utils/floating-tooltip';
 import { mountNativeInventory, type NativeInventoryState } from './native-inventory';
 
 const {
@@ -10,14 +11,22 @@ const {
   unavailableText = '库存暂未打开。',
   inlineTitle,
   inlineBadge,
+  statusTag,
+  eta,
+  etaTooltip,
   shipRegistration,
+  canUnload = true,
 } = defineProps<{
   command: string;
   label: string;
   unavailableText?: string;
   inlineTitle?: string;
   inlineBadge?: string;
+  statusTag?: string;
+  eta?: string;
+  etaTooltip?: string;
   shipRegistration?: string;
+  canUnload?: boolean;
 }>();
 
 const host = useTemplateRef<HTMLElement>('host');
@@ -48,37 +57,51 @@ onBeforeUnmount(() => dispose?.());
 
 <template>
   <div :class="$style.container">
-    <div v-if="inlineTitle && status === 'ready'" :class="$style.inlineBar">
+    <div v-if="inlineTitle" :class="$style.inlineBar">
+      <span v-if="statusTag" :class="[$style.badge, $style.statusTag]">{{ statusTag }}</span>
       <span v-if="inlineBadge" :class="$style.badge">{{ inlineBadge }}</span>
-      <PrunLink inline :command="command" :class="$style.title" :data-tooltip="shipRegistration">
+      <PrunLink
+        v-floating-tip.bottom="shipRegistration"
+        inline
+        :command="command"
+        :class="$style.title">
         {{ inlineTitle }}
       </PrunLink>
       <div v-if="shipRegistration" :class="$style.actions">
         <button
+          v-if="eta"
+          v-floating-tip.bottom="etaTooltip"
+          type="button"
+          :class="$style.eta"
+          @click="onFlightClick">
+          {{ eta }}
+        </button>
+        <button
+          v-if="canUnload && status === 'ready'"
+          v-floating-tip.bottom="'卸货'"
           type="button"
           data-rp-shpi-action="unload"
           :class="[$style.actionButton, $style.unload]"
-          data-tooltip="卸货"
-          data-tooltip-position="bottom"
           @click="onUnloadClick">
           ⭳
         </button>
         <button
+          v-floating-tip.bottom="`打开 SFC ${shipRegistration}`"
           type="button"
           data-rp-shpi-action="flight"
           :class="[$style.actionButton, $style.flight]"
-          :data-tooltip="`打开 SFC ${shipRegistration}`"
-          data-tooltip-position="bottom"
           @click="onFlightClick">
           ✈
         </button>
       </div>
     </div>
-    <div ref="host" :class="$style.host" />
-    <div v-if="status !== 'ready'" :class="$style.placeholder">
-      <PrunLink inline :command="command">{{ label }}</PrunLink>
-      <LoadingSpinner v-if="status === 'loading'" />
-      <p v-else :class="$style.message">{{ unavailableText }}</p>
+    <div :class="$style.body">
+      <div ref="host" :class="$style.host" />
+      <div v-if="status !== 'ready'" :class="$style.placeholder">
+        <PrunLink v-if="!inlineTitle" inline :command="command">{{ label }}</PrunLink>
+        <LoadingSpinner v-if="status === 'loading'" />
+        <p v-else :class="$style.message">{{ unavailableText }}</p>
+      </div>
     </div>
   </div>
 </template>
@@ -120,6 +143,13 @@ onBeforeUnmount(() => dispose?.());
   opacity: 0.9;
 }
 
+.statusTag {
+  color: var(--rp-skin-action-unload, #ffa53a);
+  border-color: currentColor;
+  font-weight: bold;
+  opacity: 1;
+}
+
 .title {
   flex: 0 1 auto;
   min-width: 0;
@@ -134,6 +164,23 @@ onBeforeUnmount(() => dispose?.());
   gap: 3px;
   margin-left: auto;
   flex: 0 0 auto;
+}
+
+.eta {
+  padding: 0 2px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font-size: 11px;
+  line-height: 1;
+  white-space: nowrap;
+  opacity: 0.85;
+  cursor: pointer;
+}
+
+.eta:hover {
+  opacity: 1;
+  text-decoration: underline;
 }
 
 .actionButton {
@@ -163,6 +210,14 @@ onBeforeUnmount(() => dispose?.());
 
 .flight {
   background-color: var(--rp-skin-action-flight, #5cb85c);
+}
+
+.body {
+  position: relative;
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
 }
 
 .host {

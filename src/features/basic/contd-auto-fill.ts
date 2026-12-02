@@ -85,6 +85,28 @@ const EMBED_MARKER = '[data-rp-contd-embed-contgen]';
 // 标记面板「因为被嵌入生成器取代而隐藏」，供 setStatus 判断出错时要不要临时露出来。
 const HIDDEN_BY_EMBED = 'data-rprun-legacy-hidden';
 
+// 标记这一行当前显示的是错误状态。嵌入动作（hideLegacyPanel）可能晚于提示发生，
+// 那时不能再把它藏起来，否则「草稿已过期 / 填写失败」的原因永远看不见。
+const STATUS_ERROR = 'data-rprun-status-error';
+
+// 标记「这一行显示的是草稿过期提示」。共享记录是 workspace 级单例，可能被另一份
+// 草案的提示覆盖，那时按文案匹配就认不出本磁贴那一行了；有独立标记才能做到
+// 「填成功就把本磁贴的过期行收掉」，而删不删共享记录另由归属判断。
+const EXPIRED_NOTICE = 'data-rprun-notice-expired';
+
+// CONTGEN → CONTD 的交接记录（workspace 级共享，非磁贴级）：
+//   json / draftId / at              待填充的草稿配置（at 用于 5 分钟 TTL）
+//   notice / noticeDraftId / noticeAt  过期提示本身。表头被服务器推送重建时整行会被换掉，
+//                                      提示只写在旧行上就丢了，所以要存在这里。
+interface ContgenOutputState extends Record<string, unknown> {
+  json?: string;
+  draftId?: string;
+  at?: number;
+  notice?: string;
+  noticeDraftId?: string;
+  noticeAt?: number;
+}
+
 // Per-panel id for the injected textarea. The label's `for` must
 // point at a real element id so the browser associates them — the
 // DevTools accessibility check flags unassociated form fields. A
@@ -1292,6 +1314,46 @@ export async function fillDraft(tile: PrunTile, json: string): Promise<void> {
   const parsed: unknown = JSON.parse(json);
   const config = validateConfig(parsed);
   await applyConfig(tile, config);
+  // 这条路径由嵌入生成器的「填充当前草案」直接调用，不经过手动面板按钮的监听器，
+  // 所以「草稿已过期」的清理必须放在这里，两条路径才都收得到。
+  clearExpiredNotice(tile, tile.parameter?.trim().toUpperCase());
+}
+
+// 清掉某份草案的「草稿已过期」提示：共享记录里的文案 + 面板行上的错误态。
+// 这份记录是 workspace 级单例，所以必须按 noticeDraftId 判断归属——别的草案填成功
+// 不该抹掉这一份的提示，否则它下次重建就再也解释不了「为什么没自动填」。
+function clearExpiredNotice(tile: PrunTile, draftId: string | undefined): void {
+  // 先收本磁贴的过期行：这一步与共享记录的归属无关——这份磁贴刚填成功，行上还挂着
+  // 「草稿已过期」就是过时的。手动填充走 setStatus('Done') 本来会清，嵌入路径没有
+  // 这一步，提示会一直亮到 30 分钟 TTL。
+  for (const row of tile.anchor.querySelectorAll<HTMLElement>(`[${EXPIRED_NOTICE}]`)) {
+    const status = row.querySelector<HTMLElement>(`.${$style.status}`);
+    if (status !== null) {
+      status.textContent = '';
+      status.classList.remove($style.error);
+    }
+    row.removeAttribute(STATUS_ERROR);
+    row.removeAttribute(EXPIRED_NOTICE);
+    if (row.hasAttribute(HIDDEN_BY_EMBED)) {
+      row.classList.add($style.hiddenLegacy);
+    }
+  }
+
+  const pending = getTileState<ContgenOutputState>('contgen-output');
+  if (pending.notice === undefined) {
+    return;
+  }
+  // 共享记录只在「这条提示就是本草案的」时删除；别的草案的提示留着，
+  // 否则它下次重建就再也解释不了「为什么没自动填」。
+  const sameDraft =
+    pending.noticeDraftId === undefined ||
+    (draftId !== undefined && pending.noticeDraftId.trim().toUpperCase() === draftId);
+  if (!sameDraft) {
+    return;
+  }
+  delete pending.notice;
+  delete pending.noticeDraftId;
+  delete pending.noticeAt;
 }
 
 // 隐藏旧「JSON 配置」面板。由嵌入生成器（advanced/contd-embed-contgen）在挂载后
@@ -1301,6 +1363,11 @@ export function hideLegacyPanel(root: ParentNode): void {
   for (const row of root.querySelectorAll<HTMLElement>(`[${MARKER}]`)) {
     // 记下「这次隐藏是嵌入生成器要求的」，出错时 setStatus 才知道可以把面板临时放出来。
     row.setAttribute(HIDDEN_BY_EMBED, 'true');
+    // 这一行正在显示错误就不要藏：生成器晚于提示挂载时，藏起来等于把原因吞掉
+    // （草稿过期的提示就是这么消失的）。等它恢复成普通状态，setStatus 会重新藏好。
+    if (row.hasAttribute(STATUS_ERROR)) {
+      continue;
+    }
     row.classList.add($style.hiddenLegacy);
   }
 }
@@ -1364,28 +1431,54 @@ function buildPanel(tile: PrunTile) {
   // `draftId` 限定这份 JSON 属于哪份草案：CONTGEN 新建草案后，场里可能还开着
   // 另一份 CONTD 详情，它的面板先挂载就会把 JSON 抢过去，填到别人的草案上
   // （实测发生过）。带了 draftId 就只认命令匹配的那个磁贴；不带则保持旧行为。
-  // 超过 60 秒的残留（目标磁贴始终没挂载）直接丢弃，免得以后误填。
-  const pendingContgen = getTileState<{ json?: string; draftId?: string; at?: number }>(
-    'contgen-output',
-  );
+  // 超过 TTL 的残留（目标磁贴始终没挂载）直接丢弃，免得以后误填。
+  //
+  // TTL 从 60 秒放宽到 5 分钟：实测新草案从创建到窗口就绪经常超过一分钟（服务器
+  // 数据未到时头部会连续重渲染），于是「发送到 CONTD」静默失效、页面上什么都不
+  // 发生。过期时也不再装没事，明确提示回生成器重发。
+  const pendingContgen = getTileState<ContgenOutputState>('contgen-output');
   const currentDraftId = tile.parameter?.trim().toUpperCase();
   const pendingTargetsThisTile =
     pendingContgen.draftId === undefined ||
     (currentDraftId !== undefined &&
       pendingContgen.draftId.trim().toUpperCase() === currentDraftId);
-  const pendingFresh = pendingContgen.at === undefined || Date.now() - pendingContgen.at < 60_000;
+  const PENDING_TTL_MS = 5 * 60_000;
+  const pendingAgeMs = pendingContgen.at === undefined ? 0 : Date.now() - pendingContgen.at;
+  const pendingFresh = pendingAgeMs < PENDING_TTL_MS;
+  const pendingJson =
+    typeof pendingContgen.json === 'string' && pendingContgen.json.length > 0
+      ? pendingContgen.json
+      : undefined;
+  const pendingExpired = pendingJson !== undefined && pendingTargetsThisTile && !pendingFresh;
+  // 过期提示的重建窗口：提示只属于这次交接，半小时后连它一起忘掉，免得几天后重开
+  // 这份草案还挂着一条没头没尾的「上次发送已过期」。
+  const NOTICE_TTL_MS = 30 * 60_000;
+  const noticeTargetsThisTile =
+    pendingContgen.noticeDraftId === undefined ||
+    (currentDraftId !== undefined &&
+      pendingContgen.noticeDraftId.trim().toUpperCase() === currentDraftId);
+  const storedNotice =
+    typeof pendingContgen.notice === 'string' &&
+    pendingContgen.notice !== '' &&
+    pendingContgen.noticeAt !== undefined &&
+    Date.now() - pendingContgen.noticeAt < NOTICE_TTL_MS &&
+    noticeTargetsThisTile
+      ? pendingContgen.notice
+      : undefined;
   let autoFilledFromContgen = false;
-  if (
-    typeof pendingContgen.json === 'string' &&
-    pendingContgen.json.length > 0 &&
-    pendingTargetsThisTile &&
-    pendingFresh
-  ) {
-    textarea.value = pendingContgen.json;
-    panelJsonCache.set(jsonCacheKey, pendingContgen.json);
+  if (pendingJson !== undefined && pendingTargetsThisTile && pendingFresh) {
+    textarea.value = pendingJson;
+    panelJsonCache.set(jsonCacheKey, pendingJson);
     delete pendingContgen.json;
     delete pendingContgen.draftId;
     delete pendingContgen.at;
+    // 新的有效交接到了，属于这份草案的上一次过期提示就不再成立。
+    // 只清自己这条：这条记录是 workspace 级单例，别的草案的提示不能被顺手抹掉。
+    if (noticeTargetsThisTile) {
+      delete pendingContgen.notice;
+      delete pendingContgen.noticeDraftId;
+      delete pendingContgen.noticeAt;
+    }
     // CONTGEN-driven mounts should not require the user to press the
     // "填写" button manually. The user just hit "新建合同并填充" /
     // "发送到 CONTD" in CONTGEN — the next thing they expect to see
@@ -1416,6 +1509,12 @@ function buildPanel(tile: PrunTile) {
   function setStatus(text: string, isError = false) {
     status.textContent = text;
     status.classList.toggle($style.error, isError);
+    // 记在行上：hideLegacyPanel 可能在这之后才执行，它据此判断能不能藏。
+    if (isError) {
+      row.setAttribute(STATUS_ERROR, 'true');
+    } else {
+      row.removeAttribute(STATUS_ERROR);
+    }
     // 面板因被嵌入生成器取代而整行藏成 1×1 时，错误信息也会一起看不见。而
     // 「新建合同并填充 / 发送到 CONTD」的自动填充正是走这条链路（workspace 里
     // 放 JSON → 面板挂载后自动点「填写」），失败只写在这里，独立 CONTGEN 侧早已
@@ -1424,6 +1523,28 @@ function buildPanel(tile: PrunTile) {
     if (row.hasAttribute(HIDDEN_BY_EMBED)) {
       row.classList.toggle($style.hiddenLegacy, !isError);
     }
+  }
+
+  // 过期的生成器草稿：清掉残留，并在状态栏说明为什么没有自动填。
+  // 必须用错误样式（isError=true）：被生成器嵌入时整行是 hiddenLegacy，只有错误态才会
+  // 把行露出来，否则这句提示自己也看不见。
+  if (pendingExpired) {
+    const minutes = Math.max(1, Math.round(pendingAgeMs / 60_000));
+    const text = `上次从 XIT CONTGEN 发送的配置已过期（${minutes} 分钟前），请回到生成器重新发送`;
+    setStatus(text, true);
+    row.setAttribute(EXPIRED_NOTICE, 'true');
+    // 提示写进共享记录：表头重建后 buildPanel 会再跑一遍，新面板据此把同一句提示放回去
+    // （isError 会重新挂到新行上，hideLegacyPanel 也就不会再把它藏掉）。
+    pendingContgen.notice = text;
+    pendingContgen.noticeDraftId = pendingContgen.draftId;
+    pendingContgen.noticeAt = Date.now();
+    delete pendingContgen.json;
+    delete pendingContgen.draftId;
+    delete pendingContgen.at;
+  } else if (storedNotice !== undefined && !autoFilledFromContgen) {
+    // 重建出来的面板：把上次的过期提示原样放回去，不重复写记录。
+    setStatus(storedNotice, true);
+    row.setAttribute(EXPIRED_NOTICE, 'true');
   }
 
   button.addEventListener('click', async () => {
@@ -1448,6 +1569,8 @@ function buildPanel(tile: PrunTile) {
       // The fill consumed the config — a later rebuild of this draft's
       // panel should start fresh, not resurrect a stale JSON.
       panelJsonCache.delete(jsonCacheKey);
+      // 只清这份草案自己的过期提示（记录是 workspace 级单例，别的草案填成功不该抹掉它）。
+      clearExpiredNotice(tile, currentDraftId);
     } catch (e) {
       setStatus(`Error: ${e instanceof Error ? e.message : String(e)}`, true);
     } finally {

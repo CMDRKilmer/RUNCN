@@ -8,9 +8,17 @@
 // 这里改成自绘浮层：`position: fixed` 挂到 `document.body`，不受任何
 // 磁贴裁剪影响；位置按元素矩形计算，放不下就换到下方，并夹在视口内。
 
+import type { Directive } from 'vue';
 import onNodeDisconnected from '@src/utils/on-node-disconnected';
 
+export type FloatingTooltipPosition = 'top' | 'bottom';
+
+export interface FloatingTooltipOptions {
+  position?: FloatingTooltipPosition;
+}
+
 const TOOLTIP_CLASS = 'rp-floating-tooltip';
+const FLOATING_TIP_ATTR = 'data-rp-floating-tip';
 const GAP = 8;
 const MAX_WIDTH = 320;
 
@@ -30,7 +38,7 @@ function ensureTooltip() {
   return tooltip;
 }
 
-function place(el: HTMLElement, text: string) {
+function place(el: HTMLElement, text: string, position: FloatingTooltipPosition = 'top') {
   activeTrigger = el;
   watchScroll();
   const box = ensureTooltip();
@@ -39,12 +47,29 @@ function place(el: HTMLElement, text: string) {
 
   const target = el.getBoundingClientRect();
   const boxRect = box.getBoundingClientRect();
-  // 优先放上方；上方放不下（或会超出视口顶）就放下方。
-  const fitsAbove = target.top - boxRect.height - GAP >= 0;
-  const top = fitsAbove ? target.top - boxRect.height - GAP : target.bottom + GAP;
+  const aboveTop = target.top - boxRect.height - GAP;
+  const belowTop = target.bottom + GAP;
+  const fitsAbove = aboveTop >= GAP;
+  const fitsBelow = belowTop + boxRect.height <= window.innerHeight - GAP;
+
+  let top: number;
+  if (position === 'bottom') {
+    top = fitsBelow
+      ? belowTop
+      : fitsAbove
+        ? aboveTop
+        : Math.max(GAP, Math.min(belowTop, window.innerHeight - boxRect.height - GAP));
+  } else {
+    top = fitsAbove
+      ? aboveTop
+      : fitsBelow
+        ? belowTop
+        : Math.max(GAP, Math.min(aboveTop, window.innerHeight - boxRect.height - GAP));
+  }
+
   // 水平居中，再夹到视口内。
   const centered = target.left + target.width / 2 - boxRect.width / 2;
-  const left = Math.min(Math.max(GAP, centered), window.innerWidth - boxRect.width - GAP);
+  const left = Math.max(GAP, Math.min(centered, window.innerWidth - boxRect.width - GAP));
 
   box.style.top = `${Math.round(top)}px`;
   box.style.left = `${Math.round(left)}px`;
@@ -89,12 +114,17 @@ function watchTriggerDisconnect(el: HTMLElement) {
   });
 }
 
-export function attachFloatingTooltip(el: HTMLElement, text: () => string): () => void {
+export function attachFloatingTooltip(
+  el: HTMLElement,
+  text: () => string,
+  options?: FloatingTooltipOptions,
+): () => void {
+  const position = options?.position ?? 'top';
   const onEnter = () => {
     watchTriggerDisconnect(el);
     const value = text();
     if (value) {
-      place(el, value);
+      place(el, value, position);
     }
   };
   const onLeave = () => hideFor(el);
@@ -112,6 +142,31 @@ export function attachFloatingTooltip(el: HTMLElement, text: () => string): () =
     hideFor(el);
   };
 }
+
+const tipUnbinds = new WeakMap<HTMLElement, () => void>();
+
+// Vue 模板指令：默认优先向上弹，带 `.bottom` 修饰符时优先向下弹。
+export const vFloatingTip: Directive<HTMLElement, string | undefined> = {
+  mounted(el, binding) {
+    el.setAttribute(FLOATING_TIP_ATTR, binding.value ?? '');
+    const position: FloatingTooltipPosition = binding.modifiers.bottom === true ? 'bottom' : 'top';
+    tipUnbinds.set(
+      el,
+      attachFloatingTooltip(el, () => el.getAttribute(FLOATING_TIP_ATTR) ?? '', { position }),
+    );
+  },
+  updated(el, binding) {
+    const next = binding.value ?? '';
+    el.setAttribute(FLOATING_TIP_ATTR, next);
+    if (!next) {
+      hideFor(el);
+    }
+  },
+  unmounted(el) {
+    tipUnbinds.get(el)?.();
+    tipUnbinds.delete(el);
+  },
+};
 
 /** 页面滚走或磁贴重排时把气泡收掉（否则会停在原地）。 */
 export function hideFloatingTooltip() {
@@ -143,7 +198,8 @@ if (typeof document !== 'undefined' && !document.getElementById('rp-floating-too
   position: fixed;
   z-index: 2147483000;
   display: none;
-  max-width: ${MAX_WIDTH}px;
+  max-width: min(${MAX_WIDTH}px, calc(100vw - ${GAP * 2}px));
+  overflow-wrap: break-word;
   padding: 8px;
   border-radius: 4px;
   border: 2px solid #c48400;
