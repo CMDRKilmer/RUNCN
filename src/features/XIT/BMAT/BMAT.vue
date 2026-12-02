@@ -11,6 +11,7 @@ import { showBuffer } from '@src/infrastructure/prun-ui/buffers';
 import { fixed0, fixed2 } from '@src/utils/format';
 import { userData } from '@src/store/user-data';
 import { getTileState } from '@src/store/user-data-tiles';
+import { useXitParameters } from '@src/hooks/use-xit-parameters';
 import { getWarehouseName } from '@src/features/XIT/CART/cart-utils';
 import { configurableValue } from '@src/features/XIT/ACT/shared-types';
 import { loadFioBuildings, fioBuildingsStore } from '@src/features/XIT/PLAN/fio-buildings';
@@ -38,6 +39,13 @@ const planOptions = computed(() =>
 );
 
 const selectedPlanId = ref('');
+// 命令参数：XIT BMAT <星球编码>。与 XIT BURN → XIT CBUY 一样走命令行传参，
+// 窗口复用时换参数也能重新选中对应星球的计划。
+const parameters = useXitParameters();
+// 匹配计划时用大写，展示时保留用户输入的大小写（JS-570d 比 JS-570D 自然）。
+const planetDisplay = computed(() => (parameters[0] ?? '').trim());
+const planetParam = computed(() => planetDisplay.value.toUpperCase());
+
 // 从 JH「购买表」按钮跳转时带过来的计划 id（tile-state key 即时传递）。
 const pendingPlanId = (() => {
   const ws = getTileState<{ planId?: string }>('bmat-plan-id');
@@ -48,21 +56,57 @@ const pendingPlanId = (() => {
   return id ?? '';
 })();
 
+/** 该星球最近保存的计划（plans 已按 savedAt 倒序）。 */
+function latestPlanForPlanet(planet: string): string {
+  if (planet === '') {
+    return '';
+  }
+  return plans.value.find(p => (p.planet ?? '').trim().toUpperCase() === planet)?.id ?? '';
+}
+
 const selectedTickers = ref<Set<string>>(new Set());
+// `pendingPlanId`（JH 传进来要打开的那份）只在第一次生效：之后用户保存了新计划，
+// 它仍然存在，不能一直把选择按回旧方案。
+let pendingUsed = false;
 watch(
   plans,
   list => {
     if (list.length === 0) {
       return;
     }
+    const pending = !pendingUsed && list.some(p => p.id === pendingPlanId) ? pendingPlanId : '';
+    if (pending !== '') {
+      pendingUsed = true;
+    }
+    if (planetParam.value !== '') {
+      // 带星球参数时下拉是隐藏的，只能跟随该星球最新保存的计划：
+      // 否则同星球新存一份 P2，窗口还停在 P1，需求与 ACT 都来自旧方案。
+      // 找不到该星球的计划就清空，不能退回 list[0]（那是别的星球的数据）。
+      selectedPlanId.value = pending !== '' ? pending : latestPlanForPlanet(planetParam.value);
+      return;
+    }
     if (!list.some(p => p.id === selectedPlanId.value)) {
-      selectedPlanId.value = list.some(p => p.id === pendingPlanId) ? pendingPlanId : list[0].id;
+      selectedPlanId.value = pending !== '' ? pending : list[0].id;
     }
   },
   { immediate: true },
 );
 
+// 窗口复用、命令行参数换成另一颗星球时，跟着切到那颗星球的计划。
+watch(planetParam, planet => {
+  if (planet === '') {
+    return;
+  }
+  // 换星球时同样不允许沿用旧星球的计划：没有就清空，走「该星球还没有计划」提示。
+  selectedPlanId.value = latestPlanForPlanet(planet);
+});
+
 const selectedPlan = computed(() => plans.value.find(p => p.id === selectedPlanId.value));
+
+/** 带了星球参数，但该星球还没有保存过计划。 */
+const planetPlanMissing = computed(
+  () => planetParam.value !== '' && plans.value.length > 0 && selectedPlan.value === undefined,
+);
 
 // 星球环境参数异步拉取（与 JH「购材」对话框同源）。切换计划时丢弃过期结果。
 const planetEnv = ref<PlanetEnv | undefined>(undefined);
@@ -178,20 +222,62 @@ const transferToShip = ref(false);
 const cheapestSingleExchange = computed(() => totals.value.cheapestSingle?.code);
 
 // 按"单市场"或"混合最优"分组的 selectedByExchange。
+// 强制指定交易所：点总额卡片选一个市场，所有建材都从该市场买（即使它不是最优）。
+// 和 XIT CBUY 的卡片交互一致，再点一次取消，回到「单市场 / 按最优价分组」。
+const forcedExchange = ref('');
+
+// 与「单市场购买」联动（同 XIT CBUY）：点卡片 = 开启单市场并指定该市场，
+// 再点同一张卡片 = 取消单市场；手动取消勾选时也清掉指定市场。
+const chosenSingleExchange = computed(() =>
+  forcedExchange.value !== '' ? forcedExchange.value : cheapestSingleExchange.value,
+);
+
+function pickExchange(code: string) {
+  if (singleMarketMode.value && chosenSingleExchange.value === code) {
+    singleMarketMode.value = false;
+    forcedExchange.value = '';
+    return;
+  }
+  singleMarketMode.value = true;
+  forcedExchange.value = code;
+}
+
+watch(singleMarketMode, enabled => {
+  if (!enabled) {
+    forcedExchange.value = '';
+  }
+});
+
+/** 已勾选建材的合计用量。一个都没勾时是空对象。 */
+function collectSelected(): Record<string, number> {
+  const bucket: Record<string, number> = {};
+  for (const c of components.value) {
+    if (selectedTickers.value.has(c.ticker)) {
+      bucket[c.ticker] = (bucket[c.ticker] ?? 0) + c.amount;
+    }
+  }
+  return bucket;
+}
+
 const actGroups = computed(() => {
+  const forced = forcedExchange.value;
+  if (forced !== '') {
+    // 一个建材都没勾时不能返回「指定市场 + 空清单」：Map.size 会是 1，
+    // 「生成 ACT」照常可点，生成出 materials 为空的包，还可能覆盖同名包。
+    const bucket = collectSelected();
+    return Object.keys(bucket).length === 0
+      ? new Map<string, Record<string, number>>()
+      : new Map([[forced, bucket]]);
+  }
   if (singleMarketMode.value) {
     const code = cheapestSingleExchange.value;
     if (!code) {
       return new Map<string, Record<string, number>>();
     }
-    const bucket: Record<string, number> = {};
-    for (const c of components.value) {
-      if (!selectedTickers.value.has(c.ticker)) {
-        continue;
-      }
-      bucket[c.ticker] = (bucket[c.ticker] ?? 0) + c.amount;
-    }
-    return new Map([[code, bucket]]);
+    const bucket = collectSelected();
+    return Object.keys(bucket).length === 0
+      ? new Map<string, Record<string, number>>()
+      : new Map([[code, bucket]]);
   }
   return selectedByExchange.value;
 });
@@ -312,12 +398,14 @@ const search = ref('');
 
 const filtered = computed(() => {
   const query = search.value.trim().toLowerCase();
-  if (!query) {
-    return components.value;
-  }
-  return components.value.filter(c =>
-    `${c.ticker} ${c.name} ${localized(c)}`.toLowerCase().includes(query),
-  );
+  const list =
+    query === ''
+      ? components.value
+      : components.value.filter(c =>
+          `${c.ticker} ${c.name} ${localized(c)}`.toLowerCase().includes(query),
+        );
+  // 指定交易所后「最优价 / 最优来源」改显示该市场；bestOf 读取 forcedExchange，会随点击重算。
+  return list.map(c => ({ ...c, display: bestOf(c) }));
 });
 
 function priceOf(
@@ -331,6 +419,37 @@ function currencyOf(code: string): string {
   return exchanges.find(x => x.code === code)?.currency ?? '';
 }
 
+/** 明细表的「最优价 / 最优来源」：指定了交易所就改用该市场的报价。 */
+function bestOf(c: (typeof components.value)[number]) {
+  const forced = forcedExchange.value;
+  if (forced !== '') {
+    const hit = c.prices.get(forced);
+    return hit === undefined
+      ? undefined
+      : { price: hit.price, exchange: forced, amount: hit.amount, live: hit.live };
+  }
+  if (c.bestPrice === undefined) {
+    return undefined;
+  }
+  return { price: c.bestPrice, exchange: c.bestExchange, amount: c.bestAmount, live: c.bestLive };
+}
+
+// 卡片右上角角标：最优市场标「最优」，其余标相对最优的价差（1:1 口径，不换算汇率）；
+// 没凑齐的市场总价不可比，改标缺报价数。与 XIT CBUY 的 exchangeBadge 一致。
+function exchangeBadge(et: (typeof totals.value.exchanges)[number]) {
+  const best = totals.value.cheapestSingle;
+  if (best && et.code === best.code) {
+    return { text: '最优', kind: 'best' as const };
+  }
+  if (!et.complete) {
+    return { text: `缺 ${et.missing} 种`, kind: 'warn' as const };
+  }
+  if (best) {
+    return { text: `+${fixed0(et.total - best.total)}`, kind: 'diff' as const };
+  }
+  return undefined;
+}
+
 function isBest(component: { bestExchange?: string }, code: string) {
   return component.bestExchange === code;
 }
@@ -339,21 +458,31 @@ function isBest(component: { bestExchange?: string }, code: string) {
 <template>
   <div :class="$style.page">
     <div :class="$style.controls">
-      <label :class="$style.control">
-        <span :class="$style.controlLabel">基地计划</span>
-        <select
-          id="bmat-plan"
-          v-model="selectedPlanId"
-          name="bmat-plan"
-          :class="$style.select"
-          style="width: 280px">
-          <option v-for="opt in planOptions" :key="opt.value" :value="opt.value">
-            {{ opt.label }}
-          </option>
-        </select>
-      </label>
+      <!-- 带星球参数时按 XIT CBUY 的来源行展示，不再给下拉：星球已经决定了用哪份计划。 -->
+      <template v-if="planetParam === ''">
+        <label :class="$style.control">
+          <span :class="$style.controlLabel">基地计划</span>
+          <select
+            id="bmat-plan"
+            v-model="selectedPlanId"
+            name="bmat-plan"
+            :class="$style.select"
+            style="width: 280px">
+            <option v-for="opt in planOptions" :key="opt.value" :value="opt.value">
+              {{ opt.label }}
+            </option>
+          </select>
+        </label>
+      </template>
+      <template v-else>
+        <span :class="$style.controlLabel">建材来源</span>
+        <span :class="$style.sourceMeta">
+          <strong>XIT BMAT {{ planetDisplay }}</strong>
+          <template v-if="selectedPlan"> · {{ totalBuildingCount }} 座建筑</template>
+        </span>
+      </template>
       <span
-        v-if="selectedPlan"
+        v-if="planetParam === '' && selectedPlan"
         :class="$style.planMeta"
         data-tooltip="该计划包含的建筑总数（用于估算建材需求）"
         data-tooltip-position="top"
@@ -403,6 +532,11 @@ function isBest(component: { bestExchange?: string }, code: string) {
       <PrunButton dark inline @click="openJH">XIT JH</PrunButton>
       新建或保存一份基地规划。
     </div>
+    <div v-else-if="planetPlanMissing" :class="$style.empty">
+      星球 {{ planetDisplay }} 还没有保存的基地计划。请先到
+      <PrunButton dark inline @click="openJH">XIT JH</PrunButton>
+      规划并保存一份。
+    </div>
     <div v-else-if="fioBuildingsStore.loading" :class="$style.empty">正在载入建筑数据，请稍候…</div>
     <div v-else-if="fioError" :class="$style.empty">建筑数据加载失败，无法连接 FIO。</div>
     <div v-else-if="noFioBuildings" :class="$style.empty">尚无建筑数据可计算建材需求。</div>
@@ -438,6 +572,58 @@ function isBest(component: { bestExchange?: string }, code: string) {
         </span>
       </div>
 
+      <!-- 总额卡片紧跟汇总栏（与 XIT CBUY 一致）：点击卡片强制该市场采购，再点一次取消。 -->
+      <div :class="$style.exchangeTotals">
+        <button
+          v-for="et in totals.exchanges"
+          :key="et.code"
+          type="button"
+          :aria-pressed="singleMarketMode && chosenSingleExchange === et.code"
+          :class="[
+            $style.exchangeCard,
+            totals.cheapestSingle && totals.cheapestSingle.code === et.code
+              ? $style.exchangeCardBest
+              : '',
+            !et.complete ? $style.exchangeCardIncomplete : '',
+            singleMarketMode && chosenSingleExchange === et.code ? $style.exchangeCardChosen : '',
+            $style.exchangeCardClickable,
+          ]"
+          :title="
+            singleMarketMode && chosenSingleExchange === et.code
+              ? '当前已指定；再点一次或取消「单市场购买」可改为按最优价分组'
+              : '点击指定该交易所采购全部建材'
+          "
+          @click="pickExchange(et.code)">
+          <span
+            v-if="exchangeBadge(et)"
+            :class="[
+              $style.exchangeBadge,
+              exchangeBadge(et)?.kind === 'best' ? $style.exchangeBadgeBest : '',
+              exchangeBadge(et)?.kind === 'warn' ? $style.exchangeBadgeWarn : '',
+            ]">
+            {{ exchangeBadge(et)?.text }}
+          </span>
+          <div :class="$style.exchangeCardHead">
+            <strong>{{ et.code }}</strong>
+            <span :class="$style.exchangeCurrency">{{ et.currency }}</span>
+          </div>
+          <div :class="$style.exchangeTotal">{{ fixed0(et.total) }}</div>
+          <div :class="$style.exchangeMeta">
+            <span v-if="et.complete" :class="$style.completeTag">凑齐</span>
+            <span v-else :class="$style.incompleteTag">缺 {{ et.missing }} 种</span>
+            <span
+              v-if="singleMarketMode && chosenSingleExchange === et.code"
+              :class="$style.chosenMark"
+              :style="{
+                backgroundColor: 'var(--rp-cc-chosen-bg, #33566f)',
+                color: 'var(--rp-cc-chosen-fg, #ffffff)',
+              }">
+              ✓ 已指定
+            </span>
+          </div>
+        </button>
+      </div>
+
       <div :class="$style.tableWrap">
         <table :class="$style.table">
           <thead>
@@ -458,8 +644,12 @@ function isBest(component: { bestExchange?: string }, code: string) {
                 :title="`${ex.code} · ${ex.currency}`">
                 {{ ex.code }}
               </th>
-              <th :class="$style.bestPriceCol">最优价</th>
-              <th :class="$style.sourceCol">最优来源</th>
+              <th :class="$style.bestPriceCol">{{
+                forcedExchange === '' ? '最优价' : '指定价'
+              }}</th>
+              <th :class="$style.sourceCol">{{
+                forcedExchange === '' ? '最优来源' : '指定来源'
+              }}</th>
             </tr>
           </thead>
           <tbody v-if="filtered.length === 0">
@@ -478,7 +668,7 @@ function isBest(component: { bestExchange?: string }, code: string) {
                   @change="toggleTicker(c.ticker)" />
               </td>
               <td :class="$style.materialCell">
-                <MaterialIcon :ticker="c.ticker" size="medium" />
+                <MaterialIcon :ticker="c.ticker" size="inline-table" />
                 <span :class="$style.materialName" :title="`${c.ticker} · ${localized(c)}`">{{
                   localized(c)
                 }}</span>
@@ -498,26 +688,26 @@ function isBest(component: { bestExchange?: string }, code: string) {
                 <span v-else :class="$style.muted">--</span>
               </td>
               <td :class="[$style.numCell, $style.bestPrice]">
-                <span v-if="c.bestPrice !== undefined">
-                  {{ fixed2(c.bestPrice) }}
-                  <span :class="$style.currencyTag">{{ currencyOf(c.bestExchange!) }}</span>
+                <span v-if="c.display">
+                  {{ fixed2(c.display.price) }}
+                  <span :class="$style.currencyTag">{{ currencyOf(c.display.exchange!) }}</span>
                 </span>
                 <span v-else :class="$style.muted">--</span>
               </td>
               <td :class="$style.sourceCell">
-                <template v-if="c.bestExchange">
-                  <PrunLink inline :command="`CXPO ${c.ticker}.${c.bestExchange}`">
-                    <span :class="$style.sourceBadge">{{ c.bestExchange }}</span>
+                <template v-if="c.display">
+                  <PrunLink inline :command="`CXPO ${c.ticker}.${c.display.exchange}`">
+                    <span :class="$style.sourceBadge">{{ c.display.exchange }}</span>
                   </PrunLink>
                   <span
-                    v-if="c.bestAmount !== undefined && c.bestAmount > 0"
+                    v-if="c.display.amount !== undefined && c.display.amount > 0"
                     :class="$style.sourceQty"
                     data-tooltip="该价位挂单量"
                     data-tooltip-position="top"
-                    >×{{ fixed0(c.bestAmount) }}</span
+                    >×{{ fixed0(c.display.amount) }}</span
                   >
                   <span
-                    v-if="c.bestLive"
+                    v-if="c.display.live"
                     :class="$style.liveDot"
                     data-tooltip="实时订单簿"
                     data-tooltip-position="top"></span>
@@ -527,29 +717,6 @@ function isBest(component: { bestExchange?: string }, code: string) {
             </tr>
           </tbody>
         </table>
-      </div>
-
-      <div :class="$style.exchangeTotals">
-        <div
-          v-for="et in totals.exchanges"
-          :key="et.code"
-          :class="[
-            $style.exchangeCard,
-            totals.cheapestSingle && totals.cheapestSingle.code === et.code
-              ? $style.exchangeCardBest
-              : '',
-            !et.complete ? $style.exchangeCardIncomplete : '',
-          ]">
-          <div :class="$style.exchangeCardHead">
-            <strong>{{ et.code }}</strong>
-            <span :class="$style.exchangeCurrency">{{ et.currency }}</span>
-          </div>
-          <div :class="$style.exchangeTotal">{{ fixed0(et.total) }}</div>
-          <div :class="$style.exchangeMeta">
-            <span v-if="et.complete" :class="$style.completeTag">凑齐</span>
-            <span v-else :class="$style.incompleteTag">缺 {{ et.missing }} 种</span>
-          </div>
-        </div>
       </div>
     </template>
   </div>
@@ -614,6 +781,17 @@ function isBest(component: { bestExchange?: string }, code: string) {
 .controlLabel {
   color: rgb(200, 208, 214);
   white-space: nowrap;
+}
+
+/* 与 XIT CBUY 的来源行一致：加粗命令 + 灰色说明。 */
+.sourceMeta {
+  color: rgb(148, 158, 166);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.sourceMeta strong {
+  color: rgb(var(--rp-accent-rgb));
 }
 
 .planMeta {
@@ -722,7 +900,7 @@ function isBest(component: { bestExchange?: string }, code: string) {
 .materialCell {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   border-bottom: 1px solid rgb(36, 44, 52);
 }
 
@@ -834,10 +1012,17 @@ function isBest(component: { bestExchange?: string }, code: string) {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
   gap: 6px;
-  margin-top: 8px;
+  margin: 2px 0 8px;
 }
 
 .exchangeCard {
+  position: relative;
+  display: block;
+  width: 100%;
+  text-align: left;
+  font: inherit;
+  color: inherit;
+  appearance: none;
   padding: 6px 8px;
   border: 1px solid rgb(61, 74, 84);
   border-radius: 4px;
@@ -851,6 +1036,49 @@ function isBest(component: { bestExchange?: string }, code: string) {
 
 .exchangeCardIncomplete {
   opacity: 0.7;
+}
+
+.exchangeCardClickable {
+  cursor: pointer;
+}
+
+/* 右上角角标：最优 / 相对最优价差 / 缺报价数，与 XIT CBUY 同位置同字号。 */
+.exchangeBadge {
+  position: absolute;
+  top: 4px;
+  right: 6px;
+  color: rgb(var(--rp-accent-rgb));
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.exchangeBadgeBest {
+  color: rgb(126, 217, 87);
+}
+
+.exchangeBadgeWarn {
+  color: rgb(229, 115, 115);
+}
+
+/* 选中态压过主题注入的单类 !important 规则：用 .exchangeTotals 前缀提高特异性，
+   颜色走 var()，主题引擎解析不了颜色值，不会二次改写。 */
+.exchangeTotals .exchangeCardChosen {
+  border: 2px solid var(--rp-skin-selection, #33566f) !important;
+  background-color: rgba(var(--rp-accent-rgb), 0.16) !important;
+  box-shadow: inset 3px 0 0 var(--rp-skin-selection, #33566f) !important;
+  opacity: 1 !important;
+}
+
+.exchangeTotals .chosenMark {
+  margin-left: auto;
+  padding: 2px 6px !important;
+  border-radius: 3px;
+  font-size: 11px !important;
+  font-weight: 700 !important;
+  letter-spacing: 0.3px;
+  line-height: 1.35;
+  white-space: nowrap;
 }
 
 .exchangeCardHead {
@@ -876,6 +1104,9 @@ function isBest(component: { bestExchange?: string }, code: string) {
 }
 
 .exchangeMeta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
   margin-top: 2px;
   font-size: 11px;
 }
