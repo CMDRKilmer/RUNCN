@@ -729,7 +729,10 @@ function adoptSlots() {
     //     （否则参数说的是 A、屏幕变量指 B 时，槽位里还是 B 的内容）。
     const currentCommand = commandTextOf(chosen).toUpperCase();
     const legacyProd = key === 'burn' && currentCommand.startsWith('XIT PROD ');
-    if (!variableMode.value || legacyProd || pinnedNaturalId.value !== undefined) {
+    // 旧布局里主仓库槽是 INV <storeId> / INV <星球>：变量模式下也要迁移成 XIT BINV，
+    // 否则这条槽会一直停在原生 INV（看不到租仓那一格）。
+    const legacyInv = key === 'inv' && !currentCommand.startsWith('XIT BINV ');
+    if (!variableMode.value || legacyProd || legacyInv || pinnedNaturalId.value !== undefined) {
       syncCommand(key, chosen);
     }
     adopt(key, chosen);
