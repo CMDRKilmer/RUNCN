@@ -67,6 +67,12 @@ export interface RepairBoardType {
   targetNonProfit: boolean;
   /** 距离该类型自有目标日还有多少天，负数表示已逾期；未算出来时为 Infinity */
   dueIn: number;
+  /** 次优目标日：整条利润曲线上第二高的日点（错过最优后的「第二有性价比的时点」） */
+  altTargetDay?: number;
+  /** 错过最优后按次优目标日算出的剩余天数；undefined = 没有可用的次优（次优也过了） */
+  altDueIn?: number;
+  /** 本行是否已错过最优、改按次优显示（界面标黄 + 天数后加「次优」） */
+  altActive: boolean;
 }
 
 export interface RepairBoardBase {
@@ -102,6 +108,9 @@ export interface RepairBoardBase {
   /** 整站最优还没算出来（此时 siteTargetDay 只是固定天数的占位值） */
   siteTargetPending: boolean;
   dueIn: number;
+  /** 代表类型的次优剩余天数；有值时界面按次优显示并标黄 */
+  altDueIn?: number;
+  altActive: boolean;
   status: RepairBoardStatus;
   /** 抵达当日的完整维修材料账单 */
   bill: PrunApi.MaterialAmount[];
@@ -296,6 +305,12 @@ function calculateBase(
     // 最优模式下算不出来＝数据还没到位：不拿固定天数顶替（那样界面会显示一个
     // 与设置框相关、却看不出出处的数），标记为 pending，界面显示「—」。
     const pending = settings.useOptimal && typeOptimal === undefined;
+    const dueInValue = pending ? Number.POSITIVE_INFINITY : typeTargetDay - typeAge;
+    // 错过最优（dueIn < 0）时，如果曲线还能给出次高点、而且这个点还没过，
+    // 就按次优重新算一个「还能等几天」；两个条件不满足就照常显示逾期。
+    const altTargetDay = typeOptimal?.altDay;
+    const altActive =
+      !pending && dueInValue < 0 && altTargetDay !== undefined && altTargetDay > typeAge;
     return {
       ticker,
       count: bucket.ages.length,
@@ -305,7 +320,10 @@ function calculateBase(
       targetIsOptimal: typeOptimal !== undefined,
       targetPending: pending,
       targetNonProfit: typeOptimal?.nonProfit === true,
-      dueIn: pending ? Number.POSITIVE_INFINITY : typeTargetDay - typeAge,
+      dueIn: dueInValue,
+      altTargetDay,
+      altDueIn: altActive ? altTargetDay - typeAge : undefined,
+      altActive,
     };
   });
   // 先按到期日升序（最早到期在前），到期日相同时按目标间隔短的在前：
@@ -340,6 +358,7 @@ function calculateBase(
   // 结果左侧一直挂逾期、点开一看两类都还有 40 天。
   const leadType = types[0];
   const dueIn = leadType?.dueIn ?? targetDay - maxAge;
+  const altDueIn = leadType?.altActive ? leadType.altDueIn : undefined;
 
   return {
     siteId: site.siteId,
@@ -360,6 +379,8 @@ function calculateBase(
     siteTargetIsOptimal: siteOptimal !== undefined,
     siteTargetPending: settings.useOptimal && siteOptimal === undefined,
     dueIn,
+    altDueIn,
+    altActive: altDueIn !== undefined,
     status: repairStatus(dueIn, settings.dueSoonDays),
     bill,
     load,
