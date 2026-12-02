@@ -6,8 +6,12 @@ export interface NativeInventoryEntry {
   command: string;
   label: string;
   badge?: string;
+  statusTag?: string;
+  eta?: string;
+  etaTooltip?: string;
   inlineTitle?: string;
   shipRegistration?: string;
+  canUnload?: boolean;
 }
 
 const { items, emptyText, unavailableText } = defineProps<{
@@ -38,7 +42,11 @@ function badgeStyle(item: NativeInventoryEntry) {
           :label="item.label"
           :inline-title="item.inlineTitle"
           :inline-badge="item.inlineTitle ? item.badge : undefined"
+          :status-tag="item.statusTag"
+          :eta="item.eta"
+          :eta-tooltip="item.etaTooltip"
           :ship-registration="item.shipRegistration"
+          :can-unload="item.canUnload"
           :unavailable-text="unavailableText" />
       </section>
     </div>
