@@ -12,6 +12,7 @@ import MaterialIcon from '@src/components/MaterialIcon.vue';
 import { showBuffer } from '@src/infrastructure/prun-ui/buffers';
 import { materialsStore } from '@src/infrastructure/prun-api/data/materials';
 import { formatCurrency } from '@src/utils/format';
+import { sleep } from '@src/utils/sleep';
 import { setGovhQuote } from './govh-quote';
 import { CUSTOM_PLANET } from './govh-constants';
 import { readPrices, subscribePrices } from './govh-prices';
@@ -78,6 +79,22 @@ const warehouseLevel = ref(0);
 // 推荐结果是否仍然是当前目标：点过推荐就带下划线并保持，手动改任何等级或换星球即失效。
 // （之前只亮 1.2 秒就恢复，看不出到底按没按过。）
 const recommendApplied = ref(false);
+// 生成这条推荐时的目标星球（大写）。目的地变了就要求重新推荐。
+const recommendPlanet = ref('');
+// 推荐写 levels 时置 true，下面的 watch 跳过；用户手动调整则视为转手工方案。
+let writingRecommendedLevels = false;
+
+watch(
+  levels,
+  () => {
+    if (!writingRecommendedLevels) {
+      recommendApplied.value = false;
+    }
+  },
+  { deep: true, flush: 'sync' },
+);
+// 「清空」会推进版本号：await 报价期间点了清空，回到函数时版本已变，不再写入推荐。
+let planVersion = 0;
 // 仓库当前等级来自 WAR 窗口：读不到时为 undefined（表格显示「—」），按 0 参与计算。
 const warehouseStart = ref<number | undefined>(undefined);
 // 起点：默认「当前等级」——政府已经建好的等级不重复算材料；切成「0 级」就是规划全新星球。
@@ -165,16 +182,29 @@ const projectsUnknown = computed(
   () => fromCurrent.value && builtProjects.value === undefined && selectedProjects.value.size > 0,
 );
 
+// 推荐是按「当时的目标星球」算的：改目的地后旧等级不再成立，必须先重新推荐，
+// 或由用户手动调整任意等级（手动改动会把 recommendApplied 清掉，视为转手工方案）。
+const recommendationStale = computed(
+  () =>
+    recommendApplied.value &&
+    recommendPlanet.value !== '' &&
+    destination.value.trim().toUpperCase() !== recommendPlanet.value,
+);
+
 const exportBlocked = computed(
   () =>
     (snapshotRefreshing.value && fromCurrent.value) ||
     currentLevelsUnknown.value ||
     warehouseUnknown.value ||
-    projectsUnknown.value,
+    projectsUnknown.value ||
+    recommendationStale.value,
 );
 // 提示文案要能区分「正在读」和「读失败」：前者等一下就好，后者得点「刷新数据」重试。
 const exportBlockedHint = computed(() => {
   const planet = selectedPlanet.value;
+  if (recommendationStale.value) {
+    return `送货星球已改成 ${destination.value.trim()}，但当前等级是按 ${recommendPlanet.value} 推荐的——请重新点「推荐」，或手动调整任意等级转成手工方案后再导出。`;
+  }
   if (snapshotRefreshing.value && fromCurrent.value) {
     return `正在刷新 ${planet} 的现有基建等级，读完才能按「当前等级起」算增量（也可切「0 级起」）。`;
   }
@@ -550,7 +580,9 @@ const prices = computed<Record<string, number | undefined>>(() =>
 );
 // 候选报价还在排队读取。此时 stepCost 会把未到货的物料按单价 1 计分，推荐出来的
 // 顺序是「用料多少」而不是市价；订阅完成后由 watch 解除，推荐按钮才放行。
-const pricesSettling = ref(false);
+// 用计数而不是布尔：并发两次读取时，先结束的那次不能解除另一个仍在读取的门禁。
+const pricesSettlingCount = ref(0);
+const pricesSettling = computed(() => pricesSettlingCount.value > 0);
 // 订单簿是「点一下才读」的：打开面板就自动订阅会向服务器请求 CXOB，不符合
 // 「除登记例外外，触发服务器通信的操作必须由用户显式点击」的规范。
 // 点过「更新价格」或第一次点「推荐」之后才置 true，之后清单变化只补新材料。
@@ -559,14 +591,26 @@ const unpricedCount = computed(
   () => priceTickers.value.filter(ticker => prices.value[ticker] === undefined).length,
 );
 
+// 订阅只是把 CXOB 窗口排进队列，报价推送要晚一点才到；推荐按市价排序必须等它们落地。
+const QUOTE_WAIT_TIMEOUT_MS = 8000;
+
+async function waitForQuotes(tickers: readonly string[]) {
+  const deadline = Date.now() + QUOTE_WAIT_TIMEOUT_MS;
+  while (!disposed.value && Date.now() < deadline) {
+    if (tickers.every(ticker => livePrices.value[ticker] !== undefined)) {
+      return;
+    }
+    await sleep(250);
+  }
+}
+
 async function settlePrices(tickers: readonly string[], force = false) {
-  pricesSettling.value = true;
+  pricesSettlingCount.value++;
   try {
     await subscribePrices(tickers, () => disposed.value, force);
+    await waitForQuotes(tickers);
   } finally {
-    if (!disposed.value) {
-      pricesSettling.value = false;
-    }
+    pricesSettlingCount.value = Math.max(0, pricesSettlingCount.value - 1);
   }
 }
 
@@ -647,6 +691,8 @@ function openCbuy() {
 }
 
 function resetAll() {
+  // 作废还在等报价的那次推荐：否则它回来会把等级重新写进刚清空的方案。
+  planVersion++;
   selectedProjects.value = new Set();
   recommendNote.value = '';
   recommendApplied.value = false;
@@ -675,6 +721,8 @@ function isSnapshotLoading() {
 }
 
 async function applyRecommend() {
+  // 点「清空」会推进版本号：await 期间清空过就放弃这次推荐，别把等级写回空方案。
+  const version = planVersion;
   // 同星球刷新期间父组件会保留旧快照：这时推荐用的是旧人口 / 满足度，刷新完成后
   // 也不会自动重算，旧目标会一直留着并可导出。等新数据到了再推。
   if (isSnapshotLoading()) {
@@ -690,6 +738,9 @@ async function applyRecommend() {
       return;
     }
     pricesSubscribed.value = true;
+    if (version !== planVersion) {
+      return;
+    }
     if (isSnapshotLoading()) {
       info.value = '刷新已开始，数据到位后再点推荐（否则会按旧人口与满足度计算）。';
       return;
@@ -705,6 +756,7 @@ async function applyRecommend() {
     return;
   }
   recommendApplied.value = true;
+  recommendPlanet.value = destination.value.trim().toUpperCase();
   // 基地给安全 / 健康各 +50（与 govh-model 的 computeProvided 同口径）。这是确定值，
   // 交给推荐当基线，避免「现有基建没喂饱」时把基地供给反推小了、进而多建一座建筑。
   // 两个前提：① 基地数是整星口径（父组件 fallback 只数自有基地，会少算基线）；
@@ -730,12 +782,14 @@ async function applyRecommend() {
     cost: stepCost,
   });
   // 只升不降：已建成的等级是硬下限，推荐结果永远不能把它调低（拆建筑 = 白扔材料）。
+  writingRecommendedLevels = true;
   levels.value = Object.fromEntries(
     SCALABLE_BUILDINGS.map(building => [
       building.code,
       Math.max(startLevels.value[building.code] ?? 0, result.levels[building.code] ?? 0),
     ]),
   );
+  writingRecommendedLevels = false;
   // 建议后满足度要套游戏的四层封顶：基础建设只提供额定产出，但游戏里安全 / 健康不能
   // 超过维生，舒适 / 文化不能超过安全 / 健康，教育不能超过舒适 / 文化。维生由住房和
   // 星球决定、基建改不了，所以沿用当前值。不封顶的话，维生只有六成的星球会被报成
@@ -764,7 +818,7 @@ async function applyRecommend() {
     notes.push(`受维生现值 ${Math.round(raw.LIFE_SUPPORT * 100)}% 层间封顶，实际达不到更高`);
   }
   if (foreignTarget) {
-    notes.push('目标星球与读数星球不同，未计入基地基线（按现有满足度反推）');
+    notes.push('目标星球与读数星球不同：按零基线、维生按 100% 估算，未使用目标星球的实测数据');
   } else if (!baseConfirmed) {
     // 让用户知道这次推荐的基线是反推的：整星基地数还没读到，只能用自有基地或
     // 现有满足度估算，多建 / 少建一座都可能。
