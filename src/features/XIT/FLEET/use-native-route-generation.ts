@@ -36,7 +36,10 @@ export interface PendingRouteGeneration {
   error?: string;
   warnings: string[];
   routeCreationUnconfirmed: boolean;
+  // 尚未写完的半成品（取消、重试或关闭时必须确认删除）。
   partialRoute?: { id: string; naturalId: string };
+  // 已在服务端创建的航线标识（用于去重，保留到正式卡片接手并移除待处理卡片）。
+  createdRoute?: { id: string; naturalId: string };
 }
 
 export interface CompletedRouteGeneration {
@@ -52,7 +55,8 @@ export interface NativeRouteGenerationController {
   start: (generation: NativeRouteGeneration) => void;
   stop: () => void;
   retry: () => void;
-  close: () => void;
+  close: () => Promise<void>;
+  takeUnhandledCompleted: () => CompletedRouteGeneration | undefined;
   retryEnableLoop: (routeId: string) => Promise<void>;
   clearRouteWarnings: (routeId: string) => void;
 }
@@ -81,6 +85,7 @@ export function useNativeRouteGeneration(): NativeRouteGenerationController {
   let controller: AbortController | undefined;
   let disposed = false;
   let seq = 0;
+  let handledCompletedSeq = 0;
 
   function buildWaypointRecords(session: InternalSession): NativeRouteWaypointRecord[] {
     return session.waypoints.map((waypoint, index) => {
@@ -132,6 +137,7 @@ export function useNativeRouteGeneration(): NativeRouteGenerationController {
       }
     }
     state.partialRoute = undefined;
+    state.createdRoute = undefined;
   }
 
   async function run() {
@@ -146,6 +152,7 @@ export function useNativeRouteGeneration(): NativeRouteGenerationController {
     ) {
       return;
     }
+    const isStale = () => disposed || active.value !== state;
     state.error = undefined;
     state.busy = true;
     const abort = new AbortController();
@@ -158,10 +165,12 @@ export function useNativeRouteGeneration(): NativeRouteGenerationController {
           session.waypoints,
           abort.signal,
           status => {
-            state.status = status;
+            if (!isStale()) {
+              state.status = status;
+            }
           },
         );
-        if (abort.signal.aborted || disposed) {
+        if (abort.signal.aborted || isStale()) {
           return;
         }
         session.fuelUsagePercents = results.legs.map(x => x.fuelPercent);
@@ -175,7 +184,9 @@ export function useNativeRouteGeneration(): NativeRouteGenerationController {
       if (state.phase === 'write') {
         state.status = '正在创建原生 RT';
         await cleanupPartialRoute(state);
-        abort.signal.throwIfAborted();
+        if (abort.signal.aborted || isStale()) {
+          return;
+        }
         const legs = session.waypoints.map((_, index) => {
           const reactor = session.reactorUsagePercents[index];
           return {
@@ -193,26 +204,32 @@ export function useNativeRouteGeneration(): NativeRouteGenerationController {
           },
           abort.signal,
           (status, doneCount) => {
-            state.status = doneCount > 0 ? `${status}（${doneCount}/${total}）` : status;
-          },
-          (id, naturalId) => {
-            state.partialRoute = { id, naturalId };
-            // 窗口在建航线响应回来之前就已关闭：终止清理钩子已经跑过，这里立即补删。
-            if (disposed) {
-              void socketDeleteRoute(id).catch(() => undefined);
-              state.partialRoute = undefined;
+            if (!isStale()) {
+              state.status = doneCount > 0 ? `${status}（${doneCount}/${total}）` : status;
             }
           },
+          (id, naturalId) => {
+            // 窗口已卸载或会话已关闭但建航线响应晚到：立即补删，避免遗留半成品。
+            if (isStale()) {
+              void socketDeleteRoute(id).catch(() => undefined);
+              return;
+            }
+            const created = { id, naturalId };
+            state.partialRoute = created;
+            state.createdRoute = created;
+          },
         );
-        if (abort.signal.aborted || disposed) {
+        if (abort.signal.aborted || isStale()) {
           return;
         }
+        // 航点与步骤已写完，不再按半成品删除；保留 createdRoute 供去重直到正式卡片接手。
         state.partialRoute = undefined;
+        state.createdRoute = { id: result.routeId, naturalId: result.naturalId };
         const warnings = [...state.warnings, ...result.warnings];
         let repeats = result.repeats;
         if (state.loop) {
           state.phase = 'enable-loop';
-          state.status = '开启循环执行';
+          state.status = '正在开启循环执行';
           try {
             const updated = await socketSetRouteRepeats(result.routeId, true);
             repeats = updated.repeats === true;
@@ -225,6 +242,9 @@ export function useNativeRouteGeneration(): NativeRouteGenerationController {
               `循环开关打开失败：${err instanceof Error ? err.message : String(err)}。` +
                 '已保留航线，请开启循环后再分配飞船。',
             );
+          }
+          if (isStale()) {
+            return;
           }
         }
         const name = state.chainName;
@@ -252,6 +272,9 @@ export function useNativeRouteGeneration(): NativeRouteGenerationController {
         completed.value = { routeId: result.routeId, naturalId: result.naturalId, seq: ++seq };
       }
     } catch (err) {
+      if (isStale()) {
+        return;
+      }
       if (isAbortError(err)) {
         state.status = '已暂停';
         return;
@@ -264,7 +287,7 @@ export function useNativeRouteGeneration(): NativeRouteGenerationController {
       if (controller === abort) {
         controller = undefined;
       }
-      if (active.value === state) {
+      if (!isStale()) {
         state.busy = false;
       }
     }
@@ -312,6 +335,9 @@ export function useNativeRouteGeneration(): NativeRouteGenerationController {
   }
 
   function stop() {
+    if (active.value?.phase === 'enable-loop') {
+      return;
+    }
     controller?.abort();
   }
 
@@ -319,14 +345,39 @@ export function useNativeRouteGeneration(): NativeRouteGenerationController {
     void run();
   }
 
-  function close() {
-    controller?.abort();
-    const partial = active.value?.partialRoute;
-    if (partial !== undefined) {
-      void socketDeleteRoute(partial.id).catch(() => undefined);
+  async function close() {
+    const state = active.value;
+    if (disposed || state === undefined || state.busy) {
+      return;
+    }
+    if (state.partialRoute !== undefined) {
+      state.busy = true;
+      state.error = undefined;
+      state.status = '正在删除未完成航线';
+      try {
+        await cleanupPartialRoute(state);
+      } catch (err) {
+        if (!disposed && active.value === state) {
+          state.error = err instanceof Error ? err.message : String(err);
+          state.busy = false;
+        }
+        return;
+      }
+      if (disposed || active.value !== state) {
+        return;
+      }
     }
     active.value = undefined;
     internal = undefined;
+  }
+
+  function takeUnhandledCompleted() {
+    const current = completed.value;
+    if (current === undefined || current.seq <= handledCompletedSeq) {
+      return undefined;
+    }
+    handledCompletedSeq = current.seq;
+    return current;
   }
 
   async function retryEnableLoop(routeId: string) {
@@ -360,6 +411,7 @@ export function useNativeRouteGeneration(): NativeRouteGenerationController {
     stop,
     retry,
     close,
+    takeUnhandledCompleted,
     retryEnableLoop,
     clearRouteWarnings,
   };

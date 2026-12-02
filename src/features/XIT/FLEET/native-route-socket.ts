@@ -216,8 +216,9 @@ export async function socketDeleteRoute(routeId: string) {
 }
 
 // 分配飞船到航线：服务端返回 SHIP_DATA（assignedRoute 已更新）或 SHIP_ROUTES_EXECUTION 确认生效。
-export async function socketAssignRoute(shipId: string, routeId: string) {
+export async function socketAssignRoute(shipId: string, routeId: string, beforeSend?: () => void) {
   await serialize(async () => {
+    beforeSend?.();
     await sendRouteRequest(
       'SHIP_ROUTES_ASSIGN_ROUTE',
       { shipId, routeId },

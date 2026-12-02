@@ -541,6 +541,7 @@ async function previewCargoUpdate() {
     !draftWaypoints ||
     !companyId ||
     pendingGeneration.value !== undefined ||
+    assigningRouteId.value !== undefined ||
     routeCheck.value !== undefined ||
     cargoUpdating.value
   ) {
@@ -614,6 +615,7 @@ async function applyCargoUpdate() {
     !preview ||
     !choice ||
     cargoUpdating.value ||
+    assigningRouteId.value !== undefined ||
     routeCheck.value ||
     pendingGeneration.value !== undefined
   ) {
@@ -628,7 +630,10 @@ async function applyCargoUpdate() {
       record.routeId,
       preview.plan,
       changes,
-      route => userDataStore.companyId === preview.companyId && routeIsUnassigned(route),
+      route =>
+        userDataStore.companyId === preview.companyId &&
+        assigningRouteId.value === undefined &&
+        routeIsUnassigned(route),
       () => {
         if (nativeRouteDraft.value?.waypoints !== preview.draftWaypoints) {
           throw new Error('规划已更新，请重新预览配货。');
@@ -771,13 +776,27 @@ function loopCardInfo(
   if (sustain !== undefined && sustain < 1) {
     alerts.push(running ? '出发地外部补给不足 1 轮。' : '出发地库存不足 1 轮，请补货后再分配。');
   }
+  const exchangeCode = origin === '' ? undefined : exchangesStore.getByNaturalId(origin)?.code;
+  const replenishBill = { ...bill };
+  if (exchangeCode !== undefined) {
+    for (const ticker of ['SF', 'FF']) {
+      if ((replenishBill[ticker] ?? 0) <= 0) {
+        continue;
+      }
+      const book = cxobStore.getByTicker(`${ticker}.${exchangeCode}`);
+      if (book !== undefined && book.sellingOrders.length === 0) {
+        delete replenishBill[ticker];
+        alerts.push(`${ticker} 在该交易所没有卖单，请手动准备燃料。`);
+      }
+    }
+  }
   return {
     isLoop,
     cycleText,
     supplyText,
     sustainText,
     alerts,
-    replenish: cxShortfallPackage(origin, bill, running ? undefined : returned),
+    replenish: cxShortfallPackage(origin, replenishBill, running ? undefined : returned),
   };
 }
 
@@ -792,13 +811,12 @@ function nativeRouteCardKey(entry: NativeRouteView) {
 }
 
 const nativeRoutes = computed<NativeRouteView[]>(() => {
-  const partial = pendingGeneration.value?.partialRoute;
+  const dedup = pendingGeneration.value?.createdRoute ?? pendingGeneration.value?.partialRoute;
   return liveNativeRoutes.value
     .filter(
       row =>
-        partial === undefined ||
-        (row.record.routeId !== partial.id &&
-          !sameNaturalId(row.record.naturalId, partial.naturalId)),
+        dedup === undefined ||
+        (row.record.routeId !== dedup.id && !sameNaturalId(row.record.naturalId, dedup.naturalId)),
     )
     .map(row => {
       const ship = shipsStore.getById(row.shipId);
@@ -837,9 +855,10 @@ const pendingRouteView = computed<PendingRouteView | undefined>(() => {
   if (pending === undefined) {
     return undefined;
   }
+  const known = pending.createdRoute ?? pending.partialRoute;
   const record: NativeRouteRecord = {
-    routeId: pending.partialRoute?.id ?? pending.key,
-    naturalId: pending.partialRoute?.naturalId ?? '',
+    routeId: known?.id ?? pending.key,
+    naturalId: known?.naturalId ?? '',
     name: pending.name,
     shipId: pending.ship.id,
     shipLabel: pending.shipLabel,
@@ -888,8 +907,11 @@ const assigningRouteId = ref<string>();
 const enablingLoopRouteId = ref<string>();
 
 function assignShipDisabledReason(entry: NativeRouteView): string | undefined {
-  if (assigningRouteId.value === entry.record.routeId) {
-    return '正在分配船只…';
+  if (cargoUpdating.value) {
+    return '正在更新配货，请稍后再分配';
+  }
+  if (assigningRouteId.value !== undefined) {
+    return assigningRouteId.value === entry.record.routeId ? '正在分配船只…' : '正在分配其他航线…';
   }
   const ship = entry.ship;
   if (ship === undefined) {
@@ -898,31 +920,104 @@ function assignShipDisabledReason(entry: NativeRouteView): string | undefined {
   if (entry.record.loop === true && !entry.repeats) {
     return '循环尚未开启，请先开启循环后再分配船只';
   }
-  if (typeof ship.assignedRoute === 'string' && ship.assignedRoute.trim() !== '') {
+  const assigned = typeof ship.assignedRoute === 'string' ? ship.assignedRoute.trim() : '';
+  if (assigned !== '') {
+    if (assigned === entry.record.routeId || sameNaturalId(assigned, entry.record.naturalId)) {
+      return '该船已分配到此航线';
+    }
     return '该船已分配其他航线';
   }
-  if (ship.flightId !== null) {
+  if (typeof ship.flightId === 'string' && ship.flightId.trim() !== '') {
     return '飞船正在航行中，无法分配';
   }
   return undefined;
 }
 
-async function assignRouteShip(entry: NativeRouteView) {
+function shipCargoBill(ship: PrunApi.Ship): Record<string, number> {
+  const cargo = storagesStore.getById(ship.idShipStore);
+  const bill: Record<string, number> = {};
+  for (const item of cargo?.items ?? []) {
+    const ticker = item.quantity?.material?.ticker;
+    const amount = item.quantity?.amount ?? 0;
+    if (ticker !== undefined && amount > 0) {
+      bill[ticker] = (bill[ticker] ?? 0) + amount;
+    }
+  }
+  return bill;
+}
+
+function routeHasUnloadAll(record: NativeRouteRecord) {
+  return record.waypoints.some(waypoint => waypoint.steps.some(step => step.kind === 'unload-all'));
+}
+
+function onAssignRouteShipClick(e: Event, entry: NativeRouteView) {
   const ship = entry.ship;
+  if (ship === undefined || entry.running || assignShipDisabledReason(entry) !== undefined) {
+    return;
+  }
+  if (routeHasUnloadAll(entry.record)) {
+    const cargoText = formatMaterials(shipCargoBill(ship));
+    if (cargoText !== '') {
+      showConfirmationOverlay(e, () => void assignRouteShip(entry), {
+        message: `飞船货舱当前仍有物料（${cargoText}），该航线含「卸载全部」步骤会一并卸下，确认继续分配？`,
+        confirmLabel: '继续分配',
+      });
+      return;
+    }
+  }
+  void assignRouteShip(entry);
+}
+
+async function assignRouteShip(entry: NativeRouteView) {
+  const shipId = entry.ship?.id;
+  const targetRouteKey = entry.record.routeId;
+  const targetNaturalId = entry.record.naturalId;
   if (
-    ship === undefined ||
+    shipId === undefined ||
     entry.running ||
     assigningRouteId.value !== undefined ||
     assignShipDisabledReason(entry) !== undefined
   ) {
     return;
   }
-  assigningRouteId.value = entry.record.routeId;
+  assigningRouteId.value = targetRouteKey;
   routeNotice.value = undefined;
   try {
     const routeId = await resolveServerRouteId(entry.record);
-    await socketAssignRoute(ship.id, routeId);
-    routeNotice.value = `已将 ${ship.name || ship.registration} 分配到 ${entry.record.naturalId}。`;
+    await socketAssignRoute(shipId, routeId, () => {
+      if (cargoUpdating.value) {
+        throw new Error('正在更新配货，已取消分配。');
+      }
+      const latestEntry = nativeRoutes.value.find(
+        x =>
+          x.record.routeId === routeId ||
+          x.record.routeId === targetRouteKey ||
+          sameNaturalId(x.record.naturalId, targetNaturalId),
+      );
+      if (latestEntry === undefined) {
+        throw new Error('航线已不存在，已取消分配。');
+      }
+      if (latestEntry.running) {
+        throw new Error('航线已有船只运行，无需重复分配。');
+      }
+      const latestShip = shipsStore.getById(shipId);
+      if (latestShip === undefined) {
+        throw new Error('飞船状态不可用，已取消分配。');
+      }
+      if (latestEntry.record.loop === true && !latestEntry.repeats) {
+        throw new Error('循环尚未开启，请先开启循环后再分配船只。');
+      }
+      const assigned =
+        typeof latestShip.assignedRoute === 'string' ? latestShip.assignedRoute.trim() : '';
+      if (assigned !== '') {
+        throw new Error('飞船已分配其他航线，已取消分配。');
+      }
+      if (typeof latestShip.flightId === 'string' && latestShip.flightId.trim() !== '') {
+        throw new Error('飞船正在航行中，已取消分配。');
+      }
+    });
+    const latestShip = shipsStore.getById(shipId);
+    routeNotice.value = `已将 ${latestShip?.name || latestShip?.registration || entry.record.shipLabel} 分配到 ${entry.record.naturalId}。`;
   } catch (err) {
     const reason = err instanceof Error ? err.message : String(err);
     routeNotice.value = `分配船只失败：${reason}`;
@@ -950,7 +1045,9 @@ async function retryRouteLoop(entry: NativeRouteView) {
 }
 
 function openPendingNativeRoute() {
-  const naturalId = pendingGeneration.value?.partialRoute?.naturalId;
+  const naturalId =
+    pendingGeneration.value?.createdRoute?.naturalId ??
+    pendingGeneration.value?.partialRoute?.naturalId;
   void showBuffer(naturalId === undefined ? 'RT' : `RT ${naturalId}`);
 }
 
@@ -1319,6 +1416,8 @@ const planFlightEstimates = computed(() => {
 const chainTab = useTileState<'plan' | 'running'>('chainTab', 'plan');
 const content = useTemplateRef<HTMLDivElement>('content');
 const focusedRoute = ref<string>();
+// 生成完成后若航线列表尚未刷新出目标，暂存待聚焦标识并在列表更新时补展开。
+const pendingFocusRoute = ref<{ routeId?: string; naturalId: string }>();
 // 运行中卡片默认全部折叠；仅用户主动展开或刚生成跳转的目标航线展开。
 const expandedRoutes = ref(new Set<string>());
 const chainTabs = computed(() => [
@@ -1331,6 +1430,7 @@ function isRouteExpanded(key: string) {
 }
 
 function toggleRouteExpanded(key: string) {
+  pendingFocusRoute.value = undefined;
   const next = new Set(expandedRoutes.value);
   if (next.has(key)) {
     next.delete(key);
@@ -1355,33 +1455,58 @@ async function scrollToFocusedRoute() {
   content.value?.querySelector('[data-focused-route]')?.scrollIntoView({ block: 'nearest' });
 }
 
+function tryApplyPendingFocus() {
+  const pending = pendingFocusRoute.value;
+  if (pending === undefined) {
+    return false;
+  }
+  const target = nativeRoutes.value.find(
+    x =>
+      (pending.routeId !== undefined && x.record.routeId === pending.routeId) ||
+      sameNaturalId(x.record.naturalId, pending.naturalId),
+  );
+  if (target === undefined) {
+    return false;
+  }
+  pendingFocusRoute.value = undefined;
+  focusedRoute.value = target.record.naturalId || target.record.routeId;
+  expandedRoutes.value = new Set([nativeRouteCardKey(target)]);
+  void scrollToFocusedRoute();
+  return true;
+}
+
 async function focusPendingRoute() {
   const pending = pendingGeneration.value;
   if (pending === undefined) {
     return;
   }
+  pendingFocusRoute.value = undefined;
   focusedRoute.value = pending.key;
   expandedRoutes.value = new Set([pending.key]);
   selectChainTab('running');
   await scrollToFocusedRoute();
 }
 
-async function focusNativeRoute(naturalId: string) {
+async function focusNativeRoute(naturalId: string, routeId?: string) {
   focusedRoute.value = naturalId;
+  pendingFocusRoute.value = { routeId, naturalId };
   selectChainTab('running');
   await nextTick();
-  const target = nativeRoutes.value.find(x => sameNaturalId(x.record.naturalId, naturalId));
-  expandedRoutes.value = target === undefined ? new Set() : new Set([nativeRouteCardKey(target)]);
-  await scrollToFocusedRoute();
+  tryApplyPendingFocus();
 }
+
+watch(nativeRoutes, () => {
+  tryApplyPendingFocus();
+});
 
 watch(
   () => routeGeneration.completed.value,
-  done => {
+  () => {
+    const done = routeGeneration.takeUnhandledCompleted();
     if (done === undefined) {
       return;
     }
-    void focusNativeRoute(done.naturalId);
+    void focusNativeRoute(done.naturalId, done.routeId);
   },
 );
 // 记录变化（向导新增、删除按钮）后跟游戏列表校准；校准失败就退回本地记录显示。
@@ -1391,7 +1516,10 @@ watch(
 );
 // 打开面板/切回环线视图时自动校准一次：游戏里新建的航线不必先点页签。
 onMounted(() => {
-  if (pendingGeneration.value !== undefined) {
+  const done = routeGeneration.takeUnhandledCompleted();
+  if (done !== undefined) {
+    void focusNativeRoute(done.naturalId, done.routeId);
+  } else if (pendingGeneration.value !== undefined) {
     focusedRoute.value = pendingGeneration.value.key;
     expandedRoutes.value = new Set([pendingGeneration.value.key]);
   }
@@ -1605,6 +1733,7 @@ function flightTotalText(shipId: string): string {
         dark
         :disabled="
           pendingGeneration !== undefined ||
+          assigningRouteId !== undefined ||
           nativeRouteDraft?.waypoints === undefined ||
           routeCheck !== undefined ||
           cargoUpdating
@@ -2052,8 +2181,13 @@ function flightTotalText(shipId: string): string {
                 {{ pendingGeneration.shipLabel }}
                 <span :class="$style.running"
                   >（{{ pendingGeneration.name
-                  }}<template v-if="pendingGeneration.partialRoute">
-                    · {{ pendingGeneration.partialRoute.naturalId }}</template
+                  }}<template
+                    v-if="pendingGeneration.createdRoute || pendingGeneration.partialRoute">
+                    ·
+                    {{
+                      pendingGeneration.createdRoute?.naturalId ??
+                      pendingGeneration.partialRoute?.naturalId
+                    }}</template
                   >）</span
                 >
                 <span v-if="pendingGeneration.loop" :class="$style.running">（循环）</span>
@@ -2079,7 +2213,10 @@ function flightTotalText(shipId: string): string {
                 >
               </div>
               <div :class="$style.shipActions" @click.stop @keydown.stop>
-                <PrunButton v-if="pendingGeneration.busy" dark @click="routeGeneration.stop()"
+                <PrunButton
+                  v-if="pendingGeneration.busy && pendingGeneration.phase !== 'enable-loop'"
+                  dark
+                  @click="routeGeneration.stop()"
                   >停止</PrunButton
                 >
                 <PrunButton
@@ -2089,13 +2226,20 @@ function flightTotalText(shipId: string): string {
                   >{{ pendingGeneration.error ? '重试' : '继续' }}</PrunButton
                 >
                 <PrunButton
-                  v-if="pendingGeneration.partialRoute || pendingGeneration.error"
+                  v-if="
+                    pendingGeneration.createdRoute ||
+                    pendingGeneration.partialRoute ||
+                    pendingGeneration.error
+                  "
                   dark
                   :disabled="pendingGeneration.busy"
                   @click="openPendingNativeRoute"
                   >查看原生 RT</PrunButton
                 >
-                <PrunButton v-if="!pendingGeneration.busy" dark @click="routeGeneration.close()"
+                <PrunButton
+                  v-if="!pendingGeneration.busy"
+                  dark
+                  @click="void routeGeneration.close()"
                   >关闭</PrunButton
                 >
               </div>
@@ -2319,7 +2463,7 @@ function flightTotalText(shipId: string): string {
                   "
                   primary
                   :disabled="assignShipDisabledReason(item.entry) !== undefined"
-                  @click="assignRouteShip(item.entry)">
+                  @click="onAssignRouteShipClick($event, item.entry)">
                   {{ assigningRouteId === item.entry.record.routeId ? '分配中…' : '分配船只' }}
                 </PrunButton>
                 <PrunButton

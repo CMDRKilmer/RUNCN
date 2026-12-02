@@ -2641,6 +2641,15 @@ await check(
       data: { shipId: 'ship-1', route: { id: 'route-2' } },
     });
     await assignByExec;
+
+    const sentCount = socketMessages.length;
+    await assert.rejects(
+      socketAssignRoute('ship-1', 'route-3', () => {
+        throw new Error('stale ship state');
+      }),
+      /stale ship state/,
+    );
+    assert.equal(socketMessages.length, sentCount);
   },
 );
 
