@@ -1010,6 +1010,13 @@ async function assignRouteShip(entry: NativeRouteView) {
       const assigned =
         typeof latestShip.assignedRoute === 'string' ? latestShip.assignedRoute.trim() : '';
       if (assigned !== '') {
+        if (
+          assigned === routeId ||
+          assigned === targetRouteKey ||
+          sameNaturalId(assigned, targetNaturalId)
+        ) {
+          throw new Error('飞船已分配到此航线，无需重复分配。');
+        }
         throw new Error('飞船已分配其他航线，已取消分配。');
       }
       if (typeof latestShip.flightId === 'string' && latestShip.flightId.trim() !== '') {
