@@ -82,23 +82,28 @@ const warehouseLevel = ref(0);
 const recommendApplied = ref(false);
 // 生成这条推荐时的目标星球（大写）。目的地变了就要求重新推荐。
 const recommendPlanet = ref('');
-// 生成这条推荐时的整星基地数状态：'foreign'（异星不采用源星基地数）/ 'unconfirmed' / 'confirmed:<N>'。
-// 同星刷新期间 COMG 还没回来时按未确认基线推过，待 COMG 确认结果到达（或基地数变化）后要求重推。
+// 生成这条推荐时的起点模式（当前等级起 / 0 级起），切换起点模式后旧基线不再成立。
+const recommendFromCurrent = ref<boolean | undefined>(undefined);
+// 生成这条推荐时的整星基地数状态：'foreign'（异星零基线）/ 'unconfirmed' / 'confirmed:<N>'。
+// 刷新撤销确认、新确认值到达、基地数变化或切换同/异星基线类别时均标记过期。
 const recommendBaseState = ref<string | undefined>(undefined);
+// 生成这条推荐时的快照输入签名（星球 + 人口 + 满足度 + 现有等级）。
+const recommendSnapshotKey = ref('');
 // 推荐写 levels 时置 true，下面的 watch 跳过；用户手动调整则视为转手工方案。
 let writingRecommendedLevels = false;
+// 「清空」与手动改等级均推进版本号：await 报价期间用户修改过，回到函数时放弃写入推荐。
+let planVersion = 0;
 
 watch(
   levels,
   () => {
     if (!writingRecommendedLevels) {
+      planVersion++;
       recommendApplied.value = false;
     }
   },
   { deep: true, flush: 'sync' },
 );
-// 「清空」会推进版本号：await 报价期间点了清空，回到函数时版本已变，不再写入推荐。
-let planVersion = 0;
 // 仓库当前等级来自 WAR 窗口：读不到时为 undefined（表格显示「—」），按 0 参与计算。
 const warehouseStart = ref<number | undefined>(undefined);
 const warehouseFailed = ref(false);
@@ -212,14 +217,65 @@ const projectsUnknown = computed(
   () => fromCurrent.value && builtProjects.value === undefined && selectedProjects.value.size > 0,
 );
 
-// 同星推荐后，若整星基地数（COMG）新到达确认值或确认值发生变化，旧推荐基线已过期。
+function isForeignTarget(): boolean {
+  const sourcePlanet = props.snapshot?.planet?.trim().toUpperCase() ?? '';
+  const targetPlanet = destination.value.trim().toUpperCase();
+  return (
+    !fromCurrent.value &&
+    sourcePlanet !== '' &&
+    targetPlanet !== '' &&
+    sourcePlanet !== targetPlanet
+  );
+}
+
+function currentBaseState(): string {
+  if (isForeignTarget()) {
+    return 'foreign';
+  }
+  return props.baseCountConfirmed !== false
+    ? `confirmed:${Math.max(0, props.baseCount ?? 0)}`
+    : 'unconfirmed';
+}
+
+const currentRecommendSnapshotKey = computed(() => {
+  const snap = props.snapshot;
+  if (!snap) {
+    return '';
+  }
+  const pop = Object.entries(snap.population)
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([k, v]) => `${k}:${v}`)
+    .join(',');
+  const ful = Object.entries(snap.fulfillment)
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([k, v]) => `${k}:${v}`)
+    .join(',');
+  const lv = SCALABLE_BUILDINGS.map(x => `${x.code}:${snap.levels[x.code] ?? 0}`).join(',');
+  return `${snap.planet.trim().toUpperCase()}|${pop}|${ful}|${lv}`;
+});
+
+// 起点模式切换后，旧推荐的起点与基线类别不再成立，须重新推荐或切回原起点。
+const recommendationModeStale = computed(
+  () =>
+    recommendApplied.value &&
+    recommendFromCurrent.value !== undefined &&
+    fromCurrent.value !== recommendFromCurrent.value,
+);
+
+// 整星基地数确认状态被撤销、新确认值到达、基地数变化或同/异星基线类别变化时均判过期。
 const recommendationBaseStale = computed(
   () =>
     recommendApplied.value &&
     recommendBaseState.value !== undefined &&
-    recommendBaseState.value !== 'foreign' &&
-    props.baseCountConfirmed === true &&
-    recommendBaseState.value !== `confirmed:${Math.max(0, props.baseCount ?? 0)}`,
+    currentBaseState() !== recommendBaseState.value,
+);
+
+// 同一星球刷新后，若人口、满足度（含维生）或现有建筑等级变化，旧推荐不再成立。
+const recommendationSnapshotStale = computed(
+  () =>
+    recommendApplied.value &&
+    recommendSnapshotKey.value !== '' &&
+    currentRecommendSnapshotKey.value !== recommendSnapshotKey.value,
 );
 
 // 推荐是按「当时的目标星球」算的：改目的地后旧等级不再成立，必须先重新推荐，
@@ -232,7 +288,11 @@ const recommendationTargetStale = computed(
 );
 
 const recommendationStale = computed(
-  () => recommendationTargetStale.value || recommendationBaseStale.value,
+  () =>
+    recommendationTargetStale.value ||
+    recommendationModeStale.value ||
+    recommendationBaseStale.value ||
+    recommendationSnapshotStale.value,
 );
 
 const exportBlocked = computed(
@@ -259,8 +319,16 @@ const exportBlockedHint = computed(() => {
     const now = effectiveTargetPlanet() || '（未指定）';
     return `目标星球已变成 ${now}，但当前等级是按 ${recommendPlanet.value} 推荐的——请重新点「推荐」，或手动调整任意等级转成手工方案后再导出。`;
   }
+  if (recommendationModeStale.value) {
+    return `起点已切换为「${fromCurrent.value ? '当前等级起' : '0 级起'}」，但当前等级是按「${recommendFromCurrent.value ? '当前等级起' : '0 级起'}」基线推荐的——请重新点「推荐」，或手动调整任意等级转成手工方案后再导出。`;
+  }
   if (recommendationBaseStale.value) {
-    return `整星基地数已确认更新为 ${Math.max(0, props.baseCount ?? 0)} 座，当前等级是按旧基线推荐的——请重新点「推荐」，或手动调整任意等级转成手工方案后再导出。`;
+    return props.baseCountConfirmed === false
+      ? '整星基地数正在重新确认或尚未读到，当前等级是按旧基线推荐的——请待确认后重新点「推荐」，或手动调整任意等级转成手工方案后再导出。'
+      : `整星基地数已确认更新为 ${Math.max(0, props.baseCount ?? 0)} 座，当前等级是按旧基线推荐的——请重新点「推荐」，或手动调整任意等级转成手工方案后再导出。`;
+  }
+  if (recommendationSnapshotStale.value) {
+    return '星球人口、满足度或现有基建等级已更新，当前推荐已过期——请重新点「推荐」，或手动调整任意等级转成手工方案后再导出。';
   }
   if (buildingsRefreshing.value) {
     return `正在刷新 ${planet} 的现有基建等级，读完才能按「当前等级起」算增量（也可切「0 级起」）。`;
@@ -564,10 +632,14 @@ function normalizeLevels() {
   );
 }
 
-/** 用户手动修改任意建筑或仓库目标等级：视为转为手工方案，解除过期推荐拦截。 */
+/** 用户手动修改任意建筑或仓库目标等级：作废等待中的推荐并转为手工方案，解除过期推荐拦截。 */
 function onManualLevelChange() {
+  planVersion++;
   recommendApplied.value = false;
+  recommendFromCurrent.value = undefined;
   recommendBaseState.value = undefined;
+  recommendSnapshotKey.value = '';
+  recommendPriceSignature.value = '';
   recommendNote.value = '';
   normalizeLevels();
 }
@@ -824,7 +896,9 @@ function resetAll() {
   selectedProjects.value = new Set();
   recommendNote.value = '';
   recommendApplied.value = false;
+  recommendFromCurrent.value = undefined;
   recommendBaseState.value = undefined;
+  recommendSnapshotKey.value = '';
   recommendPriceSignature.value = '';
   levels.value = Object.fromEntries(
     SCALABLE_BUILDINGS.map(building => [building.code, startLevels.value[building.code] ?? 0]),
@@ -886,24 +960,19 @@ async function applyRecommend() {
     return;
   }
   recommendApplied.value = true;
-  // 记录「实际生效」的目标：送货星球为空时用的是读数星球，之后填 B 才会被判定为换了目标。
+  // 记录「实际生效」的目标、起点模式、基线状态与快照签名，任一变化均判为过期推荐。
   recommendPlanet.value = effectiveTargetPlanet();
+  recommendFromCurrent.value = fromCurrent.value;
+  recommendSnapshotKey.value = currentRecommendSnapshotKey.value;
   recommendPriceSignature.value = priceSignature.value;
   // 基地给安全 / 健康各 +50（与 govh-model 的 computeProvided 同口径）。这是确定值，
   // 交给推荐当基线，避免「现有基建没喂饱」时把基地供给反推小了、进而多建一座建筑。
   // 两个前提：① 基地数是整星口径（父组件 fallback 只数自有基地，会少算基线）；
   // ② 「0 级起」规划的是送货星球，只有当它还等于读数星球时，读数星球的基地数才是
   // 目标基线的真实值——否则 A 星 10 座基地会给刚起步的 B 星白送 500 点供给。
-  const sourcePlanet = snapshot.planet?.trim().toUpperCase();
-  const targetPlanet = destination.value.trim().toUpperCase();
-  const foreignTarget =
-    !fromCurrent.value && !!sourcePlanet && !!targetPlanet && sourcePlanet !== targetPlanet;
+  const foreignTarget = isForeignTarget();
   const baseConfirmed = props.baseCountConfirmed !== false && !foreignTarget;
-  recommendBaseState.value = foreignTarget
-    ? 'foreign'
-    : baseConfirmed
-      ? `confirmed:${Math.max(0, props.baseCount ?? 0)}`
-      : 'unconfirmed';
+  recommendBaseState.value = currentBaseState();
   const basePoints = baseConfirmed ? 50 * Math.max(0, props.baseCount ?? 0) : undefined;
   const result = recommendLevels({
     population: snapshot.population,
