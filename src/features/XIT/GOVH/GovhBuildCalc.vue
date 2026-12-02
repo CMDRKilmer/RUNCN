@@ -482,10 +482,10 @@ function clampInt(value: number | string, max: number): number {
   return Math.min(Math.floor(parsed), max);
 }
 
+/** 把目标等级抬到「源星球起点」之上（起点切换 / 读到新起点时用）。
+ *  这是程序性归一化，**不清 recommendApplied**：那会让「推荐 → 改目的地 → 切起点模式
+ *  再切回来」洗掉拦截标记，旧推荐照样发往新星球。用户手动改等级由 watch(levels) 处理。 */
 function normalizeLevels() {
-  // 用户手动改过目标等级：推荐结果不再代表当前配置，按钮下划线与提示一起撤掉。
-  recommendApplied.value = false;
-  recommendNote.value = '';
   const next: Record<string, number> = {};
   for (const building of SCALABLE_BUILDINGS) {
     const floor = startLevels.value[building.code] ?? 0;
@@ -494,7 +494,9 @@ function normalizeLevels() {
       clampInt(levels.value[building.code] ?? 0, BUILDING_MAX_LEVEL),
     );
   }
+  writingRecommendedLevels = true;
   levels.value = next;
+  writingRecommendedLevels = false;
   warehouseLevel.value = Math.max(
     warehouseStartLevel.value,
     clampInt(warehouseLevel.value, WAREHOUSE_MAX_LEVEL),
@@ -569,9 +571,9 @@ function toggleProject(id: string) {
 // 从「0 级起」切回「当前等级起」：源星球上已建成、刚才按全新星球勾上的项目要摘掉，
 // 否则清单里会多出根本不需要采购的项目。
 watch(fromCurrent, current => {
-  // 两个方向都要撤掉推荐结果：切到「0 级起」后材料清单换了起点，旧推荐的高亮与
-  // 满足度说明已经不成立；切回「当前等级起」时同样。
-  recommendApplied.value = false;
+  // 切换起点会重算材料清单，旧的满足度说明不再成立，清掉；但**不清 recommendApplied**：
+  // 那等于把推荐当成用户手工方案——「推荐 → 改目的地 → 切起点模式再切回来」就能把
+  // recommendationStale 洗掉，旧推荐照样发往新星球。拦截交给 recommendationStale。
   recommendNote.value = '';
   // 切回「当前等级起」：源星球的起点回来了，目标和仓库都要抬回起点，
   // 否则会出现「当前 3 / 目标 0」这种倒挂（目标按 0 级算，等于少算一整段材料）。
@@ -603,6 +605,9 @@ const prices = computed<Record<string, number | undefined>>(() =>
 // 用计数而不是布尔：并发两次读取时，先结束的那次不能解除另一个仍在读取的门禁。
 const pricesSettlingCount = ref(0);
 const pricesSettling = computed(() => pricesSettlingCount.value > 0);
+// 最近一次报价等待是否「确认完整」。放在组件上而不是推荐函数的局部变量：否则首次
+// 等待超时后再点推荐（此时不再等待，pricesSubscribed 已为真）会把提示洗成 false。
+const quotesUnsettled = ref(false);
 // 订单簿是「点一下才读」的：打开面板就自动订阅会向服务器请求 CXOB，不符合
 // 「除登记例外外，触发服务器通信的操作必须由用户显式点击」的规范。
 // 点过「更新价格」或第一次点「推荐」之后才置 true，之后清单变化只补新材料。
@@ -663,12 +668,28 @@ async function waitForQuotes(tickers: readonly string[]): Promise<boolean> {
   return false;
 }
 
-/** 返回报价是否稳定（false = 超时，排序可能变化）。 */
+// 当前报价签名。推荐完成后若签名再变化，说明更低价是在放行之后才到的——
+// 静默只能证明「这一小段时间没变」，不能证明其余市场已返回，必须提示重推。
+const priceSignature = computed(() => quoteSignature(priceTickers.value));
+const recommendPriceSignature = ref('');
+const priceDriftAfterRecommend = computed(
+  () =>
+    recommendApplied.value &&
+    recommendPriceSignature.value !== '' &&
+    priceSignature.value !== recommendPriceSignature.value,
+);
+
+/** 返回报价是否稳定（false = 超时，排序可能变化），并把结果记到组件状态上。 */
 async function settlePrices(tickers: readonly string[], force = false): Promise<boolean> {
   pricesSettlingCount.value++;
   try {
     await subscribePrices(tickers, () => disposed.value, force);
-    return await waitForQuotes(tickers);
+    const settled = await waitForQuotes(tickers);
+    if (!disposed.value) {
+      // 「更新价格」也走这里：它等到的结果同样代表当前报价是否完整，不能被丢弃。
+      quotesUnsettled.value = !settled;
+    }
+    return settled;
   } finally {
     pricesSettlingCount.value = Math.max(0, pricesSettlingCount.value - 1);
   }
@@ -790,12 +811,10 @@ async function applyRecommend() {
     return;
   }
   // 首次点「推荐」时才订报价：stepCost 要按市价排序，没有报价只能按占位价。
-  // 报价是否稳定：false = 等待超时，仍有市场可能没回来（注记里要说明）。
-  let quotesSettled = true;
   if (!pricesSubscribed.value) {
     // 首次订阅要等候选物料的 CXOB 排完，可能好几秒；这期间用户可能从补给页发起
     // 同星球刷新（父组件保留旧快照），await 回来后必须重新判定，否则会用旧快照算。
-    quotesSettled = await settlePrices(priceTickers.value);
+    await settlePrices(priceTickers.value);
     if (disposed.value) {
       return;
     }
@@ -820,6 +839,7 @@ async function applyRecommend() {
   recommendApplied.value = true;
   // 记录「实际生效」的目标：送货星球为空时用的是读数星球，之后填 B 才会被判定为换了目标。
   recommendPlanet.value = effectiveTargetPlanet();
+  recommendPriceSignature.value = priceSignature.value;
   // 基地给安全 / 健康各 +50（与 govh-model 的 computeProvided 同口径）。这是确定值，
   // 交给推荐当基线，避免「现有基建没喂饱」时把基地供给反推小了、进而多建一座建筑。
   // 两个前提：① 基地数是整星口径（父组件 fallback 只数自有基地，会少算基线）；
@@ -892,9 +912,10 @@ async function applyRecommend() {
     // 玩家可以点「更新价格」重试，而不是以为推荐已经按市场成本排过序。
     notes.push(`${unpricedCount.value} 种候选物料无报价，按单价 1 参与排序`);
   }
-  if (!quotesSettled) {
+  if (quotesUnsettled.value) {
     // 超时只说明「等够了」，不能证明其余市场盘口为空：更低价可能仍在路上。
-    notes.push('部分市场报价未在等待期内确认，排序可能变化（可再点一次「推荐」）');
+    // 这里读组件状态，所以首次超时后再点推荐仍然会显示，不会因为「这次没等」就消失。
+    notes.push('部分市场报价未在等待期内确认，排序可能变化（可点「更新价格」或再点一次「推荐」）');
   }
   if (notes.length === 0) {
     notes.push('送料率不足时按同比例折算');
@@ -1033,6 +1054,9 @@ onUnmounted(() => {
           </PrunButton>
         </div>
         <div v-if="recommendNote" :class="$style.recommendNote">{{ recommendNote }}</div>
+        <div v-if="priceDriftAfterRecommend" :class="$style.recommendNote">
+          报价在推荐之后有更新（部分市场的更低价是排完才到的），排序可能已经变了——建议重新点「推荐」。
+        </div>
 
         <table :class="[$style.table, $style.compact]">
           <thead>
