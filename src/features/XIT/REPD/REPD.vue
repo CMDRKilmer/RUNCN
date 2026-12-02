@@ -318,6 +318,17 @@ function toggleAllTypes() {
 const selectedRowStyle = { backgroundColor: 'rgba(255, 255, 255, 0.12)' };
 const selectedAccentStyle = { boxShadow: 'inset 3px 0 0 #5aa9e6' };
 
+// 行底色：选中态与「次优」黄底可以同时存在——只选一个的话，选中的次优行会丢掉
+// 黄色提示（单基地时默认就是选中，等于永远看不到）。蓝条仍在首列单独画。
+function rowStyleFor(base: RepairBoardBase) {
+  // 与模板原来的判定保持一致：selected 在 selectedSiteId 失效时会回退到第一行。
+  const isSelected = base.siteId === selected.value?.siteId;
+  if (isSelected) {
+    return base.altActive ? { ...selectedRowStyle, '--rp-alt-fill': ALT_FILL } : selectedRowStyle;
+  }
+  return base.altActive ? altRowStyle : undefined;
+}
+
 // ── 偏移天数：按「飞船 N 天后抵达」实时重算重量 / 体积 / 费用 ──
 // 这一行是「飞船抵达」的唯一入口（原左栏设置项已删）：点哪档就写回设置，
 // 看板顶部的到期费用、购物清单、缺料表都按同一档重算。
@@ -599,13 +610,7 @@ const repairMaterials = computed<{ ticker: string; need: number; have: number; m
             <tr
               v-for="base in filteredBases"
               :key="base.siteId"
-              :style="
-                base.siteId === selected?.siteId
-                  ? selectedRowStyle
-                  : base.altActive
-                    ? altRowStyle
-                    : undefined
-              "
+              :style="rowStyleFor(base)"
               @click="selectedSiteId = base.siteId">
               <td :style="base.siteId === selected?.siteId ? selectedAccentStyle : undefined">
                 <PrunLink inline :command="`BRA ${base.naturalId}`">
