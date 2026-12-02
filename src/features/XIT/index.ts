@@ -10,6 +10,7 @@ import './CALC';
 import './CART/CART';
 import './CART/BuyTable';
 import './CHAT';
+import './CINV/CINV';
 import './CMDL/CMDL';
 import './CMDS';
 import './CONTC/CONTC';

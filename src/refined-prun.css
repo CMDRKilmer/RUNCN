@@ -379,7 +379,7 @@ html[data-rp-theme][data-rp-theme][data-rp-theme] [data-rp-ui][data-rp-selected=
   z-index: 2;
 }
 
-/* 内嵌原生库存分屏（BINV / DINV）：外层 XIT ScrollView 的 overflow:scroll 与
+/* 内嵌原生库存（BINV / CINV / DINV）：外层 XIT ScrollView 的 overflow:scroll 与
    -15px 负边距会在右侧和底侧留出约 15px 空白，清零后分屏即可铺满整窗。 */
 .rp-command-XIT [class*='ScrollView__view']:has(> div > [data-rp-embedded-inv]) {
   overflow: hidden !important;
