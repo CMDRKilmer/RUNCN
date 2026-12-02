@@ -80,6 +80,7 @@ import { exchangesStore } from '@src/infrastructure/prun-api/data/exchanges';
 import { storagesStore } from '@src/infrastructure/prun-api/data/storage';
 import { userDataStore } from '@src/infrastructure/prun-api/data/user-data';
 import { fixed0, fixed02, formatCurrency } from '@src/utils/format';
+import { vFloatingTip } from '@src/utils/floating-tooltip';
 import { getPrice } from '@src/infrastructure/fio/cx';
 import { gameNow } from '@src/infrastructure/fio/orbit';
 import { vDraggable } from 'vue-draggable-plus';
@@ -1665,7 +1666,7 @@ function flightTotalText(shipId: string): string {
               <th :class="$style.narrowCol">序</th>
               <th :class="$style.narrowCol">星球/空间站</th>
               <th
-                :data-tooltip="
+                v-floating-tip="
                   allowPartialCargo && nativeRouteCandidate?.plan === sp.plan
                     ? '写入原生 RT 时，每项装卸最少为 0，最多为表中的计划量。'
                     : undefined
@@ -1673,7 +1674,7 @@ function flightTotalText(shipId: string): string {
                 操作
               </th>
               <th
-                :data-tooltip="
+                v-floating-tip="
                   isLoopPreview(sp.plan)
                     ? '油耗与档位采用循环规划结果'
                     : '按当前规划估算，创建原生 RT 时会核算写入档位'
@@ -1716,9 +1717,8 @@ function flightTotalText(shipId: string): string {
               </td>
               <td
                 v-if="isLoopPreview(sp.plan)"
-                :class="$style.matCell"
-                :data-tooltip="flightCellTitle(sp.ship.ship.id, sp.plan.stops.length)"
-                data-tooltip-position="top">
+                v-floating-tip="flightCellTitle(sp.ship.ship.id, sp.plan.stops.length)"
+                :class="$style.matCell">
                 ↺ 归航{{ flightCellText(sp.ship.ship.id, sp.plan.stops.length) }}
                 <div :class="$style.loadSub">
                   {{ flightFuelText(sp.ship.ship.id, sp.plan.stops.length) }}
@@ -1750,10 +1750,7 @@ function flightTotalText(shipId: string): string {
                 </div>
                 <span v-if="stop.clipped" :class="$style.opsWarn">（限载缩减）</span>
               </td>
-              <td
-                :class="$style.matCell"
-                :data-tooltip="flightCellTitle(sp.ship.ship.id, i)"
-                data-tooltip-position="top">
+              <td v-floating-tip="flightCellTitle(sp.ship.ship.id, i)" :class="$style.matCell">
                 → {{ stop.planetName }}{{ flightCellText(sp.ship.ship.id, i) }}
                 <div :class="$style.loadSub">{{ flightFuelText(sp.ship.ship.id, i) }}</div>
               </td>
@@ -1782,9 +1779,8 @@ function flightTotalText(shipId: string): string {
                 [{{ formatMaterials(sp.plan.finalUnload) || '无' }}]
               </td>
               <td
-                :class="$style.matCell"
-                :data-tooltip="flightCellTitle(sp.ship.ship.id, sp.plan.stops.length)"
-                data-tooltip-position="top">
+                v-floating-tip="flightCellTitle(sp.ship.ship.id, sp.plan.stops.length)"
+                :class="$style.matCell">
                 → {{ sp.plan.originNaturalId
                 }}{{ flightCellText(sp.ship.ship.id, sp.plan.stops.length) }}
                 <div :class="$style.loadSub">
