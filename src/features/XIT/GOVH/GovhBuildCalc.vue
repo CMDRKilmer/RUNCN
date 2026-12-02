@@ -767,6 +767,15 @@ async function applyRecommend() {
   recommendNote.value = `建议后满足度：${parts.join(' · ')}（${notes.join('；')}）`;
 }
 
+// 送货星球在推荐之后仍可修改：foreignTarget / 基线是按「读数星球 vs 目标星球」判定的，
+// 改了目标后旧推荐的结论不再成立（可能漏掉新目标该建的建筑），直接作废旧结果。
+watch(destination, () => {
+  if (recommendApplied.value) {
+    recommendApplied.value = false;
+    recommendNote.value = '';
+  }
+});
+
 // 用户显式开启过订阅后，清单变化只补新出现的物料（subscribePrices 内部按
 // 「物料.市场」去重，重复调用不会重开窗口）；没点过就不触发，等「更新价格」或「推荐」。
 watch(priceTickers, () => {
