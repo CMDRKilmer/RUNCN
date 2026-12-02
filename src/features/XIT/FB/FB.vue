@@ -723,11 +723,13 @@ function adoptSlots() {
     const chosen = [...candidates].sort((a, b) => rank(b) - rank(a))[0];
     owned.set(key, chosen);
     claimed.add(chosen);
-    // 变量模式下子磁贴靠游戏的 $BS 自行更新，不需要我们改命令；唯一例外是
-    // 旧版本留下的 XIT PROD 磁贴，必须主动改成 XIT BURN $BS 才会换成新组件。
+    // 变量模式下子磁贴靠游戏的 $BS 自行更新，不需要我们改命令。三个例外：
+    //   · 旧版 XIT PROD 磁贴必须改成 XIT BURN $BS 才会换成新组件；
+    //   · 命令行点名了基地：期望命令是字面量，已认领的 $BS 磁贴要改过来
+    //     （否则参数说的是 A、屏幕变量指 B 时，槽位里还是 B 的内容）。
     const currentCommand = commandTextOf(chosen).toUpperCase();
     const legacyProd = key === 'burn' && currentCommand.startsWith('XIT PROD ');
-    if (!variableMode.value || legacyProd) {
+    if (!variableMode.value || legacyProd || pinnedNaturalId.value !== undefined) {
       syncCommand(key, chosen);
     }
     adopt(key, chosen);
