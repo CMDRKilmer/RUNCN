@@ -89,6 +89,12 @@ const statCards = computed(() => [
   { key: 'later' as FilterKey, label: '正常', count: counts.value.later, tone: $style.green },
 ]);
 
+// 选中卡片的配色：边框 + 铺底都用内阴影，颜色写 inline（样式表里的会被主题降饱和）。
+const statActiveStyle = {
+  boxShadow: 'inset 0 0 0 1px #5aa9e6, inset 0 0 0 9999px rgba(90, 169, 230, 0.2)',
+  webkitTextFillColor: 'var(--rp-skin-ink, inherit)',
+} as const;
+
 function toggleFilter(key: FilterKey) {
   filter.value = filter.value === key ? 'all' : key;
 }
@@ -120,18 +126,47 @@ const STATUS_COLORS: Record<RepairBoardStatus, string> = {
   unknown: 'rgba(0, 0, 0, 0)',
 };
 
-function statusStyle(status: RepairBoardStatus) {
+// 错过最优、但还有次优时点时的配色：整行暖黄。
+// 背景色不能直接写 background-color：主题引擎会按角色降饱和，浅色主题下橙色会被
+// 洗成灰白（实测 0.22 橙 → 0.15 灰）。改用内阴影铺满单元格，它不参与降饱和。
+const ALT_FILL = 'rgba(240, 173, 78, 0.18)';
+const altRowStyle = { '--rp-alt-fill': ALT_FILL };
+
+function statusStyle(status: RepairBoardStatus, alt = false) {
+  if (alt) {
+    // 整行已经用暖黄标出来了，天数保持正常字体——不再加粗、不换颜色。
+    return undefined;
+  }
   return status === 'overdue'
     ? { backgroundColor: STATUS_COLORS.overdue, color: '#d9534f', fontWeight: 'bold' }
     : { backgroundColor: STATUS_COLORS[status] };
 }
 
-function formatCost(value?: number) {
-  return value === undefined ? '--' : formatCurrency(value);
+/**
+ * 「最优」列的目标值文案。非盈利兜底（净收益 ≤ 0，按固定天数控）不是经济最优，
+ * 去掉浮窗后必须靠文案区分，否则会被当成算出来的最优日。
+ */
+function targetLabel(target: {
+  targetDay: number;
+  targetPending: boolean;
+  targetNonProfit: boolean;
+}) {
+  if (target.targetPending) {
+    return '—';
+  }
+  return target.targetNonProfit ? `${fixed0(target.targetDay)}（兜底）` : fixed0(target.targetDay);
 }
 
-function remainingText(dueIn: number) {
+/** 剩余天数文本：错过最优的按次优天数显示，前缀标注「（次优）」。 */
+function remainingLabel(dueIn: number, altDueIn?: number) {
+  if (altDueIn !== undefined) {
+    return `（次优）${Math.floor(altDueIn)}`;
+  }
   return String(Math.floor(dueIn));
+}
+
+function formatCost(value?: number) {
+  return value === undefined ? '--' : formatCurrency(value);
 }
 
 // 明细里的「整站目标」是整站统一口径（所有类型一起修的 sweep），
@@ -147,35 +182,6 @@ function targetText(base: RepairBoardBase) {
 
 function typeStatus(type: RepairBoardType) {
   return repairStatus(type.dueIn, settings.value.dueSoonDays);
-}
-
-// 「最优」那一列的数字是怎么来的：最优间隔 / 亏损兜底 / 固定天数。文案较长，气泡
-// 必须换行（maxWidth），否则一行横跨整个磁贴还会被窗口边缘裁掉。
-function baseTargetHint(base: RepairBoardBase): string {
-  if (base.targetPending) {
-    return '价格 / 生产数据还没就绪，最优间隔稍后自动重算';
-  }
-  if (base.targetNonProfit) {
-    return '该类型建筑净收益 ≤ 0（闲置或亏损型），无经济最优，按保守的 90 天计';
-  }
-  if (base.targetIsOptimal) {
-    const ticker = base.targetTicker === undefined ? '' : `（${base.targetTicker}）`;
-    return `最早到期类型${ticker}的自有最优间隔；整站一次修的间隔见右侧明细「整站目标」`;
-  }
-  return '设置里的固定天数';
-}
-
-function typeTargetHint(type: RepairBoardType): string {
-  if (type.targetPending) {
-    return '价格 / 生产数据还没就绪，稍后自动重算';
-  }
-  if (type.targetNonProfit) {
-    return '该类型建筑净收益 ≤ 0（闲置或亏损型），无经济最优，按保守的 90 天计';
-  }
-  if (type.targetIsOptimal) {
-    return '按该类型产能收益与建设成本算出的最优间隔';
-  }
-  return '维修设置里的固定天数';
 }
 
 // ── 明细勾选：只把勾中的建筑类型计入购物清单 ────────────────────────────
@@ -325,7 +331,22 @@ function toggleAllTypes() {
 }
 
 const selectedRowStyle = { backgroundColor: 'rgba(255, 255, 255, 0.12)' };
-const selectedAccentStyle = { boxShadow: 'inset 3px 0 0 #5aa9e6' };
+// 首列的蓝色标记与「次优」黄底要叠在一起：普通选中行的 --rp-alt-fill 未定义，
+// 落到 transparent，外观不变；次优选中行则是蓝条 + 暖黄底。
+const selectedAccentStyle = {
+  boxShadow: 'inset 3px 0 0 #5aa9e6, inset 0 0 0 9999px var(--rp-alt-fill, transparent)',
+};
+
+// 行底色：选中态与「次优」黄底可以同时存在——只选一个的话，选中的次优行会丢掉
+// 黄色提示（单基地时默认就是选中，等于永远看不到）。蓝条仍在首列单独画。
+function rowStyleFor(base: RepairBoardBase) {
+  // 与模板原来的判定保持一致：selected 在 selectedSiteId 失效时会回退到第一行。
+  const isSelected = base.siteId === selected.value?.siteId;
+  if (isSelected) {
+    return base.altActive ? { ...selectedRowStyle, '--rp-alt-fill': ALT_FILL } : selectedRowStyle;
+  }
+  return base.altActive ? altRowStyle : undefined;
+}
 
 // ── 偏移天数：按「飞船 N 天后抵达」实时重算重量 / 体积 / 费用 ──
 // 这一行是「飞船抵达」的唯一入口（原左栏设置项已删）：点哪档就写回设置，
@@ -568,6 +589,7 @@ const repairMaterials = computed<{ ticker: string; need: number; have: number; m
           :key="card.key"
           type="button"
           :class="[$style.statCard, filter === card.key && $style.statCardActive]"
+          :style="filter === card.key ? statActiveStyle : undefined"
           @click="toggleFilter(card.key)">
           <span :class="$style.statLabel">{{ card.label }}</span>
           <span :class="[$style.statValue, card.count > 0 && card.tone]">{{ card.count }}</span>
@@ -607,7 +629,7 @@ const repairMaterials = computed<{ ticker: string; need: number; have: number; m
             <tr
               v-for="base in filteredBases"
               :key="base.siteId"
-              :style="base.siteId === selected?.siteId ? selectedRowStyle : undefined"
+              :style="rowStyleFor(base)"
               @click="selectedSiteId = base.siteId">
               <td :style="base.siteId === selected?.siteId ? selectedAccentStyle : undefined">
                 <PrunLink inline :command="`BRA ${base.naturalId}`">
@@ -615,13 +637,9 @@ const repairMaterials = computed<{ ticker: string; need: number; have: number; m
                 </PrunLink>
                 <BaseAlias :site-id="base.siteId" />
               </td>
-              <td :class="$style.numeric">
-                <Tooltip position="top" no-icon :max-width="260" :tooltip="baseTargetHint(base)">
-                  {{ base.targetPending ? '—' : fixed0(base.targetDay) }}
-                </Tooltip>
-              </td>
-              <td :class="$style.numeric" :style="statusStyle(base.status)">
-                {{ base.targetPending ? '—' : remainingText(base.dueIn) }}
+              <td :class="$style.numeric">{{ targetLabel(base) }}</td>
+              <td :class="$style.numeric" :style="statusStyle(base.status, base.altActive)">
+                {{ base.targetPending ? '—' : remainingLabel(base.dueIn, base.altDueIn) }}
               </td>
               <td :class="$style.numeric">{{ percent1(base.condition) }}</td>
               <td :class="$style.numeric">{{ formatCost(base.billCost) }}</td>
@@ -675,7 +693,11 @@ const repairMaterials = computed<{ ticker: string; need: number; have: number; m
               </tr>
             </thead>
             <tbody>
-              <tr v-for="type in selected.types" :key="type.ticker" :data-repd-type="type.ticker">
+              <tr
+                v-for="type in selected.types"
+                :key="type.ticker"
+                :data-repd-type="type.ticker"
+                :style="type.altActive ? altRowStyle : undefined">
                 <td :class="$style.checkCol">
                   <input
                     type="checkbox"
@@ -684,15 +706,11 @@ const repairMaterials = computed<{ ticker: string; need: number; have: number; m
                     @change="toggleType(type.ticker)" />
                 </td>
                 <td>{{ type.ticker }}</td>
-                <td :class="$style.numeric">
-                  <Tooltip position="top" no-icon :max-width="240" :tooltip="typeTargetHint(type)">
-                    {{ type.targetPending ? '—' : fixed0(type.targetDay) }}
-                  </Tooltip>
-                </td>
+                <td :class="$style.numeric">{{ targetLabel(type) }}</td>
                 <td :class="$style.numeric">{{ type.count }}</td>
                 <td :class="$style.numeric">{{ fixed1(type.ageDays) }}</td>
-                <td :class="$style.numeric" :style="statusStyle(typeStatus(type))">
-                  {{ type.targetPending ? '—' : remainingText(type.dueIn) }}
+                <td :class="$style.numeric" :style="statusStyle(typeStatus(type), type.altActive)">
+                  {{ type.targetPending ? '—' : remainingLabel(type.dueIn, type.altDueIn) }}
                 </td>
               </tr>
             </tbody>
@@ -967,9 +985,11 @@ const repairMaterials = computed<{ ticker: string; need: number; have: number; m
   background-color: rgba(255, 255, 255, 0.06);
 }
 
+/* 选中态：主题引擎会把**样式表里**的带色背景 / 边框 / 阴影颜色降饱和
+   （实测浅色主题下 #5aa9e6 被改成 rgb(169,190,205)），所以真正的配色走下面
+   statActiveStyle 的内联样式——内联颜色不会被改写。这里只留字重。 */
 .statCardActive {
-  border-color: #5aa9e6;
-  background-color: rgba(90, 169, 230, 0.12);
+  font-weight: 600;
 }
 
 .statBox {
@@ -1190,6 +1210,12 @@ const repairMaterials = computed<{ ticker: string; need: number; have: number; m
   padding: 0 4px;
   line-height: 1.35;
   white-space: nowrap;
+}
+
+/* 「次优」行的整行底色：内阴影铺满每个单元格，--rp-alt-fill 只在那一行设置。
+   用阴影而不是 background-color，是因为主题引擎会把带色背景降饱和洗淡。 */
+.compact :global(td) {
+  box-shadow: inset 0 0 0 9999px var(--rp-alt-fill, transparent);
 }
 
 .numeric {
