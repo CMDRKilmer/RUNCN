@@ -68,7 +68,11 @@ export async function loadPlanetEnvironment(naturalId: string, refresh = false) 
       fertility: data.Fertility ?? undefined,
       factionCode: data.FactionCode as string | null | undefined,
       cogcPrograms: data.COGCProgramStatus === 'ACTIVE' ? data.COGCPrograms : undefined,
-      productionFees: Array.isArray(data.ProductionFees) ? data.ProductionFees : undefined,
+      productionFees:
+        Array.isArray(data.ProductionFees) &&
+        data.ProductionFees.every((x: unknown) => typeof x === 'object' && x !== null)
+          ? data.ProductionFees
+          : undefined,
       gravity: data.Gravity as number,
       temperature: data.Temperature as number,
       pressure: data.Pressure as number,

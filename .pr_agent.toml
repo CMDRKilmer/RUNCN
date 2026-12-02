@@ -1,0 +1,45 @@
+[config]
+model = "deepseek/deepseek-chat"
+fallback_models = ["deepseek/deepseek-chat"]
+response_language = "zh-CN"
+
+[github_action_config]
+auto_review = true
+auto_describe = false
+auto_improve = false
+handle_push_trigger = true
+push_commands = ["/review"]
+
+[ignore]
+glob = [
+  "pnpm-lock.yaml",
+  "dist/**",
+  "dist-firefox/**",
+  "*.png",
+  "*.jpg",
+  "*.jpeg",
+  "*.gif",
+  "*.svg",
+  "*.ico",
+  "*.woff",
+  "*.woff2",
+]
+
+[pr_reviewer]
+require_security_review = true
+require_tests_review = false
+extra_instructions = """
+请始终使用简洁的简体中文回复。评审时重点对照本仓库规范（docs/contributing.md、docs/project-rules.md）：
+1. 控制流与循环：所有分支必须带花括号（curly），优先早返回减少嵌套；禁止使用 .forEach，改用 for..of。
+2. 类型与真值判断（strict-boolean-expressions）：数值 0 合法时不得做隐式真值判断，必须显式与 undefined 比较；不要用 || 给数字设默认值；数组/DOM 集合索引判空优先用 .at(i) / children.item(i) 并显式比较。
+3. 服务端通信与游戏 ToS：除文档已登记例外外，任何触发游戏服务器通信的操作都必须由用户显式点击触发，禁止擅自新增轮询或后台自动请求。
+4. UI 与 Tooltip：禁止使用原生 HTML title 属性做 tooltip，应使用 data-tooltip、Tooltip 组件或 vFloatingTip。
+5. 安全与 CodeQL：避免正则中出现字面量 `-->`（会触发 js/bad-tag-filter），改写为 `(?:-{1,2}>|→)`。
+6. 仓库流程：PR 不应修改 CHANGELOG.md（由维护者合并前统一更新），禁止修改 MEMORY.md / PROJECT_MEMORY.md。
+7. 回归验证：本项目使用 scripts/verify-*.mjs 回归脚本，不要求引入 Jest/Vitest 等单元测试框架。
+"""
+
+[pr_code_suggestions]
+extra_instructions = """
+请始终使用简洁的简体中文给出建议，并遵守仓库代码风格：控制流必须带花括号、禁止 .forEach（用 for..of）、对数字/对象做显式 undefined 判断、不添加 TypeScript 可自动推断的冗余类型注解、不在单变量上包裹模板字符串、CSS 零值省略 px。
+"""

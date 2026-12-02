@@ -1,10 +1,11 @@
 <script setup lang="ts">
-const { max, min, optional, integer, disabled } = defineProps<{
+const { max, min, optional, integer, disabled, placeholder } = defineProps<{
   max?: number;
   min?: number;
   optional?: boolean;
   integer?: boolean;
   disabled?: boolean;
+  placeholder?: string;
 }>();
 
 const model = defineModel<number | undefined>();
@@ -68,6 +69,7 @@ function commitIntegerInput(event: Event) {
       :min="min"
       :max="max"
       :disabled="disabled"
+      :placeholder="placeholder"
       autocomplete="off"
       data-1p-ignore="true"
       data-lpignore="true"

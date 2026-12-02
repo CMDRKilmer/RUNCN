@@ -2,9 +2,12 @@
 import PrunButton from '@src/components/PrunButton.vue';
 import LoadingSpinner from '@src/components/LoadingSpinner.vue';
 import BaseAlias from '@src/components/BaseAlias.vue';
+import Tooltip from '@src/components/Tooltip.vue';
+import NumberInput from '@src/components/forms/NumberInput.vue';
 import RadioItem from '@src/components/forms/RadioItem.vue';
 import filterToolbarStyle from '@src/components/filter-toolbar.module.css';
 import SelectInput from '@src/components/forms/SelectInput.vue';
+import { getResupplyDays } from '@src/core/burn';
 import { useChainPlanning } from './use-chain-planning';
 import { useChainLoopPlanning } from './use-chain-loop-planning';
 import { shipLabel, formatFlightDuration } from './chain-format';
@@ -34,6 +37,7 @@ import {
   checkNativeRoute,
   hasPendingRouteRequest,
   planNativeRouteCargoUpdate,
+  socketAssignRoute,
   socketDeleteRoute,
   socketGetRoutes,
   updateNativeRouteCargo,
@@ -53,7 +57,8 @@ import {
   type RouteStopState,
 } from './native-route-game';
 import { gameRouteDefinitions, gameRunningRoutes, liveNativeRoutes } from './native-route-live';
-import type { NativeRouteGeneration, NativeRouteLoopSnapshot } from './native-route-generation';
+import type { NativeRouteLoopSnapshot } from './native-route-generation';
+import type { NativeRouteGenerationController } from './use-native-route-generation';
 import { stagedDispatch } from './staged';
 import {
   nativeRoutePurchasePackage,
@@ -77,18 +82,19 @@ import { exchangesStore } from '@src/infrastructure/prun-api/data/exchanges';
 import { storagesStore } from '@src/infrastructure/prun-api/data/storage';
 import { userDataStore } from '@src/infrastructure/prun-api/data/user-data';
 import { fixed0, fixed02, formatCurrency } from '@src/utils/format';
+import { vFloatingTip } from '@src/utils/floating-tooltip';
 import { getPrice } from '@src/infrastructure/fio/cx';
 import { gameNow } from '@src/infrastructure/fio/orbit';
 import { vDraggable } from 'vue-draggable-plus';
 import { grip } from '@src/components/grip';
 import GripChar from '@src/components/grip/GripChar.vue';
 
-const { ships, bases, generationCandidate } = defineProps<{
+const { ships, bases, routeGeneration } = defineProps<{
   ships: DispatchShip[];
   bases: ChainPlannerBase[];
-  generationCandidate?: ShipChainPlan;
+  routeGeneration: NativeRouteGenerationController;
 }>();
-const emit = defineEmits<{ generate: [generation: NativeRouteGeneration] }>();
+const pendingGeneration = computed(() => routeGeneration.active.value);
 
 // ── 状态 ─────────────────────────────────────────────────────
 // 选中的产业链分组（BSN「供应链分组」列录入的自由文本名）。
@@ -101,6 +107,27 @@ const manualWaypointIds = useTileState<string[] | undefined>('chainWaypointOrder
 // 循环模式（原生 RT Loop，v1 仅单船）：开启后按飞行周期重算运量，生成时打开游戏 Loop。
 const chainLoopMode = useTileState<boolean>('chainLoopMode', false);
 const allowPartialCargo = useTileState<boolean>('chainAllowPartialCargo', false);
+// 单趟补给天数上限：undefined 沿用全局 BURN 补给天数；null 表示清空（自动按舱容与仓储上限适配）。
+const savedChainSupplyDays = useTileState<number | null | undefined>('chainSupplyDays', undefined);
+const chainSupplyDays = computed<number | undefined>({
+  get: () => {
+    if (savedChainSupplyDays.value === null) {
+      return undefined;
+    }
+    if (savedChainSupplyDays.value !== undefined) {
+      return savedChainSupplyDays.value;
+    }
+    const fallback = getResupplyDays() ?? 10;
+    return Number.isFinite(fallback) && fallback >= 0 ? fallback : 10;
+  },
+  set: value => {
+    if (value === undefined || !Number.isFinite(value)) {
+      savedChainSupplyDays.value = null;
+      return;
+    }
+    savedChainSupplyDays.value = Math.max(0, value);
+  },
+});
 
 // 换分组时重置基地勾选（新分组默认全选）。
 watch(chainGroup, () => {
@@ -214,6 +241,7 @@ function clearAllShips() {
 
 const {
   basePlan,
+  fittedSupplyDays,
   flightEstimates,
   flightTimesLoading,
   timeAlloc,
@@ -226,6 +254,26 @@ const {
   ships: () => selectedShips.value,
   bases: () => selectedBases.value,
   manualBaseOrder: () => manualWaypointIds.value !== undefined,
+  maxSupplyDays: () => chainSupplyDays.value,
+});
+
+const cappedSupplyDaysText = computed(() => {
+  const requested = chainSupplyDays.value;
+  const fitted = fittedSupplyDays.value;
+  if (requested === undefined || fitted === undefined || !Number.isFinite(fitted)) {
+    return '';
+  }
+  return fitted < requested - 1e-6 ? `实配 ${fixed02(fitted)} 天` : '';
+});
+
+const supplyDaysTooltip = computed(() => {
+  const fitted = fittedSupplyDays.value;
+  const fittedText =
+    fitted !== undefined && Number.isFinite(fitted) ? `，当前实配 ${fixed02(fitted)} 天` : '';
+  if (chainSupplyDays.value === undefined) {
+    return `单趟补给天数：自动按飞船剩余舱容与基地仓储上限适配最大天数${fittedText}。`;
+  }
+  return `单趟补给天数上限（受飞船剩余舱容与基地仓储上限影响${fittedText}；清空恢复自动适配）。`;
 });
 
 // ── 循环模式（单船）─────────────────────────────────────
@@ -391,7 +439,7 @@ async function generateNativeRoute() {
   const candidate = nativeRouteCandidate.value;
   if (
     candidate === undefined ||
-    generationCandidate !== undefined ||
+    pendingGeneration.value !== undefined ||
     routeCheck.value !== undefined ||
     cargoUpdating.value ||
     chainTab.value !== 'plan'
@@ -424,13 +472,14 @@ async function generateNativeRoute() {
       routeCheckIssues.value = checkedRoute.issues;
       return;
     }
-    emit('generate', {
+    routeGeneration.start({
       candidate,
       initialWaypoints: waypoints,
       checkedRoute,
       chainName: group ?? '',
       loopPlan: loopSnapshot,
     });
+    await focusPendingRoute();
   } catch (err) {
     if (!check.signal.aborted) {
       routeCheckIssues.value = [err instanceof Error ? err.message : String(err)];
@@ -491,7 +540,8 @@ async function previewCargoUpdate() {
     !candidate ||
     !draftWaypoints ||
     !companyId ||
-    generationCandidate !== undefined ||
+    pendingGeneration.value !== undefined ||
+    assigningRouteId.value !== undefined ||
     routeCheck.value !== undefined ||
     cargoUpdating.value
   ) {
@@ -561,7 +611,14 @@ async function previewCargoUpdate() {
 async function applyCargoUpdate() {
   const preview = cargoUpdatePreview.value;
   const choice = cargoUpdateChoice.value;
-  if (!preview || !choice || cargoUpdating.value || routeCheck.value || generationCandidate) {
+  if (
+    !preview ||
+    !choice ||
+    cargoUpdating.value ||
+    assigningRouteId.value !== undefined ||
+    routeCheck.value ||
+    pendingGeneration.value !== undefined
+  ) {
     return;
   }
   const { record, changes } = choice;
@@ -573,7 +630,10 @@ async function applyCargoUpdate() {
       record.routeId,
       preview.plan,
       changes,
-      route => userDataStore.companyId === preview.companyId && routeIsUnassigned(route),
+      route =>
+        userDataStore.companyId === preview.companyId &&
+        assigningRouteId.value === undefined &&
+        routeIsUnassigned(route),
       () => {
         if (nativeRouteDraft.value?.waypoints !== preview.draftWaypoints) {
           throw new Error('规划已更新，请重新预览配货。');
@@ -716,13 +776,27 @@ function loopCardInfo(
   if (sustain !== undefined && sustain < 1) {
     alerts.push(running ? '出发地外部补给不足 1 轮。' : '出发地库存不足 1 轮，请补货后再分配。');
   }
+  const exchangeCode = origin === '' ? undefined : exchangesStore.getByNaturalId(origin)?.code;
+  const replenishBill = { ...bill };
+  if (exchangeCode !== undefined) {
+    for (const ticker of ['SF', 'FF']) {
+      if ((replenishBill[ticker] ?? 0) <= 0) {
+        continue;
+      }
+      const book = cxobStore.getByTicker(`${ticker}.${exchangeCode}`);
+      if (book !== undefined && book.sellingOrders.length === 0) {
+        delete replenishBill[ticker];
+        alerts.push(`${ticker} 在该交易所没有卖单，请手动准备燃料。`);
+      }
+    }
+  }
   return {
     isLoop,
     cycleText,
     supplyText,
     sustainText,
     alerts,
-    replenish: cxShortfallPackage(origin, bill, running ? undefined : returned),
+    replenish: cxShortfallPackage(origin, replenishBill, running ? undefined : returned),
   };
 }
 
@@ -731,27 +805,258 @@ function nativeRouteRowKey(entry: NativeRouteView) {
   return `${entry.record.routeId}|${entry.ship?.id ?? entry.record.shipId}`;
 }
 
-const nativeRoutes = computed<NativeRouteView[]>(() =>
-  liveNativeRoutes.value.map(row => {
-    const ship = shipsStore.getById(row.shipId);
-    const repeats = row.record.repeats === true;
-    return {
-      record: row.record,
-      ship,
-      loads: nativeRouteLoads(row.record),
-      capacity: nativeRouteCapacity(ship),
-      running: row.running,
-      repeats,
-      cxBurnCode:
-        row.running && repeats
-          ? exchangesStore.getByNaturalId(row.record.waypoints[0]?.location.trim())?.code
-          : undefined,
-      status: row.status,
-      ...loopCardInfo(row.record, ship, row.running, row.status),
-      purchase: row.running ? undefined : nativeRoutePurchasePackage(row.record),
+function nativeRouteCardKey(entry: NativeRouteView) {
+  const id = entry.record.naturalId.trim().toUpperCase() || entry.record.routeId;
+  return `${id}|${entry.ship?.id ?? entry.record.shipId}`;
+}
+
+const nativeRoutes = computed<NativeRouteView[]>(() => {
+  const dedup = pendingGeneration.value?.createdRoute ?? pendingGeneration.value?.partialRoute;
+  return liveNativeRoutes.value
+    .filter(
+      row =>
+        dedup === undefined ||
+        (row.record.routeId !== dedup.id && !sameNaturalId(row.record.naturalId, dedup.naturalId)),
+    )
+    .map(row => {
+      const ship = shipsStore.getById(row.shipId);
+      const repeats = row.record.repeats === true;
+      const loopInfo = loopCardInfo(row.record, ship, row.running, row.status);
+      const extraWarnings = routeGeneration.routeWarnings.value[row.record.routeId] ?? [];
+      return {
+        record: row.record,
+        ship,
+        loads: nativeRouteLoads(row.record),
+        capacity: nativeRouteCapacity(ship),
+        running: row.running,
+        repeats,
+        cxBurnCode:
+          row.running && repeats
+            ? exchangesStore.getByNaturalId(row.record.waypoints[0]?.location.trim())?.code
+            : undefined,
+        status: row.status,
+        ...loopInfo,
+        alerts: [...extraWarnings, ...loopInfo.alerts],
+        purchase: row.running ? undefined : nativeRoutePurchasePackage(row.record),
+      };
+    });
+});
+
+interface PendingRouteView {
+  key: string;
+  record: NativeRouteRecord;
+  loads: NativeRouteLoad[];
+  capacity: { weight: number; volume: number };
+  repeats: boolean;
+}
+
+const pendingRouteView = computed<PendingRouteView | undefined>(() => {
+  const pending = pendingGeneration.value;
+  if (pending === undefined) {
+    return undefined;
+  }
+  const known = pending.createdRoute ?? pending.partialRoute;
+  const record: NativeRouteRecord = {
+    routeId: known?.id ?? pending.key,
+    naturalId: known?.naturalId ?? '',
+    name: pending.name,
+    shipId: pending.ship.id,
+    shipLabel: pending.shipLabel,
+    chainName: pending.chainName,
+    createdAt: 0,
+    loop: pending.loop ? true : undefined,
+    cycleHours: pending.cycleHours,
+    repeats: pending.loop,
+    waypoints: pending.waypoints,
+  };
+  return {
+    key: pending.key,
+    record,
+    loads: nativeRouteLoads(record),
+    capacity: nativeRouteCapacity(pending.ship),
+    repeats: pending.loop,
+  };
+});
+
+type RunningTabItem =
+  { kind: 'route'; key: string; entry: NativeRouteView } | { kind: 'pending'; key: string };
+
+const runningTabItems = computed<RunningTabItem[]>(() => {
+  const running: RunningTabItem[] = [];
+  const unassigned: RunningTabItem[] = [];
+  for (const entry of nativeRoutes.value) {
+    const item: RunningTabItem = {
+      kind: 'route',
+      key: nativeRouteRowKey(entry),
+      entry,
     };
-  }),
-);
+    if (entry.running) {
+      running.push(item);
+    } else {
+      unassigned.push(item);
+    }
+  }
+  const pending = pendingGeneration.value;
+  if (pending !== undefined) {
+    unassigned.unshift({ kind: 'pending', key: pending.key });
+  }
+  return [...running, ...unassigned];
+});
+
+const assigningRouteId = ref<string>();
+const enablingLoopRouteId = ref<string>();
+
+function assignShipDisabledReason(entry: NativeRouteView): string | undefined {
+  if (cargoUpdating.value) {
+    return '正在更新配货，请稍后再分配';
+  }
+  if (assigningRouteId.value !== undefined) {
+    return assigningRouteId.value === entry.record.routeId ? '正在分配船只…' : '正在分配其他航线…';
+  }
+  const ship = entry.ship;
+  if (ship === undefined) {
+    return '未关联船只，请到原生 RT 手动分配';
+  }
+  if (entry.record.loop === true && !entry.repeats) {
+    return '循环尚未开启，请先开启循环后再分配船只';
+  }
+  const assigned = typeof ship.assignedRoute === 'string' ? ship.assignedRoute.trim() : '';
+  if (assigned !== '') {
+    if (assigned === entry.record.routeId || sameNaturalId(assigned, entry.record.naturalId)) {
+      return '该船已分配到此航线';
+    }
+    return '该船已分配其他航线';
+  }
+  if (typeof ship.flightId === 'string' && ship.flightId.trim() !== '') {
+    return '飞船正在航行中，无法分配';
+  }
+  return undefined;
+}
+
+function shipCargoBill(ship: PrunApi.Ship): Record<string, number> {
+  const cargo = storagesStore.getById(ship.idShipStore);
+  const bill: Record<string, number> = {};
+  for (const item of cargo?.items ?? []) {
+    const ticker = item.quantity?.material?.ticker;
+    const amount = item.quantity?.amount ?? 0;
+    if (ticker !== undefined && amount > 0) {
+      bill[ticker] = (bill[ticker] ?? 0) + amount;
+    }
+  }
+  return bill;
+}
+
+function routeHasUnloadAll(record: NativeRouteRecord) {
+  return record.waypoints.some(waypoint => waypoint.steps.some(step => step.kind === 'unload-all'));
+}
+
+function onAssignRouteShipClick(e: Event, entry: NativeRouteView) {
+  const ship = entry.ship;
+  if (ship === undefined || entry.running || assignShipDisabledReason(entry) !== undefined) {
+    return;
+  }
+  if (routeHasUnloadAll(entry.record)) {
+    const cargoText = formatMaterials(shipCargoBill(ship));
+    if (cargoText !== '') {
+      showConfirmationOverlay(e, () => void assignRouteShip(entry), {
+        message: `飞船货舱当前仍有物料（${cargoText}），该航线含「卸载全部」步骤会一并卸下，确认继续分配？`,
+        confirmLabel: '继续分配',
+      });
+      return;
+    }
+  }
+  void assignRouteShip(entry);
+}
+
+async function assignRouteShip(entry: NativeRouteView) {
+  const shipId = entry.ship?.id;
+  const targetRouteKey = entry.record.routeId;
+  const targetNaturalId = entry.record.naturalId;
+  if (
+    shipId === undefined ||
+    entry.running ||
+    assigningRouteId.value !== undefined ||
+    assignShipDisabledReason(entry) !== undefined
+  ) {
+    return;
+  }
+  assigningRouteId.value = targetRouteKey;
+  routeNotice.value = undefined;
+  try {
+    const routeId = await resolveServerRouteId(entry.record);
+    await socketAssignRoute(shipId, routeId, () => {
+      if (cargoUpdating.value) {
+        throw new Error('正在更新配货，已取消分配。');
+      }
+      const latestEntry = nativeRoutes.value.find(
+        x =>
+          x.record.routeId === routeId ||
+          x.record.routeId === targetRouteKey ||
+          sameNaturalId(x.record.naturalId, targetNaturalId),
+      );
+      if (latestEntry === undefined) {
+        throw new Error('航线已不存在，已取消分配。');
+      }
+      if (latestEntry.running) {
+        throw new Error('航线已有船只运行，无需重复分配。');
+      }
+      const latestShip = shipsStore.getById(shipId);
+      if (latestShip === undefined) {
+        throw new Error('飞船状态不可用，已取消分配。');
+      }
+      if (latestEntry.record.loop === true && !latestEntry.repeats) {
+        throw new Error('循环尚未开启，请先开启循环后再分配船只。');
+      }
+      const assigned =
+        typeof latestShip.assignedRoute === 'string' ? latestShip.assignedRoute.trim() : '';
+      if (assigned !== '') {
+        if (
+          assigned === routeId ||
+          assigned === targetRouteKey ||
+          sameNaturalId(assigned, targetNaturalId)
+        ) {
+          throw new Error('飞船已分配到此航线，无需重复分配。');
+        }
+        throw new Error('飞船已分配其他航线，已取消分配。');
+      }
+      if (typeof latestShip.flightId === 'string' && latestShip.flightId.trim() !== '') {
+        throw new Error('飞船正在航行中，已取消分配。');
+      }
+    });
+    const latestShip = shipsStore.getById(shipId);
+    routeNotice.value = `已将 ${latestShip?.name || latestShip?.registration || entry.record.shipLabel} 分配到 ${entry.record.naturalId}。`;
+  } catch (err) {
+    const reason = err instanceof Error ? err.message : String(err);
+    routeNotice.value = `分配船只失败：${reason}`;
+  } finally {
+    assigningRouteId.value = undefined;
+  }
+}
+
+async function retryRouteLoop(entry: NativeRouteView) {
+  if (enablingLoopRouteId.value !== undefined) {
+    return;
+  }
+  enablingLoopRouteId.value = entry.record.routeId;
+  routeNotice.value = undefined;
+  try {
+    const routeId = await resolveServerRouteId(entry.record);
+    await routeGeneration.retryEnableLoop(routeId);
+    routeNotice.value = `已开启 ${entry.record.naturalId} 的循环执行。`;
+  } catch (err) {
+    const reason = err instanceof Error ? err.message : String(err);
+    routeNotice.value = `开启循环失败：${reason}`;
+  } finally {
+    enablingLoopRouteId.value = undefined;
+  }
+}
+
+function openPendingNativeRoute() {
+  const naturalId =
+    pendingGeneration.value?.createdRoute?.naturalId ??
+    pendingGeneration.value?.partialRoute?.naturalId;
+  void showBuffer(naturalId === undefined ? 'RT' : `RT ${naturalId}`);
+}
 
 // 未运行的航线：先备齐出发地物料，再去原生 RT 分配船只（分配即开始执行）。
 function openRoutePurchase(entry: NativeRouteView) {
@@ -913,6 +1218,7 @@ async function deleteNativeRoute(record: NativeRouteRecord) {
       record.naturalId,
     )) {
       removeNativeRoute(id);
+      routeGeneration.clearRouteWarnings(id);
     }
     // 游戏 UI 手动创建的航线没有本地记录：直接把它从缓存的航线定义与执行列表里摘掉，
     // 不必等下一次校准（否则列表会一直显示这张已删除的卡）。
@@ -1033,17 +1339,17 @@ function nativeRouteRefuelText(record: NativeRouteRecord, index: number) {
     .join('、');
 }
 
-function isNativeRouteEnd(entry: NativeRouteView, index: number) {
+function isNativeRouteEnd(entry: { record: NativeRouteRecord; repeats: boolean }, index: number) {
   return index === 0 || nativeRouteNextLeg(entry, index) === undefined;
 }
 
 // 第 index 行描述的是「从这一站飞到下一站」：档位存在下一站上（航点档位 = 飞到该航点的设置）。
-function nativeRouteNextLeg(entry: NativeRouteView, index: number) {
+function nativeRouteNextLeg(entry: { record: NativeRouteRecord; repeats: boolean }, index: number) {
   const points = entry.record.waypoints;
   return points[index + 1] ?? (hasNativeReturnLeg(entry) ? points[0] : undefined);
 }
 
-function hasNativeReturnLeg(entry: NativeRouteView) {
+function hasNativeReturnLeg(entry: { record: NativeRouteRecord; repeats: boolean }) {
   const points = entry.record.waypoints;
   return (
     entry.repeats &&
@@ -1089,14 +1395,7 @@ function isLoopPreview(plan: ChainPlan) {
 
 const planTables = computed<ShipChainPlan[]>(() => {
   const preview = loopPreview.value;
-  const plans = chainLoopMode.value ? (preview === undefined ? [] : [preview]) : shipPlans.value;
-  if (
-    generationCandidate &&
-    !plans.some(x => x.ship.ship.id === generationCandidate.ship.ship.id)
-  ) {
-    return [generationCandidate, ...plans];
-  }
-  return plans;
+  return chainLoopMode.value ? (preview === undefined ? [] : [preview]) : shipPlans.value;
 });
 
 const planFlightTimesLoading = computed(() =>
@@ -1123,12 +1422,30 @@ const planFlightEstimates = computed(() => {
 
 const chainTab = useTileState<'plan' | 'running'>('chainTab', 'plan');
 const content = useTemplateRef<HTMLDivElement>('content');
-const generationTarget = shallowRef<HTMLElement>();
 const focusedRoute = ref<string>();
+// 生成完成后若航线列表尚未刷新出目标，暂存待聚焦标识并在列表更新时补展开。
+const pendingFocusRoute = ref<{ routeId?: string; naturalId: string }>();
+// 运行中卡片默认全部折叠；仅用户主动展开或刚生成跳转的目标航线展开。
+const expandedRoutes = ref(new Set<string>());
 const chainTabs = computed(() => [
   { id: 'plan' as const, label: '规划中', count: planTables.value.length },
-  { id: 'running' as const, label: '运行中', count: nativeRoutes.value.length },
+  { id: 'running' as const, label: '运行中', count: runningTabItems.value.length },
 ]);
+
+function isRouteExpanded(key: string) {
+  return expandedRoutes.value.has(key);
+}
+
+function toggleRouteExpanded(key: string) {
+  pendingFocusRoute.value = undefined;
+  const next = new Set(expandedRoutes.value);
+  if (next.has(key)) {
+    next.delete(key);
+  } else {
+    next.add(key);
+  }
+  expandedRoutes.value = next;
+}
 
 // 「运行中」页里原生 RT 也占一张卡：点页签时用游戏里的航线列表校准本地记录。
 // 面板打开时就停在这页也自动校准一次——contributing.md「Server Communication & ToS」
@@ -1140,18 +1457,65 @@ function selectChainTab(tab: 'plan' | 'running') {
   }
 }
 
-async function focusNativeRoute(naturalId: string) {
-  focusedRoute.value = naturalId;
-  selectChainTab('running');
+async function scrollToFocusedRoute() {
   await nextTick();
   content.value?.querySelector('[data-focused-route]')?.scrollIntoView({ block: 'nearest' });
 }
 
-function setGenerationTarget(element: unknown) {
-  generationTarget.value = element instanceof HTMLElement ? element : undefined;
+function tryApplyPendingFocus() {
+  const pending = pendingFocusRoute.value;
+  if (pending === undefined) {
+    return false;
+  }
+  const target = nativeRoutes.value.find(
+    x =>
+      (pending.routeId !== undefined && x.record.routeId === pending.routeId) ||
+      sameNaturalId(x.record.naturalId, pending.naturalId),
+  );
+  if (target === undefined) {
+    return false;
+  }
+  pendingFocusRoute.value = undefined;
+  focusedRoute.value = target.record.naturalId || target.record.routeId;
+  expandedRoutes.value = new Set([nativeRouteCardKey(target)]);
+  void scrollToFocusedRoute();
+  return true;
 }
 
-defineExpose({ focusNativeRoute, generationTarget });
+async function focusPendingRoute() {
+  const pending = pendingGeneration.value;
+  if (pending === undefined) {
+    return;
+  }
+  pendingFocusRoute.value = undefined;
+  focusedRoute.value = pending.key;
+  expandedRoutes.value = new Set([pending.key]);
+  selectChainTab('running');
+  await scrollToFocusedRoute();
+}
+
+async function focusNativeRoute(naturalId: string, routeId?: string) {
+  focusedRoute.value = naturalId;
+  pendingFocusRoute.value = { routeId, naturalId };
+  selectChainTab('running');
+  await nextTick();
+  tryApplyPendingFocus();
+}
+
+watch(nativeRoutes, () => {
+  tryApplyPendingFocus();
+});
+
+watch(
+  () => routeGeneration.completed.value,
+  () => {
+    const done = routeGeneration.takeUnhandledCompleted();
+    if (done === undefined) {
+      return;
+    }
+    void focusNativeRoute(done.naturalId, done.routeId);
+  },
+);
 // 记录变化（向导新增、删除按钮）后跟游戏列表校准；校准失败就退回本地记录显示。
 watch(
   () => Object.keys(nativeRouteRecords.value).sort().join(','),
@@ -1159,6 +1523,13 @@ watch(
 );
 // 打开面板/切回环线视图时自动校准一次：游戏里新建的航线不必先点页签。
 onMounted(() => {
+  const done = routeGeneration.takeUnhandledCompleted();
+  if (done !== undefined) {
+    void focusNativeRoute(done.naturalId, done.routeId);
+  } else if (pendingGeneration.value !== undefined) {
+    focusedRoute.value = pendingGeneration.value.key;
+    expandedRoutes.value = new Set([pendingGeneration.value.key]);
+  }
   if (chainTab.value === 'running') {
     void refreshGameRoutes();
   }
@@ -1349,12 +1720,27 @@ function flightTotalText(shipId: string): string {
         data-tooltip="每条物料装卸最少 0、最多计划量，库存不足也可部分装卸。">
         最小最大模式
       </RadioItem>
+      <div v-if="chainTab === 'plan' && !chainLoopMode" :class="$style.supplyDaysControl">
+        <span :class="$style.barLabel">补给天数</span>
+        <Tooltip position="top" :tooltip="supplyDaysTooltip" no-icon>
+          <NumberInput
+            v-model="chainSupplyDays"
+            optional
+            :min="0"
+            placeholder="自动"
+            :class="$style.supplyDaysInput" />
+        </Tooltip>
+        <span v-if="cappedSupplyDaysText" :class="$style.supplyDaysActual">
+          {{ cappedSupplyDaysText }}
+        </span>
+      </div>
       <div :class="$style.spacer" />
       <PrunButton
         v-if="chainTab === 'plan' && chainLoopMode"
         dark
         :disabled="
-          generationCandidate !== undefined ||
+          pendingGeneration !== undefined ||
+          assigningRouteId !== undefined ||
           nativeRouteDraft?.waypoints === undefined ||
           routeCheck !== undefined ||
           cargoUpdating
@@ -1366,12 +1752,12 @@ function flightTotalText(shipId: string): string {
         v-if="chainTab === 'plan'"
         primary
         :disabled="
-          generationCandidate !== undefined ||
+          pendingGeneration !== undefined ||
           nativeRouteCandidate === undefined ||
           routeCheck !== undefined ||
           cargoUpdating
         "
-        :data-tooltip="generationCandidate ? '请先关闭当前的原生 RT 进度' : undefined"
+        :data-tooltip="pendingGeneration ? '正在生成原生 RT，请在「运行中」查看' : undefined"
         @click="generateNativeRoute">
         生成原生 RT
       </PrunButton>
@@ -1549,9 +1935,6 @@ function flightTotalText(shipId: string): string {
         <div v-if="routeCheck?.shipId === sp.ship.ship.id" :class="$style.loadSub" role="status">
           正在检查航线…
         </div>
-        <div
-          v-if="generationCandidate?.ship.ship.id === sp.ship.ship.id"
-          :ref="setGenerationTarget" />
         <div v-if="cargoUpdateChoice" :class="$style.shipPlan">
           <div :class="$style.shipHeader">
             <span>更新 {{ cargoUpdateChoice.record.naturalId }} 的配货</span>
@@ -1606,7 +1989,7 @@ function flightTotalText(shipId: string): string {
               <th :class="$style.narrowCol">序</th>
               <th :class="$style.narrowCol">星球/空间站</th>
               <th
-                :data-tooltip="
+                v-floating-tip="
                   allowPartialCargo && nativeRouteCandidate?.plan === sp.plan
                     ? '写入原生 RT 时，每项装卸最少为 0，最多为表中的计划量。'
                     : undefined
@@ -1614,7 +1997,7 @@ function flightTotalText(shipId: string): string {
                 操作
               </th>
               <th
-                :data-tooltip="
+                v-floating-tip="
                   isLoopPreview(sp.plan)
                     ? '油耗与档位采用循环规划结果'
                     : '按当前规划估算，创建原生 RT 时会核算写入档位'
@@ -1657,9 +2040,8 @@ function flightTotalText(shipId: string): string {
               </td>
               <td
                 v-if="isLoopPreview(sp.plan)"
-                :class="$style.matCell"
-                :data-tooltip="flightCellTitle(sp.ship.ship.id, sp.plan.stops.length)"
-                data-tooltip-position="top">
+                v-floating-tip="flightCellTitle(sp.ship.ship.id, sp.plan.stops.length)"
+                :class="$style.matCell">
                 ↺ 归航{{ flightCellText(sp.ship.ship.id, sp.plan.stops.length) }}
                 <div :class="$style.loadSub">
                   {{ flightFuelText(sp.ship.ship.id, sp.plan.stops.length) }}
@@ -1691,10 +2073,7 @@ function flightTotalText(shipId: string): string {
                 </div>
                 <span v-if="stop.clipped" :class="$style.opsWarn">（限载缩减）</span>
               </td>
-              <td
-                :class="$style.matCell"
-                :data-tooltip="flightCellTitle(sp.ship.ship.id, i)"
-                data-tooltip-position="top">
+              <td v-floating-tip="flightCellTitle(sp.ship.ship.id, i)" :class="$style.matCell">
                 → {{ stop.planetName }}{{ flightCellText(sp.ship.ship.id, i) }}
                 <div :class="$style.loadSub">{{ flightFuelText(sp.ship.ship.id, i) }}</div>
               </td>
@@ -1723,9 +2102,8 @@ function flightTotalText(shipId: string): string {
                 [{{ formatMaterials(sp.plan.finalUnload) || '无' }}]
               </td>
               <td
-                :class="$style.matCell"
-                :data-tooltip="flightCellTitle(sp.ship.ship.id, sp.plan.stops.length)"
-                data-tooltip-position="top">
+                v-floating-tip="flightCellTitle(sp.ship.ship.id, sp.plan.stops.length)"
+                :class="$style.matCell">
                 → {{ sp.plan.originNaturalId
                 }}{{ flightCellText(sp.ship.ship.id, sp.plan.stops.length) }}
                 <div :class="$style.loadSub">
@@ -1787,194 +2165,481 @@ function flightTotalText(shipId: string): string {
         </div>
       </div>
 
-      <!-- 原生 RT（socket 写入）：与「运行中」同一套表格样式，含逐站进度 -->
+      <!-- 原生 RT（socket 写入）：与「运行中」同一套表格样式，含逐站进度；默认折叠，点击头部展开 -->
       <template v-if="chainTab === 'running'">
-        <div
-          v-for="entry in nativeRoutes"
-          :key="nativeRouteRowKey(entry)"
-          :class="$style.shipPlan"
-          :data-focused-route="sameNaturalId(entry.record.naturalId, focusedRoute) || undefined">
-          <div :class="$style.shipHeader">
-            <span>
-              {{
-                entry.ship?.name || entry.ship?.registration || entry.record.shipLabel || '未知船只'
-              }}
-              <span :class="$style.running"
-                >（{{ entry.record.name || entry.record.naturalId }} ·
-                {{ routeProgressText(entry.record, entry.ship) }}）</span
-              >
-              <span v-if="entry.repeats" :class="$style.running">（循环）</span>
-              <span v-if="entry.status === 'blocked'" :class="$style.routeBlocked">阻塞</span>
-              <span v-else-if="entry.status === 'waiting'" :class="$style.routeWaiting">等待</span>
-            </span>
-            <div v-if="entry.isLoop" :class="$style.loopInfo">
-              周期 {{ entry.cycleText || '—' }}（预计） · 满载可用 {{ entry.supplyText || '—' }} ·
-              出发地可支撑 {{ entry.sustainText }} 轮
-            </div>
-            <div :class="$style.route">
-              <span :class="$style.routeLabel">航线：</span>
-              <template v-for="(stop, index) in entry.record.waypoints" :key="index">
-                <span v-if="index > 0" :class="$style.routeArrow">→</span>
-                <span
-                  :class="[
-                    isNativeRouteEnd(entry, index) ? $style.routeOrigin : $style.routeNode,
-                    routeStopStates(entry.record, entry.ship)[index] === 'done'
-                      ? $style.routeDone
-                      : '',
-                  ]"
-                  >{{ stop.location }}</span
+        <template v-for="item in runningTabItems" :key="item.key">
+          <!-- 正在创建中的航线卡（无进度条，完成后无缝交接给正式航线卡） -->
+          <div
+            v-if="item.kind === 'pending' && pendingGeneration && pendingRouteView"
+            :class="$style.shipPlan"
+            :data-focused-route="focusedRoute === pendingGeneration.key || undefined">
+            <div
+              :class="[$style.shipHeader, $style.shipHeaderCollapsible]"
+              role="button"
+              tabindex="0"
+              :aria-expanded="isRouteExpanded(pendingGeneration.key)"
+              @click="toggleRouteExpanded(pendingGeneration.key)"
+              @keydown.enter.prevent="toggleRouteExpanded(pendingGeneration.key)"
+              @keydown.space.prevent="toggleRouteExpanded(pendingGeneration.key)">
+              <span :class="$style.collapseCaret" aria-hidden="true">{{
+                isRouteExpanded(pendingGeneration.key) ? '▾' : '▸'
+              }}</span>
+              <span>
+                {{ pendingGeneration.shipLabel }}
+                <span :class="$style.running"
+                  >（{{ pendingGeneration.name
+                  }}<template
+                    v-if="pendingGeneration.createdRoute || pendingGeneration.partialRoute">
+                    ·
+                    {{
+                      pendingGeneration.createdRoute?.naturalId ??
+                      pendingGeneration.partialRoute?.naturalId
+                    }}</template
+                  >）</span
                 >
-              </template>
-              <span v-if="hasNativeReturnLeg(entry)" :class="$style.routeArrow">↺</span>
+                <span v-if="pendingGeneration.loop" :class="$style.running">（循环）</span>
+                <span :class="pendingGeneration.error ? $style.routeBlocked : $style.routeWaiting">
+                  {{ pendingGeneration.error ? '创建失败' : pendingGeneration.status }}
+                </span>
+              </span>
+              <div :class="$style.route">
+                <span :class="$style.routeLabel">航线：</span>
+                <template v-for="(stop, index) in pendingRouteView.record.waypoints" :key="index">
+                  <span v-if="index > 0" :class="$style.routeArrow">→</span>
+                  <span
+                    :class="
+                      isNativeRouteEnd(pendingRouteView, index)
+                        ? $style.routeOrigin
+                        : $style.routeNode
+                    "
+                    >{{ stop.location }}</span
+                  >
+                </template>
+                <span v-if="hasNativeReturnLeg(pendingRouteView)" :class="$style.routeArrow"
+                  >↺</span
+                >
+              </div>
+              <div :class="$style.shipActions" @click.stop @keydown.stop>
+                <PrunButton
+                  v-if="pendingGeneration.busy && pendingGeneration.phase !== 'enable-loop'"
+                  dark
+                  @click="routeGeneration.stop()"
+                  >停止</PrunButton
+                >
+                <PrunButton
+                  v-if="!pendingGeneration.busy && !pendingGeneration.routeCreationUnconfirmed"
+                  primary
+                  @click="routeGeneration.retry()"
+                  >{{ pendingGeneration.error ? '重试' : '继续' }}</PrunButton
+                >
+                <PrunButton
+                  v-if="
+                    pendingGeneration.createdRoute ||
+                    pendingGeneration.partialRoute ||
+                    pendingGeneration.error
+                  "
+                  dark
+                  :disabled="pendingGeneration.busy"
+                  @click="openPendingNativeRoute"
+                  >查看原生 RT</PrunButton
+                >
+                <PrunButton
+                  v-if="!pendingGeneration.busy"
+                  dark
+                  @click="void routeGeneration.close()"
+                  >关闭</PrunButton
+                >
+              </div>
             </div>
-            <ul v-if="entry.alerts.length > 0" :class="$style.routeAlerts" role="status">
-              <li v-for="alert in entry.alerts" :key="alert">{{ alert }}</li>
-            </ul>
-            <div :class="$style.shipActions">
-              <PrunButton
-                v-if="entry.cxBurnCode"
-                dark
-                @click="showBuffer(`XIT BURN CX ${entry.cxBurnCode}`)"
-                >CX 消耗</PrunButton
-              >
-              <PrunButton
-                v-if="entry.isLoop"
-                dark
-                :disabled="!entry.replenish"
-                :data-tooltip="
-                  entry.replenish
-                    ? '按 1 轮出发地账单扣掉仓库库存生成 CX 采购包（含每轮 SF/FF）'
-                    : '出发地已备齐（或不在交易所），无需补货'
-                "
-                @click="openRouteReplenish(entry)"
-                >补货（1 轮）</PrunButton
-              >
-              <PrunButton
-                v-else-if="!entry.running"
-                dark
-                :disabled="!entry.purchase"
-                :data-tooltip="
-                  entry.purchase
-                    ? '按出发地装载清单扣掉仓库现有库存，生成 CX 采购包'
-                    : '出发地已备齐（或不在交易所），无需采购'
-                "
-                @click="openRoutePurchase(entry)"
-                >购买补给</PrunButton
-              >
-              <PrunButton dark @click="openNativeRoute(entry.record)">查看原生 RT</PrunButton>
-              <PrunButton dark @click="onDeleteNativeRouteClick($event, entry.record)"
-                >删除</PrunButton
-              >
-            </div>
+            <template v-if="isRouteExpanded(pendingGeneration.key)">
+              <div v-if="pendingGeneration.error" :class="$style.routeError" role="alert">
+                {{ pendingGeneration.error }}
+                <template v-if="pendingGeneration.routeCreationUnconfirmed">
+                  请打开原生 RT 核对是否已创建航线，再决定是否重新生成。
+                </template>
+              </div>
+              <ul
+                v-if="pendingGeneration.warnings.length > 0"
+                :class="$style.routeAlerts"
+                role="status">
+                <li v-for="warning in pendingGeneration.warnings" :key="warning">{{ warning }}</li>
+              </ul>
+              <table :class="$style.table">
+                <colgroup>
+                  <col :class="$style.colSeq" />
+                  <col :class="$style.colStation" />
+                  <col :class="$style.colOps" />
+                  <col :class="$style.colFlight" />
+                  <col :class="$style.colLoad" />
+                </colgroup>
+                <thead>
+                  <tr>
+                    <th :class="$style.narrowCol">序</th>
+                    <th :class="$style.narrowCol">星球/空间站</th>
+                    <th>操作</th>
+                    <th>飞行</th>
+                    <th :class="$style.narrowCol">载重</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr v-for="(stop, index) in pendingRouteView.record.waypoints" :key="index">
+                    <td :class="$style.narrowCol">
+                      <span :class="[$style.marker, $style.markPending]">○</span>
+                      {{ index }}
+                    </td>
+                    <td :class="$style.narrowCol">
+                      <span
+                        v-if="isNativeRouteEnd(pendingRouteView, index)"
+                        :class="$style.routeOrigin"
+                        >{{ stop.location }}</span
+                      >
+                      <template v-else
+                        >{{ stop.location }}<BaseAlias :natural-id="stop.location"
+                      /></template>
+                    </td>
+                    <td :class="$style.matCell">
+                      <div
+                        v-if="nativeRouteStepMaterials(pendingRouteView.record, index, 'unload')">
+                        <span :class="$style.opsLabel">卸船</span>
+                        [{{ nativeRouteStepMaterials(pendingRouteView.record, index, 'unload') }}]
+                      </div>
+                      <div v-if="nativeRouteStepMaterials(pendingRouteView.record, index, 'load')">
+                        <span :class="$style.opsLabel">装载</span>
+                        [{{ nativeRouteStepMaterials(pendingRouteView.record, index, 'load') }}]
+                      </div>
+                      <div v-if="nativeRouteRefuelText(pendingRouteView.record, index)">
+                        <span :class="$style.opsLabel">补满</span>
+                        [{{ nativeRouteRefuelText(pendingRouteView.record, index) }}]
+                      </div>
+                      <span
+                        v-if="
+                          !nativeRouteStepMaterials(pendingRouteView.record, index, 'unload') &&
+                          !nativeRouteStepMaterials(pendingRouteView.record, index, 'load') &&
+                          !nativeRouteRefuelText(pendingRouteView.record, index)
+                        "
+                        >—</span
+                      >
+                    </td>
+                    <td :class="$style.matCell">
+                      <div v-if="nativeRouteNextLeg(pendingRouteView, index)">
+                        {{ index + 1 < pendingRouteView.record.waypoints.length ? '→' : '↺' }}
+                        {{ nativeRouteNextLeg(pendingRouteView, index)!.location }}
+                      </div>
+                      <div v-else>{{
+                        sameNaturalId(stop.location, pendingRouteView.record.waypoints[0]?.location)
+                          ? '归航'
+                          : '终点'
+                      }}</div>
+                      <div
+                        v-if="nativeRouteNextLeg(pendingRouteView, index)"
+                        :class="$style.loadSub">
+                        燃料
+                        {{ nativeRouteNextLeg(pendingRouteView, index)!.fuelPercent }}%<template
+                          v-if="
+                            nativeRouteNextLeg(pendingRouteView, index)!.reactorPercent !==
+                            undefined
+                          ">
+                          · 反应堆
+                          {{
+                            nativeRouteNextLeg(pendingRouteView, index)!.reactorPercent
+                          }}%</template
+                        >
+                      </div>
+                      <div
+                        v-if="
+                          nativeRouteNextLeg(pendingRouteView, index)?.flightHours !== undefined
+                        "
+                        :class="$style.loadSub">
+                        预计
+                        {{
+                          formatFlightDuration(
+                            nativeRouteNextLeg(pendingRouteView, index)!.flightHours! * 3600000,
+                          )
+                        }}
+                      </div>
+                    </td>
+                    <td :class="$style.narrowCol">
+                      <template v-if="pendingRouteView.loads[index]">
+                        <div
+                          v-if="pendingRouteView.loads[index]!.uncertain"
+                          data-tooltip="货量随实际装卸变化，无法精确计算载重"
+                          >—</div
+                        >
+                        <template v-else>
+                          <div>{{
+                            formatLoadCell(
+                              pendingRouteView.loads[index]!.onDeparture,
+                              pendingRouteView.capacity,
+                            )
+                          }}</div>
+                          <div
+                            v-if="!pendingRouteView.loads[index]!.uncertainChange"
+                            :class="$style.loadSub"
+                            >{{ formatLoadChange(pendingRouteView.loads[index]!) }}</div
+                          >
+                        </template>
+                      </template>
+                      <span v-else>—</span>
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            </template>
           </div>
-          <table :class="$style.table">
-            <colgroup>
-              <col :class="$style.colSeq" />
-              <col :class="$style.colStation" />
-              <col :class="$style.colOps" />
-              <col :class="$style.colFlight" />
-              <col :class="$style.colLoad" />
-            </colgroup>
-            <thead>
-              <tr>
-                <th :class="$style.narrowCol">序</th>
-                <th :class="$style.narrowCol">星球/空间站</th>
-                <th>操作</th>
-                <th>飞行</th>
-                <th :class="$style.narrowCol">载重</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr v-for="(stop, index) in entry.record.waypoints" :key="index">
-                <td :class="$style.narrowCol">
+
+          <!-- 已创建的原生 RT 航线卡 -->
+          <div
+            v-else-if="item.kind === 'route'"
+            :class="$style.shipPlan"
+            :data-focused-route="
+              sameNaturalId(item.entry.record.naturalId, focusedRoute) || undefined
+            ">
+            <div
+              :class="[$style.shipHeader, $style.shipHeaderCollapsible]"
+              role="button"
+              tabindex="0"
+              :aria-expanded="isRouteExpanded(nativeRouteCardKey(item.entry))"
+              @click="toggleRouteExpanded(nativeRouteCardKey(item.entry))"
+              @keydown.enter.prevent="toggleRouteExpanded(nativeRouteCardKey(item.entry))"
+              @keydown.space.prevent="toggleRouteExpanded(nativeRouteCardKey(item.entry))">
+              <span :class="$style.collapseCaret" aria-hidden="true">{{
+                isRouteExpanded(nativeRouteCardKey(item.entry)) ? '▾' : '▸'
+              }}</span>
+              <span>
+                {{
+                  item.entry.ship?.name ||
+                  item.entry.ship?.registration ||
+                  item.entry.record.shipLabel ||
+                  '未知船只'
+                }}
+                <span :class="$style.running"
+                  >（{{ item.entry.record.name || item.entry.record.naturalId }} ·
+                  {{ routeProgressText(item.entry.record, item.entry.ship) }}）</span
+                >
+                <span v-if="item.entry.repeats" :class="$style.running">（循环）</span>
+                <span v-if="item.entry.status === 'blocked'" :class="$style.routeBlocked"
+                  >阻塞</span
+                >
+                <span v-else-if="item.entry.status === 'waiting'" :class="$style.routeWaiting"
+                  >等待</span
+                >
+                <span
+                  v-if="
+                    !isRouteExpanded(nativeRouteCardKey(item.entry)) && item.entry.alerts.length > 0
+                  "
+                  v-floating-tip="item.entry.alerts.join('\n')"
+                  :class="$style.routeWaiting">
+                  {{ item.entry.alerts.length }} 条提醒
+                </span>
+              </span>
+              <div v-if="item.entry.isLoop" :class="$style.loopInfo">
+                周期 {{ item.entry.cycleText || '—' }}（预计） · 满载可用
+                {{ item.entry.supplyText || '—' }} · 出发地可支撑 {{ item.entry.sustainText }} 轮
+              </div>
+              <div :class="$style.route">
+                <span :class="$style.routeLabel">航线：</span>
+                <template v-for="(stop, index) in item.entry.record.waypoints" :key="index">
+                  <span v-if="index > 0" :class="$style.routeArrow">→</span>
                   <span
                     :class="[
-                      $style.marker,
-                      $style[markClassKey(routeStopStates(entry.record, entry.ship)[index])],
+                      isNativeRouteEnd(item.entry, index) ? $style.routeOrigin : $style.routeNode,
+                      routeStopStates(item.entry.record, item.entry.ship)[index] === 'done'
+                        ? $style.routeDone
+                        : '',
                     ]"
-                    >{{ stopMarker(routeStopStates(entry.record, entry.ship)[index]) }}</span
+                    >{{ stop.location }}</span
                   >
-                  {{ index }}
-                </td>
-                <td :class="$style.narrowCol">
-                  <span v-if="isNativeRouteEnd(entry, index)" :class="$style.routeOrigin">{{
-                    stop.location
-                  }}</span>
-                  <template v-else
-                    >{{ stop.location }}<BaseAlias :natural-id="stop.location"
-                  /></template>
-                </td>
-                <td :class="$style.matCell">
-                  <div v-if="nativeRouteStepMaterials(entry.record, index, 'unload')">
-                    <span :class="$style.opsLabel">卸船</span>
-                    [{{ nativeRouteStepMaterials(entry.record, index, 'unload') }}]
-                  </div>
-                  <div v-if="nativeRouteStepMaterials(entry.record, index, 'load')">
-                    <span :class="$style.opsLabel">装载</span>
-                    [{{ nativeRouteStepMaterials(entry.record, index, 'load') }}]
-                  </div>
-                  <div v-if="nativeRouteRefuelText(entry.record, index)">
-                    <span :class="$style.opsLabel">补满</span>
-                    [{{ nativeRouteRefuelText(entry.record, index) }}]
-                  </div>
-                  <span
-                    v-if="
-                      !nativeRouteStepMaterials(entry.record, index, 'unload') &&
-                      !nativeRouteStepMaterials(entry.record, index, 'load') &&
-                      !nativeRouteRefuelText(entry.record, index)
-                    "
-                    >—</span
-                  >
-                </td>
-                <td :class="$style.matCell">
-                  <div v-if="nativeRouteNextLeg(entry, index)">
-                    {{ index + 1 < entry.record.waypoints.length ? '→' : '↺' }}
-                    {{ nativeRouteNextLeg(entry, index)!.location }}
-                  </div>
-                  <div v-else>{{
-                    sameNaturalId(stop.location, entry.record.waypoints[0]?.location)
-                      ? '归航'
-                      : '终点'
-                  }}</div>
-                  <!-- 航点的燃料/反应堆档位描述「飞到该航点」的那一段，所以这一行要取下一站的档位。 -->
-                  <div v-if="nativeRouteNextLeg(entry, index)" :class="$style.loadSub">
-                    燃料 {{ nativeRouteNextLeg(entry, index)!.fuelPercent }}%<template
-                      v-if="nativeRouteNextLeg(entry, index)!.reactorPercent !== undefined">
-                      · 反应堆
-                      {{ nativeRouteNextLeg(entry, index)!.reactorPercent }}%</template
-                    >
-                  </div>
-                  <div
-                    v-if="nativeRouteNextLeg(entry, index)?.flightHours !== undefined"
-                    :class="$style.loadSub">
-                    预计
-                    {{
-                      formatFlightDuration(nativeRouteNextLeg(entry, index)!.flightHours! * 3600000)
-                    }}
-                  </div>
-                </td>
-                <td :class="$style.narrowCol">
-                  <template v-if="entry.loads[index]">
-                    <div
-                      v-if="entry.loads[index]!.uncertain"
-                      data-tooltip="货量随实际装卸变化，无法精确计算载重"
-                      >—</div
-                    >
-                    <template v-else>
-                      <div>{{
-                        formatLoadCell(entry.loads[index]!.onDeparture, entry.capacity)
+                </template>
+                <span v-if="hasNativeReturnLeg(item.entry)" :class="$style.routeArrow">↺</span>
+              </div>
+              <div :class="$style.shipActions" @click.stop @keydown.stop>
+                <PrunButton
+                  v-if="!item.entry.running && item.entry.record.loop && !item.entry.repeats"
+                  dark
+                  :disabled="enablingLoopRouteId === item.entry.record.routeId"
+                  @click="retryRouteLoop(item.entry)">
+                  {{
+                    enablingLoopRouteId === item.entry.record.routeId ? '开启中…' : '重试开启循环'
+                  }}
+                </PrunButton>
+                <PrunButton
+                  v-if="!item.entry.running && item.entry.ship"
+                  v-floating-tip="
+                    assignShipDisabledReason(item.entry) ??
+                    `将 ${item.entry.ship.name || item.entry.ship.registration} 分配到此航线`
+                  "
+                  primary
+                  :disabled="assignShipDisabledReason(item.entry) !== undefined"
+                  @click="onAssignRouteShipClick($event, item.entry)">
+                  {{ assigningRouteId === item.entry.record.routeId ? '分配中…' : '分配船只' }}
+                </PrunButton>
+                <PrunButton
+                  v-if="item.entry.cxBurnCode"
+                  dark
+                  @click="showBuffer(`XIT BURN CX ${item.entry.cxBurnCode}`)"
+                  >CX 消耗</PrunButton
+                >
+                <PrunButton
+                  v-if="item.entry.isLoop"
+                  dark
+                  :disabled="!item.entry.replenish"
+                  :data-tooltip="
+                    item.entry.replenish
+                      ? '按 1 轮出发地账单扣掉仓库库存生成 CX 采购包（含每轮 SF/FF）'
+                      : '出发地已备齐（或不在交易所），无需补货'
+                  "
+                  @click="openRouteReplenish(item.entry)"
+                  >补货（1 轮）</PrunButton
+                >
+                <PrunButton
+                  v-else-if="!item.entry.running"
+                  dark
+                  :disabled="!item.entry.purchase"
+                  :data-tooltip="
+                    item.entry.purchase
+                      ? '按出发地装载清单扣掉仓库现有库存，生成 CX 采购包'
+                      : '出发地已备齐（或不在交易所），无需采购'
+                  "
+                  @click="openRoutePurchase(item.entry)"
+                  >购买补给</PrunButton
+                >
+                <PrunButton dark @click="openNativeRoute(item.entry.record)"
+                  >查看原生 RT</PrunButton
+                >
+                <PrunButton dark @click="onDeleteNativeRouteClick($event, item.entry.record)"
+                  >删除</PrunButton
+                >
+              </div>
+            </div>
+            <template v-if="isRouteExpanded(nativeRouteCardKey(item.entry))">
+              <ul v-if="item.entry.alerts.length > 0" :class="$style.routeAlerts" role="status">
+                <li v-for="alert in item.entry.alerts" :key="alert">{{ alert }}</li>
+              </ul>
+              <table :class="$style.table">
+                <colgroup>
+                  <col :class="$style.colSeq" />
+                  <col :class="$style.colStation" />
+                  <col :class="$style.colOps" />
+                  <col :class="$style.colFlight" />
+                  <col :class="$style.colLoad" />
+                </colgroup>
+                <thead>
+                  <tr>
+                    <th :class="$style.narrowCol">序</th>
+                    <th :class="$style.narrowCol">星球/空间站</th>
+                    <th>操作</th>
+                    <th>飞行</th>
+                    <th :class="$style.narrowCol">载重</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr v-for="(stop, index) in item.entry.record.waypoints" :key="index">
+                    <td :class="$style.narrowCol">
+                      <span
+                        :class="[
+                          $style.marker,
+                          $style[
+                            markClassKey(routeStopStates(item.entry.record, item.entry.ship)[index])
+                          ],
+                        ]"
+                        >{{
+                          stopMarker(routeStopStates(item.entry.record, item.entry.ship)[index])
+                        }}</span
+                      >
+                      {{ index }}
+                    </td>
+                    <td :class="$style.narrowCol">
+                      <span
+                        v-if="isNativeRouteEnd(item.entry, index)"
+                        :class="$style.routeOrigin"
+                        >{{ stop.location }}</span
+                      >
+                      <template v-else
+                        >{{ stop.location }}<BaseAlias :natural-id="stop.location"
+                      /></template>
+                    </td>
+                    <td :class="$style.matCell">
+                      <div v-if="nativeRouteStepMaterials(item.entry.record, index, 'unload')">
+                        <span :class="$style.opsLabel">卸船</span>
+                        [{{ nativeRouteStepMaterials(item.entry.record, index, 'unload') }}]
+                      </div>
+                      <div v-if="nativeRouteStepMaterials(item.entry.record, index, 'load')">
+                        <span :class="$style.opsLabel">装载</span>
+                        [{{ nativeRouteStepMaterials(item.entry.record, index, 'load') }}]
+                      </div>
+                      <div v-if="nativeRouteRefuelText(item.entry.record, index)">
+                        <span :class="$style.opsLabel">补满</span>
+                        [{{ nativeRouteRefuelText(item.entry.record, index) }}]
+                      </div>
+                      <span
+                        v-if="
+                          !nativeRouteStepMaterials(item.entry.record, index, 'unload') &&
+                          !nativeRouteStepMaterials(item.entry.record, index, 'load') &&
+                          !nativeRouteRefuelText(item.entry.record, index)
+                        "
+                        >—</span
+                      >
+                    </td>
+                    <td :class="$style.matCell">
+                      <div v-if="nativeRouteNextLeg(item.entry, index)">
+                        {{ index + 1 < item.entry.record.waypoints.length ? '→' : '↺' }}
+                        {{ nativeRouteNextLeg(item.entry, index)!.location }}
+                      </div>
+                      <div v-else>{{
+                        sameNaturalId(stop.location, item.entry.record.waypoints[0]?.location)
+                          ? '归航'
+                          : '终点'
                       }}</div>
-                      <div v-if="!entry.loads[index]!.uncertainChange" :class="$style.loadSub">{{
-                        formatLoadChange(entry.loads[index]!)
-                      }}</div>
-                    </template>
-                  </template>
-                  <span v-else>—</span>
-                </td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
+                      <!-- 航点的燃料/反应堆档位描述「飞到该航点」的那一段，所以这一行要取下一站的档位。 -->
+                      <div v-if="nativeRouteNextLeg(item.entry, index)" :class="$style.loadSub">
+                        燃料 {{ nativeRouteNextLeg(item.entry, index)!.fuelPercent }}%<template
+                          v-if="
+                            nativeRouteNextLeg(item.entry, index)!.reactorPercent !== undefined
+                          ">
+                          · 反应堆
+                          {{ nativeRouteNextLeg(item.entry, index)!.reactorPercent }}%</template
+                        >
+                      </div>
+                      <div
+                        v-if="nativeRouteNextLeg(item.entry, index)?.flightHours !== undefined"
+                        :class="$style.loadSub">
+                        预计
+                        {{
+                          formatFlightDuration(
+                            nativeRouteNextLeg(item.entry, index)!.flightHours! * 3600000,
+                          )
+                        }}
+                      </div>
+                    </td>
+                    <td :class="$style.narrowCol">
+                      <template v-if="item.entry.loads[index]">
+                        <div
+                          v-if="item.entry.loads[index]!.uncertain"
+                          data-tooltip="货量随实际装卸变化，无法精确计算载重"
+                          >—</div
+                        >
+                        <template v-else>
+                          <div>{{
+                            formatLoadCell(
+                              item.entry.loads[index]!.onDeparture,
+                              item.entry.capacity,
+                            )
+                          }}</div>
+                          <div
+                            v-if="!item.entry.loads[index]!.uncertainChange"
+                            :class="$style.loadSub"
+                            >{{ formatLoadChange(item.entry.loads[index]!) }}</div
+                          >
+                        </template>
+                      </template>
+                      <span v-else>—</span>
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            </template>
+          </div>
+        </template>
       </template>
 
       <div v-if="chainTab === 'plan' && unusedShipCount > 0" :class="$style.notice">
@@ -2002,7 +2667,7 @@ function flightTotalText(shipId: string): string {
           当前没有可用的环线规划。
         </div>
       </template>
-      <div v-else-if="nativeRoutes.length === 0" :class="$style.hint">
+      <div v-else-if="runningTabItems.length === 0" :class="$style.hint">
         当前没有已创建的原生 RT。
       </div>
     </div>
@@ -2046,6 +2711,36 @@ function flightTotalText(shipId: string): string {
   color: #8a9aa8;
   white-space: nowrap;
   margin-right: 0.25rem;
+}
+
+.supplyDaysControl {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: 0.25rem;
+  white-space: nowrap;
+}
+
+.supplyDaysInput :global(input) {
+  width: 52px;
+  box-sizing: border-box;
+  padding: 2px 6px;
+  border: 1px solid rgb(61, 74, 84);
+  background: rgb(26, 33, 38);
+  color: rgb(226, 230, 233);
+  font: inherit;
+  outline: none;
+}
+
+.supplyDaysInput :global(input:focus) {
+  border-color: rgb(var(--rp-accent-rgb));
+  box-shadow: inset 0 0 0 1px rgb(var(--rp-accent-rgb));
+  background: rgb(30, 38, 44);
+}
+
+.supplyDaysActual {
+  color: #e8a33d;
+  font-size: 11px;
 }
 
 .separator {
@@ -2298,14 +2993,35 @@ function flightTotalText(shipId: string): string {
 .shipHeader {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 0.5rem;
   font-weight: 600;
   color: rgb(63, 162, 222);
 }
 
+.shipHeaderCollapsible {
+  cursor: pointer;
+  user-select: none;
+}
+
+.collapseCaret {
+  display: inline-block;
+  width: 1em;
+  text-align: center;
+  color: #8a9aa8;
+}
+
 .shipActions {
   display: flex;
+  flex-wrap: wrap;
   gap: 6px;
+  margin-left: auto;
+}
+
+.routeError {
+  color: #d9534f;
+  font-size: 11px;
+  line-height: 1.5;
 }
 
 .running {

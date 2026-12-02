@@ -8,8 +8,11 @@ import {
   wfTiers,
   type WfTier,
 } from '@src/features/XIT/PLAN/plan-housing';
+import {
+  getDailyProductionFees,
+  getPlanProductionFees as getIndustryProductionFees,
+} from '@src/features/XIT/PLAN/plan-production';
 import type { PlannedBuilding } from '@src/features/XIT/PLAN/tile-state';
-import type { PlanetProductionFee } from '@src/features/XIT/PLAN/plan-planet';
 import type { WorkforceNeed } from '@src/features/XIT/PLAN/workforce-needs';
 import { getIndustryEfficiency, type IndustryBonuses } from './industry-efficiency';
 import { roundIndustryOrders, runIndustryQueue } from './industry-queue';
@@ -353,60 +356,7 @@ interface IndustryBatch {
   batches: number;
 }
 
-export function getIndustryProductionFees(
-  lines: (IndustryBatch & { building: FioBuilding })[],
-  rules: PlanetProductionFee[] | undefined,
-) {
-  const total = new Map<string, number>();
-  for (const { building, recipe, batches } of lines) {
-    const fees = getDailyProductionFees(building, recipe.DurationMs, batches, rules);
-    if (fees === undefined) {
-      return undefined;
-    }
-    for (const [currency, amount] of fees) {
-      total.set(currency, (total.get(currency) ?? 0) + amount);
-    }
-  }
-  return total;
-}
-
-export function getDailyProductionFees(
-  building: FioBuilding,
-  durationMs: number,
-  dailyBatches: number,
-  rules: PlanetProductionFee[] | undefined,
-) {
-  const fees = new Map<string, number>();
-  const workers = wfTiers.reduce((total, tier) => total + building[tier], 0);
-  if (building.Expertise === null || workers === 0 || rules?.length === 0) {
-    return fees;
-  }
-  if (rules === undefined) {
-    return undefined;
-  }
-
-  const standardDays = (durationMs * dailyBatches) / DAY_MS;
-  for (const tier of wfTiers) {
-    if (building[tier] === 0) {
-      continue;
-    }
-    const rule = rules.find(
-      x => x.Category === building.Expertise && x.WorkforceLevel === tierToLevel[tier],
-    );
-    if (rule === undefined || !Number.isFinite(rule.FeeAmount) || rule.FeeAmount < 0) {
-      return undefined;
-    }
-    if (rule.FeeAmount === 0) {
-      continue;
-    }
-    if (!rule.FeeCurrency) {
-      return undefined;
-    }
-    const fee = (building[tier] / workers) * rule.FeeAmount * standardDays;
-    fees.set(rule.FeeCurrency, (fees.get(rule.FeeCurrency) ?? 0) + fee);
-  }
-  return fees;
-}
+export { getDailyProductionFees, getIndustryProductionFees };
 
 export function getNewBaseFlows(
   lines: IndustryBatch[],

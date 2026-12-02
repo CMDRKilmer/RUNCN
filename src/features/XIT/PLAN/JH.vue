@@ -5,6 +5,7 @@ import { showBuffer } from '@src/infrastructure/prun-ui/buffers';
 import { showConfirmationOverlay, showTileOverlay } from '@src/infrastructure/prun-ui/tile-overlay';
 import { userData } from '@src/store/user-data';
 import { getTileState } from '@src/store/user-data-tiles';
+import { openBasePlan, openBlankPlan } from './open-plan';
 import removeArrayElement from '@src/utils/remove-array-element';
 import { ddmmyyyy, hhmm } from '@src/utils/format';
 import GenerateConstructionActDialog from '@src/features/XIT/PLAN/GenerateConstructionActDialog.vue';
@@ -15,31 +16,11 @@ const plans = computed(() => userData.basePlans);
 const comparison = ref(false);
 
 function onNewClick() {
-  // 清空工作区 tileState，打开空白 BPLAN。
-  const ws = getTileState('bplan-workspace');
-  for (const key of Object.keys(ws)) {
-    delete (ws as Record<string, unknown>)[key];
-  }
-  showBuffer('XIT BPLAN');
+  openBlankPlan();
 }
 
 function onOpenClick(plan: UserData.BasePlan) {
-  // 将计划数据写入工作区 tileState，打开 BPLAN。
-  const ws = getTileState('bplan-workspace') as Record<string, unknown>;
-  for (const key of Object.keys(ws)) {
-    delete ws[key];
-  }
-  ws.planet = plan.planet;
-  ws.permits = plan.permits;
-  ws.exchange = plan.exchange;
-  ws.buildings = plan.buildings;
-  ws.experts = plan.experts;
-  ws.cogcIndustry = plan.cogcIndustry;
-  ws.customInputPrices = plan.customInputPrices;
-  ws.customOutputPrices = plan.customOutputPrices;
-  ws.customWfPrices = plan.customWfPrices;
-  ws.jhPlanId = plan.id;
-  showBuffer('XIT BPLAN');
+  openBasePlan(plan);
 }
 
 function onDeleteClick(ev: Event, plan: UserData.BasePlan) {

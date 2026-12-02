@@ -81,6 +81,23 @@ const cartRows = computed(() =>
   })),
 );
 
+// 无效行（物料表里查不到的 ticker）不自动删除：它可能来自导入或历史数据，交给用户主动清理，
+// 避免物料表刚加载就把保存的购物车改掉。
+// 物料表没加载完时 getByTicker 全部返回 undefined，此时不能把它当「无效行」，
+// 否则清理按钮会把整个购物车清空。
+const invalidRows = computed(() =>
+  materialsStore.fetched.value ? cartRows.value.filter(row => row.material === undefined) : [],
+);
+
+function cleanInvalidItems() {
+  const removed = invalidRows.value.length;
+  if (removed === 0) {
+    return;
+  }
+  replaceCartItems(cart.value.items.filter(item => materialsStore.getByTicker(item.ticker)));
+  setStatus(`已清理 ${removed} 条无效物品。`, true);
+}
+
 const allSelected = computed(
   () =>
     cart.value.items.length > 0 &&
@@ -105,18 +122,26 @@ const stationName = computed(() => getStationName(cart.value.exchange) ?? '--');
 const warehouseName = computed(() => getWarehouseName(cart.value.exchange));
 
 function addMaterial(ticker: string, amount = 1) {
+  // 只接受物料表里真实存在的 ticker：拖拽排序等场景可能把一段文本当成 ticker 传进来，
+  // 以前会变成「未知物品」排在明细末尾，并跟着进 CBUY 的物料清单。
+  const material = materialsStore.getByTicker(ticker.trim().toUpperCase());
+  if (!material) {
+    setStatus(`无法添加 ${ticker}：不是已知物料。`, true);
+    return;
+  }
+  const normalizedTicker = material.ticker;
   const normalizedAmount = Math.max(1, Math.ceil(amount));
-  const existing = cart.value.items.find(item => item.ticker === ticker);
+  const existing = cart.value.items.find(item => item.ticker === normalizedTicker);
   if (existing) {
     existing.amount += normalizedAmount;
   } else {
     cart.value.items.push({
-      ticker,
+      ticker: normalizedTicker,
       amount: normalizedAmount,
     });
   }
 
-  setStatus(`已加入 ${ticker} x${normalizedAmount}。`);
+  setStatus(`已加入 ${normalizedTicker} x${normalizedAmount}。`);
 }
 
 function addFirstFilteredMaterial() {
@@ -129,18 +154,39 @@ function addFirstFilteredMaterial() {
   addMaterial(first.ticker);
 }
 
+// 自定义 MIME 区分「从物料目录拖进来」和「表内拖手柄排序」：
+// 两者都会在购物车容器上触发 drop，只认带这个类型的拖拽，排序就不会再往购物车里塞垃圾行。
+const CART_DRAG_MIME = 'application/x-runcn-cart-material';
+const catalogDragging = ref<string | undefined>();
+
 function onCatalogDragStart(event: DragEvent, ticker: string) {
+  catalogDragging.value = ticker;
+  event.dataTransfer?.setData(CART_DRAG_MIME, ticker);
   event.dataTransfer?.setData('text/plain', ticker);
   if (event.dataTransfer) {
     event.dataTransfer.effectAllowed = 'copy';
   }
 }
 
+function onCatalogDragEnd() {
+  catalogDragging.value = undefined;
+  cartDropActive.value = false;
+}
+
+function onCartDragOver(event: DragEvent) {
+  if (event.dataTransfer?.types.includes(CART_DRAG_MIME)) {
+    cartDropActive.value = true;
+  }
+}
+
 function onCartDrop(event: DragEvent) {
   event.preventDefault();
   cartDropActive.value = false;
-  const ticker = event.dataTransfer?.getData('text/plain')?.trim().toUpperCase();
-  if (!ticker) {
+  // 只认目录拖拽；表内排序（handle）没有这个类型，直接忽略。
+  const ticker =
+    event.dataTransfer?.getData(CART_DRAG_MIME)?.trim() || catalogDragging.value?.trim() || '';
+  catalogDragging.value = undefined;
+  if (ticker === '') {
     return;
   }
 
@@ -269,6 +315,8 @@ function sanitizeActName(name: string): string {
 function generateAct() {
   cart.value.name = sanitizeActName(normalizeCartName(cart.value.name));
   replaceCartItems(normalizeCartItems(cart.value.items));
+  // 物料表里查不到的 ticker 不会进 ACT 包，提示里要说清楚，避免「生成成功但少了几种料」。
+  const ignored = cart.value.items.filter(item => !materialsStore.getByTicker(item.ticker)).length;
 
   const pkg = buildActionPackage(cart.value);
   if (!pkg) {
@@ -286,7 +334,12 @@ function generateAct() {
 
   const commandName = pkg.global.name.trim().replace(/\s+/g, '_');
   showBuffer(`XIT ACT_${commandName}`);
-  setStatus(`已生成 ACT 包 ${pkg.global.name}。`);
+  setStatus(
+    ignored > 0
+      ? `已生成 ACT 包 ${pkg.global.name}，已忽略 ${ignored} 条未知物料。`
+      : `已生成 ACT 包 ${pkg.global.name}。`,
+    ignored > 0,
+  );
 }
 
 // 打开 XIT CBUY 购物车购买表：对购物车物品做各交易所比价与最优采购。
@@ -310,6 +363,9 @@ function setStatus(message: string, isError = false) {
       <PrunButton primary @click="importFromText">识别 JSON</PrunButton>
       <PrunButton primary @click="uploadImportJson">上传 JSON</PrunButton>
       <PrunButton dark :disabled="!hasSelection" @click="removeSelectedItems">删除选中</PrunButton>
+      <PrunButton v-if="invalidRows.length > 0" danger @click="cleanInvalidItems"
+        >清理 {{ invalidRows.length }} 条无效物品</PrunButton
+      >
       <PrunButton dark :disabled="cart.items.length === 0" @click="clearCart">清空全部</PrunButton>
     </ActionBar>
 
@@ -366,7 +422,8 @@ function setStatus(message: string, isError = false) {
               :key="material.ticker"
               :class="$style.materialRow"
               draggable="true"
-              @dragstart="onCatalogDragStart($event, material.ticker)">
+              @dragstart="onCatalogDragStart($event, material.ticker)"
+              @dragend="onCatalogDragEnd">
               <div :class="$style.materialMeta">
                 <strong :class="$style.materialTicker">{{ material.ticker }}</strong>
                 <span :class="$style.materialName">{{ localizedMaterialName(material) }}</span>
@@ -384,7 +441,7 @@ function setStatus(message: string, isError = false) {
         <SectionHeader>购物车明细</SectionHeader>
         <div
           :class="[$style.panel, $style.dropzone, cartDropActive ? $style.dropActive : '']"
-          @dragover.prevent="cartDropActive = true"
+          @dragover.prevent="onCartDragOver"
           @dragleave="onCartDragLeave"
           @drop="onCartDrop">
           <table :class="$style.cartTable">

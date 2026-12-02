@@ -104,8 +104,8 @@ html[data-rp-font-size='standard'] {
    避免被游戏自己的同名容器规则抢走。
    放在磁贴内部也意味着 XIT FB 面板里内嵌的 INV / SHPI 磁贴同样按自己的基地走，
    与独立窗口共享同一状态，因为状态 key 是「命令 + 基地 naturalId / 船注册码」。
-   off 组里 FB 面板专用那条（含 12px 右边距）仍保留 [data-rp-fb-panel] 前缀，
-   独立窗口的常规分类头仍由 :not([data-rp-fb-panel] *) 那组负责。
+   XIT FB 面板已移除，原「FB 面板专用」那条（含 12px 右边距）一并删掉；
+   下方 :not([data-rp-fb-panel] *) 现在恒为真，保留是为了不改变既有特异性。
    原生排布是分组头独占一整行 + space-around，会在组末留大片空白；改成竖排
    中文窄标签后物料跨组连续流动，图标、拖拽、排序控件全部保留。
    图标档位只改 --rp-inv-icon-size（当前 34px，按需 ±2px 微调即可）。 */
@@ -291,8 +291,8 @@ html
    （「Animus a (VH-874a)（制造）」那一行）的最右端；body 是 position:relative，
    因此按钮随窗口内容整体移动，不受标题栏 / 上下文命令行显隐影响。
    上下文命令行（WAR / UPCK 等）不再为按钮预留右侧空间，恢复原版排布。
-   按用户要求同步到全局 INV / SHPI / XIT FLT：显隐规则不带 [data-rp-fb-panel] 前缀，
-   FB 面板与独立窗口都显示。FB 的异步 appendChild 搬移不影响挂载点。 */
+   显隐规则不带 [data-rp-fb-panel] 前缀：独立 INV / SHPI / XIT FLT 窗口都显示。
+   （XIT FB 面板已移除，这里的说明保留历史语境。） */
 [data-rp-ui='inv-compact-toggle'] {
   display: inline-flex !important;
   align-items: center;
@@ -377,10 +377,6 @@ html[data-rp-theme][data-rp-theme][data-rp-theme] [data-rp-ui][data-rp-selected=
   transform: translateY(-50%);
   margin-right: 0 !important;
   z-index: 2;
-}
-
-[data-rp-fb-panel] .rp-command-SHPI [data-rp-ui='shpi-header-actions'] {
-  right: 4px;
 }
 
 /* 内嵌原生库存（BINV / CINV / DINV）：外层 XIT ScrollView 的 overflow:scroll 与
@@ -801,8 +797,8 @@ html[data-rp-theme][data-rp-theme][data-rp-theme] [class*='ActionFeedback__error
    主题深字粗体中文（投入 / 产出 / 消耗 / 其他），用 font-size:0 隐去英文原文、::after
    显示中文。容器仍保持 width:100% 横排独占一行，writing-mode、margin、图标尺寸、
    网格 space-around、排序控件一律不动（用 inset box-shadow 描边，不占盒模型尺寸）。
-   :not([data-rp-fb-panel] *) 排除 XIT FB 面板内的 INV 磁贴——那里由紧凑 / 普通两套
-   规则负责，不叠加。底色用共用 --rp-inv-cat-bg-rgb 纯 RGB var()，不会被主题引擎
+   :not([data-rp-fb-panel] *) 现在恒为真（XIT FB 面板已移除），保留是为了不改变
+   既有选择器特异性。底色用共用 --rp-inv-cat-bg-rgb 纯 RGB var()，不会被主题引擎
    二次重映射；文字色走 --rp-skin-ink，浅色 / 暖色 / 原样主题自动跟随。 */
 .rp-command-INV:not([data-rp-fb-panel] *) [class*='SectionHeader__container'][data-label] {
   background-color: rgba(var(--rp-inv-cat-bg-rgb), var(--rp-inv-cat-bg-alpha)) !important;
@@ -847,76 +843,6 @@ html[data-rp-theme][data-rp-theme][data-rp-theme] [class*='ActionFeedback__error
   content: '其他';
 }
 
-/* ── XIT FB 面板内的 INV/SHPI：普通排版的 BRN 分类名 ──────────────────
-   上面 267 行那组带 :not([data-rp-fb-panel] *) 只覆盖独立窗口，紧凑模式另有
-   竖徽标规则，中间的「FB 面板 + 普通排版」一直还是游戏原生淡底英文。这里补上
-   与独立 INV 完全一致的中文横排式样（font-size:0 + ::after），容器保持横排
-   独占一行、图标尺寸与网格排布一律不动；底色同样用共用的主题主色半透明底。
-   三套分类名（独立 / FB 普通 / FB 紧凑）因此共享同一份主题 × 类别配色，文字仍各按排版走。
-   FB 面板把内嵌滚动条收窄到 4px，网格比独立窗口宽约 11px，色条右端会伸到
-   z-index:2 的 ScrollView__track-vertical 底下被盖住（独立窗口网格天然短 10px，
-   没有此问题）。这里给色条让出 12px 右边距，右端停在轨道左侧约 3px，
-   与独立 INV 的观感一致；紧凑模式的 20px 竖徽标不走这条规则。 */
-html
-  [data-rp-fb-panel]
-  :is(.rp-command-INV, .rp-command-SHPI)[data-rp-inv-compact='off']
-  [class*='SectionHeader__container'][data-label] {
-  margin-right: 12px !important;
-  background-color: rgba(var(--rp-inv-cat-bg-rgb), var(--rp-inv-cat-bg-alpha)) !important;
-  background-image: none !important;
-  box-shadow: inset 0 0 0 1px rgba(var(--rp-inv-cat-bg-rgb), var(--rp-inv-cat-line-alpha)) !important;
-  border-radius: 3px;
-  justify-content: center;
-  font-size: 0 !important;
-  line-height: 1 !important;
-}
-
-html
-  [data-rp-fb-panel]
-  :is(.rp-command-INV, .rp-command-SHPI)[data-rp-inv-compact='off']
-  [class*='SectionHeader__container'][data-label]::after {
-  content: attr(data-label);
-  color: var(--rp-skin-ink, currentColor) !important;
-  -webkit-text-fill-color: var(--rp-skin-ink, currentColor) !important;
-  font-size: 12px !important;
-  font-weight: 700;
-  letter-spacing: 2px;
-  line-height: 1;
-  text-shadow: none !important;
-}
-
-html
-  [data-rp-fb-panel]
-  :is(.rp-command-INV, .rp-command-SHPI)[data-rp-inv-compact='off']
-  [class*='SectionHeader__container'][data-label='Consumables']::after {
-  content: '消耗';
-}
-
-html
-  [data-rp-fb-panel]
-  :is(.rp-command-INV, .rp-command-SHPI)[data-rp-inv-compact='off']
-  [class*='SectionHeader__container'][data-label='Inputs']::after {
-  content: '投入';
-}
-
-html
-  [data-rp-fb-panel]
-  :is(.rp-command-INV, .rp-command-SHPI)[data-rp-inv-compact='off']
-  [class*='SectionHeader__container'][data-label='Outputs']::after {
-  content: '产出';
-}
-
-html
-  [data-rp-fb-panel]
-  :is(.rp-command-INV, .rp-command-SHPI)[data-rp-inv-compact='off']
-  [class*='SectionHeader__container'][data-label='其他']::after,
-html
-  [data-rp-fb-panel]
-  :is(.rp-command-INV, .rp-command-SHPI)[data-rp-inv-compact='off']
-  [class*='SectionHeader__container'][data-label='Other']::after {
-  content: '其他';
-}
-
 /* 用阴影描边，避免改变浮窗内容区尺寸。 */
 html:is([data-rp-theme]:where(:not([data-rp-borders='off'])), [data-rp-borders='on'])
   [class*='Window__window'] {
@@ -928,26 +854,6 @@ html:is([data-rp-theme]:where(:not([data-rp-borders='off'])), [data-rp-borders='
 html:is([data-rp-theme]:where(:not([data-rp-borders='off'])), [data-rp-borders='on'])
   [class*='Window__header'] {
   box-shadow: inset 0 -2px 0 0 rgb(var(--rp-window-border-rgb)) !important;
-}
-
-/* ── XIT FB 面板内嵌磁贴的标题栏 ─────────────────────────────────────
-   只作用于带 data-rp-fb-panel 的面板里、被搬进 data-fb-slot 的原生磁贴；
-   用户单独开的 BS / INV / BURN / FLT / SHPI 窗口完全不受影响。
-
-   1) 隐藏标题栏末尾的命令文本（BS XG-751b / INV 02f2118f / XIT BURN ... /
-      XIT FLT / SHPI ...）。必须用 display 隐藏，不能 remove() 或清空文本：
-      FB.vue 的 collectTiles() 靠 TileFrame__cmd 的 textContent 认领磁贴，
-      清空会让面板认不出自己的子磁贴并反复开窗；display:none 下文本仍可读。
-   2) 标题文字加大 2 号（游戏原生 11px → 13px）。用 calc(1em + 2px) 跟随
-      父级 header 的基准字号，主题/缩放变化时仍是「比原来大 2」，不写死
-      绝对值。SHPI 的状态徽标 ::before 与标题栏按钮组各有自己的字号，
-      保持原样不跟着放大。 */
-[data-rp-fb-panel] [data-fb-slot] [class*='TileFrame__cmd'] {
-  display: none !important;
-}
-
-[data-rp-fb-panel] [data-fb-slot] [class*='TileFrame__title'] {
-  font-size: calc(1em + 2px * var(--rp-font-enlargement)) !important;
 }
 
 /* ── 深色 token 主题的通用覆盖：游戏原生浅色容器/文字染深 ──────────────

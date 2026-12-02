@@ -180,7 +180,11 @@ const actGroups = computed(() => {
       }
       bucket[c.ticker] = (bucket[c.ticker] ?? 0) + c.amount;
     }
-    return new Map([[code, bucket]]);
+    // 一个配件都没勾时不能返回「单市场 + 空清单」：Map.size 为 1 会让「生成 ACT」
+    // 保持可点，生成出 materials 为空的包。
+    return Object.keys(bucket).length === 0
+      ? new Map<string, Record<string, number>>()
+      : new Map([[code, bucket]]);
   }
   return selectedByExchange.value;
 });
