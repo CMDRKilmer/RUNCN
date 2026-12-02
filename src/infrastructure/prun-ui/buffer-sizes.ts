@@ -30,6 +30,11 @@ export function matchBufferSize(command: string): [number, number] | undefined {
   }
   const commandParts = commandUpper.split(' ');
   let keyword = commandParts[0];
+  // 合同详情（CONTD <合同编号>）固定 620×780：左侧条款、右侧待办与按钮要同时看全。
+  // 不带参数的 CONTD 是合同列表，仍用下面表里的尺寸。
+  if (keyword === 'CONTD' && commandParts.length > 1) {
+    return [620, 780];
+  }
   if (keyword === 'XIT' && commandParts.length > 1) {
     keyword = commandParts[1].split('_')[0];
     const xitCommand = xit.get(keyword);
