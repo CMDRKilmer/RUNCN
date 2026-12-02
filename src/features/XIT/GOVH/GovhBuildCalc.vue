@@ -668,20 +668,32 @@ function stepCost(code: string, from: number, to: number): number {
   return total;
 }
 
+// 用函数读而不是直接比较：返回类型不像属性那样被前面的守卫收窄，
+// await 之后再判定才不会让 TS 认为「永远是 false」。
+function isSnapshotLoading() {
+  return props.snapshotLoading === true;
+}
+
 async function applyRecommend() {
   // 同星球刷新期间父组件会保留旧快照：这时推荐用的是旧人口 / 满足度，刷新完成后
   // 也不会自动重算，旧目标会一直留着并可导出。等新数据到了再推。
-  if (props.snapshotLoading === true) {
+  if (isSnapshotLoading()) {
     info.value = '正在刷新星球数据，读完再推荐（否则会按旧人口与满足度计算）。';
     return;
   }
   // 首次点「推荐」时才订报价：stepCost 要按市价排序，没有报价只能按占位价。
   if (!pricesSubscribed.value) {
+    // 首次订阅要等候选物料的 CXOB 排完，可能好几秒；这期间用户可能从补给页发起
+    // 同星球刷新（父组件保留旧快照），await 回来后必须重新判定，否则会用旧快照算。
     await settlePrices(priceTickers.value);
     if (disposed.value) {
       return;
     }
     pricesSubscribed.value = true;
+    if (isSnapshotLoading()) {
+      info.value = '刷新已开始，数据到位后再点推荐（否则会按旧人口与满足度计算）。';
+      return;
+    }
   }
   const snapshot = props.snapshot;
   if (!snapshot) {
@@ -735,7 +747,9 @@ async function applyRecommend() {
       return [need, item.needed > 0 ? Math.min(1, total / item.needed) : 1];
     }),
   ) as Record<Need, number>;
-  raw.LIFE_SUPPORT = snapshot.fulfillment.LIFE_SUPPORT ?? 1;
+  // 维生：cross-target 时推荐用的是 ZERO_FULFILLMENT（LIFE_SUPPORT 缺省按 1 封顶），
+  // 预览若还借源星球的维生比例，会出现「按 100% 封顶选的等级，预览却只报 50%」。
+  raw.LIFE_SUPPORT = foreignTarget ? 1 : (snapshot.fulfillment.LIFE_SUPPORT ?? 1);
   const capped = applyCapping(raw);
   const parts = INFRA_NEEDS.map(
     need => `${NEED_LABELS[need]} ${Math.round(capped.fulfillment[need] * 100)}%`,
