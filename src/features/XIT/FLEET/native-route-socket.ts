@@ -55,7 +55,11 @@ export class RouteCreateUnconfirmedError extends Error {}
 // 变更类请求回 SHIP_ROUTES_ROUTE（单条），删除等回 SHIP_ROUTES_ROUTES（列表）。
 // 游戏里其它窗口也可能同时发航线请求，因此每个请求带匹配谓词：响应与请求的
 // 类型/航线 id 对不上就跳过，不会把别的航线的响应当成自己的。
-type RouteResponse = { kind: 'route'; route: RouteData } | { kind: 'routes'; routes: RouteData[] };
+type RouteResponse =
+  | { kind: 'route'; route: RouteData }
+  | { kind: 'routes'; routes: RouteData[] }
+  | { kind: 'ship'; ship: { id?: string; assignedRoute?: string | null } }
+  | { kind: 'execution'; shipId?: string; routeId?: string };
 type ResponseMatcher = (response: RouteResponse) => boolean;
 
 interface PendingRequest {
@@ -71,6 +75,16 @@ onApiMessageForce({
   },
   SHIP_ROUTES_ROUTES(data: { routes?: RouteData[] }) {
     dispatchRouteResponse({ kind: 'routes', routes: data.routes ?? [] });
+  },
+  SHIP_DATA(data: { id?: string; assignedRoute?: string | null }) {
+    dispatchRouteResponse({ kind: 'ship', ship: data });
+  },
+  SHIP_ROUTES_EXECUTION(data: { shipId?: string; route?: { id?: string } }) {
+    dispatchRouteResponse({
+      kind: 'execution',
+      shipId: data.shipId,
+      routeId: data.route?.id,
+    });
   },
 });
 
@@ -198,6 +212,20 @@ export async function socketDeleteRoute(routeId: string) {
     if (response.kind === 'routes' && response.routes.some(x => x.id === routeId)) {
       throw new Error('服务端仍返回该航线，删除未生效');
     }
+  });
+}
+
+// 分配飞船到航线：服务端返回 SHIP_DATA（assignedRoute 已更新）或 SHIP_ROUTES_EXECUTION 确认生效。
+export async function socketAssignRoute(shipId: string, routeId: string, beforeSend?: () => void) {
+  await serialize(async () => {
+    beforeSend?.();
+    await sendRouteRequest(
+      'SHIP_ROUTES_ASSIGN_ROUTE',
+      { shipId, routeId },
+      x =>
+        (x.kind === 'ship' && x.ship.id === shipId && x.ship.assignedRoute === routeId) ||
+        (x.kind === 'execution' && x.shipId === shipId && x.routeId === routeId),
+    );
   });
 }
 
