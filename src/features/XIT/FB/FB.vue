@@ -12,6 +12,8 @@ import {
   isPlanetLine,
 } from '@src/infrastructure/prun-api/data/addresses';
 import { sitesStore } from '@src/infrastructure/prun-api/data/sites';
+import { storagesStore } from '@src/infrastructure/prun-api/data/storage';
+import { getShortStoreId } from '@src/core/store-id';
 import { warehousesStore } from '@src/infrastructure/prun-api/data/warehouses';
 import { getPrunId } from '@src/infrastructure/prun-ui/attributes';
 import { showBuffer } from '@src/infrastructure/prun-ui/buffers';
@@ -660,6 +662,33 @@ async function openMissing(key: SlotKey) {
 // showBuffer 再开一个 BS 窗口（那正是「全部窗口闪一下」的来源）。
 const lastCommandAttempt = new Map<string, number>();
 
+/**
+ * 旧布局主仓库槽的命令参数 → 该槽实际显示的基地。
+ * 参数可能是 `$BS`（跟随变量）、星球编码，或基地仓库 id 前 8 位（反查站点再取星球）。
+ * 认不出来时返回 undefined，此时不迁移、保持原样。
+ */
+function invCommandPlanet(command: string): string | undefined {
+  const arg = command.trim().split(/\s+/)[1];
+  if (!arg) {
+    return undefined;
+  }
+  if (arg.startsWith('$')) {
+    return arg;
+  }
+  const naturalIds = (sitesStore.all.value ?? [])
+    .map(site => getEntityNaturalIdFromAddress(site.address))
+    .filter((id): id is string => !!id);
+  const direct = naturalIds.find(id => id.toUpperCase() === arg.toUpperCase());
+  if (direct) {
+    return direct;
+  }
+  const store = (storagesStore.all.value ?? []).find(
+    x => getShortStoreId(x.id).toUpperCase() === arg.toUpperCase(),
+  );
+  const site = store ? sitesStore.getById(store.addressableId) : undefined;
+  return site ? getEntityNaturalIdFromAddress(site.address) : undefined;
+}
+
 function syncCommand(key: SlotKey, element: HTMLElement) {
   const wanted = commandOf(key, selectedNaturalId.value);
   if (!wanted) {
@@ -730,9 +759,16 @@ function adoptSlots() {
     const currentCommand = commandTextOf(chosen).toUpperCase();
     const legacyProd = key === 'burn' && currentCommand.startsWith('XIT PROD ');
     // 旧布局里主仓库槽是 INV <storeId> / INV <星球>：变量模式下也要迁移成 XIT BINV，
-    // 否则这条槽会一直停在原生 INV（看不到租仓那一格）。
+    // 否则这条槽会一直停在原生 INV（看不到租仓那一格）。迁移时保留它原本显示的基地：
+    // 直接改成 XIT BINV $BS 会让变量栏指 B 时，这条槽从 A 跳到 B，和旁边 BS A 打架。
     const legacyInv = key === 'inv' && !currentCommand.startsWith('XIT BINV ');
-    if (!variableMode.value || legacyProd || legacyInv || pinnedNaturalId.value !== undefined) {
+    const legacyInvPlanet = legacyInv ? invCommandPlanet(currentCommand) : undefined;
+    if (legacyInvPlanet !== undefined) {
+      const id = getPrunId(chosen);
+      if (id) {
+        dispatchClientPrunMessage(UI_TILES_CHANGE_COMMAND(id, `XIT BINV ${legacyInvPlanet}`));
+      }
+    } else if (!variableMode.value || legacyProd || pinnedNaturalId.value !== undefined) {
       syncCommand(key, chosen);
     }
     adopt(key, chosen);
