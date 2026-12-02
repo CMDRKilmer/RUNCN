@@ -57,7 +57,7 @@ onBeforeUnmount(() => dispose?.());
 
 <template>
   <div :class="$style.container">
-    <div v-if="inlineTitle && status === 'ready'" :class="$style.inlineBar">
+    <div v-if="inlineTitle" :class="$style.inlineBar">
       <span v-if="statusTag" :class="[$style.badge, $style.statusTag]">{{ statusTag }}</span>
       <span v-if="inlineBadge" :class="$style.badge">{{ inlineBadge }}</span>
       <PrunLink
@@ -77,7 +77,7 @@ onBeforeUnmount(() => dispose?.());
           {{ eta }}
         </button>
         <button
-          v-if="canUnload"
+          v-if="canUnload && status === 'ready'"
           v-floating-tip.bottom="'卸货'"
           type="button"
           data-rp-shpi-action="unload"
@@ -95,11 +95,13 @@ onBeforeUnmount(() => dispose?.());
         </button>
       </div>
     </div>
-    <div ref="host" :class="$style.host" />
-    <div v-if="status !== 'ready'" :class="$style.placeholder">
-      <PrunLink inline :command="command">{{ label }}</PrunLink>
-      <LoadingSpinner v-if="status === 'loading'" />
-      <p v-else :class="$style.message">{{ unavailableText }}</p>
+    <div :class="$style.body">
+      <div ref="host" :class="$style.host" />
+      <div v-if="status !== 'ready'" :class="$style.placeholder">
+        <PrunLink v-if="!inlineTitle" inline :command="command">{{ label }}</PrunLink>
+        <LoadingSpinner v-if="status === 'loading'" />
+        <p v-else :class="$style.message">{{ unavailableText }}</p>
+      </div>
     </div>
   </div>
 </template>
@@ -208,6 +210,14 @@ onBeforeUnmount(() => dispose?.());
 
 .flight {
   background-color: var(--rp-skin-action-flight, #5cb85c);
+}
+
+.body {
+  position: relative;
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
 }
 
 .host {
