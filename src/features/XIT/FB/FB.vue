@@ -88,6 +88,19 @@ function hostOf(key: SlotKey): HTMLElement | undefined {
 // 给命令加一个可选星球参数，用户开 `XIT ABCC OF-443b` 就能固定看某个基地。
 const requestedPlanet = useXitParameters()[0]?.trim() ?? '';
 
+// 命令行参数点名的基地（且确实是我的基地）。有值时子磁贴必须用字面量命令——
+// 带变量栏的页面里 `$BS` 可能指向另一个基地，会把「指定看 A」变成「看到 B」。
+const pinnedNaturalId = computed<string | undefined>(() => {
+  const requested = requestedPlanet === '' ? undefined : resolvePlanetNaturalId(requestedPlanet);
+  if (requested === undefined) {
+    return undefined;
+  }
+  const naturalIds = (sitesStore.all.value ?? [])
+    .map(site => getEntityNaturalIdFromAddress(site.address))
+    .filter((id): id is string => !!id);
+  return naturalIds.find(id => id.toLowerCase() === requested.toLowerCase());
+});
+
 const selectedNaturalId = computed<string | undefined>(() => {
   const sites = sitesStore.all.value ?? [];
   if (sites.length === 0) {
@@ -100,12 +113,8 @@ const selectedNaturalId = computed<string | undefined>(() => {
     return undefined;
   }
   // 命令行参数最优先：浮动窗口里没有变量栏，这是唯一能指定基地的方式。
-  const requested = requestedPlanet === '' ? undefined : resolvePlanetNaturalId(requestedPlanet);
-  const requestedMatch = requested
-    ? naturalIds.find(id => id.toLowerCase() === requested.toLowerCase())
-    : undefined;
-  if (requestedMatch) {
-    return requestedMatch;
+  if (pinnedNaturalId.value !== undefined) {
+    return pinnedNaturalId.value;
   }
   // 沿用插件原有的兜底（游戏下发顺序里的第一个基地），避免改变刷新后的落点。
   const fallback = getEntityNaturalIdFromAddress(sites[0].address) ?? naturalIds[0];
@@ -211,7 +220,8 @@ function commandOf(key: SlotKey, naturalId?: string): string | undefined {
   if (key === 'flt') {
     return 'XIT FLT';
   }
-  if (variableMode.value) {
+  // 命令行点名了基地就不用 `$BS`：变量栏可能指向另一个基地，子磁贴会显示错的那颗。
+  if (variableMode.value && pinnedNaturalId.value === undefined) {
     switch (key) {
       case 'bs':
         return 'BS $BS';
