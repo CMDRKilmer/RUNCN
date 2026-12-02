@@ -791,7 +791,7 @@ const repairMaterials = computed<{ ticker: string; need: number; have: number; m
               no-icon
               :class="$style.repairTip">
               <PrunButton
-                dark
+                primary
                 inline
                 :disabled="!selectedTypes.size || !offsetBill?.load?.length"
                 data-rp-repd-compare
