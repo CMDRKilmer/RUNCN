@@ -771,7 +771,7 @@ async function refreshData(force = false) {
   if (snapshot.value && snapshot.value.planet !== planet) {
     snapshot.value = undefined;
   }
-  if ((snapshot.value?.planet ?? planet).toUpperCase() !== lastBaseCountPlanet) {
+  if (force || (snapshot.value?.planet ?? planet).toUpperCase() !== lastBaseCountPlanet) {
     planetBaseCount.value = undefined;
     lastBaseCountPlanet = planet.toUpperCase();
   }

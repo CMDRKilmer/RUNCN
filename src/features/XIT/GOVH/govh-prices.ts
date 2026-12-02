@@ -62,6 +62,20 @@ function isBookReady(key: string): boolean {
   return cxobStore.getByTicker(key) !== undefined;
 }
 
+// 尚未收到 COMEX_BROKER_DATA 的「物料 × 交易所」盘口数。
+// 空盘口收到报文后同样会入库（sellingOrders 为空数组），所以 undefined 严格表示「未到达」。
+export function countPendingBooks(tickers: readonly string[]): number {
+  let pending = 0;
+  for (const ticker of tickers) {
+    for (const exchange of GOVH_EXCHANGES) {
+      if (!isBookReady(`${ticker}.${exchange.code}`)) {
+        pending++;
+      }
+    }
+  }
+  return pending;
+}
+
 // 为缺失报价的物料订阅本地订单簿（hidden 窗口，数据到达自动关闭）。
 // 分批推入 showBuffer 串行队列，避免几十个请求堵住玩家手动开的窗口。
 // force=true（「更新价格」）清空去重表重新订阅，给仍空着的市场一次重试机会。

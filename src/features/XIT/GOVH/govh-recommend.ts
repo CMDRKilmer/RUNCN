@@ -167,7 +167,9 @@ export function recommendLevels(input: RecommendInput): RecommendResult {
     }
     levels[best.code] += 1;
     const needs = BUILDING_NEEDS.get(best.code) ?? {};
-    for (const need of deficits) {
+    // 评分只计缺口，但加 1 级后建筑的全部需求供给都会生效，需一并记入 added，
+    // 否则双需求建筑（EMC / WCE / ACA / PBH）的副需求新增供给会在结果里漏记。
+    for (const need of INFRA_NEEDS) {
       const per = needs[need] ?? 0;
       if (per > 0) {
         added[need] += per;

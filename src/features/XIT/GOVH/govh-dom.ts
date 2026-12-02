@@ -210,17 +210,18 @@ async function withBuffer<T>(
 ): Promise<T | undefined> {
   const ready = ref(false);
   const deadline = Date.now() + timeout;
-  // 兜底：showBuffer 内部还要等 Dock 的「新建」按钮与串行队列，极端情况下可能
-  // 久等不到。超时后先返回，finally 里的 ready=true 仍会让它自己开完再关掉。
-  const created = await Promise.race([
-    showBuffer(command, {
-      force: true,
-      autoClose: true,
-      closeWhen: computed(() => ready.value),
-    }),
-    sleep(timeout).then(() => undefined),
-  ]);
+  let created: HTMLElement | undefined;
   try {
+    // 兜底：showBuffer 内部还要等 Dock 的「新建」按钮与串行队列，极端情况下可能
+    // 久等不到或因窗口结构异常抛错。超时/抛错都收敛为 undefined，保证 finally 必执行。
+    created = await Promise.race([
+      showBuffer(command, {
+        force: true,
+        autoClose: true,
+        closeWhen: computed(() => ready.value),
+      }).catch(() => undefined),
+      sleep(timeout).then(() => undefined),
+    ]);
     if (!created) {
       return undefined;
     }
@@ -303,23 +304,34 @@ function planetProjectLabels(): [string, string[]][] {
 }
 
 function parsePlanetProjects(window: HTMLElement): string | undefined {
+  // 优先认原生 PlanetaryProjectsList 容器：只有项目区块实际渲染出来后才存在。
+  const list = C.PlanetaryProjectsList.container
+    ? _$(window, C.PlanetaryProjectsList.container)
+    : undefined;
+  if (list) {
+    const text = (list.textContent ?? '').trim();
+    if (text !== '') {
+      return text;
+    }
+  }
   for (const label of window.querySelectorAll('label')) {
     const text = (label.textContent ?? '').trim();
     if (text !== '行星项目' && !/^planetary projects$/i.test(text)) {
       continue;
     }
-    // parentElement.textContent 天然包含 label 自己的「行星项目」四个字，用它判空
-    // 永远为真：右侧项目列表还没渲染出来时就会立刻返回空串，于是已建成项目全被
-    // 判成「未建成」，CBUY 也不拦截。先看 label 的下一个兄弟（值节点），再退回
-    // 「父节点文字去掉 label 自身」。
-    const sibling = (label.nextElementSibling?.textContent ?? '').trim();
-    if (sibling !== '') {
-      return sibling;
-    }
-    // 父节点里可能不止一处「行星项目」（如旁边的说明文字），全去掉再判空。
-    const rest = (label.parentElement?.textContent ?? '').split(text).join('').trim();
-    if (rest !== '') {
-      return rest;
+    // 只读该表单行的值容器（FormComponent__input 或紧邻兄弟值节点），绝不回退到
+    // parentElement.textContent：父节点里若带有说明文字，会在值节点尚未渲染时返回
+    // 非空串，进而把全部行星项目误判为「未建成」并放行 CBUY 导出。
+    const row =
+      (C.FormComponent.containerPassive
+        ? label.closest(`.${C.FormComponent.containerPassive}`)
+        : null) ?? label.parentElement;
+    const valueNode =
+      (row && C.FormComponent.input ? _$(row, C.FormComponent.input) : undefined) ??
+      label.nextElementSibling;
+    const value = (valueNode?.textContent ?? '').trim();
+    if (value !== '') {
+      return value;
     }
   }
   return undefined;
