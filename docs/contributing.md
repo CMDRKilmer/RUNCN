@@ -268,6 +268,7 @@ Developer-approved exceptions (known ToS violations — do not extend this list 
 - `XIT BURN` opens invisible buffers.
 - CX BURN, BURNGEN and CBUY share the company route list. Opening one of these panels reads the list once if it is missing, deferring the read during RT writes. Later route messages update the list passively.
 - `XIT FLEET`「运行中」calibrates once when the panel opens with that tab active (or when the chain view is switched back to): `SHIP_ROUTES_GET_ROUTES` plus a hidden `RTE` read. Tab clicks and wizard writes still calibrate on demand; there is no polling. See `feature-patterns.md` (Chain Planner → 校准触发) for the data flow.
+- `XIT GOVH` opens hidden buffers once on panel open / planet switch when cached data is missing (`POPR`, `LR`/`POPI`, `POPID`, `COMG`, `CXOB`, plus `WAR` and `PLI` on the build tab). All reads are read-only with no server polling; writes and purchases still require explicit user clicks.
 
 ---
 
