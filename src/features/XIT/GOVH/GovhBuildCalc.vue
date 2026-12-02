@@ -124,6 +124,24 @@ const selectedPlanet = computed(() => {
 // 父组件只在真正发起读取时更新 committedPlanet，刷新按钮也走这条路。
 const metadataPlanet = computed(() => (props.committedPlanet ?? props.planet ?? '').trim());
 
+// 只认「已提交星球」或父组件给的默认值，**不认手输草稿**：自定义模式下草稿是逐字
+// 变的（可能只有 `VH-`），拿它当送货星球会在导出的 CBUY 清单里写出半个编码。
+// 声明放在这里是因为 recommendationStale 要用它判定「推荐后目的地是否变了」。
+const destination = ref(props.committedPlanet?.trim() || props.defaultPlanet?.trim() || '');
+
+/**
+ * 推荐时实际生效的目标星球：送货星球为空时导出的 CBUY 落在读数星球上，那一刻的
+ * 「目标」就是读数星球。比较必须用这个规范化值——否则「推荐时为空、之后填了 B」
+ * 会因为 recommendPlanet 为空而被当成没换目标（旧等级照样能发到 B）。
+ */
+function effectiveTargetPlanet(): string {
+  const dest = destination.value.trim().toUpperCase();
+  if (dest !== '') {
+    return dest;
+  }
+  return (selectedPlanet.value ?? '').trim().toUpperCase();
+}
+
 const startLevels = computed<Record<string, number>>(() => {
   const source = fromCurrent.value ? (props.snapshot?.levels ?? {}) : {};
   return Object.fromEntries(
@@ -188,7 +206,7 @@ const recommendationStale = computed(
   () =>
     recommendApplied.value &&
     recommendPlanet.value !== '' &&
-    destination.value.trim().toUpperCase() !== recommendPlanet.value,
+    effectiveTargetPlanet() !== recommendPlanet.value,
 );
 
 const exportBlocked = computed(
@@ -203,7 +221,10 @@ const exportBlocked = computed(
 const exportBlockedHint = computed(() => {
   const planet = selectedPlanet.value;
   if (recommendationStale.value) {
-    return `送货星球已改成 ${destination.value.trim()}，但当前等级是按 ${recommendPlanet.value} 推荐的——请重新点「推荐」，或手动调整任意等级转成手工方案后再导出。`;
+    // 三种失效来源：改了非空送货星球、推荐时空着之后又填了、切换了已提交星球。
+    // 目标可能为空（切到「自定义编码…」），直接贴变量会变成「已改成 」。
+    const now = effectiveTargetPlanet() || '（未指定）';
+    return `目标星球已变成 ${now}，但当前等级是按 ${recommendPlanet.value} 推荐的——请重新点「推荐」，或手动调整任意等级转成手工方案后再导出。`;
   }
   if (snapshotRefreshing.value && fromCurrent.value) {
     return `正在刷新 ${planet} 的现有基建等级，读完才能按「当前等级起」算增量（也可切「0 级起」）。`;
@@ -240,7 +261,9 @@ watch(
       // 换星球 = 换方案：行星项目「这颗星球要建什么」不该跟着带过去，否则在 A 勾的
       // 船厂会连整张建造单一起算到 B 上。
       selectedProjects.value = new Set();
-      recommendApplied.value = false;
+      // 不清 recommendApplied：切星球时等级是按旧星球推荐出来的，直接清掉等于把它
+      // 当成「用户手工方案」，旧等级会原样发到新星球。保留标记，交给
+      // recommendationStale 拦住导出，直到重新推荐或用户手动调过等级。
       recommendNote.value = '';
     }
     if (!fromCurrent.value) {
@@ -411,9 +434,6 @@ watch(
     reloadPlanetData(metadataPlanet.value, true);
   },
 );
-// 只认「已提交星球」或父组件给的默认值，**不认手输草稿**：自定义模式下草稿是逐字
-// 变的（可能只有 `VH-`），拿它当送货星球会在导出的 CBUY 清单里写出半个编码。
-const destination = ref(props.committedPlanet?.trim() || props.defaultPlanet?.trim() || '');
 // 送货星球跟着「已提交星球」走，而不是跟着快照或手输草稿：切到 B 时快照要先清空再读，
 // 只认 snapshot.planet 的话，那几秒里送货星球还停在 A，导出的 CBUY 清单（含 OPEN SFC
 // 那一步）就会指向 A；跟着手输草稿又会在编码只敲了一半时把 CBUY 指向不存在的星球。
@@ -594,33 +614,61 @@ const unpricedCount = computed(
 // 订阅只是把 CXOB 窗口排进队列，报价推送要晚一点才到；推荐按市价排序必须等它们落地。
 const QUOTE_WAIT_TIMEOUT_MS = 8000;
 
-// 静默期：每个物料至少有一个市场报价后再等 1.5 秒，让更便宜的市场有机会落地。
+// 静默期：每个物料至少有一个市场报价后，还要观察到「报价不再变化」持续 1.5 秒才放行。
 // 只等「首个市场」会过早放行（AI1 先到、IC1 的更低报价后到，推荐就按贵价排序）；
 // 但也不能要求四个市场全齐——空盘口在 cxobStore 里和「还没回来」不可区分，会恒等到超时。
 const QUOTE_SETTLE_QUIET_MS = 1500;
 
-async function waitForQuotes(tickers: readonly string[]) {
+/**
+ * 报价签名：任一物料的价格或来源市场变化都会改变它。
+ * 用它判定「还在陆续到货」——固定等待 1.5 秒挡不住 1.6 秒才到的更低价。
+ */
+function quoteSignature(tickers: readonly string[]): string {
+  return tickers
+    .map(ticker => {
+      const quote = livePrices.value[ticker];
+      return quote === undefined ? '-' : `${quote.price}@${quote.exchange}`;
+    })
+    .join('|');
+}
+
+/**
+ * 等报价稳定。返回 true = 观察到连续静默期，可以按当前报价排序；
+ * 返回 false = 撞到超时上限，此时仍可能有市场没回来（空盘口与未返回不可区分，
+ * 超时不能证明盘口为空），调用方必须把「排序可能变化」写进注记。
+ */
+async function waitForQuotes(tickers: readonly string[]): Promise<boolean> {
   const deadline = Date.now() + QUOTE_WAIT_TIMEOUT_MS;
-  let pricedSince = 0;
+  let quietSince = 0;
+  let lastSignature = '';
   while (!disposed.value && Date.now() < deadline) {
     const allPriced = tickers.every(ticker => livePrices.value[ticker] !== undefined);
     if (allPriced) {
-      pricedSince ||= Date.now();
-      if (Date.now() - pricedSince >= QUOTE_SETTLE_QUIET_MS) {
-        return;
+      const signature = quoteSignature(tickers);
+      if (signature === lastSignature) {
+        quietSince ||= Date.now();
+        if (Date.now() - quietSince >= QUOTE_SETTLE_QUIET_MS) {
+          return true;
+        }
+      } else {
+        // 还有新报价进来（或价格/来源变了）：重新开始计时。
+        lastSignature = signature;
+        quietSince = 0;
       }
     } else {
-      pricedSince = 0;
+      quietSince = 0;
     }
     await sleep(250);
   }
+  return false;
 }
 
-async function settlePrices(tickers: readonly string[], force = false) {
+/** 返回报价是否稳定（false = 超时，排序可能变化）。 */
+async function settlePrices(tickers: readonly string[], force = false): Promise<boolean> {
   pricesSettlingCount.value++;
   try {
     await subscribePrices(tickers, () => disposed.value, force);
-    await waitForQuotes(tickers);
+    return await waitForQuotes(tickers);
   } finally {
     pricesSettlingCount.value = Math.max(0, pricesSettlingCount.value - 1);
   }
@@ -742,10 +790,12 @@ async function applyRecommend() {
     return;
   }
   // 首次点「推荐」时才订报价：stepCost 要按市价排序，没有报价只能按占位价。
+  // 报价是否稳定：false = 等待超时，仍有市场可能没回来（注记里要说明）。
+  let quotesSettled = true;
   if (!pricesSubscribed.value) {
     // 首次订阅要等候选物料的 CXOB 排完，可能好几秒；这期间用户可能从补给页发起
     // 同星球刷新（父组件保留旧快照），await 回来后必须重新判定，否则会用旧快照算。
-    await settlePrices(priceTickers.value);
+    quotesSettled = await settlePrices(priceTickers.value);
     if (disposed.value) {
       return;
     }
@@ -768,7 +818,8 @@ async function applyRecommend() {
     return;
   }
   recommendApplied.value = true;
-  recommendPlanet.value = destination.value.trim().toUpperCase();
+  // 记录「实际生效」的目标：送货星球为空时用的是读数星球，之后填 B 才会被判定为换了目标。
+  recommendPlanet.value = effectiveTargetPlanet();
   // 基地给安全 / 健康各 +50（与 govh-model 的 computeProvided 同口径）。这是确定值，
   // 交给推荐当基线，避免「现有基建没喂饱」时把基地供给反推小了、进而多建一座建筑。
   // 两个前提：① 基地数是整星口径（父组件 fallback 只数自有基地，会少算基线）；
@@ -841,6 +892,10 @@ async function applyRecommend() {
     // 玩家可以点「更新价格」重试，而不是以为推荐已经按市场成本排过序。
     notes.push(`${unpricedCount.value} 种候选物料无报价，按单价 1 参与排序`);
   }
+  if (!quotesSettled) {
+    // 超时只说明「等够了」，不能证明其余市场盘口为空：更低价可能仍在路上。
+    notes.push('部分市场报价未在等待期内确认，排序可能变化（可再点一次「推荐」）');
+  }
   if (notes.length === 0) {
     notes.push('送料率不足时按同比例折算');
   }
@@ -852,7 +907,7 @@ async function applyRecommend() {
 // 直到用户重新推荐，或手动调整任意等级（那样才算转成手工方案）。
 // 注记会随目的地失效，清掉避免误导；原因由 exportBlockedHint 说明。
 watch(destination, () => {
-  if (recommendApplied.value && destination.value.trim().toUpperCase() !== recommendPlanet.value) {
+  if (recommendApplied.value && effectiveTargetPlanet() !== recommendPlanet.value) {
     recommendNote.value = '';
   }
 });
@@ -967,10 +1022,10 @@ onUnmounted(() => {
             >基础设施建筑与仓库（{{ fromCurrent ? '当前等级起' : '0 级起' }}）</SectionHeader
           >
           <PrunButton
-            :primary="recommendApplied"
-            :dark="!recommendApplied"
+            :primary="recommendApplied && !recommendationStale"
+            :dark="!recommendApplied || recommendationStale"
             :disabled="pricesSettling"
-            :class="recommendApplied && $style.recommendOn"
+            :class="recommendApplied && !recommendationStale && $style.recommendOn"
             data-govh-build-recommend
             :data-govh-build-recommended="recommendApplied ? '1' : '0'"
             @click="applyRecommend">
