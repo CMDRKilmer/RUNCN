@@ -142,6 +142,21 @@ function statusStyle(status: RepairBoardStatus, alt = false) {
     : { backgroundColor: STATUS_COLORS[status] };
 }
 
+/**
+ * 「最优」列的目标值文案。非盈利兜底（净收益 ≤ 0，按固定天数控）不是经济最优，
+ * 去掉浮窗后必须靠文案区分，否则会被当成算出来的最优日。
+ */
+function targetLabel(target: {
+  targetDay: number;
+  targetPending: boolean;
+  targetNonProfit: boolean;
+}) {
+  if (target.targetPending) {
+    return '—';
+  }
+  return target.targetNonProfit ? `${fixed0(target.targetDay)}（兜底）` : fixed0(target.targetDay);
+}
+
 /** 剩余天数文本：错过最优的按次优天数显示，前缀标注「（次优）」。 */
 function remainingLabel(dueIn: number, altDueIn?: number) {
   if (altDueIn !== undefined) {
@@ -622,9 +637,7 @@ const repairMaterials = computed<{ ticker: string; need: number; have: number; m
                 </PrunLink>
                 <BaseAlias :site-id="base.siteId" />
               </td>
-              <td :class="$style.numeric">
-                {{ base.targetPending ? '—' : fixed0(base.targetDay) }}
-              </td>
+              <td :class="$style.numeric">{{ targetLabel(base) }}</td>
               <td :class="$style.numeric" :style="statusStyle(base.status, base.altActive)">
                 {{ base.targetPending ? '—' : remainingLabel(base.dueIn, base.altDueIn) }}
               </td>
@@ -693,9 +706,7 @@ const repairMaterials = computed<{ ticker: string; need: number; have: number; m
                     @change="toggleType(type.ticker)" />
                 </td>
                 <td>{{ type.ticker }}</td>
-                <td :class="$style.numeric">
-                  {{ type.targetPending ? '—' : fixed0(type.targetDay) }}
-                </td>
+                <td :class="$style.numeric">{{ targetLabel(type) }}</td>
                 <td :class="$style.numeric">{{ type.count }}</td>
                 <td :class="$style.numeric">{{ fixed1(type.ageDays) }}</td>
                 <td :class="$style.numeric" :style="statusStyle(typeStatus(type), type.altActive)">
