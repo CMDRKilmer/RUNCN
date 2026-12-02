@@ -316,7 +316,11 @@ function toggleAllTypes() {
 }
 
 const selectedRowStyle = { backgroundColor: 'rgba(255, 255, 255, 0.12)' };
-const selectedAccentStyle = { boxShadow: 'inset 3px 0 0 #5aa9e6' };
+// 首列的蓝色标记与「次优」黄底要叠在一起：普通选中行的 --rp-alt-fill 未定义，
+// 落到 transparent，外观不变；次优选中行则是蓝条 + 暖黄底。
+const selectedAccentStyle = {
+  boxShadow: 'inset 3px 0 0 #5aa9e6, inset 0 0 0 9999px var(--rp-alt-fill, transparent)',
+};
 
 // 行底色：选中态与「次优」黄底可以同时存在——只选一个的话，选中的次优行会丢掉
 // 黄色提示（单基地时默认就是选中，等于永远看不到）。蓝条仍在首列单独画。
