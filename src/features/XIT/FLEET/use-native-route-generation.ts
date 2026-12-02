@@ -1,0 +1,366 @@
+import { computeNativeRouteFuel } from './native-route-fuel';
+import {
+  DEFAULT_WAYPOINT_FUEL_PERCENT,
+  withOriginRefuels,
+  type NativeWaypoint,
+} from './native-route-plan';
+import {
+  nativeRouteRecords,
+  recordNativeRoute,
+  type NativeRouteWaypointRecord,
+} from './native-route-registry';
+import {
+  RouteCreateUnconfirmedError,
+  socketDeleteRoute,
+  socketGetRoutes,
+  socketSetRouteRepeats,
+  writeNativeRouteBySocket,
+} from './native-route-socket';
+import type { NativeRouteGeneration } from './native-route-generation';
+
+// 清理上一次未完成航线失败时抛出：绝不能继续写新航线，否则旧航线会变成无人认领的残留。
+class PartialRouteCleanupError extends Error {}
+
+export interface PendingRouteGeneration {
+  key: string;
+  ship: PrunApi.Ship;
+  shipLabel: string;
+  name: string;
+  chainName: string;
+  loop: boolean;
+  cycleHours?: number;
+  waypoints: NativeRouteWaypointRecord[];
+  phase: 'scan-fuel' | 'write' | 'enable-loop';
+  busy: boolean;
+  status: string;
+  error?: string;
+  warnings: string[];
+  routeCreationUnconfirmed: boolean;
+  partialRoute?: { id: string; naturalId: string };
+}
+
+export interface CompletedRouteGeneration {
+  routeId: string;
+  naturalId: string;
+  seq: number;
+}
+
+export interface NativeRouteGenerationController {
+  active: Ref<PendingRouteGeneration | undefined>;
+  completed: Ref<CompletedRouteGeneration | undefined>;
+  routeWarnings: Ref<Record<string, string[]>>;
+  start: (generation: NativeRouteGeneration) => void;
+  stop: () => void;
+  retry: () => void;
+  close: () => void;
+  retryEnableLoop: (routeId: string) => Promise<void>;
+  clearRouteWarnings: (routeId: string) => void;
+}
+
+const LOOP_WARNING_PREFIX = '循环开关';
+
+function isAbortError(err: unknown) {
+  return (
+    typeof err === 'object' && err !== null && (err as { name?: unknown }).name === 'AbortError'
+  );
+}
+
+interface InternalSession {
+  generation: NativeRouteGeneration;
+  waypoints: NativeWaypoint[];
+  fuelUsagePercents: number[];
+  reactorUsagePercents: (number | '')[];
+  legHours: (number | undefined)[];
+}
+
+export function useNativeRouteGeneration(): NativeRouteGenerationController {
+  const active = ref<PendingRouteGeneration>();
+  const completed = ref<CompletedRouteGeneration>();
+  const routeWarnings = ref<Record<string, string[]>>({});
+  let internal: InternalSession | undefined;
+  let controller: AbortController | undefined;
+  let disposed = false;
+  let seq = 0;
+
+  function buildWaypointRecords(session: InternalSession): NativeRouteWaypointRecord[] {
+    return session.waypoints.map((waypoint, index) => {
+      const reactor = session.reactorUsagePercents[index];
+      return {
+        location: waypoint.location,
+        fuelPercent: session.fuelUsagePercents[index] ?? DEFAULT_WAYPOINT_FUEL_PERCENT,
+        reactorPercent: reactor === undefined || reactor === '' ? undefined : reactor,
+        useGateways: true,
+        landing: true,
+        flightHours: session.legHours[index],
+        steps: waypoint.steps,
+      };
+    });
+  }
+
+  function setRouteWarnings(routeId: string, warnings: string[]) {
+    if (warnings.length === 0) {
+      clearRouteWarnings(routeId);
+      return;
+    }
+    routeWarnings.value = { ...routeWarnings.value, [routeId]: warnings };
+  }
+
+  function clearRouteWarnings(routeId: string) {
+    if (!(routeId in routeWarnings.value)) {
+      return;
+    }
+    const next = { ...routeWarnings.value };
+    delete next[routeId];
+    routeWarnings.value = next;
+  }
+
+  async function cleanupPartialRoute(state: PendingRouteGeneration) {
+    const partial = state.partialRoute;
+    if (partial === undefined) {
+      return;
+    }
+    try {
+      await socketDeleteRoute(partial.id);
+    } catch (err) {
+      const routes = await socketGetRoutes().catch(() => undefined);
+      if (routes === undefined || routes.some(found => found.id === partial.id)) {
+        throw new PartialRouteCleanupError(
+          `上次未完成的航线 ${partial.naturalId} 删除失败` +
+            `（${err instanceof Error ? err.message : String(err)}）。` +
+            '请先在原生 RT 手动删除或稍后重试。',
+        );
+      }
+    }
+    state.partialRoute = undefined;
+  }
+
+  async function run() {
+    const state = active.value;
+    const session = internal;
+    if (
+      disposed ||
+      state === undefined ||
+      session === undefined ||
+      state.busy ||
+      state.routeCreationUnconfirmed
+    ) {
+      return;
+    }
+    state.error = undefined;
+    state.busy = true;
+    const abort = new AbortController();
+    controller = abort;
+    try {
+      if (state.phase === 'scan-fuel') {
+        state.status = `正在计算 ${state.ship.registration} 的各段燃料消耗`;
+        const results = await computeNativeRouteFuel(
+          session.generation.candidate,
+          session.waypoints,
+          abort.signal,
+          status => {
+            state.status = status;
+          },
+        );
+        if (abort.signal.aborted || disposed) {
+          return;
+        }
+        session.fuelUsagePercents = results.legs.map(x => x.fuelPercent);
+        session.reactorUsagePercents = results.legs.map(x => x.reactorPercent ?? '');
+        session.legHours = results.legs.map(x => x.hours);
+        state.warnings = [...results.warnings];
+        state.waypoints = buildWaypointRecords(session);
+        state.phase = 'write';
+      }
+
+      if (state.phase === 'write') {
+        state.status = '正在创建原生 RT';
+        await cleanupPartialRoute(state);
+        abort.signal.throwIfAborted();
+        const legs = session.waypoints.map((_, index) => {
+          const reactor = session.reactorUsagePercents[index];
+          return {
+            fuelPercent: session.fuelUsagePercents[index] ?? DEFAULT_WAYPOINT_FUEL_PERCENT,
+            reactorPercent: reactor === undefined || reactor === '' ? undefined : reactor,
+          };
+        });
+        const total = session.waypoints.length;
+        const result = await writeNativeRouteBySocket(
+          {
+            waypoints: session.waypoints,
+            legs,
+            name: state.chainName,
+            checkedRoute: session.generation.checkedRoute,
+          },
+          abort.signal,
+          (status, doneCount) => {
+            state.status = doneCount > 0 ? `${status}（${doneCount}/${total}）` : status;
+          },
+          (id, naturalId) => {
+            state.partialRoute = { id, naturalId };
+            // 窗口在建航线响应回来之前就已关闭：终止清理钩子已经跑过，这里立即补删。
+            if (disposed) {
+              void socketDeleteRoute(id).catch(() => undefined);
+              state.partialRoute = undefined;
+            }
+          },
+        );
+        if (abort.signal.aborted || disposed) {
+          return;
+        }
+        state.partialRoute = undefined;
+        const warnings = [...state.warnings, ...result.warnings];
+        let repeats = result.repeats;
+        if (state.loop) {
+          state.phase = 'enable-loop';
+          state.status = '开启循环执行';
+          try {
+            const updated = await socketSetRouteRepeats(result.routeId, true);
+            repeats = updated.repeats === true;
+            if (!repeats) {
+              warnings.push('循环开关未生效（服务端 repeats 仍为关），请重试开启或手动开启。');
+            }
+          } catch (err) {
+            repeats = false;
+            warnings.push(
+              `循环开关打开失败：${err instanceof Error ? err.message : String(err)}。` +
+                '已保留航线，请开启循环后再分配飞船。',
+            );
+          }
+        }
+        const name = state.chainName;
+        recordNativeRoute({
+          routeId: result.routeId,
+          naturalId: result.naturalId,
+          name: name === '' ? result.naturalId : name,
+          shipId: state.ship.id,
+          shipLabel: state.shipLabel,
+          chainName: name,
+          createdAt: Date.now(),
+          loop: state.loop ? true : undefined,
+          cycleHours: session.generation.loopPlan?.cycleHours,
+          repeats,
+          fuelPerRound: session.generation.loopPlan?.fuel,
+          loopOriginReturn:
+            session.generation.loopPlan === undefined
+              ? undefined
+              : (session.generation.candidate.plan.loopOriginReturn ?? {}),
+          waypoints: buildWaypointRecords(session),
+        });
+        setRouteWarnings(result.routeId, warnings);
+        active.value = undefined;
+        internal = undefined;
+        completed.value = { routeId: result.routeId, naturalId: result.naturalId, seq: ++seq };
+      }
+    } catch (err) {
+      if (isAbortError(err)) {
+        state.status = '已暂停';
+        return;
+      }
+      if (err instanceof RouteCreateUnconfirmedError) {
+        state.routeCreationUnconfirmed = true;
+      }
+      state.error = err instanceof Error ? err.message : String(err);
+    } finally {
+      if (controller === abort) {
+        controller = undefined;
+      }
+      if (active.value === state) {
+        state.busy = false;
+      }
+    }
+  }
+
+  function start(generation: NativeRouteGeneration) {
+    if (active.value !== undefined) {
+      return;
+    }
+    const loop = generation.loopPlan !== undefined;
+    const waypoints = withOriginRefuels(generation.initialWaypoints, ['STL', 'FTL']);
+    const fuelUsagePercents = generation.initialWaypoints.map(
+      (_, index) => generation.loopPlan?.legs[index]?.fuelPercent ?? DEFAULT_WAYPOINT_FUEL_PERCENT,
+    );
+    const reactorUsagePercents: (number | '')[] = generation.initialWaypoints.map(
+      (_, index) => generation.loopPlan?.legs[index]?.reactorPercent ?? '',
+    );
+    const legHours = generation.loopPlan?.legs.map(leg => leg.hours) ?? [];
+    const session: InternalSession = {
+      generation,
+      waypoints,
+      fuelUsagePercents,
+      reactorUsagePercents,
+      legHours,
+    };
+    const ship = generation.candidate.ship.ship;
+    const chainName = generation.chainName.trim();
+    internal = session;
+    active.value = {
+      key: `pending-${++seq}`,
+      ship,
+      shipLabel: ship.name || ship.registration,
+      name: chainName === '' ? '新建原生 RT' : chainName,
+      chainName,
+      loop,
+      cycleHours: generation.loopPlan?.cycleHours,
+      waypoints: buildWaypointRecords(session),
+      phase: loop ? 'write' : 'scan-fuel',
+      busy: false,
+      status: loop ? '准备创建原生 RT' : `正在计算 ${ship.registration} 的各段燃料消耗`,
+      warnings: [],
+      routeCreationUnconfirmed: false,
+    };
+    void run();
+  }
+
+  function stop() {
+    controller?.abort();
+  }
+
+  function retry() {
+    void run();
+  }
+
+  function close() {
+    controller?.abort();
+    const partial = active.value?.partialRoute;
+    if (partial !== undefined) {
+      void socketDeleteRoute(partial.id).catch(() => undefined);
+    }
+    active.value = undefined;
+    internal = undefined;
+  }
+
+  async function retryEnableLoop(routeId: string) {
+    const route = await socketSetRouteRepeats(routeId, true);
+    const record = nativeRouteRecords.value[routeId];
+    if (record !== undefined) {
+      recordNativeRoute({ ...record, repeats: route.repeats === true });
+    }
+    const others = (routeWarnings.value[routeId] ?? []).filter(
+      x => !x.startsWith(LOOP_WARNING_PREFIX),
+    );
+    setRouteWarnings(routeId, others);
+  }
+
+  onBeforeUnmount(() => {
+    disposed = true;
+    controller?.abort();
+    const state = active.value;
+    const partial = state?.partialRoute;
+    if (state !== undefined && partial !== undefined) {
+      void socketDeleteRoute(partial.id).catch(() => undefined);
+      state.partialRoute = undefined;
+    }
+  });
+
+  return {
+    active,
+    completed,
+    routeWarnings,
+    start,
+    stop,
+    retry,
+    close,
+    retryEnableLoop,
+    clearRouteWarnings,
+  };
+}
