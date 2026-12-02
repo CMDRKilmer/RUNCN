@@ -594,11 +594,23 @@ const unpricedCount = computed(
 // 订阅只是把 CXOB 窗口排进队列，报价推送要晚一点才到；推荐按市价排序必须等它们落地。
 const QUOTE_WAIT_TIMEOUT_MS = 8000;
 
+// 静默期：每个物料至少有一个市场报价后再等 1.5 秒，让更便宜的市场有机会落地。
+// 只等「首个市场」会过早放行（AI1 先到、IC1 的更低报价后到，推荐就按贵价排序）；
+// 但也不能要求四个市场全齐——空盘口在 cxobStore 里和「还没回来」不可区分，会恒等到超时。
+const QUOTE_SETTLE_QUIET_MS = 1500;
+
 async function waitForQuotes(tickers: readonly string[]) {
   const deadline = Date.now() + QUOTE_WAIT_TIMEOUT_MS;
+  let pricedSince = 0;
   while (!disposed.value && Date.now() < deadline) {
-    if (tickers.every(ticker => livePrices.value[ticker] !== undefined)) {
-      return;
+    const allPriced = tickers.every(ticker => livePrices.value[ticker] !== undefined);
+    if (allPriced) {
+      pricedSince ||= Date.now();
+      if (Date.now() - pricedSince >= QUOTE_SETTLE_QUIET_MS) {
+        return;
+      }
+    } else {
+      pricedSince = 0;
     }
     await sleep(250);
   }
@@ -835,11 +847,12 @@ async function applyRecommend() {
   recommendNote.value = `建议后满足度：${parts.join(' · ')}（${notes.join('；')}）`;
 }
 
-// 送货星球在推荐之后仍可修改：foreignTarget / 基线是按「读数星球 vs 目标星球」判定的，
-// 改了目标后旧推荐的结论不再成立（可能漏掉新目标该建的建筑），直接作废旧结果。
+// 送货星球在推荐之后仍可修改。这里**不清** recommendApplied：那等于把推荐当成用户
+// 手工调整的方案，旧等级会直接导出。改为保留来源星球，由 recommendationStale 拦住导出，
+// 直到用户重新推荐，或手动调整任意等级（那样才算转成手工方案）。
+// 注记会随目的地失效，清掉避免误导；原因由 exportBlockedHint 说明。
 watch(destination, () => {
-  if (recommendApplied.value) {
-    recommendApplied.value = false;
+  if (recommendApplied.value && destination.value.trim().toUpperCase() !== recommendPlanet.value) {
     recommendNote.value = '';
   }
 });
