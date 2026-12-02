@@ -768,6 +768,8 @@ function adoptSlots() {
       if (id) {
         dispatchClientPrunMessage(UI_TILES_CHANGE_COMMAND(id, `XIT BINV ${legacyInvPlanet}`));
       }
+    } else if (legacyInv) {
+      // 认不出旧 INV 显示的是哪个基地：保持原生命令，绝不猜一个基地改过去。
     } else if (!variableMode.value || legacyProd || pinnedNaturalId.value !== undefined) {
       syncCommand(key, chosen);
     }
