@@ -1979,7 +1979,8 @@ html:not([data-rp-theme]) [class*='Button__btn'][class*='Button__dark'] {
   border: 1px solid var(--rp-ctrl-border);
 }
 
-html:not([data-rp-theme]) [class*='Button__btn'][class*='Button__dark']:hover:not(:disabled) {
+html:not([data-rp-theme])
+  [class*='Button__btn'][class*='Button__dark']:hover:not(:disabled):not(:focus-visible) {
   border-color: var(--rp-ctrl-border-strong);
 }
 
@@ -1997,7 +1998,7 @@ html:not([data-rp-theme])
     input:not([type='checkbox']):not([type='radio']):not([type='range']),
     select,
     textarea
-  ):hover:not(:disabled) {
+  ):hover:not(:disabled):not(:focus-visible) {
   border-color: var(--rp-ctrl-border-strong);
 }
 
