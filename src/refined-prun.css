@@ -2249,6 +2249,164 @@ html[data-rp-theme][data-rp-theme] .rc-slider-handle:active {
   box-shadow: 0 0 0 3px var(--rp-ctrl-ring) !important;
 }
 
+/* ============================================================
+   第 2 批全主题组件视觉统一：
+   1) 窗口与磁贴壳（不给 Window__window 加实边框，保持 428px 盒模型不变，不设 overflow 避免裁切缩放角/气泡）
+   2) 物料与建筑图标 + GridItemView 选中态
+   3) 表格、表单行、通知列表
+   4) 顶栏 / 侧栏快捷按钮与链接微交互
+   ============================================================ */
+html [class*='Window__window'] {
+  border-radius: var(--rp-pop-radius);
+}
+
+html:not([data-rp-theme]) [class*='Window__window'] {
+  box-shadow:
+    0 0 0 1px var(--rp-pop-border),
+    var(--rp-pop-shadow);
+}
+
+html [class*='Window__header'] {
+  border-radius: var(--rp-pop-radius) var(--rp-pop-radius) 0 0;
+}
+
+html [class*='TileFrame__frame'] {
+  border-radius: var(--rp-ctrl-radius);
+}
+
+html [class*='TileControls__control'],
+html[data-rp-theme][data-rp-theme] [class*='TileControls__control'] {
+  border-radius: var(--rp-ctrl-radius);
+  transition:
+    background-color 100ms ease,
+    color 100ms ease;
+}
+
+html [class*='TileControls__control']:hover,
+html[data-rp-theme][data-rp-theme] [class*='TileControls__control']:hover {
+  background-color: var(--rp-pop-hover) !important;
+}
+
+html [class*='TileControls__control']:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--rp-ctrl-ring);
+}
+
+/* 通用分区标题（排除带 data-label 的 INV/SHPI 分类徽标与 CONTD 内联发送标题） */
+html [class*='SectionHeader__container']:not([data-label]):not([data-rp-send-title]) {
+  letter-spacing: 0.02em;
+  border-bottom: 1px solid var(--rp-pop-border-subtle);
+}
+
+/* 物料 / 建筑图标与网格选中态 */
+html [class*='ColoredIcon__container'],
+html [class*='BuildingIcon__container'] {
+  border-radius: var(--rp-ctrl-radius);
+  overflow: hidden;
+  transition:
+    border-color 110ms ease,
+    filter 110ms ease;
+}
+
+html [class*='ColoredIcon__container']:hover,
+html [class*='BuildingIcon__container']:hover {
+  filter: brightness(1.06);
+}
+
+html [class*='MaterialIcon__indicator']:not([class*='Container']) {
+  border-radius: 2px;
+  font-variant-numeric: tabular-nums;
+}
+
+html [class*='GridItemView__container'],
+html[data-rp-theme][data-rp-theme] [class*='GridItemView__container'] {
+  border-radius: var(--rp-ctrl-radius);
+  transition:
+    background-color 110ms ease,
+    border-color 110ms ease;
+}
+
+html [class*='GridItemView__container']:not([class*='GridItemView__selected']):hover,
+html[data-rp-theme][data-rp-theme]
+  [class*='GridItemView__container']:not([class*='GridItemView__selected']):hover {
+  background-color: var(--rp-pop-hover) !important;
+}
+
+/* 表格（含原样主题等宽数字与行悬停过渡）、表单行与通知列表 */
+html table {
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: 'tnum' 1;
+}
+
+html table tbody tr {
+  transition: background-color 90ms ease;
+}
+
+html:not([data-rp-theme]) table tbody tr:hover {
+  background-color: var(--rp-pop-hover);
+}
+
+html [class*='FormComponent__container'] {
+  transition: background-color 100ms ease;
+}
+
+html [class*='AlertListItem__container'],
+html[data-rp-theme][data-rp-theme] [class*='AlertListItem__container'] {
+  border-radius: var(--rp-ctrl-radius);
+  transition: background-color 100ms ease;
+}
+
+html [class*='AlertListItem__container']:hover,
+html[data-rp-theme][data-rp-theme] [class*='AlertListItem__container']:hover {
+  background-color: var(--rp-pop-hover) !important;
+}
+
+/* 顶栏 / 侧栏快捷按钮与链接微交互 */
+html [class*='HeadItem__container'],
+html[data-rp-theme][data-rp-theme] [class*='HeadItem__container'] {
+  border-radius: var(--rp-ctrl-radius);
+  transition:
+    background-color 110ms ease,
+    color 110ms ease;
+}
+
+html [class*='HeadItem__container']:hover,
+html[data-rp-theme][data-rp-theme] [class*='HeadItem__container']:hover {
+  background-color: var(--rp-pop-hover) !important;
+}
+
+html [class*='HeadItem__indicator'],
+html[data-rp-theme][data-rp-theme] [class*='HeadItem__indicator'] {
+  border-radius: 2px 2px 0 0;
+}
+
+html [class*='Frame__toggle']:not([class*='Indicator']),
+html[data-rp-theme][data-rp-theme] [class*='Frame__toggle']:not([class*='Indicator']) {
+  border-radius: var(--rp-ctrl-radius);
+  transition: background-color 110ms ease;
+}
+
+html [class*='Frame__toggle']:not([class*='Indicator']):hover,
+html[data-rp-theme][data-rp-theme] [class*='Frame__toggle']:not([class*='Indicator']):hover {
+  background-color: var(--rp-pop-hover) !important;
+}
+
+html [class*='Frame__toggleIndicator'],
+html[data-rp-theme][data-rp-theme] [class*='Frame__toggleIndicator'] {
+  border-radius: 0 2px 2px 0;
+}
+
+html [class*='Link__link'] {
+  text-underline-offset: 2px;
+  transition:
+    color 100ms ease,
+    text-decoration-color 100ms ease;
+}
+
+html [class*='Link__link']:hover {
+  text-decoration: underline;
+}
+
 /* Firefox 不支持 ::-webkit-scrollbar，用标准 thin 滚动条保持列表清爽。 */
 @supports not selector(::-webkit-scrollbar) {
   .rp-select-menu,
