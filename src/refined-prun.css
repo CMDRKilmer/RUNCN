@@ -2029,10 +2029,12 @@ html:not([data-rp-theme]) progress::-webkit-progress-bar {
 
 html:not([data-rp-theme]) progress::-webkit-progress-value {
   border-radius: 999px;
+  background-color: var(--rp-progress-primary);
 }
 
 html:not([data-rp-theme]) progress::-moz-progress-bar {
   border-radius: 999px;
+  background-color: var(--rp-progress-primary);
 }
 
 html:not([data-rp-theme]) [class*='ProgressBar__primary']::-webkit-progress-value {
