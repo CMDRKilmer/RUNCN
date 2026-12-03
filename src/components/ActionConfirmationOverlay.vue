@@ -9,20 +9,59 @@ const { confirmLabel = '确认', onClose } = defineProps<{
   onConfirm: () => void;
 }>();
 
+const cardRef = ref<HTMLElement | null>(null);
+let previousFocus: HTMLElement | null = null;
 let unregisterEscape: (() => void) | undefined;
 
+function getFocusableButtons() {
+  if (!cardRef.value) {
+    return [];
+  }
+  return Array.from(cardRef.value.querySelectorAll<HTMLElement>('button:not(:disabled)'));
+}
+
+function onCardKeyDown(e: KeyboardEvent) {
+  if (e.key !== 'Tab') {
+    return;
+  }
+  const buttons = getFocusableButtons();
+  if (buttons.length === 0) {
+    return;
+  }
+  const first = buttons.at(0)!;
+  const last = buttons.at(-1)!;
+  const active = document.activeElement;
+  if (e.shiftKey) {
+    if (active === first || !cardRef.value?.contains(active)) {
+      e.preventDefault();
+      last.focus();
+    }
+  } else if (active === last || !cardRef.value?.contains(active)) {
+    e.preventDefault();
+    first.focus();
+  }
+}
+
 onMounted(() => {
+  previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   unregisterEscape = registerEscapeHandler(onClose);
+  void nextTick(() => {
+    getFocusableButtons().at(0)?.focus();
+  });
 });
 
 onBeforeUnmount(() => {
   unregisterEscape?.();
+  if (previousFocus?.isConnected) {
+    previousFocus.focus();
+  }
 });
 </script>
 
 <template>
   <div :class="[C.ActionConfirmationOverlay.container, C.ActionFeedback.overlay, $style.backdrop]">
     <div
+      ref="cardRef"
       role="alertdialog"
       aria-modal="true"
       :class="[
@@ -30,7 +69,8 @@ onBeforeUnmount(() => {
         C.ActionFeedback.message,
         C.fonts.fontRegular,
         $style.card,
-      ]">
+      ]"
+      @keydown="onCardKeyDown">
       <span :class="[C.fonts.fontRegular, C.type.typeLarger, $style.title]">需要确认</span>
       <span
         :class="[

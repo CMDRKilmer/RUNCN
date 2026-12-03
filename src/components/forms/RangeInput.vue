@@ -54,7 +54,8 @@ const fillPercent = computed(() => {
 
 .input::-webkit-slider-runnable-track {
   width: 100%;
-  height: 5px;
+  height: 6px;
+  box-sizing: border-box;
   border-radius: 999px;
   border: 1px solid var(--rp-pop-border-subtle);
   cursor: pointer;
@@ -69,7 +70,8 @@ const fillPercent = computed(() => {
 
 .input::-moz-range-track {
   width: 100%;
-  height: 5px;
+  height: 6px;
+  box-sizing: border-box;
   border-radius: 999px;
   border: 1px solid var(--rp-pop-border-subtle);
   cursor: pointer;
@@ -77,7 +79,7 @@ const fillPercent = computed(() => {
 }
 
 .input::-moz-range-progress {
-  height: 5px;
+  height: 6px;
   border-radius: 999px;
   background-color: var(--rp-ctrl-thumb);
 }
@@ -85,8 +87,9 @@ const fillPercent = computed(() => {
 .input::-webkit-slider-thumb {
   margin-left: 0;
   margin-top: -5px;
-  width: 13px;
-  height: 13px;
+  width: 14px;
+  height: 14px;
+  box-sizing: border-box;
   cursor: pointer;
   border-radius: 999px;
   border: 2px solid var(--rp-ctrl-thumb);
@@ -101,8 +104,8 @@ const fillPercent = computed(() => {
 }
 
 .input::-moz-range-thumb {
-  width: 13px;
-  height: 13px;
+  width: 14px;
+  height: 14px;
   box-sizing: border-box;
   cursor: pointer;
   border-radius: 999px;
