@@ -22,6 +22,7 @@ const props = withDefaults(
 const VIEWPORT_GAP = 8;
 const MENU_GAP = 3;
 const MAX_MENU_HEIGHT = 260;
+const HIDDEN_MENU_STYLE: CSSProperties = { visibility: 'hidden', top: '-9999px', left: '0px' };
 
 const instanceId = useId();
 const listboxId = `rp-select-list-${instanceId}`;
@@ -30,7 +31,7 @@ const triggerRef = ref<HTMLButtonElement | null>(null);
 const menuRef = ref<HTMLUListElement | null>(null);
 const open = ref(false);
 const activeIndex = ref(-1);
-const menuStyle = ref<CSSProperties>({ display: 'none' });
+const menuStyle = ref<CSSProperties>(HIDDEN_MENU_STYLE);
 
 const normalizedOptions = computed(() =>
   props.options.map(x => (typeof x === 'string' ? { label: x, value: x } : x)),
@@ -112,6 +113,7 @@ function openMenu() {
     return;
   }
   activeIndex.value = selectedIndex.value >= 0 ? selectedIndex.value : 0;
+  menuStyle.value = HIDDEN_MENU_STYLE;
   open.value = true;
   void nextTick(() => {
     updatePosition();
