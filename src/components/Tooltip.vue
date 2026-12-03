@@ -28,6 +28,8 @@ let el: HTMLDivElement | null = null;
 let ro: ResizeObserver | null = null;
 let hoveringTarget = false;
 let hoveringPortal = false;
+let shouldShow = false;
+let showRaf: number | null = null;
 let hideTimeout: number | null = null;
 
 function resolveMaxWidth() {
@@ -137,9 +139,15 @@ function show() {
     clearTimeout(hideTimeout);
     hideTimeout = null;
   }
+  if (showRaf !== null) {
+    cancelAnimationFrame(showRaf);
+    showRaf = null;
+  }
+  shouldShow = true;
 
-  requestAnimationFrame(() => {
-    if (!el || (!hoveringTarget && !hoveringPortal)) {
+  showRaf = requestAnimationFrame(() => {
+    showRaf = null;
+    if (!el || !shouldShow) {
       return;
     }
     el.dataset.rpVisible = 'on';
@@ -155,6 +163,11 @@ function scheduleHide(delay = 80) {
       hideTimeout = null;
       return;
     }
+    shouldShow = false;
+    if (showRaf !== null) {
+      cancelAnimationFrame(showRaf);
+      showRaf = null;
+    }
     if (!el) {
       return;
     }
@@ -166,6 +179,11 @@ function scheduleHide(delay = 80) {
 function hide() {
   // Immediate hide (used for blur/scroll/resize).
   hoveringPortal = false;
+  shouldShow = false;
+  if (showRaf !== null) {
+    cancelAnimationFrame(showRaf);
+    showRaf = null;
+  }
   if (hideTimeout !== null) {
     clearTimeout(hideTimeout);
     hideTimeout = null;
@@ -177,6 +195,11 @@ function hide() {
 }
 
 function removeEl() {
+  shouldShow = false;
+  if (showRaf !== null) {
+    cancelAnimationFrame(showRaf);
+    showRaf = null;
+  }
   if (el) {
     el.removeEventListener('mouseenter', onPortalEnter);
     el.removeEventListener('mouseleave', onPortalLeave);

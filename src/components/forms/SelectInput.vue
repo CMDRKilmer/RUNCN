@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { CSSProperties } from 'vue';
+import { useId, type CSSProperties } from 'vue';
 
 const model = defineModel<string>();
 
@@ -23,6 +23,8 @@ const VIEWPORT_GAP = 8;
 const MENU_GAP = 3;
 const MAX_MENU_HEIGHT = 260;
 
+const instanceId = useId();
+const listboxId = `rp-select-list-${instanceId}`;
 const rootRef = ref<HTMLElement | null>(null);
 const triggerRef = ref<HTMLButtonElement | null>(null);
 const menuRef = ref<HTMLUListElement | null>(null);
@@ -39,11 +41,21 @@ const selectedIndex = computed(() =>
 );
 
 const displayLabel = computed(() => {
-  const current = normalizedOptions.value.at(selectedIndex.value);
-  if (current !== undefined) {
-    return current.label;
+  if (selectedIndex.value < 0) {
+    return model.value ?? '';
   }
-  return model.value ?? '';
+  return normalizedOptions.value.at(selectedIndex.value)?.label ?? '';
+});
+
+function optionId(index: number) {
+  return `${listboxId}-opt-${index}`;
+}
+
+const activeOptionId = computed(() => {
+  if (!open.value || activeIndex.value < 0 || activeIndex.value >= normalizedOptions.value.length) {
+    return undefined;
+  }
+  return optionId(activeIndex.value);
 });
 
 function updatePosition() {
@@ -120,6 +132,14 @@ function toggleMenu() {
 }
 
 function selectOption(optionValue: string) {
+  if (props.disabled) {
+    closeMenu();
+    return;
+  }
+  if (!normalizedOptions.value.some(x => x.value === optionValue)) {
+    closeMenu();
+    return;
+  }
   model.value = optionValue;
   closeMenu();
   triggerRef.value?.focus();
@@ -223,6 +243,15 @@ watch(open, isOpen => {
   }
 });
 
+watch(
+  () => props.disabled,
+  isDisabled => {
+    if (isDisabled && open.value) {
+      closeMenu();
+    }
+  },
+);
+
 onBeforeUnmount(() => {
   unbindGlobalListeners();
 });
@@ -240,6 +269,8 @@ onBeforeUnmount(() => {
       class="rp-select-trigger"
       :aria-expanded="open"
       aria-haspopup="listbox"
+      :aria-controls="open ? listboxId : undefined"
+      :aria-activedescendant="activeOptionId"
       :disabled="disabled"
       @click="toggleMenu"
       @keydown="onKeyDown">
@@ -256,18 +287,20 @@ onBeforeUnmount(() => {
     <Teleport to="body">
       <ul
         v-if="open && normalizedOptions.length > 0"
+        :id="listboxId"
         ref="menuRef"
         role="listbox"
         class="rp-select-menu"
         :style="menuStyle">
         <li
           v-for="(option, idx) in normalizedOptions"
+          :id="optionId(idx)"
           :key="option.value"
           role="option"
           class="rp-select-option"
           :aria-selected="option.value === model"
           :data-rp-active="idx === activeIndex ? 'on' : undefined"
-          @mousedown.prevent="selectOption(option.value)"
+          @mousedown.left.prevent="selectOption(option.value)"
           @mouseenter="activeIndex = idx">
           <span class="rp-select-label">{{ option.label }}</span>
           <span v-if="option.value === model" class="rp-select-check" aria-hidden="true">✓</span>
