@@ -2171,7 +2171,7 @@ html [class*='ActionBar__container'] {
 }
 
 html .rp-cargo-track {
-  border-radius: 3px;
+  border-radius: var(--rp-ctrl-radius);
   overflow: hidden;
 }
 
