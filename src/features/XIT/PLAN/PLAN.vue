@@ -36,6 +36,7 @@ import PrunButton from '@src/components/PrunButton.vue';
 import MaterialIcon from '@src/components/MaterialIcon.vue';
 import Active from '@src/components/forms/Active.vue';
 import SelectInput from '@src/components/forms/SelectInput.vue';
+import SuggestInput from '@src/components/forms/SuggestInput.vue';
 import NumberInput from '@src/components/forms/NumberInput.vue';
 import RadioItem from '@src/components/forms/RadioItem.vue';
 import SavePlanOverlay from '@src/features/XIT/PLAN/SavePlanOverlay.vue';
@@ -1038,7 +1039,11 @@ const planetSuggestions = computed(() => {
   }
   return (planetsStore.all.value ?? [])
     .filter(p => p.naturalId.toLowerCase().includes(input) || p.name.toLowerCase().includes(input))
-    .slice(0, 20);
+    .slice(0, 20)
+    .map(p => ({
+      value: p.naturalId,
+      label: p.name !== p.naturalId ? p.name : undefined,
+    }));
 });
 
 function addCoreIfMissing() {
@@ -1116,17 +1121,11 @@ function wfOk(tier: WfTier): boolean {
       <!-- 顶部参数行 -->
       <div :class="$style.paramRow">
         <Active label="星球">
-          <input
+          <SuggestInput
             v-model="planet"
-            type="text"
+            :options="planetSuggestions"
             placeholder="星球标识符或名称"
-            list="bplan-planet-list"
             :class="$style.planetInput" />
-          <datalist id="bplan-planet-list">
-            <option v-for="p in planetSuggestions" :key="p.naturalId" :value="p.naturalId">
-              {{ p.name }}
-            </option>
-          </datalist>
         </Active>
         <Active label="许可证">
           <NumberInput :model-value="permits" @update:model-value="v => (permits = v ?? 1)" />

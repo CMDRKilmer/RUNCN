@@ -55,7 +55,9 @@ export function ensureSitesLoaded() {
   if (sitesStore.fetched.value) {
     return Promise.resolve();
   }
-  sitesLoadPromise ??= loadSites();
+  sitesLoadPromise ??= loadSites().finally(() => {
+    sitesLoadPromise = undefined;
+  });
   return sitesLoadPromise;
 }
 

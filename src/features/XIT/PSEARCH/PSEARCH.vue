@@ -8,12 +8,12 @@
 // 也从这里一键进入，省掉「记住编码再敲命令」这一步。
 import PrunButton from '@src/components/PrunButton.vue';
 import ColoredIcon from '@src/components/ColoredIcon.vue';
+import SelectInput from '@src/components/forms/SelectInput.vue';
 import TextInput from '@src/components/forms/TextInput.vue';
 import { showBuffer } from '@src/infrastructure/prun-ui/buffers';
 import { vFloatingTip } from '@src/utils/floating-tooltip';
 import { materialsStore } from '@src/infrastructure/prun-api/data/materials';
 import { sitesStore } from '@src/infrastructure/prun-api/data/sites';
-import { getStarName, getStarNaturalId, starsStore } from '@src/infrastructure/prun-api/data/stars';
 import {
   getEntityNameFromAddress,
   getEntityNaturalIdFromAddress,
@@ -40,7 +40,6 @@ import {
   CX_SYSTEMS,
   jumpsFor,
   jumpsToSystem,
-  resolveJumpOrigin,
   systemOfPlanet,
   type ExchangeCode,
 } from './psearch-jumps';
@@ -68,7 +67,7 @@ const needWarehouse = ref(false);
 const needAdm = ref(false);
 const needShipyard = ref(false);
 const resourceTicker = ref('');
-// 跃迁跳数上限（输入框用字符串，空 = 不限）；起点默认「最近交易所」，也可输入自选星球/星系。
+// 跃迁跳数上限（输入框用字符串，空 = 不限）；起点默认「最近交易所」，也可从下拉框选自有基地。
 const jumpLimitText = ref('');
 const jumpLimit = computed<number | undefined>(() => {
   const raw = jumpLimitText.value.trim();
@@ -77,101 +76,83 @@ const jumpLimit = computed<number | undefined>(() => {
 });
 const jumpTarget = ref<'nearest' | ExchangeCode>('nearest');
 const jumpOriginText = ref('');
-const jumpOriginListId = `psearch-jump-origin-${Math.random().toString(36).slice(2, 8)}`;
 const JUMP_TARGETS = Object.keys(CX_SYSTEMS) as ExchangeCode[];
 
-const starRefs = computed(() =>
-  (starsStore.all.value ?? []).map(x => ({
-    id: getStarNaturalId(x),
-    name: getStarName(x),
-  })),
-);
-
-const starNameById = computed(() => {
-  const map = new Map<string, string>();
-  for (const star of starRefs.value) {
-    map.set(star.id.toUpperCase(), star.name);
-  }
-  return map;
-});
-
-const systemList = computed(() => {
+const baseOrigins = computed(() => {
+  const bases: { id: string; name?: string; label: string }[] = [];
   const seen = new Set<string>();
-  const list: { id: string; name: string }[] = [];
-  for (const planet of cache.value?.planets ?? []) {
-    const id = systemOfPlanet(planet.id);
-    if (seen.has(id)) {
+  for (const site of sitesStore.all.value ?? []) {
+    const id = getEntityNaturalIdFromAddress(site.address);
+    if (id === undefined || seen.has(id)) {
       continue;
     }
     seen.add(id);
-    list.push({ id, name: starNameById.value.get(id) ?? '' });
+    const name = getEntityNameFromAddress(site.address);
+    bases.push({
+      id,
+      name,
+      label: name !== undefined && name !== id ? `${id} · ${name}` : id,
+    });
   }
-  return list;
+  return bases;
 });
 
-const resolvedJumpOrigin = computed(() =>
-  resolveJumpOrigin(jumpOriginText.value, cache.value?.planets ?? [], starRefs.value),
+const jumpOriginOptions = computed(() => [
+  { value: '', label: '不指定（按交易所）' },
+  ...baseOrigins.value.map(x => ({ value: x.id, label: x.label })),
+]);
+
+const selectedBaseOrigin = computed(() => {
+  const raw = jumpOriginText.value.trim();
+  if (raw === '') {
+    return undefined;
+  }
+  const upper = raw.toUpperCase();
+  const byId = baseOrigins.value.find(x => x.id.toUpperCase() === upper);
+  if (byId !== undefined) {
+    return byId;
+  }
+  const lower = raw.toLowerCase();
+  const byName = baseOrigins.value.filter(x => x.name?.toLowerCase() === lower);
+  return byName.length === 1 ? byName.at(0) : undefined;
+});
+
+watch(
+  [() => sitesStore.fetched.value, baseOrigins, jumpOriginText],
+  ([fetched]) => {
+    if (!fetched || jumpOriginText.value.trim() === '') {
+      return;
+    }
+    const matchedBase = selectedBaseOrigin.value;
+    if (matchedBase !== undefined) {
+      if (jumpOriginText.value !== matchedBase.id) {
+        jumpOriginText.value = matchedBase.id;
+      }
+      return;
+    }
+    jumpOriginText.value = '';
+  },
+  { immediate: true },
 );
 
-const jumpOriginInvalid = computed(
-  () => jumpOriginText.value.trim() !== '' && resolvedJumpOrigin.value === undefined,
-);
+const selectedJumpOriginValue = computed(() => selectedBaseOrigin.value?.id ?? '');
+
+const resolvedJumpOrigin = computed(() => {
+  const base = selectedBaseOrigin.value;
+  if (base === undefined) {
+    return undefined;
+  }
+  return {
+    system: systemOfPlanet(base.id),
+    label: base.id,
+    name: base.name,
+  };
+});
 
 function selectJumpPreset(target: 'nearest' | ExchangeCode) {
   jumpTarget.value = target;
   jumpOriginText.value = '';
 }
-
-const jumpOriginSuggestions = computed(() => {
-  const query = jumpOriginText.value.trim().toLowerCase();
-  if (query === '') {
-    const bases: { value: string; label: string }[] = [];
-    for (const site of sitesStore.all.value ?? []) {
-      const id = getEntityNaturalIdFromAddress(site.address);
-      if (id === undefined) {
-        continue;
-      }
-      const name = getEntityNameFromAddress(site.address);
-      bases.push({
-        value: id,
-        label: name !== undefined && name !== id ? `${name}（自有基地）` : '自有基地',
-      });
-    }
-    return bases;
-  }
-  const results: { value: string; label: string }[] = [];
-  const seen = new Set<string>();
-  let systemCount = 0;
-  for (const sys of systemList.value) {
-    if (systemCount >= 8) {
-      break;
-    }
-    if (sys.id.toLowerCase().includes(query) || sys.name.toLowerCase().includes(query)) {
-      seen.add(sys.id);
-      results.push({
-        value: sys.id,
-        label: sys.name !== '' && sys.name !== sys.id ? `${sys.name}（星系）` : '星系',
-      });
-      systemCount++;
-    }
-  }
-  for (const planet of cache.value?.planets ?? []) {
-    if (results.length >= 20) {
-      break;
-    }
-    if (
-      !seen.has(planet.id) &&
-      (planet.id.toLowerCase().includes(query) || planet.name.toLowerCase().includes(query))
-    ) {
-      seen.add(planet.id);
-      results.push({
-        value: planet.id,
-        label: planet.name !== planet.id ? planet.name : '',
-      });
-    }
-  }
-  return results;
-});
 
 // ── 失业人口（人口报告）──
 // 索引里没有人口字段，单独走 `POST /data/planets/popr/`（一次最多 200 颗），
@@ -220,6 +201,17 @@ const wfActive = computed(() => WF_KEYS.some(key => asNumber(wfFilter.value[key]
 
 const sortKey = ref<'fertility' | 'plots' | 'jumps'>('jumps');
 const limit = ref(120);
+
+const SURFACE_OPTIONS = [
+  { value: 'any', label: '任意' },
+  { value: 'rock', label: '岩质（可建基地）' },
+  { value: 'gas', label: '气态' },
+];
+const SORT_OPTIONS = [
+  { value: 'jumps', label: '跃迁距离' },
+  { value: 'fertility', label: '肥沃度' },
+  { value: 'plots', label: '空闲地块' },
+];
 
 const TRAIT_LABELS: Record<PlanetTrait, string> = { LOW: '低', NORMAL: '中', HIGH: '高' };
 const TRAITS: PlanetTrait[] = ['LOW', 'NORMAL', 'HIGH'];
@@ -496,7 +488,7 @@ const activeFilterCount = computed(() => {
   if (jumpLimit.value !== undefined) {
     n++;
   }
-  if (jumpOriginText.value.trim() !== '') {
+  if (resolvedJumpOrigin.value !== undefined) {
     n++;
   }
   if (wfActive.value) {
@@ -522,7 +514,7 @@ function fertilityText(planet: SearchPlanet): string {
 }
 
 /**
- * 该星球到当前跃迁起点的跳数：填写了有效自选星球/星系时按自选起点算，
+ * 该星球到当前跃迁起点的跳数：选择了自有基地时按该基地算，
  * 否则按所选交易所或「最近交易所」算。星图未就绪时返回 undefined（表格显示「—」，排序排到最后）。
  */
 function jumpOf(planet: SearchPlanet): { code?: ExchangeCode; value: number } | undefined {
@@ -564,9 +556,9 @@ const jumpColTip = computed(() => {
   if (origin === undefined) {
     return undefined;
   }
-  return origin.label === origin.system
-    ? `起点星系：${origin.system}`
-    : `起点：${origin.label}（${origin.system}）`;
+  const namePart =
+    origin.name !== undefined && origin.name !== origin.label ? ` ${origin.name}` : '';
+  return `起点基地：${origin.label}${namePart}（${origin.system}）`;
 });
 
 /** 物料中文名，给小卡片做 title。 */
@@ -788,6 +780,11 @@ const resourceOptions = computed(() => {
     });
 });
 
+const resourceSelectOptions = computed(() => [
+  { value: '', label: '不限' },
+  ...resourceOptions.value,
+]);
+
 function dataAge(): string {
   const savedAt = cache.value?.savedAt;
   if (savedAt === undefined) {
@@ -934,11 +931,13 @@ function topResources(planet: SearchPlanet) {
         </label>
         <label :class="$style.field">
           <span>地表</span>
-          <select v-model="surfaceMode" :class="$style.select">
-            <option value="any">任意</option>
-            <option value="rock">岩质（可建基地）</option>
-            <option value="gas">气态</option>
-          </select>
+          <SelectInput
+            :model-value="surfaceMode"
+            :options="SURFACE_OPTIONS"
+            :width="124"
+            aria-label="地表"
+            :class="$style.selectInput"
+            @update:model-value="surfaceMode = ($event ?? 'any') as 'any' | 'rock' | 'gas'" />
         </label>
         <label :class="$style.field">
           <span>肥沃度 ≥</span>
@@ -961,21 +960,26 @@ function topResources(planet: SearchPlanet) {
         </label>
         <label :class="$style.field">
           <span>含自然资源</span>
-          <select v-model="resourceTicker" :class="$style.select">
-            <option value="">不限</option>
-            <option v-for="option in resourceOptions" :key="option.value" :value="option.value">
-              {{ option.label }}
-            </option>
-          </select>
+          <SelectInput
+            :model-value="resourceTicker"
+            :options="resourceSelectOptions"
+            :width="140"
+            aria-label="含自然资源"
+            :class="$style.selectInput"
+            @update:model-value="resourceTicker = $event ?? ''" />
         </label>
-        <div :class="$style.field">
+        <label :class="$style.field">
           <span>排序</span>
-          <select v-model="sortKey" :class="$style.select">
-            <option value="jumps">跃迁距离</option>
-            <option value="fertility">肥沃度</option>
-            <option value="plots">空闲地块</option>
-          </select>
-        </div>
+          <SelectInput
+            :model-value="sortKey"
+            :options="SORT_OPTIONS"
+            :width="96"
+            aria-label="排序"
+            :class="$style.selectInput"
+            @update:model-value="
+              sortKey = ($event ?? 'jumps') as 'fertility' | 'plots' | 'jumps'
+            " />
+        </label>
       </div>
 
       <div :class="$style.filterRow">
@@ -1146,26 +1150,17 @@ function topResources(planet: SearchPlanet) {
               @click="selectJumpPreset(code)">
               {{ code }}
             </button>
-            <input
-              v-model="jumpOriginText"
-              v-floating-tip="'输入星球 ID、星球名或星系 ID 作跃迁起点；留空使用左侧交易所快捷按钮'"
-              :list="jumpOriginListId"
+            <SelectInput
+              :model-value="selectedJumpOriginValue"
+              :options="jumpOriginOptions"
+              :width="156"
+              :disabled="baseOrigins.length === 0"
+              aria-label="自选基地"
               :class="[
-                $style.jumpOriginInput,
-                resolvedJumpOrigin !== undefined && $style.jumpOriginActive,
-                jumpOriginInvalid && $style.jumpOriginInvalid,
+                $style.jumpOriginSelect,
+                resolvedJumpOrigin !== undefined && $style.jumpOriginSelectActive,
               ]"
-              type="text"
-              placeholder="自选星球/星系"
-              autocomplete="off"
-              data-1p-ignore="true"
-              data-lpignore="true" />
-            <datalist :id="jumpOriginListId">
-              <option v-for="item in jumpOriginSuggestions" :key="item.value" :value="item.value">
-                {{ item.label }}
-              </option>
-            </datalist>
-            <span v-if="jumpOriginInvalid" :class="$style.jumpWarn">未识别起点</span>
+              @update:model-value="jumpOriginText = $event ?? ''" />
             <input
               :value="jumpLimitText"
               :class="$style.wfInput"
@@ -1395,30 +1390,45 @@ function topResources(planet: SearchPlanet) {
   flex: 1;
 }
 
-.select,
 .number {
+  box-sizing: border-box;
+  width: 76px;
+  min-width: 0;
   height: 22px;
-  min-width: 96px;
   padding: 0 4px;
+  border: 1px solid var(--rp-ctrl-border);
+  border-radius: var(--rp-ctrl-radius);
+  background: var(--rp-ctrl-bg);
+  color: var(--rp-ctrl-text);
   font: inherit;
+  font-size: 11.5px;
+  text-align: right;
+}
+
+.selectInput {
+  margin-left: 0;
+}
+
+.selectInput :global(.rp-select-trigger) {
+  height: 22px;
+  min-height: 22px;
+  padding: 0 6px;
   font-size: 11.5px;
 }
 
 /* TextInput 组件自带一套更大的输入样式，和旁边的 select / number 不齐。
-   只改这一处的内层 input，让首行五个控件同高同字号。 */
+   只改这一处的内层 input，让首行控件同高同字号并随主题配色。 */
 .keywordInput input {
   box-sizing: border-box;
   height: 22px;
   min-width: 96px;
-  padding: 0 4px;
+  padding: 0 5px;
+  border: 1px solid var(--rp-ctrl-border);
+  border-radius: var(--rp-ctrl-radius);
+  background: var(--rp-ctrl-bg);
+  color: var(--rp-ctrl-text);
   font: inherit;
   font-size: 11.5px;
-}
-
-.number {
-  width: 76px;
-  min-width: 0;
-  text-align: right;
 }
 
 .chips {
@@ -1477,25 +1487,20 @@ function topResources(planet: SearchPlanet) {
   text-overflow: ellipsis;
 }
 
-.jumpOriginInput {
-  width: 124px;
+.jumpOriginSelect {
+  margin-left: 0;
+}
+
+.jumpOriginSelect :global(.rp-select-trigger) {
   height: 20px;
-  border: 1px solid rgba(128, 128, 128, 0.35);
-  border-radius: 2px;
-  background: transparent;
-  color: inherit;
-  font: inherit;
+  min-height: 20px;
+  padding: 0 6px;
   font-size: 11px;
-  padding: 0 5px;
 }
 
-.jumpOriginActive {
-  border-color: rgb(112, 160, 214);
-  background: rgba(112, 160, 214, 0.2);
-}
-
-.jumpOriginInvalid {
-  border-color: rgb(229, 115, 115);
+.jumpOriginSelectActive :global(.rp-select-trigger) {
+  border-color: var(--rp-ctrl-focus);
+  background: var(--rp-pop-selected);
 }
 
 .jumpCode {
@@ -1512,12 +1517,6 @@ function topResources(planet: SearchPlanet) {
 .jumpUnit {
   color: rgb(148, 158, 166);
   font-size: 11px;
-}
-
-.jumpWarn {
-  color: rgb(229, 115, 115);
-  font-size: 11px;
-  white-space: nowrap;
 }
 
 .wfInput {
@@ -1611,10 +1610,10 @@ function topResources(planet: SearchPlanet) {
   position: sticky;
   top: 0;
   z-index: 1;
-  background: rgb(232, 237, 241);
+  background: var(--rp-pop-header-bg);
   text-align: left;
   font-weight: 600;
-  color: rgb(140, 152, 162);
+  color: var(--rp-pop-text-secondary);
   padding: 3px 6px;
   border-bottom: 1px solid rgba(128, 128, 128, 0.3);
   white-space: nowrap;

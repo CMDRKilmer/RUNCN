@@ -15,8 +15,9 @@ const props = withDefaults(
     options: Option[];
     width?: number | string;
     disabled?: boolean;
+    ariaLabel?: string;
   }>(),
-  { width: 158, disabled: false },
+  { width: 158, disabled: false, ariaLabel: undefined },
 );
 
 const VIEWPORT_GAP = 8;
@@ -214,6 +215,14 @@ function onDocumentMouseDown(e: MouseEvent) {
   if (rootRef.value?.contains(target) || menuRef.value?.contains(target)) {
     return;
   }
+  const labels = triggerRef.value?.labels;
+  if (labels !== null && labels !== undefined) {
+    for (const label of labels) {
+      if (label.contains(target)) {
+        return;
+      }
+    }
+  }
   closeMenu();
 }
 
@@ -269,6 +278,7 @@ onBeforeUnmount(() => {
       type="button"
       role="combobox"
       class="rp-select-trigger"
+      :aria-label="ariaLabel"
       :aria-expanded="open"
       aria-haspopup="listbox"
       :aria-controls="open ? listboxId : undefined"

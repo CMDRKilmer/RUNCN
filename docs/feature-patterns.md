@@ -135,7 +135,7 @@ applyCssRule(`.${C.Frame.logo}`, $style.logo);
 ### Known limitations
 
 - `C.ColoredValue` only exposes `.positive` and `.negative`. There is no `.danger`/`.warning`. For three-tier color coding (red/orange/green), fall back to inline `style` on the element: `style="color: #d9534f"` (red), `style="color: #f0ad4e"` (orange), `style="color: #5cb85c"` (green).
-- `C.Select` does not exist. For `<select>` elements in Vue templates, use `SelectInput.vue` (custom Teleport dropdown with `.rp-select-trigger` / `.rp-select-menu`, consistent across Chrome/Edge/Firefox; compact callers target `:global(.rp-select-trigger)`) or a plain `<select>` (globally styled with `color-scheme` + progressive `appearance: base-select`). For date inputs, use `DateInput.vue` (custom Teleport calendar popover with `.rp-date-trigger` / `.rp-date-popover`, consistent across all themes and Firefox).
+- `C.Select` does not exist. For `<select>` elements in Vue templates, use `SelectInput.vue` (custom Teleport dropdown with `.rp-select-trigger` / `.rp-select-menu`, consistent across Chrome/Edge/Firefox; compact callers target `:global(.rp-select-trigger)`) or a plain `<select>` (globally styled with `color-scheme` + progressive `appearance: base-select`). For text inputs with autocomplete suggestions, use `SuggestInput.vue` (custom Teleport dropdown sharing `.rp-select-menu` / `--rp-pop-*` — avoid native `<datalist>`, whose OS popup ignores theme styles and lacks height bounds). For date inputs, use `DateInput.vue` (custom Teleport calendar popover with `.rp-date-trigger` / `.rp-date-popover`, consistent across all themes and Firefox).
 
 ---
 
