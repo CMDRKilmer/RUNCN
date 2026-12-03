@@ -216,8 +216,8 @@ export function useNativeRouteGeneration(): NativeRouteGenerationController {
             }
           },
           (id, naturalId) => {
-            // 窗口已卸载或会话已关闭但建航线响应晚到：立即补删，避免遗留半成品。
-            if (isStale()) {
+            // 窗口已卸载、会话已关闭或已启动新一轮重试但上次建航线响应晚到：立即补删，避免遗留半成品。
+            if (isStale() || (abort.signal.aborted && state.busy)) {
               void socketDeleteRoute(id).catch(() => undefined);
               return;
             }

@@ -353,26 +353,41 @@ function isFreshEmptyRoute(route: RouteData) {
 
 // 建航线响应优先用 ACTION_COMPLETED 外层 actionId 精确归属；响应未带 actionId 时
 // 复用调用方传入的已知航线 id 快照并核对新航线为空，未提供快照则先拉取列表。
-export async function socketCreateRoute(existingIds?: ReadonlySet<string>, signal?: AbortSignal) {
-  const existing = existingIds ?? new Set((await socketGetRoutes()).map(x => x.id));
-  return await sendRouteAction(
-    'SHIP_ROUTES_CREATE_ROUTE',
-    {},
-    undefined,
-    (response, actionId) => {
-      if (response.kind !== 'route') {
-        return false;
-      }
-      if (response.actionId !== undefined) {
-        return response.actionId === actionId;
-      }
-      return (
-        !existing.has(response.route.id) &&
-        (existingIds === undefined || isFreshEmptyRoute(response.route))
-      );
-    },
-    signal,
-  );
+// 发包后若调用方取消，仍把底层确认的新航线 id 交给 onCreated，避免遗留无法清理的半成品。
+export async function socketCreateRoute(
+  existingIds?: ReadonlySet<string>,
+  signal?: AbortSignal,
+  onCreated?: (routeId: string, naturalId: string) => void,
+) {
+  const existing =
+    existingIds ?? new Set((await withAbort(socketGetRoutes(), signal)).map(x => x.id));
+  signal?.throwIfAborted();
+  const createPromise = serialize(async () => {
+    signal?.throwIfAborted();
+    const response = await sendRouteRequest(
+      'SHIP_ROUTES_CREATE_ROUTE',
+      {},
+      (response, sentActionId) => {
+        if (response.kind !== 'route') {
+          return false;
+        }
+        if (response.actionId !== undefined) {
+          return response.actionId === sentActionId;
+        }
+        return (
+          !existing.has(response.route.id) &&
+          (existingIds === undefined || isFreshEmptyRoute(response.route))
+        );
+      },
+    );
+    const route = response.kind === 'route' ? response.route : undefined;
+    if (route === undefined) {
+      throw new Error('SHIP_ROUTES_CREATE_ROUTE 未返回航线数据');
+    }
+    onCreated?.(route.id, route.naturalId);
+    return route;
+  });
+  return await withAbort(createPromise, signal);
 }
 
 // 写航线期间禁止其它模块插入航线类请求（串行队列已经兜住，这里是额外的显示层守卫）。
@@ -1003,8 +1018,7 @@ async function writeRoute(
   onCreated?: (routeId: string, naturalId: string) => void,
 ): Promise<SocketWriteResult> {
   const warnings: string[] = [];
-  const created = await socketCreateRoute(input.existingRouteIds, signal);
-  onCreated?.(created.id, created.naturalId);
+  const created = await socketCreateRoute(input.existingRouteIds, signal, onCreated);
   let route = created;
 
   const name = input.name.trim();
@@ -1332,7 +1346,13 @@ async function writeRoute(
   if (name !== '' && route.name !== name) {
     signal.throwIfAborted();
     onProgress(`改名为 ${name}`, totalWaypoints);
-    route = await socketRenameRoute(route.id, name);
+    route = await sendRouteAction(
+      'SHIP_ROUTES_RENAME_ROUTE',
+      { routeId: route.id, name },
+      route.id,
+      response => response.kind === 'route' && response.route.name === name,
+      signal,
+    );
   } else {
     onProgress(name === '' ? '航点写入完成' : `改名为 ${name}`, totalWaypoints);
   }
@@ -1346,9 +1366,12 @@ async function writeRoute(
       }
       // 保留航线，交由调用方重试开启循环或给出告警。
     }
-    signal.throwIfAborted();
   }
-  // 终态整体结构校验：防止晚到响应或并发变更留下多余航点、多余步骤或未生效档位。
+  signal.throwIfAborted();
+  // 终态整体结构校验：核对名称、航点数、目的地、档位以及每条步骤的类型与属性。
+  if (name !== '' && route.name !== name) {
+    throw new Error(`航线改名为 ${name} 未能生效。`);
+  }
   if (route.waypoints.length !== totalWaypoints) {
     throw new Error(
       `航点数量与计划不一致（期望 ${totalWaypoints}，实际 ${route.waypoints.length}）。`,
@@ -1356,6 +1379,9 @@ async function writeRoute(
   }
   for (const [wpIndex, waypoint] of input.waypoints.entries()) {
     const wp = route.waypoints[wpIndex]!;
+    if (!matchesWaypointDestination(wp, destinations[wpIndex]!, waypoint.location)) {
+      throw new Error(`航点 ${waypoint.location} 顺序或地址与计划不一致。`);
+    }
     if (wp.steps.length !== waypoint.steps.length) {
       throw new Error(
         `${waypoint.location} 的步骤数量与计划不一致（期望 ${waypoint.steps.length}，实际 ${wp.steps.length}）。`,
@@ -1367,6 +1393,24 @@ async function writeRoute(
       !matchesWaypointSettings(wp, destinations[wpIndex]!, leg, waypoint.location)
     ) {
       throw new Error(`${waypoint.location} 的航点设置未能生效。`);
+    }
+    for (const [stepIndex, planned] of waypoint.steps.entries()) {
+      const actual = wp.steps[stepIndex]!;
+      const ok =
+        planned.kind === 'unload-all'
+          ? actual.type === 'UNLOAD_ALL'
+          : planned.kind === 'refuel'
+            ? matchesRefuelStep(actual, planned.tank)
+            : matchesMaterialStep(
+                actual,
+                planned.kind === 'load' ? 'LOAD' : 'UNLOAD',
+                input.checkedRoute.materialIds.get(planned.ticker)!,
+                planned.amount,
+                planned.minimum ?? planned.amount,
+              );
+      if (!ok) {
+        throw new Error(`${waypoint.location} 的步骤属性与计划不一致。`);
+      }
     }
   }
   return { routeId: route.id, naturalId: route.naturalId, repeats: route.repeats, warnings };

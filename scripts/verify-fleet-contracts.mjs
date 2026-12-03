@@ -3107,7 +3107,10 @@ await check(
       }
       await new Promise(resolve => setTimeout(resolve, 50));
     }
-    assert.equal(socketMessages.at(-1).messageType, 'SHIP_ROUTES_EDIT_WAYPOINT');
+    const fuelRepair = socketMessages.at(-1);
+    assert.equal(fuelRepair.messageType, 'SHIP_ROUTES_EDIT_WAYPOINT');
+    assert.equal(fuelRepair.payload.waypointId, 'w1');
+    assert.equal(fuelRepair.payload.fuelUsageFactor, 0.4);
     // Stale 25% snapshot must NOT satisfy the repair wait.
     dispatchForce({ type: 'SHIP_ROUTES_ROUTE', data: structuredClone(route) });
     await new Promise(resolve => setImmediate(resolve));
@@ -3116,6 +3119,113 @@ await check(
     dispatchForce({ type: 'SHIP_ROUTES_ROUTE', data: structuredClone(route) });
     assert.equal((await written).routeId, 'r5');
     assert.equal(socketMessages.length, 5);
+
+    // Aborting after CREATE_ROUTE is already in flight still hands off the confirmed route ID to onCreated.
+    socketMessages.length = 0;
+    const createAc = new AbortController();
+    const handedOff = [];
+    const abortedCreate = writeNativeRouteBySocket(
+      {
+        waypoints,
+        legs: [{ fuelPercent: 25 }],
+        name: '',
+        existingRouteIds: new Set(),
+        checkedRoute,
+      },
+      createAc.signal,
+      () => {},
+      (id, naturalId) => handedOff.push({ id, naturalId }),
+    );
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(socketMessages[0].messageType, 'SHIP_ROUTES_CREATE_ROUTE');
+    createAc.abort();
+    await assert.rejects(abortedCreate, err => err?.name === 'AbortError');
+    dispatchForce({
+      type: 'SHIP_ROUTES_ROUTE',
+      data: { id: 'r-late', naturalId: 'RT-LATE', name: null, repeats: false, waypoints: [] },
+      actionId: socketMessages[0].payload.actionId,
+    });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(handedOff, [{ id: 'r-late', naturalId: 'RT-LATE' }]);
+
+    // Final whole-route verification rejects snapshots where an earlier step drifted from the plan.
+    socketMessages.length = 0;
+    fixture.materials.H2O = { id: 'water', weight: 1, volume: 1 };
+    const driftWaypoints = [
+      {
+        location: 'CX',
+        steps: [
+          { kind: 'load', ticker: 'H2O', amount: 12 },
+          { kind: 'load', ticker: 'H2O', amount: 15 },
+        ],
+      },
+    ];
+    const driftChecked = await checkNativeRoute(driftWaypoints, signal);
+    const driftWrite = assert.rejects(
+      writeNativeRouteBySocket(
+        {
+          waypoints: driftWaypoints,
+          legs: [{ fuelPercent: 25 }],
+          name: 'Renamed',
+          existingRouteIds: new Set(),
+          checkedRoute: driftChecked,
+        },
+        signal,
+        () => {},
+      ),
+      /步骤属性与计划不一致/,
+    );
+    const driftRoute = {
+      id: 'r-drift',
+      naturalId: 'RT-DRIFT',
+      name: null,
+      repeats: false,
+      waypoints: [],
+    };
+    await new Promise(resolve => setImmediate(resolve));
+    dispatchForce({ type: 'SHIP_ROUTES_ROUTE', data: structuredClone(driftRoute) });
+    await new Promise(resolve => setImmediate(resolve));
+    const driftWp = {
+      id: 'w1',
+      destination: 'HOME|STA,CX',
+      landing: true,
+      fuelUsageFactor: 0.25,
+      reactorUsageFactor: 0.5,
+      preferences: { ftlPreference: 'LEAST_JUMPS', useGateways: true },
+      steps: [],
+    };
+    driftRoute.name = 'Renamed';
+    driftRoute.waypoints.push(driftWp);
+    dispatchForce({ type: 'SHIP_ROUTES_ROUTE', data: structuredClone(driftRoute) });
+    await new Promise(resolve => setImmediate(resolve));
+    // Step 1 matches default (12) so Stage 4 skips it; Step 2 needs edit (1 -> 15).
+    driftWp.steps.push(
+      {
+        id: 'd1',
+        type: 'LOAD',
+        material: { id: 'water' },
+        minimum: { type: 'ABSOLUTE', units: 12 },
+        maximum: { type: 'ABSOLUTE', units: 12 },
+        retain: 0,
+      },
+      {
+        id: 'd2',
+        type: 'LOAD',
+        material: { id: 'water' },
+        minimum: { type: 'ABSOLUTE', units: 1 },
+        maximum: { type: 'ABSOLUTE', units: 1 },
+        retain: 0,
+      },
+    );
+    dispatchForce({ type: 'SHIP_ROUTES_ROUTE', data: structuredClone(driftRoute) });
+    await new Promise(resolve => setImmediate(resolve));
+    // Simulate concurrent drift on d1 while d2 reaches 15.
+    driftWp.steps[0].minimum.units = 1;
+    driftWp.steps[0].maximum.units = 1;
+    driftWp.steps[1].minimum.units = 15;
+    driftWp.steps[1].maximum.units = 15;
+    dispatchForce({ type: 'SHIP_ROUTES_ROUTE', data: structuredClone(driftRoute) });
+    await driftWrite;
 
     // Queued batch cancels immediately when signal aborts while an earlier route request is in flight.
     socketMessages.length = 0;
