@@ -833,51 +833,9 @@ async function runPriceCut(target: Element, order: OrderWithRank, targetPrice: n
   white-space: nowrap;
 }
 
-/* ── 选中复选框 ── */
+/* ── 选中复选框：外观统一由 refined-prun.css 全局自绘复选框承接 ── */
 .container input[type='checkbox'] {
-  appearance: none;
-  -webkit-appearance: none;
-  width: 14px;
-  height: 14px;
   margin: 0;
-  padding: 0;
-  background: var(--rp-skin-input-bg, #0d1a24);
-  border: 1px solid var(--rp-skin-border, #2b485a);
-  border-radius: 2px;
-  cursor: pointer;
-  position: relative;
-  vertical-align: middle;
-  transition:
-    background 0.15s,
-    border-color 0.15s;
-}
-
-.container input[type='checkbox']:hover {
-  border-color: var(--rp-skin-border-strong, #3d6a8a);
-}
-
-.container input[type='checkbox']:checked {
-  background: var(--rp-skin-selection, #1a6a8a);
-  border-color: var(--rp-skin-selection, #2b7a9a);
-}
-
-.container input[type='checkbox']:checked::after {
-  content: '✓';
-  /* 选中块在自定义主题下是深色，勾必须浅；--rp-skin-bg 是页面浅底色。
-     default 主题无此变量，回退到原来的浅蓝字（深底上同样清晰）。 */
-  color: var(--rp-skin-bg, #d8ecf5);
-  font-size: 11px;
-  font-weight: bold;
-  line-height: 1;
-  position: absolute;
-  top: 50%;
-  left: 50%;
-  transform: translate(-50%, -50%);
-}
-
-.container input[type='checkbox']:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
 }
 
 /* 禁用态按钮（未选中订单时的「批量压价 (0)」）在游戏原生皮肤里是

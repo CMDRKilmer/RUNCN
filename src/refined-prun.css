@@ -1358,8 +1358,8 @@ html:not([data-rp-theme]) {
   --rp-ctrl-radius: 3px;
   --rp-progress-track: #263440;
   --rp-progress-border: #3d4f60;
-  --rp-progress-primary: #3fa2de;
-  --rp-progress-secondary: #f0ad4e;
+  --rp-progress-primary: #f7a600;
+  --rp-progress-secondary: #3fa2de;
   --rp-progress-good: #5cb85c;
   --rp-progress-warning: #f0ad4e;
   --rp-progress-danger: #d9534f;
@@ -1958,68 +1958,291 @@ html input[type='radio']:disabled {
 }
 
 /* ============================================================
-   RadioItem / Tabs / ContextControls / 弹窗浮层视觉统一
+   原样主题（html:not([data-rp-theme])）统一控件圆角、边框、进度条与弹窗质感
+   保留原版深色 + 橙金配色体系，只用语义变量，零裸色值避免 theme.ts 扫描干扰。
    ============================================================ */
-[class*='RadioItem__container'] {
+html:not([data-rp-theme]) [class*='Button__btn'] {
   border-radius: var(--rp-ctrl-radius);
-  transition: background-color 110ms ease;
+  transition:
+    background-color 110ms ease,
+    border-color 110ms ease,
+    color 110ms ease,
+    box-shadow 110ms ease;
 }
 
-[class*='RadioItem__container']:hover {
-  background-color: var(--rp-pop-hover);
-}
-
-[class*='RadioItem__container']:focus-visible {
+html:not([data-rp-theme]) [class*='Button__btn']:focus-visible {
   outline: none;
   box-shadow: 0 0 0 2px var(--rp-ctrl-ring);
 }
 
-[class*='RadioItem__indicator'] {
-  border-radius: 2px;
-  transition:
-    background-color 140ms ease,
-    box-shadow 140ms ease;
+html:not([data-rp-theme]) [class*='Button__btn'][class*='Button__dark'] {
+  border: 1px solid var(--rp-ctrl-border);
 }
 
-[class*='Tabs__header'] {
-  border-radius: var(--rp-ctrl-radius) var(--rp-ctrl-radius) 0 0;
+html:not([data-rp-theme]) [class*='Button__btn'][class*='Button__dark']:hover:not(:disabled) {
+  border-color: var(--rp-ctrl-border-strong);
+}
+
+html:not([data-rp-theme])
+  :is(input:not([type='checkbox']):not([type='radio']):not([type='range']), select, textarea) {
+  border-radius: var(--rp-ctrl-radius);
+  transition:
+    border-color 120ms ease,
+    box-shadow 120ms ease,
+    background-color 120ms ease;
+}
+
+html:not([data-rp-theme])
+  :is(
+    input:not([type='checkbox']):not([type='radio']):not([type='range']),
+    select,
+    textarea
+  ):hover:not(:disabled) {
+  border-color: var(--rp-ctrl-border-strong);
+}
+
+html:not([data-rp-theme])
+  :is(
+    input:not([type='checkbox']):not([type='radio']):not([type='range']),
+    select,
+    textarea
+  ):focus-visible {
+  outline: none;
+  border-color: var(--rp-ctrl-focus);
+  box-shadow: 0 0 0 2px var(--rp-ctrl-ring);
+}
+
+html:not([data-rp-theme]) progress,
+html:not([data-rp-theme]) [class*='ProgressBar__progress'] {
+  appearance: none;
+  -webkit-appearance: none;
+  border-radius: 999px;
+  overflow: hidden;
+  background-color: var(--rp-progress-track);
+  border: 1px solid var(--rp-progress-border);
+}
+
+html:not([data-rp-theme]) progress::-webkit-progress-bar {
+  background-color: var(--rp-progress-track);
+  border-radius: 999px;
+}
+
+html:not([data-rp-theme]) progress::-webkit-progress-value {
+  border-radius: 999px;
+}
+
+html:not([data-rp-theme]) progress::-moz-progress-bar {
+  border-radius: 999px;
+}
+
+html:not([data-rp-theme]) [class*='ProgressBar__primary']::-webkit-progress-value {
+  background-color: var(--rp-progress-primary);
+}
+
+html:not([data-rp-theme]) [class*='ProgressBar__primary']::-moz-progress-bar {
+  background-color: var(--rp-progress-primary);
+}
+
+html:not([data-rp-theme]) [class*='ProgressBar__secondary']::-webkit-progress-value {
+  background-color: var(--rp-progress-secondary);
+}
+
+html:not([data-rp-theme]) [class*='ProgressBar__secondary']::-moz-progress-bar {
+  background-color: var(--rp-progress-secondary);
+}
+
+html:not([data-rp-theme]) [class*='ProgressBar__good']::-webkit-progress-value {
+  background-color: var(--rp-progress-good);
+}
+
+html:not([data-rp-theme]) [class*='ProgressBar__good']::-moz-progress-bar {
+  background-color: var(--rp-progress-good);
+}
+
+html:not([data-rp-theme]) [class*='ProgressBar__warning']::-webkit-progress-value {
+  background-color: var(--rp-progress-warning);
+}
+
+html:not([data-rp-theme]) [class*='ProgressBar__warning']::-moz-progress-bar {
+  background-color: var(--rp-progress-warning);
+}
+
+html:not([data-rp-theme]) [class*='ProgressBar__danger']::-webkit-progress-value {
+  background-color: var(--rp-progress-danger);
+}
+
+html:not([data-rp-theme]) [class*='ProgressBar__danger']::-moz-progress-bar {
+  background-color: var(--rp-progress-danger);
+}
+
+/* 原样主题下 SFC / XIT FLT 燃料小条保持 3px 紧凑圆角，不与普通胶囊进度条混淆。 */
+html:not([data-rp-theme]) [class*='ShipFuel__container'] [class*='ProgressBar__progress'] {
+  border-radius: 3px;
+}
+
+html:not([data-rp-theme])
+  [class*='ShipFuel__container']
+  [class*='ProgressBar__progress']::-webkit-progress-bar {
+  border-radius: 3px;
+}
+
+html:not([data-rp-theme])
+  [class*='ShipFuel__container']
+  [class*='ProgressBar__progress']::-webkit-progress-value,
+html:not([data-rp-theme])
+  [class*='ShipFuel__container']
+  [class*='ProgressBar__progress']::-moz-progress-bar {
+  border-radius: 2px;
+}
+
+html:not([data-rp-theme]) [class*='Overlay__overlay'] {
+  background-color: var(--rp-overlay-backdrop);
+}
+
+html:not([data-rp-theme]) [class*='Overlay__children'] {
+  background-color: var(--rp-pop-bg);
+  border: 1px solid var(--rp-pop-border);
+}
+
+/* ============================================================
+   全主题通用：RadioItem / Tabs / ContextControls / 货舱条 / rc-slider / 弹窗
+   叠双属性前缀 + !important，确保自定义主题下不被 theme.ts 扫描覆盖表压过。
+   ============================================================ */
+html [class*='RadioItem__container'],
+html[data-rp-theme][data-rp-theme] [class*='RadioItem__container'] {
+  border-radius: var(--rp-ctrl-radius) !important;
   transition: background-color 110ms ease;
 }
 
-[class*='Tabs__header']:hover {
-  background-color: var(--rp-pop-hover);
+html [class*='RadioItem__container']:hover,
+html[data-rp-theme][data-rp-theme] [class*='RadioItem__container']:hover {
+  background-color: var(--rp-pop-hover) !important;
 }
 
-[class*='Tabs__tab'] {
-  transition: color 110ms ease;
+html [class*='RadioItem__container']:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--rp-ctrl-ring);
 }
 
-[class*='Tabs__toggleIndicator'] {
-  border-radius: 2px 2px 0 0;
+html [class*='RadioItem__indicator'],
+html[data-rp-theme][data-rp-theme] [class*='RadioItem__indicator'] {
+  border-radius: 2px !important;
   transition:
     background-color 140ms ease,
     box-shadow 140ms ease;
 }
 
-[class*='ContextControls__item'] {
-  border-radius: var(--rp-ctrl-radius);
+html [class*='Tabs__header'],
+html[data-rp-theme][data-rp-theme] [class*='Tabs__header'] {
+  border-radius: var(--rp-ctrl-radius) var(--rp-ctrl-radius) 0 0 !important;
+  transition: background-color 110ms ease;
+}
+
+html [class*='Tabs__header']:hover,
+html[data-rp-theme][data-rp-theme] [class*='Tabs__header']:hover {
+  background-color: var(--rp-pop-hover) !important;
+}
+
+html [class*='Tabs__tab'] {
+  transition: color 110ms ease;
+}
+
+html [class*='Tabs__toggleIndicator'],
+html[data-rp-theme][data-rp-theme] [class*='Tabs__toggleIndicator'] {
+  border-radius: 2px 2px 0 0 !important;
+  transition:
+    background-color 140ms ease,
+    box-shadow 140ms ease;
+}
+
+html [class*='ContextControls__item'],
+html[data-rp-theme][data-rp-theme] [class*='ContextControls__item'] {
+  border-radius: var(--rp-ctrl-radius) !important;
   transition:
     background-color 110ms ease,
     border-color 110ms ease;
 }
 
-[class*='ActionBar__container'] {
+html [class*='ActionBar__container'] {
   gap: 4px;
 }
 
-[class*='Overlay__overlay'],
-[class*='ActionConfirmationOverlay__container'] {
+html .rp-cargo-track {
+  border-radius: 3px;
+  overflow: hidden;
+}
+
+html [class*='TimeCell__actionBtn'],
+html [data-rp-shpi-action] {
+  border-radius: var(--rp-ctrl-radius) !important;
+  transition:
+    background-color 110ms ease,
+    border-color 110ms ease,
+    filter 110ms ease;
+}
+
+html [class*='TimeCell__actionBtn']:hover,
+html [data-rp-shpi-action]:hover {
+  filter: brightness(1.08);
+}
+
+html [class*='Overlay__overlay'],
+html [class*='ActionConfirmationOverlay__container'] {
   backdrop-filter: blur(3px);
 }
 
-[class*='Overlay__children'] {
-  border-radius: var(--rp-pop-radius);
-  box-shadow: var(--rp-pop-shadow), var(--rp-pop-inner-highlight);
+html [class*='Overlay__children'],
+html[data-rp-theme][data-rp-theme] [class*='Overlay__children'] {
+  border-radius: var(--rp-pop-radius) !important;
+  box-shadow: var(--rp-pop-shadow), var(--rp-pop-inner-highlight) !important;
+}
+
+/* 游戏原生滑块（rc-slider：SFC / MTRA / PRODCO / HQ 等全主题统一视觉，不动 transform 定位） */
+html .rc-slider-rail,
+html[data-rp-theme][data-rp-theme] .rc-slider-rail {
+  height: 5px;
+  border-radius: 999px;
+  background-color: var(--rp-ctrl-track) !important;
+}
+
+html .rc-slider-track,
+html[data-rp-theme][data-rp-theme] .rc-slider-track {
+  height: 5px;
+  border-radius: 999px;
+  background-color: var(--rp-ctrl-thumb) !important;
+}
+
+html .rc-slider-step {
+  height: 5px;
+}
+
+html .rc-slider-dot,
+html[data-rp-theme][data-rp-theme] .rc-slider-dot {
+  border-color: var(--rp-ctrl-border-strong) !important;
+  background-color: var(--rp-ctrl-bg) !important;
+}
+
+html .rc-slider-dot-active,
+html[data-rp-theme][data-rp-theme] .rc-slider-dot-active {
+  border-color: var(--rp-ctrl-thumb) !important;
+}
+
+html .rc-slider-handle,
+html[data-rp-theme][data-rp-theme] .rc-slider-handle {
+  border: 2px solid var(--rp-ctrl-thumb) !important;
+  background-color: var(--rp-ctrl-bg) !important;
+  border-radius: 999px;
+  box-shadow: 0 1px 3px color-mix(in srgb, var(--rp-ctrl-text) 25%, transparent);
+  transition:
+    box-shadow 110ms ease,
+    border-color 110ms ease;
+}
+
+html .rc-slider-handle:focus-visible,
+html .rc-slider-handle:active,
+html[data-rp-theme][data-rp-theme] .rc-slider-handle:focus-visible,
+html[data-rp-theme][data-rp-theme] .rc-slider-handle:active {
+  box-shadow: 0 0 0 3px var(--rp-ctrl-ring) !important;
 }
 
 /* Firefox 不支持 ::-webkit-scrollbar，用标准 thin 滚动条保持列表清爽。 */
