@@ -13,7 +13,6 @@ import type { ChainPlannerBase } from '@src/features/XIT/FLEET/chain-types';
 import { useNativeRouteGeneration } from '@src/features/XIT/FLEET/use-native-route-generation';
 import { sitesStore } from '@src/infrastructure/prun-api/data/sites';
 import { storagesStore } from '@src/infrastructure/prun-api/data/storage';
-import { warehousesStore } from '@src/infrastructure/prun-api/data/warehouses';
 import {
   getEntityNameFromAddress,
   getEntityNaturalIdFromAddress,
@@ -49,7 +48,6 @@ interface BaseEntry {
   planetName: string;
   site: PrunApi.Site;
   storeId: string;
-  warehouseStoreId?: string;
 }
 
 const exchangeFilterOptions: { label: string; code: string }[] = [
@@ -101,7 +99,6 @@ const fillInventory = useTileState<boolean>('fillInventory', false);
 const showProd = useTileState('showProd', true);
 const showRepair = useTileState('showRepair', true);
 const showInv = useTileState('showInv', true);
-const showWar = useTileState('showWar', true);
 const showFill = useTileState('showFill', true);
 
 // Sort：只有「消耗」列可排序（按剩余天数），点表头切换升/降序。
@@ -174,19 +171,12 @@ const bases = computed<BaseEntry[] | undefined>(() => {
     .map(site => {
       const naturalId = getEntityNaturalIdFromAddress(site.address) ?? '';
       const baseStore = storagesStore.getByAddressableId(site.siteId)?.[0];
-      const warehouse = warehousesStore.getByEntityNaturalId(naturalId);
-      const warehouseStore = warehouse
-        ? storagesStore
-            .getByAddressableId(warehouse.warehouseId)
-            ?.find(x => x.type === 'WAREHOUSE_STORE')
-        : undefined;
       return {
         siteId: site.siteId,
         naturalId,
         planetName: getEntityNameFromAddress(site.address) ?? '',
         site,
         storeId: baseStore?.id ?? '',
-        warehouseStoreId: warehouseStore?.id,
       };
     })
     .filter(x => x.naturalId);
@@ -620,7 +610,6 @@ onUnmounted(() => clearTimeout(noticeTimer));
           <RadioItem v-model="showProd" horizontal>生产</RadioItem>
           <RadioItem v-model="showRepair" horizontal>维修</RadioItem>
           <RadioItem v-model="showInv" horizontal>库存</RadioItem>
-          <RadioItem v-model="showWar" horizontal>仓储</RadioItem>
           <RadioItem v-model="showFill" horizontal>填满</RadioItem>
           <div :class="$style.searchContainer">
             <SearchInput v-model="planetFilter" placeholder="搜索基地" />
@@ -707,7 +696,6 @@ onUnmounted(() => clearTimeout(noticeTimer));
                 <th :class="[$style.narrowCol, $style.centered]">装载</th>
                 <th v-if="showFill" :class="[$style.narrowCol, $style.centered]">填满</th>
                 <th v-if="showInv" :class="$style.invHeaderCol">库存</th>
-                <th v-if="showWar" :class="$style.warHeaderCol">仓储</th>
               </tr>
             </thead>
             <tbody v-draggable="dragBinding">
@@ -719,12 +707,10 @@ onUnmounted(() => clearTimeout(noticeTimer));
                   :config="rowById.get(id)!.config"
                   :bill="billByBase.get(id)"
                   :store-id="rowById.get(id)!.base.storeId"
-                  :warehouse-store-id="rowById.get(id)!.base.warehouseStoreId"
                   :analysis="baseAnalyses?.get(rowById.get(id)!.base.naturalId)"
                   :show-prod="showProd"
                   :show-repair="showRepair"
                   :show-inv="showInv"
-                  :show-war="showWar"
                   :show-fill="showFill"
                   :fill-inventory="fillInventory"
                   :effective-days="rowPlannedDays.get(id)?.days"
@@ -921,16 +907,7 @@ onUnmounted(() => clearTimeout(noticeTimer));
 }
 
 .invHeaderCol {
-  width: 67%;
-  white-space: nowrap;
-}
-
-.warHeaderCol {
-  width: 33%;
-  /* 只打开「仓储」时表格里没有 67% 的库存列，十几个 .narrowCol(width:0) 会把
-     这一列挤到不足两个汉字宽，「仓储」折成上下两行，表头行变高、表体随之下移
-     一格。nowrap 把 min-content 抬到两字宽，auto 布局就会给足宽度，行高恒定。 */
-  min-width: 28px;
+  width: 100%;
   white-space: nowrap;
 }
 </style>

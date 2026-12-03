@@ -39,13 +39,11 @@ const {
   showProd,
   showRepair,
   showInv,
-  showWar,
   showFill,
   fillInventory,
   effectiveDays,
   fittedDays,
   storeId,
-  warehouseStoreId,
   analysis,
 } = defineProps<{
   siteId: string;
@@ -56,14 +54,12 @@ const {
   showProd: boolean;
   showRepair: boolean;
   showInv: boolean;
-  showWar: boolean;
   showFill: boolean;
   fillInventory: boolean;
   effectiveDays?: number;
   // effectiveDays 是否真的来自「按该船剩余容量适配」（false = 退回仓储上限或手填天数）。
   fittedDays?: boolean;
   storeId: string;
-  warehouseStoreId?: string;
   analysis?: BaseStorageAnalysis;
 }>();
 
@@ -480,11 +476,6 @@ const barAlarmReason = computed(() =>
         :on-click-cmd="`INV ${storeId.substring(0, 8)}`"
         :alarm-level="storageAlarm?.level"
         :alarm-reason="barAlarmReason" />
-    </td>
-    <td v-if="showWar && warehouseStoreId" :class="$style.invCell">
-      <InvBar
-        :store-id="warehouseStoreId"
-        :on-click-cmd="`INV ${warehouseStoreId.substring(0, 8)}`" />
     </td>
   </tr>
 </template>
