@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { useId, type CSSProperties } from 'vue';
+import { vFloatingTip } from '@src/utils/floating-tooltip';
 
 const model = defineModel<string>();
 
@@ -173,6 +174,11 @@ function shiftMonth(delta: number) {
   const next = new Date(viewYear.value, viewMonth.value + delta, 1);
   viewYear.value = next.getFullYear();
   viewMonth.value = next.getMonth();
+  const active = parseIso(activeIso.value);
+  const daysInMonth = new Date(next.getFullYear(), next.getMonth() + 1, 0).getDate();
+  const day = Math.min(active?.day ?? 1, daysInMonth);
+  const shifted = new Date(next.getFullYear(), next.getMonth(), day);
+  activeIso.value = formatIso(shifted.getFullYear(), shifted.getMonth(), shifted.getDate());
 }
 
 function shiftActiveDays(delta: number) {
@@ -329,6 +335,7 @@ onBeforeUnmount(() => {
       type="button"
       class="rp-date-trigger"
       :data-rp-empty="hasValue ? undefined : 'on'"
+      :data-rp-clearable="hasValue && !disabled ? 'on' : undefined"
       :aria-expanded="open"
       aria-haspopup="dialog"
       :aria-controls="open ? popoverId : undefined"
@@ -337,16 +344,6 @@ onBeforeUnmount(() => {
       @keydown="onKeyDown">
       <span class="rp-date-label">{{ displayLabel }}</span>
       <span class="rp-date-icons">
-        <span
-          v-if="hasValue && !disabled"
-          class="rp-date-clear"
-          role="button"
-          tabindex="-1"
-          title="清除日期"
-          @mousedown.left.prevent.stop
-          @click.stop="clearDate"
-          >×</span
-        >
         <svg
           class="rp-date-cal-icon"
           viewBox="0 0 16 16"
@@ -358,6 +355,15 @@ onBeforeUnmount(() => {
           <path d="M2 6.5h12M5.5 1.8v2.4M10.5 1.8v2.4" stroke-linecap="round" />
         </svg>
       </span>
+    </button>
+    <button
+      v-if="hasValue && !disabled"
+      v-floating-tip="'清除日期'"
+      type="button"
+      class="rp-date-clear"
+      aria-label="清除日期"
+      @click="clearDate">
+      ×
     </button>
     <Teleport to="body">
       <div
@@ -372,17 +378,19 @@ onBeforeUnmount(() => {
         <div class="rp-date-header">
           <div class="rp-date-nav-group">
             <button
+              v-floating-tip="'上一年'"
               type="button"
               class="rp-date-nav"
-              title="上一年"
+              aria-label="上一年"
               @mousedown.left.prevent
               @click="shiftMonth(-12)">
               «
             </button>
             <button
+              v-floating-tip="'上一月'"
               type="button"
               class="rp-date-nav"
-              title="上一月"
+              aria-label="上一月"
               @mousedown.left.prevent
               @click="shiftMonth(-1)">
               ‹
@@ -391,17 +399,19 @@ onBeforeUnmount(() => {
           <span class="rp-date-title">{{ headerTitle }}</span>
           <div class="rp-date-nav-group">
             <button
+              v-floating-tip="'下一月'"
               type="button"
               class="rp-date-nav"
-              title="下一月"
+              aria-label="下一月"
               @mousedown.left.prevent
               @click="shiftMonth(1)">
               ›
             </button>
             <button
+              v-floating-tip="'下一年'"
               type="button"
               class="rp-date-nav"
-              title="下一年"
+              aria-label="下一年"
               @mousedown.left.prevent
               @click="shiftMonth(12)">
               »
@@ -453,6 +463,7 @@ onBeforeUnmount(() => {
 
 <style module>
 .container {
+  position: relative;
   margin-right: 0;
   margin-left: auto;
 }

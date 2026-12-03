@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { registerEscapeHandler } from '@src/utils/escape-stack';
+
 const {
   props = {},
   dismissible = true,
@@ -18,20 +20,15 @@ function requestClose() {
   }
 }
 
-function onKeyDown(e: KeyboardEvent) {
-  if (e.key !== 'Escape' || e.defaultPrevented || !dismissible) {
-    return;
-  }
-  e.preventDefault();
-  onClose();
-}
+let unregisterEscape: (() => void) | undefined;
 
 onMounted(() => {
-  window.addEventListener('keydown', onKeyDown);
+  // 即使 dismissible=false 也占栈顶，阻止 Esc 穿透关闭下层浮层。
+  unregisterEscape = registerEscapeHandler(requestClose);
 });
 
 onBeforeUnmount(() => {
-  window.removeEventListener('keydown', onKeyDown);
+  unregisterEscape?.();
 });
 </script>
 

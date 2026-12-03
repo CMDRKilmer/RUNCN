@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import PrunButton from '@src/components/PrunButton.vue';
+import { registerEscapeHandler } from '@src/utils/escape-stack';
 
 const { confirmLabel = '确认', onClose } = defineProps<{
   confirmLabel?: string;
@@ -8,20 +9,14 @@ const { confirmLabel = '确认', onClose } = defineProps<{
   onConfirm: () => void;
 }>();
 
-function onKeyDown(e: KeyboardEvent) {
-  if (e.key !== 'Escape' || e.defaultPrevented) {
-    return;
-  }
-  e.preventDefault();
-  onClose();
-}
+let unregisterEscape: (() => void) | undefined;
 
 onMounted(() => {
-  window.addEventListener('keydown', onKeyDown);
+  unregisterEscape = registerEscapeHandler(onClose);
 });
 
 onBeforeUnmount(() => {
-  window.removeEventListener('keydown', onKeyDown);
+  unregisterEscape?.();
 });
 </script>
 

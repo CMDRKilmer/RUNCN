@@ -1627,6 +1627,10 @@ html[data-rp-theme='nebula'][data-rp-theme] {
   color: var(--rp-ctrl-muted);
 }
 
+.rp-date-trigger[data-rp-clearable='on'] {
+  gap: 22px;
+}
+
 .rp-date-label {
   flex: 1 1 auto;
   min-width: 0;
@@ -1639,11 +1643,14 @@ html[data-rp-theme='nebula'][data-rp-theme] {
   flex: 0 0 auto;
   display: inline-flex;
   align-items: center;
-  gap: 4px;
   color: var(--rp-pop-text-secondary);
 }
 
 .rp-date-clear {
+  position: absolute;
+  right: 23px;
+  top: 50%;
+  transform: translateY(-50%);
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -1659,12 +1666,18 @@ html[data-rp-theme='nebula'][data-rp-theme] {
   cursor: pointer;
   transition:
     background-color 100ms ease,
-    color 100ms ease;
+    color 100ms ease,
+    box-shadow 100ms ease;
 }
 
 .rp-date-clear:hover {
   background: var(--rp-pop-hover);
   color: var(--rp-pop-text);
+}
+
+.rp-date-clear:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--rp-ctrl-ring);
 }
 
 .rp-date-cal-icon {
