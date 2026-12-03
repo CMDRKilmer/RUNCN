@@ -36,6 +36,19 @@ function onCancel() {
   finishEditing(true);
 }
 
+function onInputKeyDown(e: KeyboardEvent) {
+  if (e.isComposing) {
+    return;
+  }
+  if (e.key === 'Enter') {
+    e.preventDefault();
+    onEnterPress();
+  } else if (e.key === 'Escape') {
+    e.preventDefault();
+    onCancel();
+  }
+}
+
 function onBlur() {
   if (isEditing.value) {
     finishEditing(false);
@@ -65,8 +78,7 @@ function onBlur() {
         autocomplete="off"
         type="text"
         placeholder=""
-        @keydown.enter.prevent="onEnterPress"
-        @keydown.esc.prevent="onCancel"
+        @keydown="onInputKeyDown"
         @blur="onBlur" />
     </template>
     <template v-else>
