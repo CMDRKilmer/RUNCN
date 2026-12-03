@@ -12,6 +12,12 @@ import TextInput from '@src/components/forms/TextInput.vue';
 import { showBuffer } from '@src/infrastructure/prun-ui/buffers';
 import { vFloatingTip } from '@src/utils/floating-tooltip';
 import { materialsStore } from '@src/infrastructure/prun-api/data/materials';
+import { sitesStore } from '@src/infrastructure/prun-api/data/sites';
+import { getStarName, getStarNaturalId, starsStore } from '@src/infrastructure/prun-api/data/stars';
+import {
+  getEntityNameFromAddress,
+  getEntityNaturalIdFromAddress,
+} from '@src/infrastructure/prun-api/data/addresses';
 import { getMaterialName } from '@src/infrastructure/prun-ui/i18n';
 import { ensureSitesLoaded, hasBase, openPlanet } from '@src/features/XIT/PLAN/open-plan';
 import {
@@ -30,7 +36,14 @@ import {
   refreshPopr,
   type Workforce,
 } from './psearch-index';
-import { CX_SYSTEMS, jumpsFor, type ExchangeCode } from './psearch-jumps';
+import {
+  CX_SYSTEMS,
+  jumpsFor,
+  jumpsToSystem,
+  resolveJumpOrigin,
+  systemOfPlanet,
+  type ExchangeCode,
+} from './psearch-jumps';
 
 const cache = ref(readCache());
 const loading = ref(false);
@@ -55,7 +68,7 @@ const needWarehouse = ref(false);
 const needAdm = ref(false);
 const needShipyard = ref(false);
 const resourceTicker = ref('');
-// 到交易所的跳数上限（输入框用字符串，空 = 不限）；目标默认「最近的那个交易所」。
+// 跃迁跳数上限（输入框用字符串，空 = 不限）；起点默认「最近交易所」，也可输入自选星球/星系。
 const jumpLimitText = ref('');
 const jumpLimit = computed<number | undefined>(() => {
   const raw = jumpLimitText.value.trim();
@@ -63,7 +76,102 @@ const jumpLimit = computed<number | undefined>(() => {
   return raw !== '' && Number.isFinite(n) && n >= 0 ? Math.round(n) : undefined;
 });
 const jumpTarget = ref<'nearest' | ExchangeCode>('nearest');
+const jumpOriginText = ref('');
+const jumpOriginListId = `psearch-jump-origin-${Math.random().toString(36).slice(2, 8)}`;
 const JUMP_TARGETS = Object.keys(CX_SYSTEMS) as ExchangeCode[];
+
+const starRefs = computed(() =>
+  (starsStore.all.value ?? []).map(x => ({
+    id: getStarNaturalId(x),
+    name: getStarName(x),
+  })),
+);
+
+const starNameById = computed(() => {
+  const map = new Map<string, string>();
+  for (const star of starRefs.value) {
+    map.set(star.id.toUpperCase(), star.name);
+  }
+  return map;
+});
+
+const systemList = computed(() => {
+  const seen = new Set<string>();
+  const list: { id: string; name: string }[] = [];
+  for (const planet of cache.value?.planets ?? []) {
+    const id = systemOfPlanet(planet.id);
+    if (seen.has(id)) {
+      continue;
+    }
+    seen.add(id);
+    list.push({ id, name: starNameById.value.get(id) ?? '' });
+  }
+  return list;
+});
+
+const resolvedJumpOrigin = computed(() =>
+  resolveJumpOrigin(jumpOriginText.value, cache.value?.planets ?? [], starRefs.value),
+);
+
+const jumpOriginInvalid = computed(
+  () => jumpOriginText.value.trim() !== '' && resolvedJumpOrigin.value === undefined,
+);
+
+function selectJumpPreset(target: 'nearest' | ExchangeCode) {
+  jumpTarget.value = target;
+  jumpOriginText.value = '';
+}
+
+const jumpOriginSuggestions = computed(() => {
+  const query = jumpOriginText.value.trim().toLowerCase();
+  if (query === '') {
+    const bases: { value: string; label: string }[] = [];
+    for (const site of sitesStore.all.value ?? []) {
+      const id = getEntityNaturalIdFromAddress(site.address);
+      if (id === undefined) {
+        continue;
+      }
+      const name = getEntityNameFromAddress(site.address);
+      bases.push({
+        value: id,
+        label: name !== undefined && name !== id ? `${name}（自有基地）` : '自有基地',
+      });
+    }
+    return bases;
+  }
+  const results: { value: string; label: string }[] = [];
+  const seen = new Set<string>();
+  let systemCount = 0;
+  for (const sys of systemList.value) {
+    if (systemCount >= 8) {
+      break;
+    }
+    if (sys.id.toLowerCase().includes(query) || sys.name.toLowerCase().includes(query)) {
+      seen.add(sys.id);
+      results.push({
+        value: sys.id,
+        label: sys.name !== '' && sys.name !== sys.id ? `${sys.name}（星系）` : '星系',
+      });
+      systemCount++;
+    }
+  }
+  for (const planet of cache.value?.planets ?? []) {
+    if (results.length >= 20) {
+      break;
+    }
+    if (
+      !seen.has(planet.id) &&
+      (planet.id.toLowerCase().includes(query) || planet.name.toLowerCase().includes(query))
+    ) {
+      seen.add(planet.id);
+      results.push({
+        value: planet.id,
+        label: planet.name !== planet.id ? planet.name : '',
+      });
+    }
+  }
+  return results;
+});
 
 // ── 失业人口（人口报告）──
 // 索引里没有人口字段，单独走 `POST /data/planets/popr/`（一次最多 200 颗），
@@ -110,7 +218,7 @@ const detailRequested = new Set<string>();
 const hasPopr = computed(() => Object.keys(popr.value).length > 0);
 const wfActive = computed(() => WF_KEYS.some(key => asNumber(wfFilter.value[key]) !== undefined));
 
-const sortKey = ref<'fertility' | 'plots' | 'jumps'>('fertility');
+const sortKey = ref<'fertility' | 'plots' | 'jumps'>('jumps');
 const limit = ref(120);
 
 const TRAIT_LABELS: Record<PlanetTrait, string> = { LOW: '低', NORMAL: '中', HIGH: '高' };
@@ -173,8 +281,9 @@ function resetFilters() {
   resourceTicker.value = '';
   jumpLimitText.value = '';
   jumpTarget.value = 'nearest';
+  jumpOriginText.value = '';
   wfFilter.value = {};
-  sortKey.value = 'fertility';
+  sortKey.value = 'jumps';
   limit.value = 120;
 }
 
@@ -198,6 +307,7 @@ interface StoredFilters {
   resourceTicker: string;
   jumpLimitText: string;
   jumpTarget: 'nearest' | ExchangeCode;
+  jumpOriginText: string;
   workforce: Partial<Record<WorkforceKey, number>>;
   sortKey: 'fertility' | 'plots' | 'jumps';
   limit: number;
@@ -278,6 +388,7 @@ function restoreFilters() {
     target === 'nearest' || (typeof target === 'string' && target in CX_SYSTEMS)
       ? (target as 'nearest' | ExchangeCode)
       : 'nearest';
+  jumpOriginText.value = typeof saved.jumpOriginText === 'string' ? saved.jumpOriginText : '';
   wfFilter.value = asWorkforce(saved.workforce);
   if (saved.sortKey === 'fertility' || saved.sortKey === 'plots' || saved.sortKey === 'jumps') {
     sortKey.value = saved.sortKey;
@@ -306,6 +417,7 @@ function saveFilters() {
     resourceTicker: resourceTicker.value,
     jumpLimitText: jumpLimitText.value,
     jumpTarget: jumpTarget.value,
+    jumpOriginText: jumpOriginText.value,
     workforce: wfFilter.value,
     sortKey: sortKey.value,
     limit: limit.value,
@@ -335,6 +447,7 @@ watch(
     resourceTicker,
     jumpLimitText,
     jumpTarget,
+    jumpOriginText,
     wfFilter,
     sortKey,
     limit,
@@ -383,6 +496,9 @@ const activeFilterCount = computed(() => {
   if (jumpLimit.value !== undefined) {
     n++;
   }
+  if (jumpOriginText.value.trim() !== '') {
+    n++;
+  }
   if (wfActive.value) {
     n++;
   }
@@ -406,10 +522,15 @@ function fertilityText(planet: SearchPlanet): string {
 }
 
 /**
- * 该星球到当前目标交易所的跃迁距离；目标是「最近交易所」时取最近的那一个。
- * 星图未就绪时返回 undefined（表格显示「—」，排序排到最后）。
+ * 该星球到当前跃迁起点的跳数：填写了有效自选星球/星系时按自选起点算，
+ * 否则按所选交易所或「最近交易所」算。星图未就绪时返回 undefined（表格显示「—」，排序排到最后）。
  */
-function jumpOf(planet: SearchPlanet): { code: ExchangeCode; value: number } | undefined {
+function jumpOf(planet: SearchPlanet): { code?: ExchangeCode; value: number } | undefined {
+  const origin = resolvedJumpOrigin.value;
+  if (origin !== undefined) {
+    const value = jumpsToSystem(planet.id, origin.system);
+    return value === undefined ? undefined : { value };
+  }
   const jumps = jumpsFor(planet.id);
   if (jumps === undefined) {
     return undefined;
@@ -429,6 +550,24 @@ function jumpOf(planet: SearchPlanet): { code: ExchangeCode; value: number } | u
 function jumpValue(planet: SearchPlanet): number | undefined {
   return jumpOf(planet)?.value;
 }
+
+const jumpColHeader = computed(() => {
+  const origin = resolvedJumpOrigin.value;
+  if (origin !== undefined) {
+    return `跃迁·${origin.label}`;
+  }
+  return jumpTarget.value === 'nearest' ? '跃迁·最近' : `跃迁·${jumpTarget.value}`;
+});
+
+const jumpColTip = computed(() => {
+  const origin = resolvedJumpOrigin.value;
+  if (origin === undefined) {
+    return undefined;
+  }
+  return origin.label === origin.system
+    ? `起点星系：${origin.system}`
+    : `起点：${origin.label}（${origin.system}）`;
+});
 
 /** 物料中文名，给小卡片做 title。 */
 function materialName(ticker: string): string {
@@ -507,15 +646,8 @@ const matched = computed<SearchPlanet[]>(() => {
       return false;
     }
     if (jumpLimit.value !== undefined) {
-      const jumps = jumpsFor(p.id);
-      if (jumps === undefined) {
-        return false;
-      }
-      const value =
-        jumpTarget.value === 'nearest'
-          ? Math.min(jumps.AI1, jumps.CI1, jumps.IC1, jumps.NC1)
-          : jumps[jumpTarget.value];
-      if (value > jumpLimit.value) {
+      const value = jumpValue(p);
+      if (value === undefined || value > jumpLimit.value) {
         return false;
       }
     }
@@ -559,6 +691,7 @@ const filtered = computed<SearchPlanet[]>(() => {
 });
 
 const visible = computed(() => filtered.value.slice(0, limit.value));
+const visibleRows = computed(() => visible.value.map(planet => ({ planet, jump: jumpOf(planet) })));
 
 // 详情只对当前结果页按需拉取：没读过、这轮也没请求过的编码凑一批（上限 200），
 // 结果落缓存 30 天；失败就撤销「已请求」标记，下次筛选变化时再试。
@@ -838,9 +971,9 @@ function topResources(planet: SearchPlanet) {
         <div :class="$style.field">
           <span>排序</span>
           <select v-model="sortKey" :class="$style.select">
+            <option value="jumps">跃迁距离</option>
             <option value="fertility">肥沃度</option>
             <option value="plots">空闲地块</option>
-            <option value="jumps">跃迁距离</option>
           </select>
         </div>
       </div>
@@ -990,22 +1123,49 @@ function topResources(planet: SearchPlanet) {
 
       <div :class="$style.filterRow">
         <div :class="[$style.field, $style.fieldWide]">
-          <span>到交易所跳跃 ≤</span>
+          <span>跃迁起点 / 跳数 ≤</span>
           <div :class="$style.chips">
             <button
               type="button"
-              :class="[$style.chip, $style.chipAny, jumpTarget === 'nearest' && $style.chipOn]"
-              @click="jumpTarget = 'nearest'">
+              :class="[
+                $style.chip,
+                $style.chipAny,
+                resolvedJumpOrigin === undefined && jumpTarget === 'nearest' && $style.chipOn,
+              ]"
+              @click="selectJumpPreset('nearest')">
               最近交易所
             </button>
             <button
               v-for="code in JUMP_TARGETS"
               :key="`jump-${code}`"
               type="button"
-              :class="[$style.chip, jumpTarget === code && $style.chipOn]"
-              @click="jumpTarget = code">
+              :class="[
+                $style.chip,
+                resolvedJumpOrigin === undefined && jumpTarget === code && $style.chipOn,
+              ]"
+              @click="selectJumpPreset(code)">
               {{ code }}
             </button>
+            <input
+              v-model="jumpOriginText"
+              v-floating-tip="'输入星球 ID、星球名或星系 ID 作跃迁起点；留空使用左侧交易所快捷按钮'"
+              :list="jumpOriginListId"
+              :class="[
+                $style.jumpOriginInput,
+                resolvedJumpOrigin !== undefined && $style.jumpOriginActive,
+                jumpOriginInvalid && $style.jumpOriginInvalid,
+              ]"
+              type="text"
+              placeholder="自选星球/星系"
+              autocomplete="off"
+              data-1p-ignore="true"
+              data-lpignore="true" />
+            <datalist :id="jumpOriginListId">
+              <option v-for="item in jumpOriginSuggestions" :key="item.value" :value="item.value">
+                {{ item.label }}
+              </option>
+            </datalist>
+            <span v-if="jumpOriginInvalid" :class="$style.jumpWarn">未识别起点</span>
             <input
               :value="jumpLimitText"
               :class="$style.wfInput"
@@ -1013,7 +1173,7 @@ function topResources(planet: SearchPlanet) {
               min="0"
               max="60"
               placeholder="不限"
-              data-tooltip="留空表示不限；填 3 就是只保留距离该目标 3 跳以内的星球"
+              data-tooltip="留空表示不限；填 3 就是只保留距离该起点 3 跳以内的星球"
               data-tooltip-position="top"
               @input="jumpLimitText = ($event.target as HTMLInputElement).value" />
             <span :class="$style.jumpUnit">跳</span>
@@ -1049,9 +1209,11 @@ function topResources(planet: SearchPlanet) {
             <th :class="[$style.cogcCol, $style.center]">COGC</th>
             <th :class="[$style.center, $style.wfCol]">失业人数</th>
             <th :class="[$style.plotsCol, $style.center]">空地</th>
-            <th :class="[$style.center, $style.jumpCol]">{{
-              jumpTarget === 'nearest' ? '跃迁·最近' : `跃迁·${jumpTarget}`
-            }}</th>
+            <th :class="[$style.center, $style.jumpCol]">
+              <span v-floating-tip.bottom="jumpColTip" :class="$style.jumpColLabel">{{
+                jumpColHeader
+              }}</span>
+            </th>
             <th :class="[$style.center, $style.resCol]">
               资源开采效率<span v-if="detailsLoading" :class="$style.loadingHint">…</span>
             </th>
@@ -1060,7 +1222,7 @@ function topResources(planet: SearchPlanet) {
         </thead>
         <tbody>
           <tr
-            v-for="planet in visible"
+            v-for="{ planet, jump } in visibleRows"
             :key="planet.id"
             :class="$style.row"
             @click="onPlanetClick(planet)">
@@ -1109,9 +1271,9 @@ function topResources(planet: SearchPlanet) {
               {{ freePlots(planet) }}
             </td>
             <td :class="[$style.center, $style.jumpCol]" @click.stop>
-              <template v-if="jumpOf(planet)">
-                <span :class="$style.jumpCode">{{ jumpOf(planet)!.code }}</span>
-                <b :class="$style.jumpValue">{{ jumpOf(planet)!.value }}</b>
+              <template v-if="jump">
+                <span v-if="jump.code" :class="$style.jumpCode">{{ jump.code }}</span>
+                <b :class="$style.jumpValue">{{ jump.value }}</b>
               </template>
               <span v-else :class="$style.muted">—</span>
             </td>
@@ -1305,7 +1467,35 @@ function topResources(planet: SearchPlanet) {
 }
 
 .table .jumpCol {
-  width: 6%;
+  width: 8%;
+  min-width: 66px;
+}
+
+.jumpColLabel {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.jumpOriginInput {
+  width: 124px;
+  height: 20px;
+  border: 1px solid rgba(128, 128, 128, 0.35);
+  border-radius: 2px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 11px;
+  padding: 0 5px;
+}
+
+.jumpOriginActive {
+  border-color: rgb(112, 160, 214);
+  background: rgba(112, 160, 214, 0.2);
+}
+
+.jumpOriginInvalid {
+  border-color: rgb(229, 115, 115);
 }
 
 .jumpCode {
@@ -1511,9 +1701,9 @@ function topResources(planet: SearchPlanet) {
   text-align: center;
 }
 
-/* 失业列占 18%，五组网格平分后每组比原来略宽，数字不再贴边。 */
+/* 失业列占 19%，五组网格平分后每组数字不贴边。 */
 .table .wfCol {
-  width: 20%;
+  width: 19%;
 }
 
 /* 资源列 15%：940px 窗口下约 141px，和原来的 140px 基本一致。 */
@@ -1569,7 +1759,7 @@ function topResources(planet: SearchPlanet) {
 /* 保留完整项目名（农业 / 化工 / 土木…），靠窄列 + 自动换行压缩宽度。
    中间的点不加空格；列固定 48px（内容区≈36px，够放两/三个汉字），多项在单元格内折行。 */
 .table .cogcCol {
-  width: 17%;
+  width: 16%;
   min-width: 120px;
   white-space: normal;
   overflow-wrap: anywhere;
