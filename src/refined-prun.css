@@ -635,20 +635,29 @@ html[data-rp-theme][data-rp-theme][data-rp-theme]
   opacity: 1 !important;
 }
 
-/* ── 6b) 插件自绘面板统一细滚动条（细、不带上下箭头） ─────────────────
+/* ── 6b) 插件自绘面板统一细滚动条（细、不带上下箭头，兼容 Firefox） ────
    主题引擎有一条 html[data-rp-theme] * { scrollbar-color: … }。只要这个标准属性
    不是 auto，Chromium 就会忽略 ::-webkit-scrollbar，改画 ≈10px、两端带箭头的
-   标准滚动条——插件自绘面板里那些又宽又亮的滚动条就是这么来的。
-   做法：把两个标准属性清回 auto，恢复 ::-webkit-scrollbar 生效，再画 6px 无箭头
-   细条；滑块色走 --rp-skin-scroll-thumb，与主题一致。
+   标准滚动条；而 Firefox 不支持 ::-webkit-scrollbar，依赖标准 thin 属性。
+   做法：用 @supports 分流——Chromium 清回 auto 走 6px 无箭头圆角细条，
+   Firefox 走 thin + 主题滑块色。
 
    **只作用于插件自己的元素**（类名含 rp-，且不是 rp-command-* 的窗口 frame）：
    游戏原生 ScrollView__view 靠 -15px 负边距把 ~15px 的滚动条推到磁贴可视区之外，
    滚动条一旦变窄，内容区会右移约 9px 并被磁贴的 overflow: hidden 裁掉。
    原生视图的滚动条由下一节（INV / SHPI）单独处理，这里一个都不碰。 */
-[class*='rp-']:not([class*='rp-command-']) {
-  scrollbar-width: auto !important;
-  scrollbar-color: auto !important;
+@supports selector(::-webkit-scrollbar) {
+  [class*='rp-']:not([class*='rp-command-']) {
+    scrollbar-width: auto !important;
+    scrollbar-color: auto !important;
+  }
+}
+
+@supports not selector(::-webkit-scrollbar) {
+  [class*='rp-']:not([class*='rp-command-']) {
+    scrollbar-width: thin !important;
+    scrollbar-color: var(--rp-scroll-thumb) transparent !important;
+  }
 }
 
 [class*='rp-']:not([class*='rp-command-'])::-webkit-scrollbar {
@@ -669,9 +678,13 @@ html[data-rp-theme][data-rp-theme][data-rp-theme]
 }
 
 [class*='rp-']:not([class*='rp-command-'])::-webkit-scrollbar-thumb {
-  background-color: var(--rp-skin-scroll-thumb, rgba(90, 110, 128, 0.4));
+  background-color: var(--rp-scroll-thumb);
   border: 0 !important;
-  border-radius: 3px;
+  border-radius: 999px;
+}
+
+[class*='rp-']:not([class*='rp-command-'])::-webkit-scrollbar-thumb:hover {
+  background-color: var(--rp-scroll-thumb-hover);
 }
 
 [class*='rp-']:not([class*='rp-command-'])::-webkit-scrollbar-corner {
@@ -685,18 +698,25 @@ html[data-rp-theme][data-rp-theme][data-rp-theme]
    把②推出可视区，紧凑模式把负 margin 清零后②重新出现，两套叠加在右侧。
    overflow:scroll 即使内容没溢出也强制画轨道（真机 clientH === scrollH
    时仍有 4px 条），这就是「物料已全显却出现滚动条」。
-   修法：view 改 auto 按需显示；隐藏自绘 track / thumb，只保留
-   ::-webkit-scrollbar 的 4px 无箭头细条；并把主题引擎注入的
-   html[data-rp-theme] * { scrollbar-color: ... } 在本作用域清回 auto
-   （非 auto 的标准属性会让 Chromium 忽略 ::-webkit-scrollbar，
-   改画 ≈10px 带箭头的标准条）。
-   作用域用 rp-command-INV / rp-command-SHPI：全局独立窗口与 FB 面板
-   内嵌磁贴的 frame 都带这个类，一处改动两边生效。不带主题前缀，
-   因为原样主题同样有双轨叠加，且这里只改滚动条、不动任何配色。 */
+   修法：view 改 auto 按需显示；隐藏自绘 track / thumb，Chromium 走 4px 无箭头细条、
+   Firefox 走 thin + 主题滑块色。
+   作用域用 rp-command-INV / rp-command-SHPI：全局独立窗口与内嵌磁贴共用。 */
 :is(.rp-command-INV, .rp-command-SHPI) [class*='ScrollView__view'] {
   overflow: auto !important;
-  scrollbar-width: auto !important;
-  scrollbar-color: auto !important;
+}
+
+@supports selector(::-webkit-scrollbar) {
+  :is(.rp-command-INV, .rp-command-SHPI) [class*='ScrollView__view'] {
+    scrollbar-width: auto !important;
+    scrollbar-color: auto !important;
+  }
+}
+
+@supports not selector(::-webkit-scrollbar) {
+  :is(.rp-command-INV, .rp-command-SHPI) [class*='ScrollView__view'] {
+    scrollbar-width: thin !important;
+    scrollbar-color: var(--rp-scroll-thumb) transparent !important;
+  }
 }
 
 :is(.rp-command-INV, .rp-command-SHPI)
@@ -722,9 +742,13 @@ html[data-rp-theme][data-rp-theme][data-rp-theme]
 }
 
 :is(.rp-command-INV, .rp-command-SHPI) [class*='ScrollView__view']::-webkit-scrollbar-thumb {
-  background-color: var(--rp-skin-scroll-thumb, currentColor);
+  background-color: var(--rp-scroll-thumb);
   border: 0 !important;
-  border-radius: 3px;
+  border-radius: 999px;
+}
+
+:is(.rp-command-INV, .rp-command-SHPI) [class*='ScrollView__view']::-webkit-scrollbar-thumb:hover {
+  background-color: var(--rp-scroll-thumb-hover);
 }
 
 /* ── 8) 原生命令执行状态斜纹遮罩（仅自定义主题） ───────────────────────
@@ -1297,7 +1321,7 @@ html[data-rp-rte-compact] .rp-command-RTE [class*='Waypoints__container'] {
 }
 
 /* ============================================================
-   统一浮层（下拉列表 / 悬浮气泡）语义变量与通用样式
+   统一浮层与控件（下拉 / 日历 / 气泡 / 表单 / 进度条 / 弹窗 / 滚动条）语义变量
    · 仅在 html:not([data-rp-theme]) 写原样深色兜底值；
    · 自定义主题一律由 --rp-cc-* + color-mix() 派生，零颜色字面量，
      不会被 theme.ts 的 CSSOM 扫描二次重映射，且新增主题自动生效。
@@ -1321,11 +1345,27 @@ html:not([data-rp-theme]) {
   --rp-pop-radius: 5px;
   --rp-pop-item-radius: 3px;
   --rp-ctrl-bg: #18232d;
+  --rp-ctrl-text: #dce3ea;
+  --rp-ctrl-muted: #788796;
   --rp-ctrl-border: #3d4f60;
   --rp-ctrl-border-strong: #536878;
   --rp-ctrl-focus: #f7a600;
   --rp-ctrl-ring: rgba(247, 166, 0, 0.24);
+  --rp-ctrl-checked: #f7a600;
+  --rp-ctrl-on-checked: #13191f;
+  --rp-ctrl-track: #263440;
+  --rp-ctrl-thumb: #f7a600;
   --rp-ctrl-radius: 3px;
+  --rp-progress-track: #263440;
+  --rp-progress-border: #3d4f60;
+  --rp-progress-primary: #3fa2de;
+  --rp-progress-secondary: #f0ad4e;
+  --rp-progress-good: #5cb85c;
+  --rp-progress-warning: #f0ad4e;
+  --rp-progress-danger: #d9534f;
+  --rp-overlay-backdrop: rgba(8, 12, 16, 0.64);
+  --rp-scroll-thumb: rgba(120, 140, 160, 0.42);
+  --rp-scroll-thumb-hover: rgba(145, 168, 190, 0.62);
 }
 
 html[data-rp-theme] {
@@ -1346,11 +1386,27 @@ html[data-rp-theme] {
   --rp-pop-radius: 6px;
   --rp-pop-item-radius: 4px;
   --rp-ctrl-bg: var(--rp-cc-control-bg);
+  --rp-ctrl-text: var(--rp-cc-control-text);
+  --rp-ctrl-muted: var(--rp-cc-text-muted);
   --rp-ctrl-border: var(--rp-cc-control-border);
   --rp-ctrl-border-strong: var(--rp-cc-control-border-strong);
   --rp-ctrl-focus: var(--rp-cc-control-focus);
   --rp-ctrl-ring: var(--rp-cc-ring-halo);
+  --rp-ctrl-checked: var(--rp-cc-control-checked);
+  --rp-ctrl-on-checked: var(--rp-cc-text-inverse);
+  --rp-ctrl-track: var(--rp-cc-control-track);
+  --rp-ctrl-thumb: var(--rp-cc-control-thumb);
   --rp-ctrl-radius: 4px;
+  --rp-progress-track: var(--rp-cc-control-track);
+  --rp-progress-border: var(--rp-cc-border-subtle);
+  --rp-progress-primary: var(--rp-cc-progress-primary);
+  --rp-progress-secondary: var(--rp-cc-progress-secondary);
+  --rp-progress-good: var(--rp-cc-status-success-text);
+  --rp-progress-warning: var(--rp-cc-status-warning-text);
+  --rp-progress-danger: var(--rp-cc-status-danger-text);
+  --rp-overlay-backdrop: var(--rp-cc-overlay);
+  --rp-scroll-thumb: var(--rp-cc-border-default);
+  --rp-scroll-thumb-hover: var(--rp-cc-border-strong);
 }
 
 html[data-rp-dark][data-rp-theme] {
@@ -1525,13 +1581,397 @@ html[data-rp-theme='nebula'][data-rp-theme] {
   line-height: 1;
 }
 
+/* 自定义 DateInput 触发器与 Teleport 日历浮层（Chrome / Edge / Firefox 外观一致） */
+.rp-date-trigger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  width: 100%;
+  min-height: 22px;
+  padding: 3px 7px 3px 8px;
+  box-sizing: border-box;
+  border: 1px solid var(--rp-ctrl-border);
+  border-radius: var(--rp-ctrl-radius);
+  background: var(--rp-ctrl-bg);
+  color: var(--rp-ctrl-text);
+  font-family: inherit;
+  font-size: inherit;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.3;
+  text-align: left;
+  cursor: pointer;
+  transition:
+    border-color 120ms ease,
+    box-shadow 120ms ease,
+    background-color 120ms ease;
+}
+
+.rp-date-trigger:hover:not(:disabled) {
+  border-color: var(--rp-ctrl-border-strong);
+}
+
+.rp-date-trigger:focus-visible,
+.rp-date-trigger[aria-expanded='true'] {
+  outline: none;
+  border-color: var(--rp-ctrl-focus);
+  box-shadow: 0 0 0 2px var(--rp-ctrl-ring);
+}
+
+.rp-date-trigger:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.rp-date-trigger[data-rp-empty='on'] .rp-date-label {
+  color: var(--rp-ctrl-muted);
+}
+
+.rp-date-label {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rp-date-icons {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--rp-pop-text-secondary);
+}
+
+.rp-date-clear {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--rp-ctrl-muted);
+  font-size: 12px;
+  line-height: 1;
+  cursor: pointer;
+  transition:
+    background-color 100ms ease,
+    color 100ms ease;
+}
+
+.rp-date-clear:hover {
+  background: var(--rp-pop-hover);
+  color: var(--rp-pop-text);
+}
+
+.rp-date-cal-icon {
+  width: 12px;
+  height: 12px;
+  transition: color 120ms ease;
+}
+
+.rp-date-trigger[aria-expanded='true'] .rp-date-cal-icon {
+  color: var(--rp-pop-accent);
+}
+
+.rp-date-popover {
+  position: fixed;
+  z-index: 2147483600;
+  width: 232px;
+  padding: 8px;
+  box-sizing: border-box;
+  border: 1px solid var(--rp-pop-border);
+  border-radius: var(--rp-pop-radius);
+  background: var(--rp-pop-bg);
+  color: var(--rp-pop-text);
+  box-shadow: var(--rp-pop-shadow), var(--rp-pop-inner-highlight);
+  backdrop-filter: blur(8px);
+  user-select: none;
+}
+
+.rp-date-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 2px;
+  padding-bottom: 6px;
+  margin-bottom: 6px;
+  border-bottom: 1px solid var(--rp-pop-border-subtle);
+}
+
+.rp-date-nav-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.rp-date-nav {
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--rp-pop-item-radius);
+  background: transparent;
+  color: var(--rp-pop-text-secondary);
+  font-size: 12px;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition:
+    background-color 90ms ease,
+    color 90ms ease;
+}
+
+.rp-date-nav:hover {
+  background: var(--rp-pop-hover);
+  color: var(--rp-pop-text);
+}
+
+.rp-date-title {
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--rp-pop-text);
+}
+
+.rp-date-weekdays,
+.rp-date-grid {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  gap: 2px;
+}
+
+.rp-date-weekday {
+  text-align: center;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--rp-pop-text-muted);
+  padding: 2px 0 4px;
+}
+
+.rp-date-day {
+  height: 25px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--rp-pop-item-radius);
+  background: transparent;
+  color: var(--rp-pop-text);
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition:
+    background-color 80ms ease,
+    color 80ms ease,
+    box-shadow 80ms ease;
+}
+
+.rp-date-day:hover,
+.rp-date-day[data-rp-active='on'] {
+  background: var(--rp-pop-hover);
+}
+
+.rp-date-day[data-rp-outside='on'] {
+  color: var(--rp-pop-text-muted);
+  opacity: 0.45;
+}
+
+.rp-date-day[data-rp-today='on'] {
+  box-shadow: inset 0 0 0 1px var(--rp-pop-accent);
+  color: var(--rp-pop-link);
+  font-weight: 600;
+}
+
+.rp-date-day[aria-selected='true'] {
+  background: var(--rp-ctrl-checked);
+  color: var(--rp-ctrl-on-checked);
+  box-shadow: none;
+  font-weight: 600;
+}
+
+.rp-date-day[aria-selected='true']:hover {
+  filter: brightness(1.06);
+}
+
+.rp-date-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--rp-pop-border-subtle);
+}
+
+.rp-date-foot-btn {
+  border: 0;
+  background: transparent;
+  padding: 2px 6px;
+  border-radius: var(--rp-pop-item-radius);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  color: var(--rp-pop-link);
+  transition: background-color 90ms ease;
+}
+
+.rp-date-foot-btn:hover {
+  background: var(--rp-pop-hover);
+}
+
+.rp-date-foot-btn[data-rp-muted='on'] {
+  color: var(--rp-pop-text-secondary);
+}
+
+/* ============================================================
+   统一复选框 / 单选框（纯 CSS 自绘，不依赖伪元素，Chrome/Edge/Firefox 一致）
+   不改动 display，避免影响隐藏控件或外部布局。
+   ============================================================ */
+html input[type='checkbox'],
+html input[type='radio'] {
+  appearance: none;
+  -webkit-appearance: none;
+  width: 14px;
+  height: 14px;
+  vertical-align: middle;
+  box-sizing: border-box;
+  border: 1px solid var(--rp-ctrl-border-strong) !important;
+  background-color: var(--rp-ctrl-bg) !important;
+  cursor: pointer;
+  transition:
+    background-color 120ms ease,
+    border-color 120ms ease,
+    box-shadow 120ms ease;
+}
+
+html input[type='checkbox'] {
+  border-radius: 3px;
+}
+
+html input[type='radio'] {
+  border-radius: 999px;
+}
+
+html input[type='checkbox']:hover:not(:disabled),
+html input[type='radio']:hover:not(:disabled) {
+  border-color: var(--rp-ctrl-focus) !important;
+}
+
+html input[type='checkbox']:focus-visible,
+html input[type='radio']:focus-visible {
+  outline: none !important;
+  border-color: var(--rp-ctrl-focus) !important;
+  box-shadow: 0 0 0 2px var(--rp-ctrl-ring) !important;
+}
+
+html input[type='checkbox']:checked {
+  background-color: var(--rp-ctrl-checked) !important;
+  border-color: var(--rp-ctrl-checked) !important;
+  background-position: center !important;
+  background-size: 10px 10px !important;
+  background-repeat: no-repeat !important;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' fill='none'%3E%3Cpath d='M2.3 6.2L4.9 8.8L9.7 3.4' stroke='%23ffffff' stroke-width='1.85' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") !important;
+}
+
+html:not([data-rp-theme]) input[type='checkbox']:checked,
+html[data-rp-dark] input[type='checkbox']:checked {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' fill='none'%3E%3Cpath d='M2.3 6.2L4.9 8.8L9.7 3.4' stroke='%230b121f' stroke-width='1.85' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") !important;
+}
+
+html input[type='radio']:checked {
+  border-color: var(--rp-ctrl-checked) !important;
+  background-color: var(--rp-ctrl-bg) !important;
+  background-image: radial-gradient(
+    circle,
+    var(--rp-ctrl-checked) 0 42%,
+    transparent 46%
+  ) !important;
+}
+
+html input[type='checkbox']:disabled,
+html input[type='radio']:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+/* ============================================================
+   RadioItem / Tabs / ContextControls / 弹窗浮层视觉统一
+   ============================================================ */
+[class*='RadioItem__container'] {
+  border-radius: var(--rp-ctrl-radius);
+  transition: background-color 110ms ease;
+}
+
+[class*='RadioItem__container']:hover {
+  background-color: var(--rp-pop-hover);
+}
+
+[class*='RadioItem__container']:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--rp-ctrl-ring);
+}
+
+[class*='RadioItem__indicator'] {
+  border-radius: 2px;
+  transition:
+    background-color 140ms ease,
+    box-shadow 140ms ease;
+}
+
+[class*='Tabs__header'] {
+  border-radius: var(--rp-ctrl-radius) var(--rp-ctrl-radius) 0 0;
+  transition: background-color 110ms ease;
+}
+
+[class*='Tabs__header']:hover {
+  background-color: var(--rp-pop-hover);
+}
+
+[class*='Tabs__tab'] {
+  transition: color 110ms ease;
+}
+
+[class*='Tabs__toggleIndicator'] {
+  border-radius: 2px 2px 0 0;
+  transition:
+    background-color 140ms ease,
+    box-shadow 140ms ease;
+}
+
+[class*='ContextControls__item'] {
+  border-radius: var(--rp-ctrl-radius);
+  transition:
+    background-color 110ms ease,
+    border-color 110ms ease;
+}
+
+[class*='ActionBar__container'] {
+  gap: 4px;
+}
+
+[class*='Overlay__overlay'],
+[class*='ActionConfirmationOverlay__container'] {
+  backdrop-filter: blur(3px);
+}
+
+[class*='Overlay__children'] {
+  border-radius: var(--rp-pop-radius);
+  box-shadow: var(--rp-pop-shadow), var(--rp-pop-inner-highlight);
+}
+
 /* Firefox 不支持 ::-webkit-scrollbar，用标准 thin 滚动条保持列表清爽。 */
 @supports not selector(::-webkit-scrollbar) {
   .rp-select-menu,
   [class*='AddressPicker__dropdown'],
   [class*='MaterialPicker__dropdown'] {
     scrollbar-width: thin !important;
-    scrollbar-color: var(--rp-skin-scroll-thumb, var(--rp-pop-border)) transparent !important;
+    scrollbar-color: var(--rp-scroll-thumb) transparent !important;
   }
 }
 
@@ -1553,8 +1993,20 @@ html[data-rp-theme][data-rp-theme][data-rp-theme]
   backdrop-filter: blur(8px);
   padding: 4px !important;
   box-sizing: border-box;
-  scrollbar-width: thin;
-  scrollbar-color: var(--rp-skin-scroll-thumb) transparent;
+}
+@supports selector(::-webkit-scrollbar) {
+  html[data-rp-theme][data-rp-theme][data-rp-theme]
+    [class*='suggestions__suggestionsContainer']:not(:empty) {
+    scrollbar-width: auto !important;
+    scrollbar-color: auto !important;
+  }
+}
+@supports not selector(::-webkit-scrollbar) {
+  html[data-rp-theme][data-rp-theme][data-rp-theme]
+    [class*='suggestions__suggestionsContainer']:not(:empty) {
+    scrollbar-width: thin !important;
+    scrollbar-color: var(--rp-scroll-thumb) transparent !important;
+  }
 }
 html[data-rp-theme][data-rp-theme][data-rp-theme]
   [class*='suggestions__suggestionsContainer']:not(:empty)::-webkit-scrollbar {
@@ -1564,8 +2016,12 @@ html[data-rp-theme][data-rp-theme][data-rp-theme]
 }
 html[data-rp-theme][data-rp-theme][data-rp-theme]
   [class*='suggestions__suggestionsContainer']:not(:empty)::-webkit-scrollbar-thumb {
-  background-color: var(--rp-skin-scroll-thumb);
-  border-radius: 3px;
+  background-color: var(--rp-scroll-thumb);
+  border-radius: 999px;
+}
+html[data-rp-theme][data-rp-theme][data-rp-theme]
+  [class*='suggestions__suggestionsContainer']:not(:empty)::-webkit-scrollbar-thumb:hover {
+  background-color: var(--rp-scroll-thumb-hover);
 }
 /* 分组标题（“搜索结果”“最近联系人”等）弱化为次级小标题，并给后续分组补分隔线。 */
 html[data-rp-theme][data-rp-theme][data-rp-theme] [class*='suggestions__sectionTitle'] {

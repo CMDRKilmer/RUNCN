@@ -12,7 +12,7 @@ const progress = computed(() => {
   if (props.total === 0) {
     return 0;
   }
-  return Math.round((props.current / props.total) * 100);
+  return Math.max(0, Math.min(100, Math.round((props.current / props.total) * 100)));
 });
 
 const progressClass = computed(() => getProgressClass(progress.value));
@@ -22,10 +22,8 @@ const displayText = computed(() => `${props.current}/${props.total}`);
 
 <template>
   <div :class="$style.container">
-    <div :class="$style.progressBar">
-      <div
-        :class="[$style.progressFill, $style[progressClass]]"
-        :style="{ width: progress + '%' }"></div>
+    <div :class="$style.track">
+      <div :class="[$style.fill, $style[progressClass]]" :style="{ width: progress + '%' }"></div>
     </div>
     <span v-if="showText" :class="$style.progressText">{{ displayText }}</span>
   </div>
@@ -38,31 +36,35 @@ const displayText = computed(() => `${props.current}/${props.total}`);
   gap: 6px;
 }
 
-.progressBar {
+.track {
   flex: 1;
   height: 6px;
-  background: rgba(255, 255, 255, 0.1);
-  border-radius: 3px;
   min-width: 40px;
+  border-radius: 999px;
+  overflow: hidden;
+  background-color: var(--rp-progress-track);
+  border: 1px solid var(--rp-progress-border);
+  box-sizing: border-box;
 }
 
-.progressFill {
+.fill {
   height: 100%;
-  border-radius: 3px;
-  background: var(--rp-color-green);
-  transition: width 0.3s ease;
+  border-radius: 999px;
+  background-color: var(--rp-progress-good);
+  transition: width 220ms ease;
 }
 
-.progressFill.active {
-  background: var(--rp-color-orange);
+.fill.active {
+  background-color: var(--rp-progress-warning);
 }
 
-.progressFill.pending {
-  background: var(--rp-color-text);
+.fill.pending {
+  background-color: var(--rp-ctrl-muted);
 }
 
 .progressText {
   font-size: 11px;
+  font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
 </style>

@@ -228,9 +228,10 @@ ${P} [class*='Button__btn'] {
   color: var(--rp-cc-btn-secondary-text) !important;
   background-color: var(--rp-cc-btn-secondary-bg) !important;
   border: 1px solid var(--rp-cc-border-default) !important;
-  border-radius: 3px;
+  border-radius: var(--rp-ctrl-radius, 4px);
   box-sizing: border-box;
   font-weight: 600;
+  transition: background-color 110ms ease, border-color 110ms ease, color 110ms ease, box-shadow 110ms ease;
 }
 ${P} [class*='Button__btn']:hover {
   background-color: var(--rp-cc-btn-secondary-hover) !important;
@@ -310,7 +311,7 @@ ${P} :is(button:disabled, [class*='Button__disabled'], [aria-disabled='true']) {
 }
 
 /* ── 表单控件：input/select/textarea/复选/单选/开关/滑块同一套 token ──── */
-${P} :is(input, select, textarea) {
+${P} :is(input:not([type='checkbox']):not([type='radio']):not([type='range']), select, textarea) {
   color: var(--rp-cc-control-text) !important;
   background-color: var(--rp-cc-control-bg) !important;
   border: 1px solid var(--rp-cc-control-border) !important;
@@ -337,15 +338,15 @@ ${P} option {
   background-color: var(--rp-cc-surface) !important;
   border: 0 !important;
 }
-${P} :is(input, select, textarea):hover {
+${P} :is(input:not([type='checkbox']):not([type='radio']):not([type='range']), select, textarea):hover {
   border-color: var(--rp-cc-control-border-strong) !important;
 }
-${P} :is(input, select, textarea):focus,
-${P} :is(input, select, textarea):focus-visible {
+${P} :is(input:not([type='checkbox']):not([type='radio']):not([type='range']), select, textarea):focus,
+${P} :is(input:not([type='checkbox']):not([type='radio']):not([type='range']), select, textarea):focus-visible {
   border-color: var(--rp-cc-control-focus) !important;
   box-shadow: 0 0 0 2px var(--rp-cc-ring-halo);
 }
-${P} :is(input, select, textarea):disabled {
+${P} :is(input:not([type='checkbox']):not([type='radio']):not([type='range']), select, textarea):disabled {
   color: var(--rp-cc-control-disabled-text) !important;
   background-color: var(--rp-cc-control-disabled-bg) !important;
   border-color: var(--rp-cc-border-subtle) !important;
@@ -400,15 +401,8 @@ ${P} :is(input, select, textarea):disabled {
     color: var(--rp-pop-accent, var(--rp-cc-accent-line));
   }
 }
-${P} :is(input[type='checkbox'], input[type='radio']) {
-  accent-color: var(--rp-cc-control-checked);
-  border-color: var(--rp-cc-border-strong) !important;
-}
-${P} :is(input[type='range'], [class*='Slider__'], [class*='rc-slider']) {
+${P} :is([class*='Slider__'], [class*='rc-slider']) {
   accent-color: var(--rp-cc-control-thumb);
-}
-${P} input[type='range'] {
-  background-color: var(--rp-cc-control-track) !important;
 }
 ${P} :is([class*='Toggle__'], [class*='Switch__'], [role='switch']) {
   color: var(--rp-cc-control-text) !important;
@@ -456,12 +450,14 @@ ${P}:where(:not([data-rp-borders='off'])) [class*='Window__header'] {
 }
 ${P} :is([class*='Overlay__overlay'], [class*='Modal__backdrop'], [class*='Dialog__backdrop']) {
   background-color: var(--rp-cc-overlay) !important;
+  backdrop-filter: blur(3px);
 }
 ${P} :is([class*='Overlay__children'], [class*='Modal__content'], [class*='Dialog__content']) {
-  background-color: var(--rp-cc-surface) !important;
+  background-color: var(--rp-pop-bg, var(--rp-cc-surface)) !important;
   color: var(--rp-cc-text-primary) !important;
-  border: 1px solid var(--rp-cc-border-default) !important;
-  box-shadow: var(--rp-cc-shadow-popover) !important;
+  border: 1px solid var(--rp-pop-border, var(--rp-cc-border-default)) !important;
+  border-radius: var(--rp-pop-radius, 6px);
+  box-shadow: var(--rp-pop-shadow, var(--rp-cc-shadow-popover)), var(--rp-pop-inner-highlight, none) !important;
 }
 
 /* ── 表格：表头、低对比斑马纹、等宽数字、hover / 选中 ─────────────────── */
@@ -570,23 +566,55 @@ ${P} :is([class*='DropDownBox__listItem'], [class*='MenuHeadItem__item']):hover 
   background-color: var(--rp-pop-hover, var(--rp-cc-table-row-hover)) !important;
 }
 
-/* ── 进度条 / 资源条：轨道与填充都由 token 决定 ──────────────────────── */
+/* ── 进度条 / 资源条：轨道与填充都由 token 决定（同步兼容 Firefox） ──── */
 ${P} progress,
 ${P} [class*='ProgressBar__progress'] {
+  appearance: none;
+  -webkit-appearance: none;
   background-color: var(--rp-cc-control-track) !important;
-  border: 1px solid var(--rp-cc-border-default) !important;
+  border: 1px solid var(--rp-cc-border-subtle) !important;
+  border-radius: 999px;
+  overflow: hidden;
   color: var(--rp-cc-cat-1-chart);
 }
 ${P} progress::-webkit-progress-bar {
   background-color: var(--rp-cc-control-track) !important;
+  border-radius: 999px;
 }
-${P} :is([class*='ProgressBar__good'], [class*='ProgressBar__primary'])::-webkit-progress-value {
+${P} progress::-webkit-progress-value {
+  border-radius: 999px;
+}
+${P} progress::-moz-progress-bar {
+  border-radius: 999px;
+}
+${P} [class*='ProgressBar__primary']::-webkit-progress-value {
   background-color: var(--rp-cc-progress-primary) !important;
+}
+${P} [class*='ProgressBar__primary']::-moz-progress-bar {
+  background-color: var(--rp-cc-progress-primary) !important;
+}
+${P} [class*='ProgressBar__good']::-webkit-progress-value {
+  background-color: var(--rp-cc-status-success-text) !important;
+}
+${P} [class*='ProgressBar__good']::-moz-progress-bar {
+  background-color: var(--rp-cc-status-success-text) !important;
+}
+${P} [class*='ProgressBar__secondary']::-webkit-progress-value {
+  background-color: var(--rp-cc-progress-secondary) !important;
+}
+${P} [class*='ProgressBar__secondary']::-moz-progress-bar {
+  background-color: var(--rp-cc-progress-secondary) !important;
 }
 ${P} [class*='ProgressBar__warning']::-webkit-progress-value {
   background-color: var(--rp-cc-status-warning-text) !important;
 }
+${P} [class*='ProgressBar__warning']::-moz-progress-bar {
+  background-color: var(--rp-cc-status-warning-text) !important;
+}
 ${P} [class*='ProgressBar__danger']::-webkit-progress-value {
+  background-color: var(--rp-cc-status-danger-text) !important;
+}
+${P} [class*='ProgressBar__danger']::-moz-progress-bar {
   background-color: var(--rp-cc-status-danger-text) !important;
 }
 

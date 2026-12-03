@@ -107,9 +107,10 @@ html[data-rp-theme] [class*="Button__btn"] {
   background-color: var(--rp-skin-panel) !important;
   background-image: none !important;
   border: 1px solid var(--rp-skin-border) !important;
-  border-radius: 2px;
+  border-radius: var(--rp-ctrl-radius, 3px);
   box-sizing: border-box;
   text-shadow: none !important;
+  transition: background-color 110ms ease, border-color 110ms ease, color 110ms ease;
 }
 html[data-rp-theme] [class*="Button__btn"]:hover {
   border-color: var(--rp-skin-border-strong) !important;
@@ -157,20 +158,16 @@ html[data-rp-theme] [class*="Button__btn"][class*="Button__danger"]:hover {
 html[data-rp-theme] [class*="Button__btn"][class*="Button__danger"]:active {
   background-color: var(--rp-skin-danger-border) !important;
 }
-html[data-rp-theme] input,
+html[data-rp-theme] input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
 html[data-rp-theme] select,
 html[data-rp-theme] textarea,
 html[data-rp-theme] option {
   color: var(--rp-skin-ink) !important;
   background-color: var(--rp-skin-input-bg) !important;
   border: 1px solid var(--rp-skin-border) !important;
-  border-radius: 2px;
+  border-radius: var(--rp-ctrl-radius, 3px);
   box-sizing: border-box;
   text-shadow: none !important;
-}
-html[data-rp-theme] input[type="checkbox"],
-html[data-rp-theme] input[type="radio"] {
-  accent-color: var(--rp-skin-selection);
 }
 html[data-rp-theme] [class*="FormComponent__containerActive"],
 html[data-rp-theme] [class*="forms__active"] {
@@ -291,15 +288,28 @@ html[data-rp-theme] [class*="TimeCell__iconSvg"] {
 html[data-rp-theme][data-rp-theme][data-rp-theme] [class*="ShipFuel__container"] [class*="ProgressBar__progress"] {
   background-color: var(--rp-skin-bg, transparent) !important;
   border: 1px solid var(--rp-skin-border-strong, currentColor) !important;
+  border-radius: 3px !important;
+  overflow: hidden;
 }
 html[data-rp-theme][data-rp-theme][data-rp-theme] [class*="ShipFuel__container"] [class*="ProgressBar__progress"]::-webkit-progress-bar {
   background-color: var(--rp-skin-bg, transparent) !important;
+  border-radius: 3px !important;
 }
 html[data-rp-theme][data-rp-theme][data-rp-theme] [class*="ShipFuel__container"] [class*="ProgressBar__primary"]::-webkit-progress-value {
   background-color: var(--rp-skin-sfc-fuel-stl, var(--rp-skin-ink, currentColor)) !important;
+  border-radius: 2px !important;
 }
 html[data-rp-theme][data-rp-theme][data-rp-theme] [class*="ShipFuel__container"] [class*="ProgressBar__secondary"]::-webkit-progress-value {
   background-color: var(--rp-skin-sfc-fuel-ftl, var(--rp-skin-ink, currentColor)) !important;
+  border-radius: 2px !important;
+}
+html[data-rp-theme][data-rp-theme][data-rp-theme] [class*="ShipFuel__container"] [class*="ProgressBar__primary"]::-moz-progress-bar {
+  background-color: var(--rp-skin-sfc-fuel-stl, var(--rp-skin-ink, currentColor)) !important;
+  border-radius: 2px !important;
+}
+html[data-rp-theme][data-rp-theme][data-rp-theme] [class*="ShipFuel__container"] [class*="ProgressBar__secondary"]::-moz-progress-bar {
+  background-color: var(--rp-skin-sfc-fuel-ftl, var(--rp-skin-ink, currentColor)) !important;
+  border-radius: 2px !important;
 }
 /* XIT PSEARCH 筛选 chip 选中态：通用降饱和会把带色背景洗成近透明、
    边框洗成灰白，选中和未选中几乎看不出差别。这里给回实底 + 深墨字 + 实边框，
