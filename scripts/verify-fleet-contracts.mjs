@@ -4151,4 +4151,56 @@ await check('RT writer reports a rejected batch without attempting recovery', as
   assert.equal(countSince('SHIP_ROUTES_GET_ROUTES', 0), 0);
 });
 
+await check('RT writer reads the route back before resending appends after a timeout', async () => {
+  socketMessages.length = 0;
+  fixture.stations.CX = { address: { encoded: 'HOME|STA,CX' } };
+  fixture.materials.H2O = { id: 'water', weight: 1, volume: 1 };
+  const waypoints = [
+    {
+      location: 'CX',
+      steps: [
+        { kind: 'load', ticker: 'H2O', amount: 10 },
+        { kind: 'load', ticker: 'H2O', amount: 20 },
+      ],
+    },
+  ];
+  const signal = new AbortController().signal;
+  const checkedRoute = await checkNativeRoute(waypoints, signal);
+  const written = writeNativeRouteBySocket(
+    { waypoints, legs: [{ fuelPercent: 25 }], name: '', existingRouteIds: new Set(), checkedRoute },
+    signal,
+    () => {},
+  );
+  const route = { id: 'r13', naturalId: 'RT-TEST-13', name: null, repeats: false, waypoints: [] };
+  const tick = () => new Promise(resolve => setImmediate(resolve));
+  await tick();
+  dispatchForce({ type: 'SHIP_ROUTES_ROUTE', data: structuredClone(route) });
+  await tick();
+  routeAck('SHIP_ROUTES_ADD_WAYPOINT');
+  const wp = testWaypoint('HOME|STA,CX');
+  route.waypoints.push(wp);
+  dispatchForce({ type: 'SHIP_ROUTES_ROUTE', data: structuredClone(route) });
+  await waitForCount('SHIP_ROUTES_ADD_STEP', 0, 2, 'stage 3 adds');
+  // 两条追加都已回执，但快照只带了第一条：总超时后必须先读回终态，不能直接补发。
+  for (const sent of socketMessages.slice(-2)) {
+    dispatchActionAck({ actionId: sent.payload.actionId, status: 0 });
+  }
+  wp.steps.push(testStep('s1', 1));
+  dispatchForce({ type: 'SHIP_ROUTES_ROUTE', data: structuredClone(route) });
+  const timedOut = socketMessages.length;
+  await waitForCount('SHIP_ROUTES_GET_ROUTES', timedOut, 1, 'recovery list read');
+  const resumed = socketMessages.length;
+  // 服务端其实两条都落库了，补发的 ADD_STEP 会变成重复步骤。
+  wp.steps.push(testStep('s2', 1));
+  dispatchForce({ type: 'SHIP_ROUTES_ROUTES', data: { routes: [structuredClone(route)] } });
+  await waitForCount('SHIP_ROUTES_EDIT_LOAD_STEP', resumed, 2, 'stage 4 edits');
+  assert.equal(countSince('SHIP_ROUTES_ADD_STEP', resumed), 0);
+  wp.steps[0].minimum.units = 10;
+  wp.steps[0].maximum.units = 10;
+  wp.steps[1].minimum.units = 20;
+  wp.steps[1].maximum.units = 20;
+  dispatchForce({ type: 'SHIP_ROUTES_ROUTE', data: structuredClone(route) });
+  assert.equal((await written).routeId, 'r13');
+});
+
 console.log(`PASS ${passes}/${passes}`);

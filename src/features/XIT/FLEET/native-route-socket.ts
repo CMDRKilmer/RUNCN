@@ -399,7 +399,9 @@ function sendRouteBatch(
         };
         maxTimer = setTimeout(() => {
           if (latest !== undefined) {
-            finish({ route: latest, converged: false, stalled: unacked.size > 0 || undefined });
+            // 超时仍未收敛：即使回执齐全，快照也可能落后于服务端终态，
+            // 非幂等追加必须先读回再决定补发，否则可能重复追加。
+            finish({ route: latest, converged: false, stalled: true });
             return;
           }
           // 全部回执到齐却没有任何航线快照：服务端拒绝了这批请求，交给调用方按拒绝报错，不必再读回。
