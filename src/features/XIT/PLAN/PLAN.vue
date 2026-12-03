@@ -30,25 +30,30 @@ import { EXPERT_BONUSES, EXPERTISE_LABELS } from '@src/core/experts';
 import { configurableValue } from '@src/features/XIT/ACT/shared-types';
 import { showBuffer } from '@src/infrastructure/prun-ui/buffers';
 import { showTileOverlay } from '@src/infrastructure/prun-ui/tile-overlay';
-import { formatCurrency, fixed2 } from '@src/utils/format';
+import { formatCurrency, fixed2, percent1 } from '@src/utils/format';
+import { vFloatingTip } from '@src/utils/floating-tooltip';
 import PrunButton from '@src/components/PrunButton.vue';
 import MaterialIcon from '@src/components/MaterialIcon.vue';
 import Active from '@src/components/forms/Active.vue';
 import SelectInput from '@src/components/forms/SelectInput.vue';
 import NumberInput from '@src/components/forms/NumberInput.vue';
+import RadioItem from '@src/components/forms/RadioItem.vue';
 import SavePlanOverlay from '@src/features/XIT/PLAN/SavePlanOverlay.vue';
 import { withOptionalRareExchanges } from '@src/core/exchange-options';
 import {
   BUILDING_DEGRADATION_DAYS,
   getPlanProductionFees,
+  getPlanWorkforceCounts,
   hasFeeCurrencyMismatch,
   isProductionBuildingInfo,
   migrateBuilding,
   planBatchRuns,
-  planEfficiency,
+  planEfficiencyBreakdown,
   planWorkforceConsumption,
+  sumProductionFeesForMarket,
   type ProductionFeeLine,
 } from './plan-production';
+import { getPlanAddedPermits, usePlanCompanyHq } from './use-plan-hq';
 
 // 从 XIT 参数中读取初始星球。
 const parameters = useXitParameters();
@@ -59,6 +64,7 @@ const exchange = useTileState('exchange');
 const buildings = useTileState('buildings');
 const experts = useTileState('experts');
 const cogcIndustry = useTileState('cogcIndustry');
+const corporateHq = useTileState('corporateHq');
 const customInputPrices = useTileState('customInputPrices');
 const customOutputPrices = useTileState('customOutputPrices');
 const customWfPrices = useTileState('customWfPrices');
@@ -70,10 +76,11 @@ const jhPlanId = useTileState('jhPlanId');
   if (Object.keys(ws).length > 0) {
     planet.value = (ws.planet as string) ?? '';
     permits.value = (ws.permits as number) ?? 1;
-    exchange.value = (ws.exchange as string) ?? 'IC1';
+    exchange.value = (ws.exchange as string) ?? 'UNIVERSE';
     buildings.value = JSON.parse(JSON.stringify(ws.buildings ?? []));
     experts.value = { ...((ws.experts as Record<string, number>) ?? {}) };
     cogcIndustry.value = (ws.cogcIndustry as string) ?? '';
+    corporateHq.value = (ws.corporateHq as boolean) ?? false;
     customInputPrices.value = { ...((ws.customInputPrices as Record<string, number>) ?? {}) };
     customOutputPrices.value = { ...((ws.customOutputPrices as Record<string, number>) ?? {}) };
     customWfPrices.value = { ...((ws.customWfPrices as Record<string, number>) ?? {}) };
@@ -97,8 +104,36 @@ const EXPERTISE_CATEGORIES = [
   'RESOURCE_EXTRACTION',
 ] as const;
 
-function getEfficiencyMultiplier(expertise: string | null | undefined): number {
-  return planEfficiency(expertise, experts.value, cogcIndustry.value);
+const companyHq = usePlanCompanyHq();
+const addedPermits = computed(() => getPlanAddedPermits(planet.value, permits.value));
+
+function getEfficiencyBreakdown(fb: FioBuilding) {
+  return planEfficiencyBreakdown(fb.Expertise, experts.value, cogcIndustry.value, {
+    buildingTicker: fb.Ticker,
+    fertility: planetEnv.value?.fertility,
+    companyHq: companyHq.value,
+    addedPermits: addedPermits.value,
+    corporateHq: corporateHq.value,
+  });
+}
+
+function getEfficiencyTooltip(fb: FioBuilding): string {
+  const eff = getEfficiencyBreakdown(fb);
+  const parts: string[] = [];
+  if (fb.Ticker === 'FRM' || fb.Ticker === 'ORC') {
+    parts.push(`肥力 ${percent1(eff.fertility)}`);
+  }
+  if (companyHq.value !== undefined) {
+    parts.push(`公司总部 ${percent1(eff.companyHq)}`);
+  } else {
+    parts.push('公司总部 未就绪');
+  }
+  if (eff.corporateHq !== 1) {
+    parts.push(`集团总部 ${percent1(eff.corporateHq)}`);
+  }
+  parts.push(`专家 ${percent1(eff.experts)}`);
+  parts.push(`CoGC ${percent1(eff.cogc)}`);
+  return parts.join(' · ');
 }
 
 function onExpertChange(category: string, value: number) {
@@ -124,10 +159,11 @@ loadWorkforceNeeds();
 
 const planetEnv = ref<PlanetEnvironment>();
 
-// 交易所选项列表（默认隐藏冷门交易所 CI2 / NC2，见 XIT SET）。
-const exchangeOptions = computed(() =>
-  withOptionalRareExchanges(['IC1', 'AI1', 'NC1', 'CI1', 'NC2', 'CI2']),
-);
+// 交易所选项列表（含全宇宙均价 UNIVERSE，冷门交易所 CI2 / NC2 见 XIT SET）。
+const exchangeOptions = computed(() => [
+  { label: '全宇宙均价 (UNIVERSE)', value: 'UNIVERSE' },
+  ...withOptionalRareExchanges(['IC1', 'AI1', 'NC1', 'CI1', 'NC2', 'CI2']),
+]);
 
 // 可供选择的所有建筑列表（按 Ticker 排序）。
 const allBuildings = computed<FioBuilding[]>(() => {
@@ -402,7 +438,7 @@ function calcBatchRuns(fb: FioBuilding, recipes: PlannedRecipe[], buildingCount:
     recipes,
     getEffectiveRecipes(fb),
     buildingCount,
-    getEfficiencyMultiplier(fb.Expertise),
+    getEfficiencyBreakdown(fb).total,
   );
 }
 
@@ -563,6 +599,7 @@ const sortedOutputs = computed(() => {
 });
 
 const exchangeCurrency = computed(() => exchangesStore.getByCode(exchange.value)?.currency.code);
+const isUniverseExchange = computed(() => exchange.value === 'UNIVERSE');
 
 // 每日建筑折损（仅生产/开采建筑，按建造建材估值 ÷ 180）。
 const dailyMaintenance = computed<number | undefined>(() => {
@@ -612,16 +649,20 @@ const dailyProductionFees = computed<Map<string, number> | undefined>(() => {
 });
 
 const feeCurrencyMismatch = computed(() =>
-  hasFeeCurrencyMismatch(dailyProductionFees.value, exchangeCurrency.value),
+  hasFeeCurrencyMismatch(
+    dailyProductionFees.value,
+    exchangeCurrency.value,
+    isUniverseExchange.value,
+  ),
 );
 
-const dailyProductionFeeTotal = computed<number | undefined>(() => {
-  const fees = dailyProductionFees.value;
-  if (fees === undefined || feeCurrencyMismatch.value) {
-    return undefined;
-  }
-  return exchangeCurrency.value !== undefined ? (fees.get(exchangeCurrency.value) ?? 0) : 0;
-});
+const dailyProductionFeeTotal = computed<number | undefined>(() =>
+  sumProductionFeesForMarket(
+    dailyProductionFees.value,
+    exchangeCurrency.value,
+    isUniverseExchange.value,
+  ),
+);
 
 const dailyProductionFeeText = computed(() => {
   const fees = dailyProductionFees.value;
@@ -634,8 +675,8 @@ const dailyProductionFeeText = computed(() => {
   return [...fees].map(([code, amount]) => `${fixed2(amount)} ${code}`).join(' + ');
 });
 
-// 每日总成本（生产消耗 + 人口消耗品 + 建筑折损 + 生产税）。
-const dailyCost = computed<number | undefined>(() => {
+// 每日原料成本。
+const dailyInputCost = computed<number | undefined>(() => {
   let total = 0;
   for (const [ticker, amount] of Object.entries(dailyInputs.value)) {
     const price = getInputPrice(ticker);
@@ -644,14 +685,24 @@ const dailyCost = computed<number | undefined>(() => {
     }
     total += amount * price;
   }
+  return total;
+});
+
+// 每日总成本（生产消耗 + 人口消耗品 + 建筑折损 + 生产税）。
+const dailyCost = computed<number | undefined>(() => {
+  const inputCost = dailyInputCost.value;
   const wfCost = dailyWorkforceCost.value;
   const maintenance = dailyMaintenance.value;
   const fee = dailyProductionFeeTotal.value;
-  if (wfCost === undefined || maintenance === undefined || fee === undefined) {
+  if (
+    inputCost === undefined ||
+    wfCost === undefined ||
+    maintenance === undefined ||
+    fee === undefined
+  ) {
     return undefined;
   }
-  total += wfCost + maintenance + fee;
-  return total;
+  return inputCost + wfCost + maintenance + fee;
 });
 
 // 每日总收入
@@ -675,22 +726,18 @@ const wfTierNames: Record<WfTier, string> = {
   Scientists: '科学家',
 };
 
-// 每日人口消耗品汇总（按 FIO workforceneeds 数据，每100人/天换算，不足1个取整为1）。
+const workforceBillableCounts = computed(() =>
+  getPlanWorkforceCounts(workforceNeeded.value, workforceProvided.value),
+);
+
+// 每日人口消耗品汇总（含闲置住房人口；按 FIO workforceneeds 每100人/天换算，不足1个取整为1）。
 const dailyWorkforceConsumption = computed<Record<string, number>>(() => {
   const needs = workforceNeedsStore.needs;
   if (!needs) {
     return {};
   }
 
-  const wfCounts: Record<string, number> = {
-    PIONEER: workforceNeeded.value.Pioneers,
-    SETTLER: workforceNeeded.value.Settlers,
-    TECHNICIAN: workforceNeeded.value.Technicians,
-    ENGINEER: workforceNeeded.value.Engineers,
-    SCIENTIST: workforceNeeded.value.Scientists,
-  };
-
-  return planWorkforceConsumption(needs, wfCounts);
+  return planWorkforceConsumption(needs, workforceBillableCounts.value);
 });
 
 const sortedWorkforceConsumption = computed(() => {
@@ -700,8 +747,8 @@ const sortedWorkforceConsumption = computed(() => {
 });
 
 const dailyWorkforceCost = computed<number | undefined>(() => {
-  const needsWorkers = Object.values(workforceNeeded.value).some(x => x > 0);
-  if (needsWorkers && !workforceNeedsStore.fetched) {
+  const hasWorkers = Object.values(workforceBillableCounts.value).some(x => x > 0);
+  if (hasWorkers && (!workforceNeedsStore.fetched || workforceNeedsStore.needs === undefined)) {
     return undefined;
   }
   let total = 0;
@@ -888,7 +935,10 @@ function onGenerateAct() {
         type: 'CX Buy',
         name: '采购建材',
         group: '建材',
-        exchange: exchange.value !== configurableValue ? exchange.value : undefined,
+        exchange:
+          exchange.value !== configurableValue && exchange.value !== 'UNIVERSE'
+            ? exchange.value
+            : undefined,
         buyPartial: false,
         allowUnfilled: false,
         useCXInv: true,
@@ -924,6 +974,7 @@ function onSaveToJH(ev: Event) {
         buildings: JSON.parse(JSON.stringify(buildings.value)),
         experts: { ...experts.value },
         cogcIndustry: cogcIndustry.value,
+        corporateHq: corporateHq.value,
         customInputPrices: { ...customInputPrices.value },
         customOutputPrices: { ...customOutputPrices.value },
         customWfPrices: { ...customWfPrices.value },
@@ -1112,11 +1163,15 @@ function wfOk(tier: WfTier): boolean {
         <div v-if="buildings.length > 0" :class="$style.tableHeader">
           <span :class="$style.colTicker">建筑</span>
           <span :class="$style.colCount">数量</span>
-          <span :class="$style.colRecipe">配方（槽数 × 配方）</span>
+          <span
+            v-floating-tip="'按循环队列批数比轮转，该类型全部建筑满载运行'"
+            :class="$style.colRecipe"
+            >配方（批数比 × 配方）</span
+          >
           <span :class="$style.colArea">面积</span>
           <span
+            v-floating-tip="'仅含配方产出 − 原料消耗，不含人口消耗品、建筑折损和生产税'"
             :class="$style.colProfit"
-            data-tooltip="仅含配方产出 − 原料消耗，不含人口消耗品、建筑折损和生产税"
             >每日毛利</span
           >
           <span :class="$style.colDel"></span>
@@ -1149,7 +1204,7 @@ function wfOk(tier: WfTier): boolean {
                   type="number"
                   min="1"
                   :value="r.count"
-                  :class="[$style.slotInput, r.count > pb.count ? $style.slotWarn : '']"
+                  :class="$style.slotInput"
                   @change="
                     e =>
                       onRecipeCountChange(
@@ -1181,9 +1236,10 @@ function wfOk(tier: WfTier): boolean {
               </div>
               <div :class="$style.recipeFooter">
                 <PrunButton neutral inline @click="onAddRecipe(idx)">+ 配方</PrunButton>
-                <span v-if="migrateBuilding(pb).recipes.length > 0" :class="$style.slotHint">
-                  {{ migrateBuilding(pb).recipes.reduce((s, r) => s + r.count, 0) }}/{{ pb.count }}
-                  槽
+                <span
+                  v-floating-tip="getEfficiencyTooltip(findFioBuilding(pb.ticker)!)"
+                  :class="$style.effHint">
+                  效率 {{ percent1(getEfficiencyBreakdown(findFioBuilding(pb.ticker)!).total) }}
                 </span>
               </div>
             </template>
@@ -1230,7 +1286,7 @@ function wfOk(tier: WfTier): boolean {
         </div>
       </div>
 
-      <!-- CoGC 项目 -->
+      <!-- CoGC 项目与集团总部 -->
       <div :class="$style.section">
         <Active label="CoGC 项目">
           <select v-model="cogcIndustry" :class="$style.cogcSelect">
@@ -1240,6 +1296,7 @@ function wfOk(tier: WfTier): boolean {
             </option>
           </select>
         </Active>
+        <RadioItem v-model="corporateHq">集团总部 (+10%)</RadioItem>
       </div>
 
       <!-- 人口统计 -->
@@ -1275,36 +1332,43 @@ function wfOk(tier: WfTier): boolean {
         </span>
       </div>
 
-      <!-- 每日成本 -->
-      <div :class="$style.section">
-        <span :class="$style.profitLabel">每日成本：</span>
-        <span :class="[$style.profitValue, $style.negative]">
-          {{ dailyCost !== undefined ? formatCurrency(dailyCost) : '?' }}
-        </span>
-      </div>
-
-      <!-- 每日折损 -->
-      <div :class="$style.section">
-        <span :class="$style.profitLabel">每日折损：</span>
-        <span :class="[$style.profitValue, $style.negative]">
-          {{ dailyMaintenance !== undefined ? formatCurrency(dailyMaintenance) : '?' }}
-        </span>
-      </div>
-
-      <!-- 每日生产税 -->
-      <div :class="$style.section">
-        <span :class="$style.profitLabel">每日生产税：</span>
-        <span :class="[$style.profitValue, $style.negative]">
-          {{ dailyProductionFeeText }}
-        </span>
-      </div>
-
       <!-- 每日收入 -->
       <div :class="$style.section">
         <span :class="$style.profitLabel">每日收入：</span>
         <span :class="[$style.profitValue, $style.positive]">
           {{ dailyRevenue !== undefined ? formatCurrency(dailyRevenue) : '?' }}
         </span>
+      </div>
+
+      <!-- 每日成本及明细 -->
+      <div :class="$style.section">
+        <span :class="$style.profitLabel">每日总成本：</span>
+        <span :class="[$style.profitValue, $style.negative]">
+          {{ dailyCost !== undefined ? formatCurrency(dailyCost) : '?' }}
+        </span>
+        <div :class="$style.costBreakdown">
+          <span
+            >原料
+            <span :class="$style.negative">{{
+              dailyInputCost !== undefined ? formatCurrency(dailyInputCost) : '?'
+            }}</span></span
+          >
+          <span
+            >劳动力
+            <span :class="$style.negative">{{
+              dailyWorkforceCost !== undefined ? formatCurrency(dailyWorkforceCost) : '?'
+            }}</span></span
+          >
+          <span
+            >折损
+            <span :class="$style.negative">{{
+              dailyMaintenance !== undefined ? formatCurrency(dailyMaintenance) : '?'
+            }}</span></span
+          >
+          <span
+            >生产税 <span :class="$style.negative">{{ dailyProductionFeeText }}</span></span
+          >
+        </div>
       </div>
 
       <!-- 每日消耗 -->
@@ -1585,11 +1649,6 @@ function wfOk(tier: WfTier): boolean {
   width: 36px;
 }
 
-.slotWarn {
-  border-color: #ff9800 !important;
-  color: #ff9800;
-}
-
 .recipeFooter {
   display: flex;
   align-items: center;
@@ -1597,9 +1656,19 @@ function wfOk(tier: WfTier): boolean {
   margin-top: 2px;
 }
 
-.slotHint {
+.effHint {
   font-size: calc(10px + 1px * var(--rp-font-enlargement));
-  opacity: 0.6;
+  color: #4caf50;
+  cursor: help;
+}
+
+.costBreakdown {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  width: 100%;
+  font-size: calc(10px + 1px * var(--rp-font-enlargement));
+  opacity: 0.9;
 }
 
 .buildingSelect {

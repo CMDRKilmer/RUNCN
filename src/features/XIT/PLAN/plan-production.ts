@@ -1,6 +1,6 @@
 import { EXPERT_BONUSES } from '@src/core/experts';
 import type { FioBuilding, FioRecipe } from './fio-buildings';
-import { tierToLevel, wfTiers } from './plan-housing';
+import { tierToLevel, wfTiers, type WfTier } from './plan-housing';
 import type { PlanetProductionFee } from './plan-planet';
 import type { PlannedBuilding, PlannedRecipe } from './tile-state';
 import type { WorkforceNeed } from './workforce-needs';
@@ -8,6 +8,46 @@ import type { WorkforceNeed } from './workforce-needs';
 const DAY_MS = 86_400_000;
 export const BUILDING_DEGRADATION_DAYS = 180;
 const RESOURCE_BUILDINGS = new Set(['EXT', 'RIG', 'COL']);
+const FARM_BUILDINGS = new Set(['FRM', 'ORC']);
+
+export const HQ_BONUSES: Record<string, Partial<Record<string, number>>> = {
+  AI: { ELECTRONICS: 0.1 },
+  CI: { MANUFACTURING: 0.1 },
+  IC: { AGRICULTURE: 0.06, FOOD_INDUSTRIES: 0.04 },
+  NC: { METALLURGY: 0.04, CONSTRUCTION: 0.06 },
+  OUT: { CHEMISTRY: 0.04, FUEL_REFINING: 0.04, RESOURCE_EXTRACTION: 0.04 },
+};
+
+export interface PlanCompanyHq {
+  faction: string | null;
+  usedPermits: number;
+  totalPermits: number;
+}
+
+export interface PlanEfficiencyOptions {
+  buildingTicker?: string;
+  fertility?: number;
+  companyHq?: PlanCompanyHq;
+  addedPermits?: number;
+  corporateHq?: boolean;
+}
+
+export interface PlanEfficiencyBreakdown {
+  total: number;
+  fertility: number;
+  companyHq: number;
+  corporateHq: number;
+  experts: number;
+  cogc: number;
+}
+
+export function getAddedPermits(targetPermits: number, existingInvestedPermits?: number) {
+  const permits = Math.max(1, targetPermits);
+  if (existingInvestedPermits !== undefined) {
+    return Math.max(0, permits - existingInvestedPermits);
+  }
+  return permits;
+}
 
 export function isProductionBuildingInfo(building: FioBuilding) {
   return building.Recipes.length > 0 || RESOURCE_BUILDINGS.has(building.Ticker);
@@ -26,16 +66,71 @@ export function migrateBuilding(pb: PlannedBuilding): PlannedBuilding {
   };
 }
 
+export function calcFertilityFactor(
+  buildingTicker: string | undefined,
+  fertility: number | undefined,
+) {
+  if (buildingTicker === undefined || !FARM_BUILDINGS.has(buildingTicker)) {
+    return 1;
+  }
+  if (fertility === undefined) {
+    return 1;
+  }
+  if (fertility <= -1) {
+    return 0;
+  }
+  return 1 + (fertility * 10) / 33;
+}
+
+export function planEfficiencyBreakdown(
+  expertise: string | null | undefined,
+  experts: Record<string, number>,
+  cogcIndustry: string,
+  options: PlanEfficiencyOptions = {},
+): PlanEfficiencyBreakdown {
+  const fertility = calcFertilityFactor(options.buildingTicker, options.fertility);
+  const corporateHq = options.corporateHq === true ? 1.1 : 1;
+  if (!expertise) {
+    return {
+      total: fertility * corporateHq,
+      fertility,
+      companyHq: 1,
+      corporateHq,
+      experts: 1,
+      cogc: 1,
+    };
+  }
+  const expertCount = Math.min(5, Math.max(0, experts[expertise] ?? 0));
+  const expertsFactor = 1 + EXPERT_BONUSES[expertCount];
+  const cogc = 1 + (cogcIndustry === expertise ? 0.25 : 0);
+  let companyHq = 1;
+  const hq = options.companyHq;
+  if (hq !== undefined) {
+    const addedPermits = Math.max(0, options.addedPermits ?? 0);
+    const usedPermits = hq.usedPermits + addedPermits;
+    const totalPermits = Math.max(hq.totalPermits, usedPermits);
+    if (totalPermits > 0) {
+      const factionBonus = HQ_BONUSES[hq.faction ?? 'OUT']?.[expertise] ?? 0;
+      companyHq = 1 + factionBonus * (3 - (2 * usedPermits) / totalPermits);
+    }
+  }
+  return {
+    total: fertility * companyHq * corporateHq * expertsFactor * cogc,
+    fertility,
+    companyHq,
+    corporateHq,
+    experts: expertsFactor,
+    cogc,
+  };
+}
+
 export function planEfficiency(
   expertise: string | null | undefined,
   experts: Record<string, number>,
   cogcIndustry: string,
+  options?: PlanEfficiencyOptions,
 ) {
-  if (!expertise) {
-    return 1;
-  }
-  const expertCount = Math.min(5, Math.max(0, experts[expertise] ?? 0));
-  return (1 + EXPERT_BONUSES[expertCount]) * (1 + (cogcIndustry === expertise ? 0.25 : 0));
+  return planEfficiencyBreakdown(expertise, experts, cogcIndustry, options).total;
 }
 
 export function planBatchRuns(
@@ -44,6 +139,9 @@ export function planBatchRuns(
   buildingCount: number,
   efficiency: number,
 ) {
+  if (!Number.isFinite(efficiency) || efficiency <= 0) {
+    return undefined;
+  }
   let totalBatchTime = 0;
   for (const r of recipes) {
     if (r.recipeIdx >= 0 && r.recipeIdx < effectiveRecipes.length) {
@@ -53,6 +151,20 @@ export function planBatchRuns(
   return totalBatchTime === 0
     ? undefined
     : { batchRuns: (86400000 * buildingCount) / totalBatchTime, eff: efficiency };
+}
+
+// 闲置住房人口同样消耗物资；未配置住房前按生产需求人数估算。
+export function getPlanWorkforceCounts(
+  needed: Record<WfTier, number>,
+  provided: Record<WfTier, number>,
+): Record<string, number> {
+  return {
+    PIONEER: Math.max(needed.Pioneers, provided.Pioneers),
+    SETTLER: Math.max(needed.Settlers, provided.Settlers),
+    TECHNICIAN: Math.max(needed.Technicians, provided.Technicians),
+    ENGINEER: Math.max(needed.Engineers, provided.Engineers),
+    SCIENTIST: Math.max(needed.Scientists, provided.Scientists),
+  };
 }
 
 export function planWorkforceConsumption(
@@ -140,8 +252,9 @@ export function getDailyProductionFees(
 export function hasFeeCurrencyMismatch(
   fees: ReadonlyMap<string, number> | undefined,
   currency: string | undefined,
+  allowAnyCurrency = false,
 ) {
-  if (fees === undefined) {
+  if (fees === undefined || allowAnyCurrency) {
     return false;
   }
   for (const code of fees.keys()) {
@@ -150,4 +263,22 @@ export function hasFeeCurrencyMismatch(
     }
   }
   return false;
+}
+
+export function sumProductionFeesForMarket(
+  fees: ReadonlyMap<string, number> | undefined,
+  currency: string | undefined,
+  allowAnyCurrency = false,
+) {
+  if (fees === undefined || hasFeeCurrencyMismatch(fees, currency, allowAnyCurrency)) {
+    return undefined;
+  }
+  if (allowAnyCurrency) {
+    let total = 0;
+    for (const amount of fees.values()) {
+      total += amount;
+    }
+    return total;
+  }
+  return currency !== undefined ? (fees.get(currency) ?? 0) : 0;
 }

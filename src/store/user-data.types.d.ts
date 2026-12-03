@@ -208,6 +208,7 @@ declare namespace UserData {
     buildings: unknown[];
     experts: Record<string, number>;
     cogcIndustry: string;
+    corporateHq?: boolean;
     customInputPrices: Record<string, number>;
     customOutputPrices: Record<string, number>;
     customWfPrices: Record<string, number>;

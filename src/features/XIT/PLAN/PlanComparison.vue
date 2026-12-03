@@ -10,17 +10,23 @@ import { comparePlanAtMarket } from './plan-comparison';
 import { loadPlanetEnvironment, type PlanetEnvironment } from './plan-planet';
 import { fioBuildingsStore, loadFioBuildings } from './fio-buildings';
 import { loadWorkforceNeeds, workforceNeedsStore } from './workforce-needs';
+import { getPlanAddedPermits, usePlanCompanyHq } from './use-plan-hq';
 
 const plans = computed(() => userData.basePlans);
 const firstId = ref(plans.value[0]?.id ?? '');
 const secondId = ref(plans.value[1]?.id ?? '');
 const first = computed(() => plans.value.find(x => x.id === firstId.value));
 const second = computed(() => plans.value.find(x => x.id === secondId.value));
-const markets = computed(() => getExchangeOptions());
-const market = ref(markets.value[0]?.value ?? 'IC1');
+const markets = computed(() => [
+  { label: '全宇宙均价 (UNIVERSE)', value: 'UNIVERSE' },
+  ...getExchangeOptions(),
+]);
+const market = ref('UNIVERSE');
 const environments = shallowRef(new Map<string, PlanetEnvironment>());
 const loadingEnvironment = ref(false);
 const refresh = ref(0);
+
+const companyHq = usePlanCompanyHq(refresh);
 
 function loadData() {
   void loadFioBuildings();
@@ -60,12 +66,18 @@ watch(
 const left = computed(
   () =>
     first.value &&
-    comparePlanAtMarket(first.value, environments.value.get(first.value.planet), market.value),
+    comparePlanAtMarket(first.value, environments.value.get(first.value.planet), market.value, {
+      companyHq: companyHq.value,
+      addedPermits: getPlanAddedPermits(first.value.planet, first.value.permits),
+    }),
 );
 const right = computed(
   () =>
     second.value &&
-    comparePlanAtMarket(second.value, environments.value.get(second.value.planet), market.value),
+    comparePlanAtMarket(second.value, environments.value.get(second.value.planet), market.value, {
+      companyHq: companyHq.value,
+      addedPermits: getPlanAddedPermits(second.value.planet, second.value.permits),
+    }),
 );
 const purchases = computed(() => {
   const a = left.value?.purchases;
@@ -140,6 +152,7 @@ function delta(a?: number, b?: number) {
       "
       >部分星球环境数据缺失。</p
     >
+    <p v-if="companyHq === undefined">公司总部数据未就绪，日利润估算暂未含公司总部加成。</p>
     <p v-if="left.incomplete || right.incomplete">部分建筑或配方无法识别。</p>
     <p v-if="!first?.planet || !second?.planet">未指定星球的方案按基础建材核算。</p>
     <table>

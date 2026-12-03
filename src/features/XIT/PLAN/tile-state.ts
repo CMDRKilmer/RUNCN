@@ -18,10 +18,11 @@ export interface PlannedBuilding {
 export const useTileState = createTileStateHook({
   planet: '',
   permits: 1,
-  exchange: 'IC1',
+  exchange: 'UNIVERSE',
   buildings: [] as PlannedBuilding[],
   experts: {} as Record<string, number>,
   cogcIndustry: '',
+  corporateHq: false,
   customInputPrices: {} as Record<string, number>,
   customOutputPrices: {} as Record<string, number>,
   customWfPrices: {} as Record<string, number>,

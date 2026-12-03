@@ -1,28 +1,43 @@
 import { cxStore } from '@src/infrastructure/fio/cx';
 import { exchangesStore } from '@src/infrastructure/prun-api/data/exchanges';
 import { fioBuildingsStore } from './fio-buildings';
+import { HABITATION_FALLBACK, wfTiers, type WfTier } from './plan-housing';
 import { buildingCount, collectPlanMaterials } from './plan-materials';
 import { getPlanetRecipes, type PlanetEnvironment } from './plan-planet';
 import {
   BUILDING_DEGRADATION_DAYS,
   getPlanProductionFees,
+  getPlanWorkforceCounts,
   hasFeeCurrencyMismatch,
   isProductionBuildingInfo,
   migrateBuilding,
   planBatchRuns,
   planEfficiency,
   planWorkforceConsumption,
+  sumProductionFeesForMarket,
+  type PlanCompanyHq,
   type ProductionFeeLine,
 } from './plan-production';
 import type { PlannedBuilding } from './tile-state';
 import { workforceNeedsStore } from './workforce-needs';
 
+export interface ComparePlanOptions {
+  marketCurrency?: string;
+  companyHq?: PlanCompanyHq;
+  addedPermits?: number;
+}
+
 export function comparePlanAtMarket(
   plan: UserData.BasePlan,
   env: PlanetEnvironment | undefined,
   market: string,
-  marketCurrency = exchangesStore.getByCode(market)?.currency.code,
+  currencyOrOptions?: string | ComparePlanOptions,
 ) {
+  const options: ComparePlanOptions =
+    typeof currencyOrOptions === 'string'
+      ? { marketCurrency: currencyOrOptions }
+      : (currencyOrOptions ?? {});
+  const marketCurrency = options.marketCurrency ?? exchangesStore.getByCode(market)?.currency.code;
   const buildings = fioBuildingsStore.buildings;
   if (buildings === undefined) {
     return undefined;
@@ -33,7 +48,20 @@ export function comparePlanAtMarket(
   const net = new Map<string, number>();
   const productionBuildings: PlannedBuilding[] = [];
   const feeLines: ProductionFeeLine[] = [];
-  const workforce = { PIONEER: 0, SETTLER: 0, TECHNICIAN: 0, ENGINEER: 0, SCIENTIST: 0 };
+  const needed: Record<WfTier, number> = {
+    Pioneers: 0,
+    Settlers: 0,
+    Technicians: 0,
+    Engineers: 0,
+    Scientists: 0,
+  };
+  const provided: Record<WfTier, number> = {
+    Pioneers: 0,
+    Settlers: 0,
+    Technicians: 0,
+    Engineers: 0,
+    Scientists: 0,
+  };
   for (const raw of plan.buildings) {
     const saved = migrateBuilding(raw as PlannedBuilding);
     const building = buildings.find(x => x.Ticker === saved.ticker);
@@ -46,18 +74,28 @@ export function comparePlanAtMarket(
     const recipes = getPlanetRecipes(building, env);
     if (isProductionBuildingInfo(building)) {
       productionBuildings.push(saved);
-      workforce.PIONEER += building.Pioneers * count;
-      workforce.SETTLER += building.Settlers * count;
-      workforce.TECHNICIAN += building.Technicians * count;
-      workforce.ENGINEER += building.Engineers * count;
-      workforce.SCIENTIST += building.Scientists * count;
+      for (const tier of wfTiers) {
+        needed[tier] += building[tier] * count;
+      }
+    } else if (building.Ticker in HABITATION_FALLBACK || wfTiers.some(t => building[t] > 0)) {
+      for (const tier of wfTiers) {
+        const cap =
+          building[tier] > 0 ? building[tier] : (HABITATION_FALLBACK[building.Ticker]?.[tier] ?? 0);
+        provided[tier] += cap * count;
+      }
     }
 
     const shift = planBatchRuns(
       saved.recipes,
       recipes,
       count,
-      planEfficiency(building.Expertise, plan.experts ?? {}, plan.cogcIndustry ?? ''),
+      planEfficiency(building.Expertise, plan.experts ?? {}, plan.cogcIndustry ?? '', {
+        buildingTicker: building.Ticker,
+        fertility: env?.fertility,
+        companyHq: options.companyHq,
+        addedPermits: options.addedPermits ?? plan.permits,
+        corporateHq: plan.corporateHq,
+      }),
     );
     for (const entry of saved.recipes) {
       if (entry.recipeIdx < 0 || entry.count <= 0) {
@@ -89,6 +127,7 @@ export function comparePlanAtMarket(
     }
   }
 
+  const workforce = getPlanWorkforceCounts(needed, provided);
   const workforceReady =
     workforceNeedsStore.fetched || Object.values(workforce).every(x => x === 0);
   for (const [ticker, amount] of Object.entries(
@@ -122,13 +161,13 @@ export function comparePlanAtMarket(
     maintenanceValue !== undefined ? maintenanceValue / BUILDING_DEGRADATION_DAYS : undefined;
   const feeRules = plan.planet ? env?.productionFees : [];
   const productionFees = productionReady ? getPlanProductionFees(feeLines, feeRules) : undefined;
-  const feeCurrencyMismatch = hasFeeCurrencyMismatch(productionFees, marketCurrency);
-  const feeTotal =
-    productionFees !== undefined && !feeCurrencyMismatch
-      ? marketCurrency !== undefined
-        ? (productionFees.get(marketCurrency) ?? 0)
-        : 0
-      : undefined;
+  const allowAnyCurrency = market === 'UNIVERSE';
+  const feeCurrencyMismatch = hasFeeCurrencyMismatch(
+    productionFees,
+    marketCurrency,
+    allowAnyCurrency,
+  );
+  const feeTotal = sumProductionFeesForMarket(productionFees, marketCurrency, allowAnyCurrency);
   const operatingValue = productionReady ? value(net) : undefined;
   const profit =
     operatingValue !== undefined && maintenance !== undefined && feeTotal !== undefined
