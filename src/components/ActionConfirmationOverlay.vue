@@ -1,5 +1,8 @@
+<script lang="ts">
+let nextConfirmId = 0;
+</script>
+
 <script setup lang="ts">
-import { useId } from 'vue';
 import PrunButton from '@src/components/PrunButton.vue';
 import { registerEscapeHandler } from '@src/utils/escape-stack';
 
@@ -10,7 +13,7 @@ const { confirmLabel = '确认', onClose } = defineProps<{
   onConfirm: () => void;
 }>();
 
-const instanceId = useId();
+const instanceId = ++nextConfirmId;
 const titleId = `rp-confirm-title-${instanceId}`;
 const bodyId = `rp-confirm-body-${instanceId}`;
 const cardRef = ref<HTMLElement | null>(null);

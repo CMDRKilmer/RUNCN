@@ -1841,6 +1841,11 @@ html[data-rp-theme='nebula'][data-rp-theme] {
   filter: brightness(1.06);
 }
 
+.rp-date-cell[aria-selected='true'] .rp-date-day:focus-visible {
+  outline: 2px solid var(--rp-ctrl-focus);
+  outline-offset: 1px;
+}
+
 .rp-date-footer {
   display: flex;
   align-items: center;

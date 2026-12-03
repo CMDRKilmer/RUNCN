@@ -1,5 +1,9 @@
+<script lang="ts">
+let nextDateId = 0;
+</script>
+
 <script setup lang="ts">
-import { useId, type CSSProperties } from 'vue';
+import type { CSSProperties } from 'vue';
 import { vFloatingTip } from '@src/utils/floating-tooltip';
 
 const model = defineModel<string>();
@@ -30,7 +34,7 @@ interface CalendarCell {
   disabled: boolean;
 }
 
-const instanceId = useId();
+const instanceId = ++nextDateId;
 const popoverId = `rp-date-popover-${instanceId}`;
 const rootRef = ref<HTMLElement | null>(null);
 const triggerRef = ref<HTMLButtonElement | null>(null);
@@ -40,11 +44,9 @@ const open = ref(false);
 const popoverStyle = ref<CSSProperties>(HIDDEN_STYLE);
 
 function makeUtcDate(year: number, month: number, day: number) {
-  const date = new Date(Date.UTC(year, month, day));
-  // 0..99 年份会被 Date.UTC 映射到 1900..1999，用 setUTCFullYear 还原公历原年。
-  if (year >= 0 && year < 100) {
-    date.setUTCFullYear(year);
-  }
+  // setUTCFullYear 不做 0..99 → 1900..1999 映射，并会按公历正确归一化溢出的 month / day。
+  const date = new Date(0);
+  date.setUTCFullYear(year, month, day);
   return date;
 }
 
@@ -549,7 +551,7 @@ onBeforeUnmount(() => {
                 :data-rp-today="cell.today ? 'on' : undefined"
                 :data-rp-active="!cell.disabled && cell.iso === activeIso ? 'on' : undefined"
                 @click="selectDate(cell.iso)"
-                @mouseenter="!cell.disabled && (activeIso = cell.iso)">
+                @focus="!cell.disabled && (activeIso = cell.iso)">
                 {{ cell.day }}
               </button>
             </div>
