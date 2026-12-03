@@ -65,6 +65,16 @@ export const showBuffer = async (command, options) => {
   windows.push({ command, options });
 };
 export const onApiMessage = () => {};
+// 回执通道与真实 api-messages 同语义：航线 socket 靠它判断每条请求有没有到服务端。
+const ackHandlers = [];
+export const onActionAck = handler => {
+  ackHandlers.push(handler);
+};
+export function dispatchActionAck(ack) {
+  for (const handler of ackHandlers) {
+    handler(ack);
+  }
+}
 // 强制通道按真实 api-messages 的注册/派发语义实现：航线 socket 写入靠它收响应。
 const forceHandlers = new Map();
 export const onApiMessageForce = handlers => {

@@ -1,5 +1,9 @@
 import socketIOMiddleware, { Middleware } from './socket-io-middleware';
-import { dispatch, dispatchForce } from '@src/infrastructure/prun-api/data/api-messages';
+import {
+  dispatch,
+  dispatchActionAck,
+  dispatchForce,
+} from '@src/infrastructure/prun-api/data/api-messages';
 import { companyContextId, userContextIds } from '@src/infrastructure/prun-api/data/user-data';
 import { startMeasure, stopMeasure } from '@src/utils/performance-measure';
 import { context } from '@src/infrastructure/prun-api/data/screens';
@@ -51,10 +55,12 @@ function dispatchAlways(message: Message | undefined) {
     return;
   }
   if (message.messageType === 'ACTION_COMPLETED') {
+    const actionId =
+      typeof message.payload?.actionId === 'string' ? message.payload.actionId : undefined;
+    const status = typeof message.payload?.status === 'number' ? message.payload.status : undefined;
+    dispatchActionAck({ actionId, status });
     const inner = message.payload?.message as Message | undefined;
     if (inner?.messageType) {
-      const actionId =
-        typeof message.payload?.actionId === 'string' ? message.payload.actionId : undefined;
       dispatchForce({ type: inner.messageType, data: inner.payload, actionId });
     }
     return;
@@ -78,6 +84,10 @@ async function processEvent(message: Message | undefined) {
 
   try {
     if (message.messageType === 'ACTION_COMPLETED') {
+      // 回执（含 message: null）是判断每条请求有没有到服务端的唯一线索，录制时一并保存。
+      if (isRecordingPrunLog.value) {
+        prunLog.value.push(message);
+      }
       return processEvent(message.payload.message);
     } else {
       if (isRecordingPrunLog.value) {

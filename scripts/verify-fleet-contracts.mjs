@@ -23,6 +23,7 @@ const {
   estimation,
   socketMessages,
   dispatchForce,
+  dispatchActionAck,
 } = await import('./lib/fleet-stub.mjs');
 const { collectChainPlanningSnapshot } = await import('../src/features/XIT/FLEET/chain-data.ts');
 const { computeChainPlan } = await import('../src/features/XIT/FLEET/chain-plan-core.ts');
@@ -2764,7 +2765,6 @@ await check(
       material: { id: 'water' },
       minimum: { type: 'ABSOLUTE', units: 1 },
       maximum: { type: 'ABSOLUTE', units: 4 },
-      retain: 0,
     };
     const optionalLoad = {
       id: 's4',
@@ -2800,7 +2800,6 @@ await check(
       material: { id: 'water' },
       minimum: { type: 'ABSOLUTE', units: 1 },
       maximum: { type: 'ABSOLUTE', units: 10 },
-      retain: 0,
     };
     second.steps.push(unload, { id: 'clear', type: 'UNLOAD_ALL' });
     dispatchForce({ type: 'SHIP_ROUTES_ROUTE', data: structuredClone(route) });
@@ -3869,4 +3868,339 @@ await check('fuel tank capacity converts tonnes to units and floors the fraction
   assert.equal(shipFuelRemainingFor({}).stlCap, 0);
   assert.equal(shipFuelRemainingFor({}).ftlCap, 0);
 });
+// Server acks every request with ACTION_COMPLETED { actionId, status, message: null }.
+// When the connection drops, those acks vanish too: the writer must read the server state
+// back and resend only what is missing instead of failing the whole route.
+const lostReplyTimeoutMs = 20000;
+const routeAck = messageType => {
+  const sent = socketMessages.at(-1);
+  assert.equal(sent.messageType, messageType);
+  dispatchActionAck({ actionId: sent.payload.actionId, status: 0 });
+};
+const countSince = (type, since) =>
+  socketMessages.slice(since).filter(x => x.messageType === type).length;
+async function waitForCount(type, since, expected, label) {
+  const deadline = Date.now() + lostReplyTimeoutMs;
+  while (countSince(type, since) < expected) {
+    if (Date.now() > deadline) {
+      assert.fail(`timed out waiting for ${label}`);
+    }
+    await new Promise(resolve => setTimeout(resolve, 50));
+  }
+}
+const testWaypoint = destination => ({
+  id: 'w1',
+  destination,
+  landing: true,
+  fuelUsageFactor: 0.25,
+  reactorUsageFactor: 0.5,
+  preferences: { ftlPreference: 'LEAST_JUMPS', useGateways: true },
+  steps: [],
+});
+const testStep = (id, units) => ({
+  id,
+  type: 'LOAD',
+  material: { id: 'water' },
+  minimum: { type: 'ABSOLUTE', units },
+  maximum: { type: 'ABSOLUTE', units },
+  retain: 0,
+});
+
+await check('RT writer resumes lost stage requests after reading the route back', async () => {
+  socketMessages.length = 0;
+  fixture.stations.CX = { address: { encoded: 'HOME|STA,CX' } };
+  fixture.materials.H2O = { id: 'water', weight: 1, volume: 1 };
+  const waypoints = [
+    {
+      location: 'CX',
+      steps: [
+        { kind: 'load', ticker: 'H2O', amount: 12 },
+        { kind: 'load', ticker: 'H2O', amount: 15 },
+      ],
+    },
+  ];
+  const signal = new AbortController().signal;
+  const checkedRoute = await checkNativeRoute(waypoints, signal);
+  const written = writeNativeRouteBySocket(
+    { waypoints, legs: [{ fuelPercent: 25 }], name: '', existingRouteIds: new Set(), checkedRoute },
+    signal,
+    () => {},
+  );
+  const route = { id: 'r7', naturalId: 'RT-TEST-7', name: null, repeats: false, waypoints: [] };
+  const tick = () => new Promise(resolve => setImmediate(resolve));
+  await tick();
+  dispatchForce({ type: 'SHIP_ROUTES_ROUTE', data: structuredClone(route) });
+  await tick();
+  // Ack the waypoint so the writer knows this server confirms requests.
+  routeAck('SHIP_ROUTES_ADD_WAYPOINT');
+  const wp = testWaypoint('HOME|STA,CX');
+  route.waypoints.push(wp);
+  dispatchForce({ type: 'SHIP_ROUTES_ROUTE', data: structuredClone(route) });
+  await waitForCount('SHIP_ROUTES_ADD_STEP', 0, 2, 'stage 3 adds');
+  // Both ADD_STEP requests are lost: no ack, no route response.
+  const lost = socketMessages.length;
+  const lostAt = Date.now();
+  await waitForCount('SHIP_ROUTES_GET_ROUTES', lost, 1, 'recovery list read');
+  assert.ok(Date.now() - lostAt < 12000, 'stall detected by ack silence, not the request timeout');
+  const resumed = socketMessages.length;
+  dispatchForce({ type: 'SHIP_ROUTES_ROUTES', data: { routes: [structuredClone(route)] } });
+  await waitForCount('SHIP_ROUTES_ADD_STEP', resumed, 2, 'resumed adds');
+  assert.equal(route.waypoints.length, 1);
+  wp.steps.push(testStep('s1', 1), testStep('s2', 1));
+  const editing = socketMessages.length;
+  dispatchForce({ type: 'SHIP_ROUTES_ROUTE', data: structuredClone(route) });
+  await waitForCount('SHIP_ROUTES_EDIT_LOAD_STEP', editing, 2, 'stage 4 edits');
+  wp.steps[0].minimum.units = 12;
+  wp.steps[0].maximum.units = 12;
+  wp.steps[1].minimum.units = 15;
+  wp.steps[1].maximum.units = 15;
+  dispatchForce({ type: 'SHIP_ROUTES_ROUTE', data: structuredClone(route) });
+  assert.equal((await written).routeId, 'r7');
+  assert.equal(socketMessages.length, editing + 2);
+});
+
+await check('RT writer retries a step edit batch that never got a reply', async () => {
+  socketMessages.length = 0;
+  fixture.stations.CX = { address: { encoded: 'HOME|STA,CX' } };
+  fixture.materials.H2O = { id: 'water', weight: 1, volume: 1 };
+  const waypoints = [{ location: 'CX', steps: [{ kind: 'load', ticker: 'H2O', amount: 12 }] }];
+  const signal = new AbortController().signal;
+  const checkedRoute = await checkNativeRoute(waypoints, signal);
+  const written = writeNativeRouteBySocket(
+    { waypoints, legs: [{ fuelPercent: 25 }], name: '', existingRouteIds: new Set(), checkedRoute },
+    signal,
+    () => {},
+  );
+  const route = { id: 'r8', naturalId: 'RT-TEST-8', name: null, repeats: false, waypoints: [] };
+  const tick = () => new Promise(resolve => setImmediate(resolve));
+  await tick();
+  dispatchForce({ type: 'SHIP_ROUTES_ROUTE', data: structuredClone(route) });
+  await tick();
+  routeAck('SHIP_ROUTES_ADD_WAYPOINT');
+  const wp = testWaypoint('HOME|STA,CX');
+  route.waypoints.push(wp);
+  dispatchForce({ type: 'SHIP_ROUTES_ROUTE', data: structuredClone(route) });
+  await waitForCount('SHIP_ROUTES_ADD_STEP', 0, 1, 'stage 3 add');
+  routeAck('SHIP_ROUTES_ADD_STEP');
+  wp.steps.push(testStep('s1', 1));
+  dispatchForce({ type: 'SHIP_ROUTES_ROUTE', data: structuredClone(route) });
+  await waitForCount('SHIP_ROUTES_EDIT_LOAD_STEP', 0, 1, 'stage 4 edit');
+  // The edit request is lost entirely.
+  const lost = socketMessages.length;
+  const lostAt = Date.now();
+  await waitForCount('SHIP_ROUTES_GET_ROUTES', lost, 1, 'recovery list read');
+  assert.ok(Date.now() - lostAt < 12000, 'stall detected by ack silence, not the request timeout');
+  const resumed = socketMessages.length;
+  dispatchForce({ type: 'SHIP_ROUTES_ROUTES', data: { routes: [structuredClone(route)] } });
+  await waitForCount('SHIP_ROUTES_EDIT_LOAD_STEP', resumed, 1, 'resumed edit');
+  wp.steps[0].minimum.units = 12;
+  wp.steps[0].maximum.units = 12;
+  dispatchForce({ type: 'SHIP_ROUTES_ROUTE', data: structuredClone(route) });
+  assert.equal((await written).routeId, 'r8');
+});
+
+await check('RT writer surfaces a non-zero action status instead of a bare timeout', async () => {
+  socketMessages.length = 0;
+  fixture.stations.CX = { address: { encoded: 'HOME|STA,CX' } };
+  fixture.materials.H2O = { id: 'water', weight: 1, volume: 1 };
+  const waypoints = [{ location: 'CX', steps: [{ kind: 'load', ticker: 'H2O', amount: 12 }] }];
+  const signal = new AbortController().signal;
+  const checkedRoute = await checkNativeRoute(waypoints, signal);
+  const written = writeNativeRouteBySocket(
+    { waypoints, legs: [{ fuelPercent: 25 }], name: '', existingRouteIds: new Set(), checkedRoute },
+    signal,
+    () => {},
+  );
+  const route = { id: 'r9', naturalId: 'RT-TEST-9', name: null, repeats: false, waypoints: [] };
+  const tick = () => new Promise(resolve => setImmediate(resolve));
+  await tick();
+  dispatchForce({ type: 'SHIP_ROUTES_ROUTE', data: structuredClone(route) });
+  await tick();
+  routeAck('SHIP_ROUTES_ADD_WAYPOINT');
+  const wp = testWaypoint('HOME|STA,CX');
+  route.waypoints.push(wp);
+  dispatchForce({ type: 'SHIP_ROUTES_ROUTE', data: structuredClone(route) });
+  await waitForCount('SHIP_ROUTES_ADD_STEP', 0, 1, 'stage 3 add');
+  routeAck('SHIP_ROUTES_ADD_STEP');
+  wp.steps.push(testStep('s1', 1));
+  dispatchForce({ type: 'SHIP_ROUTES_ROUTE', data: structuredClone(route) });
+  await waitForCount('SHIP_ROUTES_EDIT_LOAD_STEP', 0, 1, 'stage 4 edit');
+  // The server acknowledges the edit with a non-zero status and never applies it.
+  dispatchActionAck({ actionId: socketMessages.at(-1).payload.actionId, status: 5 });
+  dispatchForce({ type: 'SHIP_ROUTES_ROUTE', data: structuredClone(route) });
+  await assert.rejects(
+    written,
+    /步骤属性未能生效（服务端拒绝：SHIP_ROUTES_EDIT_LOAD_STEP status=5）/,
+  );
+});
+
+await check('RT writer skips unload steps that omit the retain field', async () => {
+  socketMessages.length = 0;
+  fixture.stations.CX = { address: { encoded: 'HOME|STA,CX' } };
+  fixture.materials.H2O = { id: 'water', weight: 1, volume: 1 };
+  const waypoints = [
+    {
+      location: 'CX',
+      steps: [
+        { kind: 'unload', ticker: 'H2O', amount: 4, minimum: 0 },
+        { kind: 'load', ticker: 'H2O', amount: 10 },
+      ],
+    },
+  ];
+  const signal = new AbortController().signal;
+  const checkedRoute = await checkNativeRoute(waypoints, signal);
+  const written = writeNativeRouteBySocket(
+    { waypoints, legs: [{ fuelPercent: 25 }], name: '', existingRouteIds: new Set(), checkedRoute },
+    signal,
+    () => {},
+  );
+  const route = { id: 'r10', naturalId: 'RT-TEST-10', name: null, repeats: false, waypoints: [] };
+  const tick = () => new Promise(resolve => setImmediate(resolve));
+  await tick();
+  dispatchForce({ type: 'SHIP_ROUTES_ROUTE', data: structuredClone(route) });
+  await tick();
+  const wp = testWaypoint('HOME|STA,CX');
+  route.waypoints.push(wp);
+  dispatchForce({ type: 'SHIP_ROUTES_ROUTE', data: structuredClone(route) });
+  await waitForCount('SHIP_ROUTES_ADD_STEP', 0, 2, 'stage 3 adds');
+  // Real server payloads carry retain only on LOAD steps.
+  wp.steps.push(
+    {
+      id: 'u1',
+      type: 'UNLOAD',
+      material: { id: 'water' },
+      minimum: { type: 'ABSOLUTE', units: 0 },
+      maximum: { type: 'ABSOLUTE', units: 4 },
+    },
+    testStep('l1', 1),
+  );
+  dispatchForce({ type: 'SHIP_ROUTES_ROUTE', data: structuredClone(route) });
+  await waitForCount('SHIP_ROUTES_EDIT_LOAD_STEP', 0, 1, 'stage 4 load edit');
+  assert.equal(countSince('SHIP_ROUTES_EDIT_UNLOAD_STEP', 0), 0);
+  wp.steps[1].minimum.units = 10;
+  wp.steps[1].maximum.units = 10;
+  dispatchForce({ type: 'SHIP_ROUTES_ROUTE', data: structuredClone(route) });
+  assert.equal((await written).routeId, 'r10');
+});
+
+await check('RT writer waits for a late snapshot after every request is acked', async () => {
+  socketMessages.length = 0;
+  fixture.stations.CX = { address: { encoded: 'HOME|STA,CX' } };
+  fixture.materials.H2O = { id: 'water', weight: 1, volume: 1 };
+  const waypoints = [{ location: 'CX', steps: [{ kind: 'load', ticker: 'H2O', amount: 10 }] }];
+  const signal = new AbortController().signal;
+  const checkedRoute = await checkNativeRoute(waypoints, signal);
+  const written = writeNativeRouteBySocket(
+    { waypoints, legs: [{ fuelPercent: 25 }], name: '', existingRouteIds: new Set(), checkedRoute },
+    signal,
+    () => {},
+  );
+  const route = { id: 'r11', naturalId: 'RT-TEST-11', name: null, repeats: false, waypoints: [] };
+  const tick = () => new Promise(resolve => setImmediate(resolve));
+  await tick();
+  dispatchForce({ type: 'SHIP_ROUTES_ROUTE', data: structuredClone(route) });
+  await tick();
+  routeAck('SHIP_ROUTES_ADD_WAYPOINT');
+  const wp = testWaypoint('HOME|STA,CX');
+  route.waypoints.push(wp);
+  dispatchForce({ type: 'SHIP_ROUTES_ROUTE', data: structuredClone(route) });
+  await waitForCount('SHIP_ROUTES_ADD_STEP', 0, 1, 'stage 3 add');
+  // Acked, but the snapshot arrives later than the ack-silence window.
+  routeAck('SHIP_ROUTES_ADD_STEP');
+  await new Promise(resolve => setTimeout(resolve, 6500));
+  assert.equal(countSince('SHIP_ROUTES_GET_ROUTES', 0), 0);
+  wp.steps.push(testStep('l1', 1));
+  dispatchForce({ type: 'SHIP_ROUTES_ROUTE', data: structuredClone(route) });
+  await waitForCount('SHIP_ROUTES_EDIT_LOAD_STEP', 0, 1, 'stage 4 edit');
+  wp.steps[0].minimum.units = 10;
+  wp.steps[0].maximum.units = 10;
+  dispatchForce({ type: 'SHIP_ROUTES_ROUTE', data: structuredClone(route) });
+  assert.equal((await written).routeId, 'r11');
+  assert.equal(countSince('SHIP_ROUTES_GET_ROUTES', 0), 0);
+});
+
+await check('RT writer reports a rejected batch without attempting recovery', async () => {
+  socketMessages.length = 0;
+  fixture.stations.CX = { address: { encoded: 'HOME|STA,CX' } };
+  fixture.materials.H2O = { id: 'water', weight: 1, volume: 1 };
+  const waypoints = [{ location: 'CX', steps: [{ kind: 'load', ticker: 'H2O', amount: 10 }] }];
+  const signal = new AbortController().signal;
+  const checkedRoute = await checkNativeRoute(waypoints, signal);
+  const written = writeNativeRouteBySocket(
+    { waypoints, legs: [{ fuelPercent: 25 }], name: '', existingRouteIds: new Set(), checkedRoute },
+    signal,
+    () => {},
+  );
+  const route = { id: 'r12', naturalId: 'RT-TEST-12', name: null, repeats: false, waypoints: [] };
+  const tick = () => new Promise(resolve => setImmediate(resolve));
+  await tick();
+  dispatchForce({ type: 'SHIP_ROUTES_ROUTE', data: structuredClone(route) });
+  await tick();
+  routeAck('SHIP_ROUTES_ADD_WAYPOINT');
+  const wp = testWaypoint('HOME|STA,CX');
+  route.waypoints.push(wp);
+  dispatchForce({ type: 'SHIP_ROUTES_ROUTE', data: structuredClone(route) });
+  await waitForCount('SHIP_ROUTES_ADD_STEP', 0, 1, 'stage 3 add');
+  routeAck('SHIP_ROUTES_ADD_STEP');
+  wp.steps.push(testStep('l1', 1));
+  dispatchForce({ type: 'SHIP_ROUTES_ROUTE', data: structuredClone(route) });
+  await waitForCount('SHIP_ROUTES_EDIT_LOAD_STEP', 0, 1, 'stage 4 edit');
+  // 服务端拒绝，且从不给航线快照：全部回执到齐后应直接按拒绝报错，不再读回恢复。
+  dispatchActionAck({ actionId: socketMessages.at(-1).payload.actionId, status: 5 });
+  await assert.rejects(written, /服务端拒绝：SHIP_ROUTES_EDIT_LOAD_STEP status=5/);
+  assert.equal(countSince('SHIP_ROUTES_GET_ROUTES', 0), 0);
+});
+
+await check('RT writer reads the route back before resending appends after a timeout', async () => {
+  socketMessages.length = 0;
+  fixture.stations.CX = { address: { encoded: 'HOME|STA,CX' } };
+  fixture.materials.H2O = { id: 'water', weight: 1, volume: 1 };
+  const waypoints = [
+    {
+      location: 'CX',
+      steps: [
+        { kind: 'load', ticker: 'H2O', amount: 10 },
+        { kind: 'load', ticker: 'H2O', amount: 20 },
+      ],
+    },
+  ];
+  const signal = new AbortController().signal;
+  const checkedRoute = await checkNativeRoute(waypoints, signal);
+  const written = writeNativeRouteBySocket(
+    { waypoints, legs: [{ fuelPercent: 25 }], name: '', existingRouteIds: new Set(), checkedRoute },
+    signal,
+    () => {},
+  );
+  const route = { id: 'r13', naturalId: 'RT-TEST-13', name: null, repeats: false, waypoints: [] };
+  const tick = () => new Promise(resolve => setImmediate(resolve));
+  await tick();
+  dispatchForce({ type: 'SHIP_ROUTES_ROUTE', data: structuredClone(route) });
+  await tick();
+  routeAck('SHIP_ROUTES_ADD_WAYPOINT');
+  const wp = testWaypoint('HOME|STA,CX');
+  route.waypoints.push(wp);
+  dispatchForce({ type: 'SHIP_ROUTES_ROUTE', data: structuredClone(route) });
+  await waitForCount('SHIP_ROUTES_ADD_STEP', 0, 2, 'stage 3 adds');
+  // 两条追加都已回执，但快照只带了第一条：总超时后必须先读回终态，不能直接补发。
+  for (const sent of socketMessages.slice(-2)) {
+    dispatchActionAck({ actionId: sent.payload.actionId, status: 0 });
+  }
+  wp.steps.push(testStep('s1', 1));
+  dispatchForce({ type: 'SHIP_ROUTES_ROUTE', data: structuredClone(route) });
+  const timedOut = socketMessages.length;
+  await waitForCount('SHIP_ROUTES_GET_ROUTES', timedOut, 1, 'recovery list read');
+  const resumed = socketMessages.length;
+  // 服务端其实两条都落库了，补发的 ADD_STEP 会变成重复步骤。
+  wp.steps.push(testStep('s2', 1));
+  dispatchForce({ type: 'SHIP_ROUTES_ROUTES', data: { routes: [structuredClone(route)] } });
+  await waitForCount('SHIP_ROUTES_EDIT_LOAD_STEP', resumed, 2, 'stage 4 edits');
+  assert.equal(countSince('SHIP_ROUTES_ADD_STEP', resumed), 0);
+  wp.steps[0].minimum.units = 10;
+  wp.steps[0].maximum.units = 10;
+  wp.steps[1].minimum.units = 20;
+  wp.steps[1].maximum.units = 20;
+  dispatchForce({ type: 'SHIP_ROUTES_ROUTE', data: structuredClone(route) });
+  assert.equal((await written).routeId, 'r13');
+});
+
 console.log(`PASS ${passes}/${passes}`);

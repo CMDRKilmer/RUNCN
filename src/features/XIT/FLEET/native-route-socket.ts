@@ -1,4 +1,4 @@
-import { onApiMessageForce } from '@src/infrastructure/prun-api/data/api-messages';
+import { onActionAck, onApiMessageForce } from '@src/infrastructure/prun-api/data/api-messages';
 import { companyContextId } from '@src/infrastructure/prun-api/data/user-data';
 import { materialsStore } from '@src/infrastructure/prun-api/data/materials';
 import { sitesStore } from '@src/infrastructure/prun-api/data/sites';
@@ -8,6 +8,7 @@ import {
   resolveEntity,
 } from '@src/infrastructure/prun-api/data/flight-test-collector';
 import { sendServerMessage } from '@src/infrastructure/prun-api/socket-io-middleware';
+import { sleep } from '@src/utils/sleep';
 import { editableNativeSteps, type NativeWaypoint } from './native-route-plan';
 
 // 原生 RT 的 socket 写入（协议来自游戏实采：SHIP_ROUTES_* 一组 action 消息）。
@@ -50,6 +51,12 @@ export interface RouteData {
 const ROUTE_TIMEOUT_MS = 15000;
 const ROUTE_BATCH_SIZE = 20;
 const ROUTE_BATCH_QUIET_MS = 1500;
+// 服务端对每条请求都回一条 ACTION_COMPLETED（实采 164/164）。已确认回执可用时，
+// 回执静默就说明请求丢在半路（连接瞬断），不必等满 ROUTE_TIMEOUT_MS。
+const ROUTE_ACK_SILENCE_MS = 5000;
+const ROUTE_RECOVERY_WAIT_MS = 30000;
+const ROUTE_RECOVERY_RETRY_MS = 3000;
+const ROUTE_RESUME_ATTEMPTS = 2;
 
 export class RouteCreateUnconfirmedError extends Error {}
 
@@ -102,6 +109,49 @@ function dispatchRouteResponse(response: RouteResponse) {
   }
 }
 
+type AckListener = (status: number | undefined) => void;
+
+const ackListeners = new Map<string, AckListener>();
+// 首次收到我们自己的回执之前，无法区分「服务端不回执」和「请求丢了」。
+let ackSupported = false;
+
+onActionAck(ack => {
+  if (ack.actionId === undefined) {
+    return;
+  }
+  const listener = ackListeners.get(ack.actionId);
+  if (listener === undefined) {
+    return;
+  }
+  ackListeners.delete(ack.actionId);
+  ackSupported = true;
+  listener(ack.status);
+});
+
+function waitForAck(actionId: string, listener: AckListener) {
+  ackListeners.set(actionId, listener);
+}
+
+function forgetAck(actionId: string) {
+  ackListeners.delete(actionId);
+}
+
+function routeTimeoutError(
+  messageType: string,
+  acked: boolean,
+  status: number | undefined,
+  unconfirmed = false,
+) {
+  const detail = acked && status !== undefined && status !== 0 ? `（服务端 status=${status}）` : '';
+  if (unconfirmed) {
+    return new RouteCreateUnconfirmedError(`未能确认服务器是否已创建航线${detail}。`);
+  }
+  if (detail !== '') {
+    return new Error(`${messageType} 被服务端拒绝${detail}`);
+  }
+  return new Error(`${messageType} 无响应`);
+}
+
 // 全局互斥队列：同时间只执行一个单请求或同一航线的批次，避免校准与写入互相干扰。
 let queue: Promise<unknown> = Promise.resolve();
 
@@ -150,18 +200,30 @@ function sendRouteRequest(
 ) {
   return new Promise<RouteResponse>((resolve, reject) => {
     const actionId = crypto.randomUUID();
+    let acked = false;
+    let ackStatus: number | undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let silenceTimer: ReturnType<typeof setTimeout> | undefined;
     const cleanup = () => {
       if (timer !== undefined) {
         clearTimeout(timer);
         timer = undefined;
       }
+      if (silenceTimer !== undefined) {
+        clearTimeout(silenceTimer);
+        silenceTimer = undefined;
+      }
+      forgetAck(actionId);
       pending.delete(request);
       signal?.removeEventListener('abort', onAbort);
     };
     const onAbort = () => {
       cleanup();
       reject(abortError(signal!));
+    };
+    const fail = (error: Error) => {
+      cleanup();
+      reject(error);
     };
     const request: PendingRequest = {
       handle(response) {
@@ -176,14 +238,38 @@ function sendRouteRequest(
         return 'done';
       },
     };
-    timer = setTimeout(() => {
-      cleanup();
-      reject(
-        messageType === 'SHIP_ROUTES_CREATE_ROUTE'
-          ? new RouteCreateUnconfirmedError('未能确认服务器是否已创建航线。')
-          : new Error(`${messageType} 无响应`),
+    if (ackSupported) {
+      // 建航线的回执丢失时，航线可能已经被创建，必须保持「结果未知」语义。
+      silenceTimer = setTimeout(
+        () =>
+          fail(
+            messageType === 'SHIP_ROUTES_CREATE_ROUTE'
+              ? new RouteCreateUnconfirmedError('未能确认服务器是否已创建航线，连接可能已断开。')
+              : new Error(`${messageType} 未收到服务端回执，连接可能已断开`),
+          ),
+        ROUTE_ACK_SILENCE_MS,
       );
-    }, ROUTE_TIMEOUT_MS);
+    }
+    waitForAck(actionId, status => {
+      acked = true;
+      ackStatus = status;
+      if (silenceTimer !== undefined) {
+        clearTimeout(silenceTimer);
+        silenceTimer = undefined;
+      }
+    });
+    timer = setTimeout(
+      () =>
+        fail(
+          routeTimeoutError(
+            messageType,
+            acked,
+            ackStatus,
+            messageType === 'SHIP_ROUTES_CREATE_ROUTE',
+          ),
+        ),
+      ROUTE_TIMEOUT_MS,
+    );
     signal?.addEventListener('abort', onAbort, { once: true });
     pending.add(request);
     const sent = sendServerMessage({
@@ -206,6 +292,10 @@ interface RouteBatchMessage {
 interface RouteBatchResult {
   route?: RouteData;
   converged: boolean;
+  // 批次里有请求没拿到回执：连接中断，调用方应读回服务端终态后按终态续写。
+  stalled?: boolean;
+  // 未收敛且服务端给了非 0 回执状态时的诊断信息。
+  rejections?: string[];
 }
 
 // 在同一条航线上并发发送一批独立请求，等待完整 SHIP_ROUTES_ROUTE 收敛到目标状态。
@@ -227,6 +317,9 @@ function sendRouteBatch(
         let latest: RouteData | undefined;
         let maxTimer: ReturnType<typeof setTimeout> | undefined;
         let quietTimer: ReturnType<typeof setTimeout> | undefined;
+        let silenceTimer: ReturnType<typeof setTimeout> | undefined;
+        const acked = new Map<string, { type: string; status?: number }>();
+        const unacked = new Set<string>();
         const sentActionIds = new Set<string>();
         const cleanup = () => {
           if (maxTimer !== undefined) {
@@ -237,20 +330,52 @@ function sendRouteBatch(
             clearTimeout(quietTimer);
             quietTimer = undefined;
           }
+          if (silenceTimer !== undefined) {
+            clearTimeout(silenceTimer);
+            silenceTimer = undefined;
+          }
+          for (const actionId of sentActionIds) {
+            forgetAck(actionId);
+          }
           pending.delete(request);
           signal?.removeEventListener('abort', onAbort);
+        };
+        const finish = (result: RouteBatchResult) => {
+          cleanup();
+          if (!result.converged) {
+            const rejections = [...acked.values()]
+              .filter(x => x.status !== undefined && x.status !== 0)
+              .map(x => `${x.type} status=${x.status}`);
+            if (rejections.length > 0) {
+              result.rejections = [...new Set(rejections)];
+            }
+          }
+          resolve(result);
         };
         const onAbort = () => {
           cleanup();
           reject(abortError(signal!));
+        };
+        // 整批一起发，所以只要还有请求没回执、且回执通道确认可用，静默即丢包。
+        // 全部回执到齐时必须清掉残留定时器，否则「回执齐了但航线快照晚到」会被误判为断线。
+        const armSilence = () => {
+          if (silenceTimer !== undefined) {
+            clearTimeout(silenceTimer);
+            silenceTimer = undefined;
+          }
+          if (!ackSupported || unacked.size === 0) {
+            return;
+          }
+          silenceTimer = setTimeout(() => {
+            finish({ route: latest, converged: false, stalled: true });
+          }, ROUTE_ACK_SILENCE_MS);
         };
         const bumpQuiet = () => {
           if (quietTimer !== undefined) {
             clearTimeout(quietTimer);
           }
           quietTimer = setTimeout(() => {
-            cleanup();
-            resolve({ route: latest, converged: false });
+            finish({ route: latest, converged: false });
           }, ROUTE_BATCH_QUIET_MS);
         };
         const request: PendingRequest = {
@@ -263,8 +388,7 @@ function sendRouteBatch(
             }
             latest = response.route;
             if (isConverged(latest)) {
-              cleanup();
-              resolve({ route: latest, converged: true });
+              finish({ route: latest, converged: true });
               return 'done';
             }
             if (canQuietSettle === undefined || canQuietSettle(latest)) {
@@ -274,12 +398,15 @@ function sendRouteBatch(
           },
         };
         maxTimer = setTimeout(() => {
-          cleanup();
           if (latest !== undefined) {
-            resolve({ route: latest, converged: false });
+            // 超时仍未收敛：即使回执齐全，快照也可能落后于服务端终态，
+            // 非幂等追加必须先读回再决定补发，否则可能重复追加。
+            finish({ route: latest, converged: false, stalled: true });
             return;
           }
-          reject(new Error(`${messages[0]!.messageType} 无响应`));
+          // 全部回执到齐却没有任何航线快照：服务端拒绝了这批请求，交给调用方按拒绝报错，不必再读回。
+          const rejected = [...acked.values()].some(x => x.status !== undefined && x.status !== 0);
+          finish({ converged: false, stalled: rejected ? undefined : true });
         }, ROUTE_TIMEOUT_MS);
         signal?.addEventListener('abort', onAbort, { once: true });
         pending.add(request);
@@ -289,6 +416,12 @@ function sendRouteBatch(
           }
           const actionId = crypto.randomUUID();
           sentActionIds.add(actionId);
+          unacked.add(actionId);
+          waitForAck(actionId, status => {
+            unacked.delete(actionId);
+            acked.set(actionId, { type: message.messageType, status });
+            armSilence();
+          });
           const sent = sendServerMessage({
             messageType: message.messageType,
             payload: { ...message.payload, actionId },
@@ -300,10 +433,76 @@ function sendRouteBatch(
             return;
           }
         }
+        armSilence();
       });
     }),
     signal,
   );
+}
+
+// 连接瞬断后按服务端终态续写：等回执/列表请求恢复，再读回真实航线。
+// 截止时间要作用到进行中的列表请求，否则两次 15s 读取会把 30s 预算撑到 33s。
+async function recoverRoute(routeId: string, naturalId: string, signal?: AbortSignal) {
+  const stop = new AbortController();
+  const deadline = setTimeout(() => stop.abort(new Error('恢复超时')), ROUTE_RECOVERY_WAIT_MS);
+  const forwardAbort = () => stop.abort(abortError(signal!));
+  signal?.addEventListener('abort', forwardAbort, { once: true });
+  try {
+    for (;;) {
+      signal?.throwIfAborted();
+      let routes: RouteData[] | undefined;
+      try {
+        routes = await socketGetRoutes(stop.signal);
+      } catch (err) {
+        if (signal?.aborted) {
+          throw err;
+        }
+        if (stop.signal.aborted) {
+          throw new Error(
+            `与服务器的连接无响应，写入已中断。航线 ${naturalId} 已保留，可在卡片上重试或删除。`,
+          );
+        }
+        await sleep(ROUTE_RECOVERY_RETRY_MS);
+        continue;
+      }
+      const route = routes.find(x => x.id === routeId);
+      if (route === undefined) {
+        throw new Error(`航线 ${naturalId} 已不存在，写入无法继续。`);
+      }
+      return route;
+    }
+  } finally {
+    clearTimeout(deadline);
+    signal?.removeEventListener('abort', forwardAbort);
+  }
+}
+
+// 批次没收敛时，连接中断（有请求没回执）才允许按终态续写；正常收口就沿用回包。
+async function settleRoute(
+  route: RouteData,
+  result: RouteBatchResult,
+  onProgress?: RouteWriteProgress,
+  signal?: AbortSignal,
+): Promise<RouteData> {
+  if (result.stalled !== true) {
+    return result.route ?? route;
+  }
+  onProgress?.('等待连接恢复', route.waypoints.length);
+  try {
+    return await recoverRoute(route.id, route.naturalId, signal);
+  } catch (err) {
+    // 恢复失败会盖掉已经拿到的非 0 回执状态，补回到错误里。
+    const hint = rejectionHint(result);
+    if (hint !== '' && err instanceof Error && !signal?.aborted) {
+      throw new Error(`${err.message}${hint}`);
+    }
+    throw err;
+  }
+}
+
+// 服务端拒绝时不会给数据回包，非 0 回执状态是唯一线索。
+function rejectionHint(result: RouteBatchResult) {
+  return result.rejections === undefined ? '' : `（服务端拒绝：${result.rejections.join('，')}）`;
 }
 
 function sendRouteAction(
@@ -398,10 +597,15 @@ export function hasPendingRouteRequest() {
 }
 
 // 拉取游戏里现有的航线：用来丢弃本地记录里已被删掉的航线（包括在游戏 UI 里删的）。
-export async function socketGetRoutes() {
+export async function socketGetRoutes(signal?: AbortSignal) {
   return await serialize(async () => {
     // 只接受列表响应：单条 SHIP_ROUTES_ROUTE 可能来自游戏里其它窗口。
-    const response = await sendRouteRequest('SHIP_ROUTES_GET_ROUTES', {}, x => x.kind === 'routes');
+    const response = await sendRouteRequest(
+      'SHIP_ROUTES_GET_ROUTES',
+      {},
+      x => x.kind === 'routes',
+      signal,
+    );
     return response.kind === 'routes' ? response.routes : [];
   });
 }
@@ -738,6 +942,12 @@ function matchesRefuelStep(step: RouteStepData, tank: 'STL' | 'FTL') {
   );
 }
 
+// 实采（107 条真实航线回包）：只有 LOAD 步骤回 `retain: 0`，UNLOAD 步骤没有 retain 字段。
+// 按 retain 校验 UNLOAD 会让每一条卸载步骤永远「未生效」。
+function matchesStepRetain(step: RouteStepData, type: 'LOAD' | 'UNLOAD') {
+  return type === 'LOAD' ? step.retain === 0 : step.retain === undefined || step.retain === 0;
+}
+
 function matchesMaterialStep(
   step: RouteStepData,
   type: 'LOAD' | 'UNLOAD',
@@ -752,7 +962,7 @@ function matchesMaterialStep(
     step.minimum.units === minimum &&
     step.maximum?.type === 'ABSOLUTE' &&
     step.maximum.units === units &&
-    step.retain === 0
+    matchesStepRetain(step, type)
   );
 }
 
@@ -817,7 +1027,7 @@ export function planNativeRouteCargoUpdate(
         actual.type !== type ||
         materialId === undefined ||
         actual.material?.id !== materialId ||
-        actual.retain !== 0 ||
+        !matchesStepRetain(actual, type) ||
         actual.minimum?.type !== 'ABSOLUTE' ||
         actual.maximum?.type !== 'ABSOLUTE' ||
         before === undefined ||
@@ -889,10 +1099,7 @@ export async function updateNativeRouteCargo(
         })),
         r => chunk.every(x => matchesCargoChange(r, x)),
       );
-      if (batchResult.route === undefined) {
-        throw new Error('服务端未返回配货更新后的航线数据，请重新预览。');
-      }
-      route = batchResult.route;
+      route = await settleRoute(route, batchResult);
       if (!batchResult.converged) {
         for (const change of chunk) {
           if (matchesCargoChange(route, change)) {
@@ -975,6 +1182,7 @@ type Stage3Op =
   | {
       kind: 'add-step';
       wpIndex: number;
+      stepIndex: number;
       waypointId: string;
       stepType: 'LOAD' | 'UNLOAD' | 'REFUEL' | 'UNLOAD_ALL';
     };
@@ -1026,9 +1234,11 @@ async function writeRoute(
   const totalWaypoints = input.waypoints.length;
 
   // Stage 2: 批量写入全部航点，末批顺带改名与开启循环。
-  let repeatSent = false;
-  for (let start = 0; start < totalWaypoints; start += ROUTE_BATCH_SIZE) {
+  // 连接瞬断后已写入的航点仍是计划前缀，因此从实际航点数继续追加。
+  let stalledRounds = 0;
+  while (route.waypoints.length < totalWaypoints) {
     signal.throwIfAborted();
+    const start = route.waypoints.length;
     onProgress('写入航点', start);
     const end = Math.min(start + ROUTE_BATCH_SIZE, totalWaypoints);
     const messages: RouteBatchMessage[] = [];
@@ -1053,7 +1263,6 @@ async function writeRoute(
         messageType: 'SHIP_ROUTES_SET_REPEAT',
         payload: { routeId: route.id, repeats: true },
       });
-      repeatSent = true;
     }
     const batchDestinationsMatch = (r: RouteData) => {
       for (let index = start; index < end; index++) {
@@ -1081,11 +1290,12 @@ async function writeRoute(
       // 仅在全部非幂等 ADD_WAYPOINT 均已落库后才允许静默收口（只对改名/循环做降级）。
       r => r.waypoints.length >= end,
     );
-    route = batchResult.route ?? route;
-    if (route.waypoints.length !== end) {
+    const stalled = batchResult.stalled === true;
+    route = await settleRoute(route, batchResult, onProgress, signal);
+    if (route.waypoints.length > end) {
       throw new Error(`航点数量与计划不一致（期望 ${end}，实际 ${route.waypoints.length}）。`);
     }
-    for (let index = 0; index < end; index++) {
+    for (let index = 0; index < route.waypoints.length; index++) {
       if (
         !matchesWaypointDestination(
           route.waypoints[index],
@@ -1096,149 +1306,146 @@ async function writeRoute(
         throw new Error(`航点 ${input.waypoints[index]!.location} 顺序或地址与计划不一致。`);
       }
     }
+    if (route.waypoints.length < end) {
+      if (!stalled || ++stalledRounds > ROUTE_RESUME_ATTEMPTS) {
+        throw new Error(
+          `航点数量与计划不一致（期望 ${end}，实际 ${route.waypoints.length}）${rejectionHint(batchResult)}。`,
+        );
+      }
+      continue;
+    }
+    stalledRounds = 0;
   }
 
   // Stage 3: 批量写入不符默认的航点设置与全部步骤占位。
-  const stage3Ops: Stage3Op[] = [];
-  for (const [wpIndex, waypoint] of input.waypoints.entries()) {
-    const current = route.waypoints[wpIndex]!;
-    const destination = destinations[wpIndex]!;
-    const leg = input.legs[wpIndex];
-    if (
-      leg !== undefined &&
-      !matchesWaypointSettings(current, destination, leg, waypoint.location)
-    ) {
-      stage3Ops.push({
-        kind: 'edit-waypoint',
-        wpIndex,
-        waypointId: current.id,
-        destination,
-        leg,
-      });
+  // 每轮都按服务端终态重建缺失的操作：连接瞬断或个别请求丢失后，只补写真正没落库的那几条。
+  const stepTypeOf = (step: NativeWaypoint['steps'][number]) =>
+    step.kind === 'unload-all'
+      ? 'UNLOAD_ALL'
+      : step.kind === 'refuel'
+        ? 'REFUEL'
+        : step.kind === 'load'
+          ? 'LOAD'
+          : 'UNLOAD';
+  const expectedTypesByWp = input.waypoints.map(waypoint =>
+    waypoint.steps.map(step => stepTypeOf(step)),
+  );
+  const stage3OpLanded = (r: RouteData, op: Stage3Op) => {
+    if (op.kind === 'edit-waypoint') {
+      const wp = r.waypoints[op.wpIndex];
+      return (
+        wp !== undefined &&
+        matchesWaypointSettings(wp, op.destination, op.leg, input.waypoints[op.wpIndex]!.location)
+      );
     }
-    for (const step of waypoint.steps) {
-      const stepType =
-        step.kind === 'unload-all'
-          ? 'UNLOAD_ALL'
-          : step.kind === 'refuel'
-            ? 'REFUEL'
-            : step.kind === 'load'
-              ? 'LOAD'
-              : 'UNLOAD';
-      stage3Ops.push({
-        kind: 'add-step',
-        wpIndex,
-        waypointId: current.id,
-        stepType,
-      });
-    }
-  }
-
-  const expectedTypesByWp = input.waypoints.map(() => [] as string[]);
-  for (let start = 0; start < stage3Ops.length; start += ROUTE_BATCH_SIZE) {
-    signal.throwIfAborted();
-    const chunk = stage3Ops.slice(start, start + ROUTE_BATCH_SIZE);
-    const editedWps: Extract<Stage3Op, { kind: 'edit-waypoint' }>[] = [];
-    const touchedWps = new Set<number>();
-    const messages: RouteBatchMessage[] = [];
-    for (const op of chunk) {
-      if (op.kind === 'edit-waypoint') {
-        editedWps.push(op);
-        messages.push({
-          messageType: 'SHIP_ROUTES_EDIT_WAYPOINT',
-          payload: editWaypointPayload(
-            route.id,
-            op.waypointId,
-            op.destination,
-            op.leg.fuelPercent / 100,
-            (op.leg.reactorPercent ?? 50) / 100,
-          ),
-        });
-      } else {
-        expectedTypesByWp[op.wpIndex]!.push(op.stepType);
-        touchedWps.add(op.wpIndex);
-        messages.push({
-          messageType: 'SHIP_ROUTES_ADD_STEP',
-          payload: { routeId: route.id, waypointId: op.waypointId, type: op.stepType },
+    return r.waypoints[op.wpIndex]?.steps[op.stepIndex]?.type === op.stepType;
+  };
+  const missingStage3Ops = (r: RouteData) => {
+    const missing: Stage3Op[] = [];
+    for (const [wpIndex, waypoint] of input.waypoints.entries()) {
+      const wp = r.waypoints[wpIndex];
+      if (wp === undefined) {
+        throw new Error(`航点 ${waypoint.location} 尚未写入。`);
+      }
+      const leg = input.legs[wpIndex];
+      if (
+        leg !== undefined &&
+        !matchesWaypointSettings(wp, destinations[wpIndex]!, leg, waypoint.location)
+      ) {
+        missing.push({
+          kind: 'edit-waypoint',
+          wpIndex,
+          waypointId: wp.id,
+          destination: destinations[wpIndex]!,
+          leg,
         });
       }
+      const expected = expectedTypesByWp[wpIndex]!;
+      const actual = wp.steps;
+      if (actual.length > expected.length) {
+        throw new Error(
+          `${waypoint.location} 的步骤数量与计划不一致（期望 ${expected.length}，实际 ${actual.length}）。`,
+        );
+      }
+      for (const [stepIndex, stepType] of expected.entries()) {
+        const step = actual[stepIndex];
+        if (step === undefined) {
+          missing.push({
+            kind: 'add-step',
+            wpIndex,
+            stepIndex,
+            waypointId: wp.id,
+            stepType,
+          });
+          continue;
+        }
+        if (step.type !== stepType) {
+          throw new Error(
+            stepType === 'UNLOAD_ALL'
+              ? `${waypoint.location} 的「卸载全部」步骤没有写入。`
+              : `${waypoint.location} 的步骤顺序与计划不一致。`,
+          );
+        }
+      }
     }
-    const progressWp = chunk[0]!.wpIndex;
-    onProgress('写入航点设置与步骤', progressWp);
-    const allStepsLanded = (r: RouteData) =>
-      [...touchedWps].every(
-        wpIndex => (r.waypoints[wpIndex]?.steps.length ?? 0) >= expectedTypesByWp[wpIndex]!.length,
-      );
+    return missing;
+  };
+  const stage3Failure = (r: RouteData, op: Stage3Op) => {
+    const location = input.waypoints[op.wpIndex]!.location;
+    if (op.kind === 'edit-waypoint') {
+      return `${location} 的航点设置未能生效。`;
+    }
+    return `${location} 的步骤数量与计划不一致（期望 ${expectedTypesByWp[op.wpIndex]!.length}，实际 ${r.waypoints[op.wpIndex]?.steps.length ?? 0}）。`;
+  };
+
+  let pendingOps = missingStage3Ops(route);
+  let stalledOpsRounds = 0;
+  while (pendingOps.length > 0) {
+    signal.throwIfAborted();
+    const chunk = pendingOps.slice(0, ROUTE_BATCH_SIZE);
+    const messages: RouteBatchMessage[] = chunk.map(op =>
+      op.kind === 'edit-waypoint'
+        ? {
+            messageType: 'SHIP_ROUTES_EDIT_WAYPOINT',
+            payload: editWaypointPayload(
+              route.id,
+              op.waypointId,
+              op.destination,
+              op.leg.fuelPercent / 100,
+              (op.leg.reactorPercent ?? 50) / 100,
+            ),
+          }
+        : {
+            messageType: 'SHIP_ROUTES_ADD_STEP',
+            payload: { routeId: route.id, waypointId: op.waypointId, type: op.stepType },
+          },
+    );
+    onProgress('写入航点设置与步骤', chunk[0]!.wpIndex);
+    // 仅在全部非幂等 ADD_STEP 均已落库后才允许静默收口（只对幂等 EDIT_WAYPOINT 补写）。
+    const addsLanded = (r: RouteData) =>
+      chunk.filter(x => x.kind === 'add-step').every(x => stage3OpLanded(r, x));
     const batchResult = await sendRouteBatch(
       route.id,
       messages,
-      r =>
-        allStepsLanded(r) &&
-        editedWps.every(x => {
-          const wp = r.waypoints[x.wpIndex];
-          return (
-            wp !== undefined &&
-            matchesWaypointSettings(wp, x.destination, x.leg, input.waypoints[x.wpIndex]!.location)
-          );
-        }),
+      r => chunk.every(x => stage3OpLanded(r, x)),
       signal,
-      // 仅在全部非幂等 ADD_STEP 均已落库后才允许静默收口（只对幂等 EDIT_WAYPOINT 补写）。
-      allStepsLanded,
+      addsLanded,
     );
-    route = batchResult.route ?? route;
-    for (const op of editedWps) {
-      const location = input.waypoints[op.wpIndex]!.location;
-      if (
-        !matchesWaypointSettings(route.waypoints[op.wpIndex]!, op.destination, op.leg, location)
-      ) {
-        signal.throwIfAborted();
-        route = await sendRouteAction(
-          'SHIP_ROUTES_EDIT_WAYPOINT',
-          editWaypointPayload(
-            route.id,
-            op.waypointId,
-            op.destination,
-            op.leg.fuelPercent / 100,
-            (op.leg.reactorPercent ?? 50) / 100,
-          ),
-          route.id,
-          response => {
-            if (response.kind !== 'route') {
-              return false;
-            }
-            const wp = response.route.waypoints[op.wpIndex];
-            return (
-              wp !== undefined && matchesWaypointSettings(wp, op.destination, op.leg, location)
-            );
-          },
-          signal,
-        );
-        if (
-          !matchesWaypointSettings(route.waypoints[op.wpIndex]!, op.destination, op.leg, location)
-        ) {
-          throw new Error(`${location} 的航点设置未能生效。`);
-        }
+    const stalled = batchResult.stalled === true;
+    route = await settleRoute(route, batchResult, onProgress, signal);
+    const remaining = missingStage3Ops(route);
+    const landedCount = pendingOps.filter(op => stage3OpLanded(route, op)).length;
+    if (remaining.length === 0) {
+      stalledOpsRounds = 0;
+    } else if (landedCount === 0) {
+      // 这批一条都没落库：只有连接中断才值得重试，否则是服务端拒绝了这次写入。
+      if (!stalled || ++stalledOpsRounds > ROUTE_RESUME_ATTEMPTS) {
+        throw new Error(stage3Failure(route, remaining[0]!) + rejectionHint(batchResult));
       }
+    } else {
+      stalledOpsRounds = 0;
     }
-    for (const wpIndex of touchedWps) {
-      const location = input.waypoints[wpIndex]!.location;
-      const expected = expectedTypesByWp[wpIndex]!;
-      const actualSteps = route.waypoints[wpIndex]?.steps ?? [];
-      if (actualSteps.length !== expected.length) {
-        throw new Error(
-          `${location} 的步骤数量与计划不一致（期望 ${expected.length}，实际 ${actualSteps.length}）。`,
-        );
-      }
-      for (let stepIndex = 0; stepIndex < expected.length; stepIndex++) {
-        if (actualSteps[stepIndex]!.type !== expected[stepIndex]) {
-          throw new Error(
-            expected[stepIndex] === 'UNLOAD_ALL'
-              ? `${location} 的「卸载全部」步骤没有写入。`
-              : `${location} 的步骤顺序与计划不一致。`,
-          );
-        }
-      }
-    }
+    pendingOps = remaining;
   }
 
   // Stage 4: 按回包核对并批量补写装卸/补油步骤属性。
@@ -1282,9 +1489,12 @@ async function writeRoute(
     }
   }
 
-  for (let start = 0; start < stage4Edits.length; start += ROUTE_BATCH_SIZE) {
+  // 幂等编辑按服务端终态补发：中断或个别请求丢失后，只重发仍与计划不符的那几条。
+  let pendingEdits = stage4Edits;
+  let stalledEditsRounds = 0;
+  while (pendingEdits.length > 0) {
     signal.throwIfAborted();
-    const chunk = stage4Edits.slice(start, start + ROUTE_BATCH_SIZE);
+    const chunk = pendingEdits.slice(0, ROUTE_BATCH_SIZE);
     onProgress('写入装卸数量', chunk[0]!.wpIndex);
     const messages: RouteBatchMessage[] = chunk.map(x =>
       x.kind === 'refuel'
@@ -1310,36 +1520,22 @@ async function writeRoute(
       r => chunk.every(x => matchesStage4Edit(r, x)),
       signal,
     );
-    route = batchResult.route ?? route;
-    if (!batchResult.converged) {
-      for (const edit of chunk) {
-        if (matchesStage4Edit(route, edit)) {
-          continue;
-        }
-        signal.throwIfAborted();
-        route = await sendRouteAction(
-          edit.kind === 'refuel'
-            ? 'SHIP_ROUTES_EDIT_REFUEL_STEP'
-            : `SHIP_ROUTES_EDIT_${edit.type}_STEP`,
-          edit.kind === 'refuel'
-            ? editRefuelStepPayload(route.id, edit.waypointId, edit.stepId, edit.tank)
-            : editStepPayload(
-                route.id,
-                edit.waypointId,
-                edit.stepId,
-                edit.materialId,
-                edit.amount,
-                edit.minimum,
-              ),
-          route.id,
-          response => response.kind === 'route' && matchesStage4Edit(response.route, edit),
-          signal,
+    const stalled = batchResult.stalled === true;
+    route = await settleRoute(route, batchResult, onProgress, signal);
+    const remaining = pendingEdits.filter(x => !matchesStage4Edit(route, x));
+    const landedCount = pendingEdits.filter(x => matchesStage4Edit(route, x)).length;
+    if (remaining.length === 0) {
+      stalledEditsRounds = 0;
+    } else if (landedCount === 0) {
+      if (!stalled || ++stalledEditsRounds > ROUTE_RESUME_ATTEMPTS) {
+        throw new Error(
+          `${input.waypoints[remaining[0]!.wpIndex]!.location} 的步骤属性未能生效${rejectionHint(batchResult)}。`,
         );
-        if (!matchesStage4Edit(route, edit)) {
-          throw new Error(`${input.waypoints[edit.wpIndex]!.location} 的步骤属性未能生效。`);
-        }
       }
+    } else {
+      stalledEditsRounds = 0;
     }
+    pendingEdits = remaining;
   }
 
   // Stage 5: 补写未随 Stage 2 生效的改名；循环开关若未生效则交由调用方按降级逻辑重试/提示。
@@ -1356,7 +1552,7 @@ async function writeRoute(
   } else {
     onProgress(name === '' ? '航点写入完成' : `改名为 ${name}`, totalWaypoints);
   }
-  if (wantRepeats && !repeatSent && route.repeats !== true) {
+  if (wantRepeats && route.repeats !== true) {
     signal.throwIfAborted();
     try {
       route = await socketSetRouteRepeats(route.id, true);
