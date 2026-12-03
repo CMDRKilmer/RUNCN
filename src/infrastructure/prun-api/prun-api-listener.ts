@@ -53,7 +53,9 @@ function dispatchAlways(message: Message | undefined) {
   if (message.messageType === 'ACTION_COMPLETED') {
     const inner = message.payload?.message as Message | undefined;
     if (inner?.messageType) {
-      dispatchForce({ type: inner.messageType, data: inner.payload });
+      const actionId =
+        typeof message.payload?.actionId === 'string' ? message.payload.actionId : undefined;
+      dispatchForce({ type: inner.messageType, data: inner.payload, actionId });
     }
     return;
   }

@@ -54,13 +54,13 @@ const ROUTE_BATCH_QUIET_MS = 1500;
 export class RouteCreateUnconfirmedError extends Error {}
 
 // 变更类请求回 SHIP_ROUTES_ROUTE（单条完整航线），删除/拉取回 SHIP_ROUTES_ROUTES（列表）。
-// 游戏里其它窗口也可能同时发航线请求，每个请求或批次通过匹配谓词按类型/航线 id 过滤。
+// 游戏里其它窗口也可能同时发航线请求，每个请求或批次按 actionId（如有）、类型与航线 id 过滤。
 type RouteResponse =
-  | { kind: 'route'; route: RouteData }
-  | { kind: 'routes'; routes: RouteData[] }
-  | { kind: 'ship'; ship: { id?: string; assignedRoute?: string | null } }
-  | { kind: 'execution'; shipId?: string; routeId?: string };
-type ResponseMatcher = (response: RouteResponse) => boolean;
+  | { kind: 'route'; route: RouteData; actionId?: string }
+  | { kind: 'routes'; routes: RouteData[]; actionId?: string }
+  | { kind: 'ship'; ship: { id?: string; assignedRoute?: string | null }; actionId?: string }
+  | { kind: 'execution'; shipId?: string; routeId?: string; actionId?: string };
+type ResponseMatcher = (response: RouteResponse, sentActionId: string) => boolean;
 type HandleResult = 'ignore' | 'keep' | 'done';
 
 interface PendingRequest {
@@ -70,20 +70,21 @@ interface PendingRequest {
 const pending = new Set<PendingRequest>();
 
 onApiMessageForce({
-  SHIP_ROUTES_ROUTE(data: RouteData) {
-    dispatchRouteResponse({ kind: 'route', route: data });
+  SHIP_ROUTES_ROUTE(data: RouteData, actionId?: string) {
+    dispatchRouteResponse({ kind: 'route', route: data, actionId });
   },
-  SHIP_ROUTES_ROUTES(data: { routes?: RouteData[] }) {
-    dispatchRouteResponse({ kind: 'routes', routes: data.routes ?? [] });
+  SHIP_ROUTES_ROUTES(data: { routes?: RouteData[] }, actionId?: string) {
+    dispatchRouteResponse({ kind: 'routes', routes: data.routes ?? [], actionId });
   },
-  SHIP_DATA(data: { id?: string; assignedRoute?: string | null }) {
-    dispatchRouteResponse({ kind: 'ship', ship: data });
+  SHIP_DATA(data: { id?: string; assignedRoute?: string | null }, actionId?: string) {
+    dispatchRouteResponse({ kind: 'ship', ship: data, actionId });
   },
-  SHIP_ROUTES_EXECUTION(data: { shipId?: string; route?: { id?: string } }) {
+  SHIP_ROUTES_EXECUTION(data: { shipId?: string; route?: { id?: string } }, actionId?: string) {
     dispatchRouteResponse({
       kind: 'execution',
       shipId: data.shipId,
       routeId: data.route?.id,
+      actionId,
     });
   },
 });
@@ -117,40 +118,81 @@ function abortError(signal: AbortSignal) {
   return new DOMException('Aborted', 'AbortError');
 }
 
+function withAbort<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (signal === undefined) {
+    return promise;
+  }
+  if (signal.aborted) {
+    return Promise.reject(abortError(signal));
+  }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(abortError(signal));
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      value => {
+        signal.removeEventListener('abort', onAbort);
+        resolve(value);
+      },
+      err => {
+        signal.removeEventListener('abort', onAbort);
+        reject(err);
+      },
+    );
+  });
+}
+
 // 发一条航线请求，等第一条匹配的响应（不解释内容）。
 function sendRouteRequest(
   messageType: string,
   payload: Record<string, unknown>,
   match: ResponseMatcher = () => true,
+  signal?: AbortSignal,
 ) {
   return new Promise<RouteResponse>((resolve, reject) => {
+    const actionId = crypto.randomUUID();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const cleanup = () => {
+      if (timer !== undefined) {
+        clearTimeout(timer);
+        timer = undefined;
+      }
+      pending.delete(request);
+      signal?.removeEventListener('abort', onAbort);
+    };
+    const onAbort = () => {
+      cleanup();
+      reject(abortError(signal!));
+    };
     const request: PendingRequest = {
       handle(response) {
-        if (!match(response)) {
+        if (response.actionId !== undefined && response.actionId !== actionId) {
           return 'ignore';
         }
-        clearTimeout(timer);
+        if (!match(response, actionId)) {
+          return 'ignore';
+        }
+        cleanup();
         resolve(response);
         return 'done';
       },
     };
-    const timer = setTimeout(() => {
-      pending.delete(request);
+    timer = setTimeout(() => {
+      cleanup();
       reject(
         messageType === 'SHIP_ROUTES_CREATE_ROUTE'
           ? new RouteCreateUnconfirmedError('未能确认服务器是否已创建航线。')
           : new Error(`${messageType} 无响应`),
       );
     }, ROUTE_TIMEOUT_MS);
+    signal?.addEventListener('abort', onAbort, { once: true });
     pending.add(request);
     const sent = sendServerMessage({
       messageType,
-      payload: { ...payload, actionId: crypto.randomUUID() },
+      payload: { ...payload, actionId },
       contextId: companyContextId.value,
     });
     if (!sent) {
-      clearTimeout(timer);
-      pending.delete(request);
+      cleanup();
       reject(new Error('游戏 socket 未就绪，请刷新页面后重试'));
     }
   });
@@ -167,84 +209,101 @@ interface RouteBatchResult {
 }
 
 // 在同一条航线上并发发送一批独立请求，等待完整 SHIP_ROUTES_ROUTE 收敛到目标状态。
-// 部分回包后静默超时即返回当前最新快照，供调用方只补写缺失项。
+// 仅在 canQuietSettle 允许时启用静默超时，避免对非幂等追加请求提前重发导致重复写入。
 function sendRouteBatch(
   routeId: string,
   messages: readonly RouteBatchMessage[],
   isConverged: (route: RouteData) => boolean,
   signal?: AbortSignal,
+  canQuietSettle?: (route: RouteData) => boolean,
 ): Promise<RouteBatchResult> {
   if (messages.length === 0) {
     return Promise.resolve({ converged: true });
   }
-  return serialize(() => {
-    signal?.throwIfAborted();
-    return new Promise<RouteBatchResult>((resolve, reject) => {
-      let latest: RouteData | undefined;
-      let quietTimer: ReturnType<typeof setTimeout> | undefined;
-      const cleanup = () => {
-        clearTimeout(maxTimer);
-        if (quietTimer !== undefined) {
-          clearTimeout(quietTimer);
-        }
-        pending.delete(request);
-        signal?.removeEventListener('abort', onAbort);
-      };
-      const onAbort = () => {
-        cleanup();
-        reject(abortError(signal!));
-      };
-      const maxTimer = setTimeout(() => {
-        cleanup();
-        if (latest !== undefined) {
-          resolve({ route: latest, converged: false });
-          return;
-        }
-        reject(new Error(`${messages[0]!.messageType} 无响应`));
-      }, ROUTE_TIMEOUT_MS);
-      const bumpQuiet = () => {
-        if (quietTimer !== undefined) {
-          clearTimeout(quietTimer);
-        }
-        quietTimer = setTimeout(() => {
-          cleanup();
-          resolve({ route: latest, converged: false });
-        }, ROUTE_BATCH_QUIET_MS);
-      };
-      const request: PendingRequest = {
-        handle(response) {
-          if (response.kind !== 'route' || response.route.id !== routeId) {
-            return 'ignore';
+  return withAbort(
+    serialize(() => {
+      signal?.throwIfAborted();
+      return new Promise<RouteBatchResult>((resolve, reject) => {
+        let latest: RouteData | undefined;
+        let maxTimer: ReturnType<typeof setTimeout> | undefined;
+        let quietTimer: ReturnType<typeof setTimeout> | undefined;
+        const sentActionIds = new Set<string>();
+        const cleanup = () => {
+          if (maxTimer !== undefined) {
+            clearTimeout(maxTimer);
+            maxTimer = undefined;
           }
-          latest = response.route;
-          if (isConverged(latest)) {
+          if (quietTimer !== undefined) {
+            clearTimeout(quietTimer);
+            quietTimer = undefined;
+          }
+          pending.delete(request);
+          signal?.removeEventListener('abort', onAbort);
+        };
+        const onAbort = () => {
+          cleanup();
+          reject(abortError(signal!));
+        };
+        const bumpQuiet = () => {
+          if (quietTimer !== undefined) {
+            clearTimeout(quietTimer);
+          }
+          quietTimer = setTimeout(() => {
             cleanup();
-            resolve({ route: latest, converged: true });
-            return 'done';
-          }
-          bumpQuiet();
-          return 'keep';
-        },
-      };
-      signal?.addEventListener('abort', onAbort, { once: true });
-      pending.add(request);
-      for (const message of messages) {
-        if (!pending.has(request)) {
-          return;
-        }
-        const sent = sendServerMessage({
-          messageType: message.messageType,
-          payload: { ...message.payload, actionId: crypto.randomUUID() },
-          contextId: companyContextId.value,
-        });
-        if (!sent) {
+            resolve({ route: latest, converged: false });
+          }, ROUTE_BATCH_QUIET_MS);
+        };
+        const request: PendingRequest = {
+          handle(response) {
+            if (response.kind !== 'route' || response.route.id !== routeId) {
+              return 'ignore';
+            }
+            if (response.actionId !== undefined && !sentActionIds.has(response.actionId)) {
+              return 'ignore';
+            }
+            latest = response.route;
+            if (isConverged(latest)) {
+              cleanup();
+              resolve({ route: latest, converged: true });
+              return 'done';
+            }
+            if (canQuietSettle === undefined || canQuietSettle(latest)) {
+              bumpQuiet();
+            }
+            return 'keep';
+          },
+        };
+        maxTimer = setTimeout(() => {
           cleanup();
-          reject(new Error('游戏 socket 未就绪，请刷新页面后重试'));
-          return;
+          if (latest !== undefined) {
+            resolve({ route: latest, converged: false });
+            return;
+          }
+          reject(new Error(`${messages[0]!.messageType} 无响应`));
+        }, ROUTE_TIMEOUT_MS);
+        signal?.addEventListener('abort', onAbort, { once: true });
+        pending.add(request);
+        for (const message of messages) {
+          if (!pending.has(request)) {
+            return;
+          }
+          const actionId = crypto.randomUUID();
+          sentActionIds.add(actionId);
+          const sent = sendServerMessage({
+            messageType: message.messageType,
+            payload: { ...message.payload, actionId },
+            contextId: companyContextId.value,
+          });
+          if (!sent) {
+            cleanup();
+            reject(new Error('游戏 socket 未就绪，请刷新页面后重试'));
+            return;
+          }
         }
-      }
-    });
-  });
+      });
+    }),
+    signal,
+  );
 }
 
 function sendRouteAction(
@@ -252,26 +311,36 @@ function sendRouteAction(
   payload: Record<string, unknown>,
   routeId?: string,
   matches?: ResponseMatcher,
+  signal?: AbortSignal,
 ) {
-  return serialize(async () => {
-    const response = await sendRouteRequest(messageType, payload, response => {
-      // 变更类 action 只回单条 SHIP_ROUTES_ROUTE：游戏里其它窗口的列表响应（哪怕带着
-      // 本条航线）是变更前的状态，当成自己的响应会让后续步骤改错航点。
-      if (response.kind !== 'route') {
-        return false;
+  return withAbort(
+    serialize(async () => {
+      signal?.throwIfAborted();
+      const response = await sendRouteRequest(
+        messageType,
+        payload,
+        (response, sentActionId) => {
+          // 变更类 action 只回单条 SHIP_ROUTES_ROUTE：游戏里其它窗口的列表响应（哪怕带着
+          // 本条航线）是变更前的状态，当成自己的响应会让后续步骤改错航点。
+          if (response.kind !== 'route') {
+            return false;
+          }
+          if (matches !== undefined && !matches(response, sentActionId)) {
+            return false;
+          }
+          // 请求指定了航线就必须是这条航线——否则后续航点/改名会写到别的航线上。
+          return routeId === undefined || response.route.id === routeId;
+        },
+        messageType === 'SHIP_ROUTES_CREATE_ROUTE' ? undefined : signal,
+      );
+      const route = response.kind === 'route' ? response.route : undefined;
+      if (route === undefined) {
+        throw new Error(`${messageType} 未返回航线数据`);
       }
-      if (matches !== undefined && !matches(response)) {
-        return false;
-      }
-      // 请求指定了航线就必须是这条航线——否则后续航点/改名会写到别的航线上。
-      return routeId === undefined || response.route.id === routeId;
-    });
-    const route = response.kind === 'route' ? response.route : undefined;
-    if (route === undefined) {
-      throw new Error(`${messageType} 未返回航线数据`);
-    }
-    return route;
-  });
+      return route;
+    }),
+    signal,
+  );
 }
 
 function isFreshEmptyRoute(route: RouteData) {
@@ -282,18 +351,27 @@ function isFreshEmptyRoute(route: RouteData) {
   );
 }
 
-// 建航线响应没有可对位的 routeId：优先复用调用方传入的已知航线 id 快照并核对新航线为空
-// （省去一次慢速 GET_ROUTES）；未提供快照时先拉取列表再排除已有 id。
-export async function socketCreateRoute(existingIds?: ReadonlySet<string>) {
+// 建航线响应优先用 ACTION_COMPLETED 外层 actionId 精确归属；响应未带 actionId 时
+// 复用调用方传入的已知航线 id 快照并核对新航线为空，未提供快照则先拉取列表。
+export async function socketCreateRoute(existingIds?: ReadonlySet<string>, signal?: AbortSignal) {
   const existing = existingIds ?? new Set((await socketGetRoutes()).map(x => x.id));
   return await sendRouteAction(
     'SHIP_ROUTES_CREATE_ROUTE',
     {},
     undefined,
-    response =>
-      response.kind === 'route' &&
-      !existing.has(response.route.id) &&
-      (existingIds === undefined || isFreshEmptyRoute(response.route)),
+    (response, actionId) => {
+      if (response.kind !== 'route') {
+        return false;
+      }
+      if (response.actionId !== undefined) {
+        return response.actionId === actionId;
+      }
+      return (
+        !existing.has(response.route.id) &&
+        (existingIds === undefined || isFreshEmptyRoute(response.route))
+      );
+    },
+    signal,
   );
 }
 
@@ -557,13 +635,76 @@ function waypointDestination(waypoint: RouteWaypointData) {
   return undefined;
 }
 
+function extractDestinationField(value: unknown, depth = 0): string | undefined {
+  if (depth > 3 || value === null || typeof value !== 'object') {
+    return undefined;
+  }
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      if (typeof item === 'string' && item.includes('|')) {
+        return item;
+      }
+      const nested = extractDestinationField(item, depth + 1);
+      if (nested !== undefined) {
+        return nested;
+      }
+    }
+    return undefined;
+  }
+  const record = value as Record<string, unknown>;
+  for (const key of ['naturalId', 'bodyId', 'planetId', 'stationId', 'id']) {
+    const field = record[key];
+    if (typeof field === 'string' && field !== '') {
+      return field;
+    }
+  }
+  for (const nested of Object.values(record)) {
+    const found = extractDestinationField(nested, depth + 1);
+    if (found !== undefined) {
+      return found;
+    }
+  }
+  return undefined;
+}
+
+function matchesWaypointDestination(
+  waypoint: RouteWaypointData | undefined,
+  expectedEncoded: string,
+  expectedLocation?: string,
+) {
+  if (waypoint === undefined) {
+    return false;
+  }
+  const encoded = waypointDestination(waypoint);
+  if (encoded !== undefined) {
+    return encoded === expectedEncoded;
+  }
+  const field = extractDestinationField(waypoint.destination);
+  if (field === undefined) {
+    return false;
+  }
+  if (field === expectedEncoded) {
+    return true;
+  }
+  const tail = expectedEncoded.split('|').at(-1) ?? '';
+  const bodyId = tail.includes(',') ? (tail.split(',').at(-1) ?? tail) : tail;
+  if (bodyId !== '' && field === bodyId) {
+    return true;
+  }
+  return (
+    expectedLocation !== undefined &&
+    field.trim().toUpperCase() === expectedLocation.trim().toUpperCase()
+  );
+}
+
 function matchesWaypointSettings(
   waypoint: RouteWaypointData,
   destination: string,
   leg: RouteWritePlan['legs'][number],
+  location?: string,
 ) {
   return (
-    waypointDestination(waypoint) === destination &&
+    matchesWaypointDestination(waypoint, destination, location) &&
     waypoint.landing === true &&
     waypoint.fuelUsageFactor === leg.fuelPercent / 100 &&
     waypoint.reactorUsageFactor === (leg.reactorPercent ?? 50) / 100 &&
@@ -637,7 +778,7 @@ export function planNativeRouteCargoUpdate(
     if (
       address === undefined ||
       leg === undefined ||
-      !matchesWaypointSettings(current, address, leg) ||
+      !matchesWaypointSettings(current, address, leg, waypoint.location) ||
       current.steps.length !== waypoint.steps.length
     ) {
       return undefined;
@@ -733,7 +874,10 @@ export async function updateNativeRouteCargo(
         })),
         r => chunk.every(x => matchesCargoChange(r, x)),
       );
-      route = batchResult.route ?? route;
+      if (batchResult.route === undefined) {
+        throw new Error('服务端未返回配货更新后的航线数据，请重新预览。');
+      }
+      route = batchResult.route;
       if (!batchResult.converged) {
         for (const change of chunk) {
           if (matchesCargoChange(route, change)) {
@@ -742,14 +886,18 @@ export async function updateNativeRouteCargo(
           if (!isUnassigned(route)) {
             throw new Error('无法确认原生 RT 未分配，请核对后重新预览。');
           }
-          route = await socketEditStep(
+          route = await sendRouteAction(
+            `SHIP_ROUTES_EDIT_${change.type}_STEP`,
+            editStepPayload(
+              routeId,
+              change.waypointId,
+              change.stepId,
+              change.materialId,
+              change.amount,
+              change.minimum,
+            ),
             routeId,
-            change.waypointId,
-            change.stepId,
-            change.type,
-            change.materialId,
-            change.amount,
-            change.minimum,
+            response => response.kind === 'route' && matchesCargoChange(response.route, change),
           );
         }
       }
@@ -855,7 +1003,7 @@ async function writeRoute(
   onCreated?: (routeId: string, naturalId: string) => void,
 ): Promise<SocketWriteResult> {
   const warnings: string[] = [];
-  const created = await socketCreateRoute(input.existingRouteIds);
+  const created = await socketCreateRoute(input.existingRouteIds, signal);
   onCreated?.(created.id, created.naturalId);
   let route = created;
 
@@ -893,37 +1041,44 @@ async function writeRoute(
       });
       repeatSent = true;
     }
+    const batchDestinationsMatch = (r: RouteData) => {
+      for (let index = start; index < end; index++) {
+        if (
+          !matchesWaypointDestination(
+            r.waypoints[index],
+            destinations[index]!,
+            input.waypoints[index]!.location,
+          )
+        ) {
+          return false;
+        }
+      }
+      return true;
+    };
     const batchResult = await sendRouteBatch(
       route.id,
       messages,
       r =>
-        r.waypoints.length >= end &&
-        (!includeRename || r.name === name) &&
-        (!includeRepeat || r.repeats === true),
+        r.waypoints.length > end ||
+        (r.waypoints.length === end &&
+          (!batchDestinationsMatch(r) ||
+            ((!includeRename || r.name === name) && (!includeRepeat || r.repeats === true)))),
       signal,
+      // 仅在全部非幂等 ADD_WAYPOINT 均已落库后才允许静默收口（只对改名/循环做降级）。
+      r => r.waypoints.length >= end,
     );
     route = batchResult.route ?? route;
-    for (let index = 0; index < Math.min(route.waypoints.length, end); index++) {
-      if (waypointDestination(route.waypoints[index]!) !== destinations[index]) {
-        throw new Error(`航点 ${input.waypoints[index]!.location} 顺序或地址与计划不一致。`);
-      }
-    }
-    while (route.waypoints.length < end) {
-      signal.throwIfAborted();
-      const missingIndex = route.waypoints.length;
-      const before = route.waypoints.length;
-      route = await socketAddWaypoint(route.id, destinations[missingIndex]!);
-      if (route.waypoints.length <= before) {
-        throw new Error(
-          `航点 ${input.waypoints[missingIndex]!.location} 未写入（响应里没有新航点）。`,
-        );
-      }
-    }
     if (route.waypoints.length !== end) {
       throw new Error(`航点数量与计划不一致（期望 ${end}，实际 ${route.waypoints.length}）。`);
     }
-    for (let index = start; index < end; index++) {
-      if (waypointDestination(route.waypoints[index]!) !== destinations[index]) {
+    for (let index = 0; index < end; index++) {
+      if (
+        !matchesWaypointDestination(
+          route.waypoints[index],
+          destinations[index]!,
+          input.waypoints[index]!.location,
+        )
+      ) {
         throw new Error(`航点 ${input.waypoints[index]!.location} 顺序或地址与计划不一致。`);
       }
     }
@@ -935,7 +1090,10 @@ async function writeRoute(
     const current = route.waypoints[wpIndex]!;
     const destination = destinations[wpIndex]!;
     const leg = input.legs[wpIndex];
-    if (leg !== undefined && !matchesWaypointSettings(current, destination, leg)) {
+    if (
+      leg !== undefined &&
+      !matchesWaypointSettings(current, destination, leg, waypoint.location)
+    ) {
       stage3Ops.push({
         kind: 'edit-waypoint',
         wpIndex,
@@ -993,59 +1151,69 @@ async function writeRoute(
     }
     const progressWp = chunk[0]!.wpIndex;
     onProgress('写入航点设置与步骤', progressWp);
+    const allStepsLanded = (r: RouteData) =>
+      [...touchedWps].every(
+        wpIndex => (r.waypoints[wpIndex]?.steps.length ?? 0) >= expectedTypesByWp[wpIndex]!.length,
+      );
     const batchResult = await sendRouteBatch(
       route.id,
       messages,
       r =>
+        allStepsLanded(r) &&
         editedWps.every(x => {
           const wp = r.waypoints[x.wpIndex];
-          return wp !== undefined && matchesWaypointSettings(wp, x.destination, x.leg);
-        }) &&
-        [...touchedWps].every(
-          wpIndex =>
-            (r.waypoints[wpIndex]?.steps.length ?? 0) >= expectedTypesByWp[wpIndex]!.length,
-        ),
+          return (
+            wp !== undefined &&
+            matchesWaypointSettings(wp, x.destination, x.leg, input.waypoints[x.wpIndex]!.location)
+          );
+        }),
       signal,
+      // 仅在全部非幂等 ADD_STEP 均已落库后才允许静默收口（只对幂等 EDIT_WAYPOINT 补写）。
+      allStepsLanded,
     );
     route = batchResult.route ?? route;
     for (const op of editedWps) {
-      if (!matchesWaypointSettings(route.waypoints[op.wpIndex]!, op.destination, op.leg)) {
+      const location = input.waypoints[op.wpIndex]!.location;
+      if (
+        !matchesWaypointSettings(route.waypoints[op.wpIndex]!, op.destination, op.leg, location)
+      ) {
         signal.throwIfAborted();
-        route = await socketEditWaypoint(
+        route = await sendRouteAction(
+          'SHIP_ROUTES_EDIT_WAYPOINT',
+          editWaypointPayload(
+            route.id,
+            op.waypointId,
+            op.destination,
+            op.leg.fuelPercent / 100,
+            (op.leg.reactorPercent ?? 50) / 100,
+          ),
           route.id,
-          op.waypointId,
-          op.destination,
-          op.leg.fuelPercent / 100,
-          (op.leg.reactorPercent ?? 50) / 100,
+          response => {
+            if (response.kind !== 'route') {
+              return false;
+            }
+            const wp = response.route.waypoints[op.wpIndex];
+            return (
+              wp !== undefined && matchesWaypointSettings(wp, op.destination, op.leg, location)
+            );
+          },
+          signal,
         );
+        if (
+          !matchesWaypointSettings(route.waypoints[op.wpIndex]!, op.destination, op.leg, location)
+        ) {
+          throw new Error(`${location} 的航点设置未能生效。`);
+        }
       }
     }
     for (const wpIndex of touchedWps) {
       const location = input.waypoints[wpIndex]!.location;
       const expected = expectedTypesByWp[wpIndex]!;
-      let actualSteps = route.waypoints[wpIndex]?.steps ?? [];
-      for (
-        let stepIndex = 0;
-        stepIndex < Math.min(actualSteps.length, expected.length);
-        stepIndex++
-      ) {
-        if (actualSteps[stepIndex]!.type !== expected[stepIndex]) {
-          throw new Error(`${location} 的步骤顺序与计划不一致。`);
-        }
-      }
-      while (actualSteps.length < expected.length) {
-        signal.throwIfAborted();
-        const nextType = expected[actualSteps.length]! as
-          'LOAD' | 'UNLOAD' | 'REFUEL' | 'UNLOAD_ALL';
-        const before = actualSteps.length;
-        route = await socketAddStep(route.id, route.waypoints[wpIndex]!.id, nextType);
-        actualSteps = route.waypoints[wpIndex]?.steps ?? [];
-        if (actualSteps.length <= before) {
-          throw new Error(`${location} 的 ${nextType} 步骤未返回 id。`);
-        }
-      }
+      const actualSteps = route.waypoints[wpIndex]?.steps ?? [];
       if (actualSteps.length !== expected.length) {
-        throw new Error(`${location} 的步骤数量与计划不一致。`);
+        throw new Error(
+          `${location} 的步骤数量与计划不一致（期望 ${expected.length}，实际 ${actualSteps.length}）。`,
+        );
       }
       for (let stepIndex = 0; stepIndex < expected.length; stepIndex++) {
         if (actualSteps[stepIndex]!.type !== expected[stepIndex]) {
@@ -1135,18 +1303,24 @@ async function writeRoute(
           continue;
         }
         signal.throwIfAborted();
-        route =
+        route = await sendRouteAction(
           edit.kind === 'refuel'
-            ? await socketEditRefuelStep(route.id, edit.waypointId, edit.stepId, edit.tank)
-            : await socketEditStep(
+            ? 'SHIP_ROUTES_EDIT_REFUEL_STEP'
+            : `SHIP_ROUTES_EDIT_${edit.type}_STEP`,
+          edit.kind === 'refuel'
+            ? editRefuelStepPayload(route.id, edit.waypointId, edit.stepId, edit.tank)
+            : editStepPayload(
                 route.id,
                 edit.waypointId,
                 edit.stepId,
-                edit.type,
                 edit.materialId,
                 edit.amount,
                 edit.minimum,
-              );
+              ),
+          route.id,
+          response => response.kind === 'route' && matchesStage4Edit(response.route, edit),
+          signal,
+        );
         if (!matchesStage4Edit(route, edit)) {
           throw new Error(`${input.waypoints[edit.wpIndex]!.location} 的步骤属性未能生效。`);
         }
@@ -1166,8 +1340,33 @@ async function writeRoute(
     signal.throwIfAborted();
     try {
       route = await socketSetRouteRepeats(route.id, true);
-    } catch {
+    } catch (err) {
+      if (signal.aborted) {
+        throw err;
+      }
       // 保留航线，交由调用方重试开启循环或给出告警。
+    }
+    signal.throwIfAborted();
+  }
+  // 终态整体结构校验：防止晚到响应或并发变更留下多余航点、多余步骤或未生效档位。
+  if (route.waypoints.length !== totalWaypoints) {
+    throw new Error(
+      `航点数量与计划不一致（期望 ${totalWaypoints}，实际 ${route.waypoints.length}）。`,
+    );
+  }
+  for (const [wpIndex, waypoint] of input.waypoints.entries()) {
+    const wp = route.waypoints[wpIndex]!;
+    if (wp.steps.length !== waypoint.steps.length) {
+      throw new Error(
+        `${waypoint.location} 的步骤数量与计划不一致（期望 ${waypoint.steps.length}，实际 ${wp.steps.length}）。`,
+      );
+    }
+    const leg = input.legs[wpIndex];
+    if (
+      leg !== undefined &&
+      !matchesWaypointSettings(wp, destinations[wpIndex]!, leg, waypoint.location)
+    ) {
+      throw new Error(`${waypoint.location} 的航点设置未能生效。`);
     }
   }
   return { routeId: route.id, naturalId: route.naturalId, repeats: route.repeats, warnings };

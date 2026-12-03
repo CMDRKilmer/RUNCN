@@ -84,6 +84,7 @@ const {
   socketAssignRoute,
   socketEditStep,
   socketEditRefuelStep,
+  socketGetRoutes,
   updateNativeRouteCargo,
   writeNativeRouteBySocket,
 } = await import('../src/features/XIT/FLEET/native-route-socket.ts');
@@ -2854,17 +2855,33 @@ await check(
       socketMessages.map(x => x.messageType),
       ['SHIP_ROUTES_CREATE_ROUTE'],
     );
-    // Unrelated existing or non-empty route responses must be ignored during CREATE_ROUTE.
+    const createActionId = socketMessages[0].payload.actionId;
+    // Unrelated existing, foreign-actionId empty, or non-empty route responses must be ignored.
     dispatchForce({
       type: 'SHIP_ROUTES_ROUTE',
       data: { id: 'old-1', naturalId: 'RT-OLD', waypoints: [] },
     });
     dispatchForce({
       type: 'SHIP_ROUTES_ROUTE',
+      data: {
+        id: 'manual-empty',
+        naturalId: 'RT-MANUAL',
+        name: null,
+        repeats: false,
+        waypoints: [],
+      },
+      actionId: 'foreign-action-id',
+    });
+    dispatchForce({
+      type: 'SHIP_ROUTES_ROUTE',
       data: { id: 'other-busy', naturalId: 'RT-OTHER', name: 'Other', waypoints: [] },
     });
     const route = { id: 'r2', naturalId: 'RT-TEST-2', name: null, repeats: false, waypoints: [] };
-    dispatchForce({ type: 'SHIP_ROUTES_ROUTE', data: structuredClone(route) });
+    dispatchForce({
+      type: 'SHIP_ROUTES_ROUTE',
+      data: structuredClone(route),
+      actionId: createActionId,
+    });
 
     await new Promise(resolve => setImmediate(resolve));
     assert.deepEqual(
@@ -2876,6 +2893,8 @@ await check(
         'SHIP_ROUTES_SET_REPEAT',
       ],
     );
+    assert.equal(socketMessages[1].payload.destination, 'HOME|STA,CX');
+    assert.equal(socketMessages[2].payload.destination, 'OTHER|PLA,A');
     const wp = (id, destination) => ({
       id,
       destination,
@@ -2887,7 +2906,8 @@ await check(
     });
     route.name = 'Loop Chain';
     route.repeats = true;
-    route.waypoints.push(wp('w1', 'HOME|STA,CX'), wp('w2', 'OTHER|PLA,A'));
+    // Also verify entity-field destination fallback without lines array.
+    route.waypoints.push(wp('w1', 'HOME|STA,CX'), wp('w2', { entity: { naturalId: 'A' } }));
     dispatchForce({ type: 'SHIP_ROUTES_ROUTE', data: structuredClone(route) });
     const result = await written;
     assert.equal(result.routeId, 'r2');
@@ -2993,16 +3013,34 @@ await check('RT writer repairs missing step edits after partial batch quiet time
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(socketMessages.length, 6);
   // Only s1 lands in the batch response; s2 must be repaired after the quiet window.
+  let settled = false;
+  written.then(
+    () => {
+      settled = true;
+    },
+    () => {
+      settled = true;
+    },
+  );
   s1.minimum.units = 12;
   s1.maximum.units = 12;
   dispatchForce({ type: 'SHIP_ROUTES_ROUTE', data: structuredClone(route) });
+  const deadline = Date.now() + 5000;
   while (socketMessages.length < 7) {
+    if (settled) {
+      assert.fail('write settled before issuing step repair');
+    }
+    if (Date.now() > deadline) {
+      assert.fail('timed out waiting for step repair message');
+    }
     await new Promise(resolve => setTimeout(resolve, 50));
   }
   const repair = socketMessages.at(-1);
   assert.equal(repair.messageType, 'SHIP_ROUTES_EDIT_LOAD_STEP');
   assert.equal(repair.payload.stepId, 's2');
   assert.equal(repair.payload.maximum.units, 15);
+  // Stale response where s2 is still unedited must be ignored by repair wait.
+  dispatchForce({ type: 'SHIP_ROUTES_ROUTE', data: structuredClone(route) });
   s2.minimum.units = 15;
   s2.maximum.units = 15;
   dispatchForce({ type: 'SHIP_ROUTES_ROUTE', data: structuredClone(route) });
@@ -3010,6 +3048,114 @@ await check('RT writer repairs missing step edits after partial batch quiet time
   assert.equal(result.routeId, 'r4');
   assert.equal(socketMessages.length, 7);
 });
+
+await check(
+  'RT writer confirms waypoint fuel repair against stale late replies and aborts queued batches immediately',
+  async () => {
+    socketMessages.length = 0;
+    fixture.stations.CX = { address: { encoded: 'HOME|STA,CX' } };
+    const waypoints = [{ location: 'CX', steps: [{ kind: 'unload-all' }] }];
+    const signal = new AbortController().signal;
+    const checkedRoute = await checkNativeRoute(waypoints, signal);
+    const written = writeNativeRouteBySocket(
+      {
+        waypoints,
+        legs: [{ fuelPercent: 40 }],
+        name: '',
+        existingRouteIds: new Set(),
+        checkedRoute,
+      },
+      signal,
+      () => {},
+    );
+    const route = { id: 'r5', naturalId: 'RT-TEST-5', name: null, repeats: false, waypoints: [] };
+    await new Promise(resolve => setImmediate(resolve));
+    dispatchForce({ type: 'SHIP_ROUTES_ROUTE', data: structuredClone(route) });
+    await new Promise(resolve => setImmediate(resolve));
+    const wp = {
+      id: 'w1',
+      destination: 'HOME|STA,CX',
+      landing: true,
+      fuelUsageFactor: 0.25,
+      reactorUsageFactor: 0.5,
+      preferences: { ftlPreference: 'LEAST_JUMPS', useGateways: true },
+      steps: [],
+    };
+    route.waypoints.push(wp);
+    dispatchForce({ type: 'SHIP_ROUTES_ROUTE', data: structuredClone(route) });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(socketMessages.length, 4);
+    // Step lands, but fuel is still 25%; after quiet window, EDIT_WAYPOINT repair must wait for 40%.
+    let settled = false;
+    written.then(
+      () => {
+        settled = true;
+      },
+      () => {
+        settled = true;
+      },
+    );
+    wp.steps.push({ id: 'clear', type: 'UNLOAD_ALL' });
+    dispatchForce({ type: 'SHIP_ROUTES_ROUTE', data: structuredClone(route) });
+    const deadline = Date.now() + 5000;
+    while (socketMessages.length < 5) {
+      if (settled) {
+        assert.fail('write settled before issuing waypoint fuel repair');
+      }
+      if (Date.now() > deadline) {
+        assert.fail('timed out waiting for waypoint fuel repair');
+      }
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
+    assert.equal(socketMessages.at(-1).messageType, 'SHIP_ROUTES_EDIT_WAYPOINT');
+    // Stale 25% snapshot must NOT satisfy the repair wait.
+    dispatchForce({ type: 'SHIP_ROUTES_ROUTE', data: structuredClone(route) });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(settled, false);
+    wp.fuelUsageFactor = 0.4;
+    dispatchForce({ type: 'SHIP_ROUTES_ROUTE', data: structuredClone(route) });
+    assert.equal((await written).routeId, 'r5');
+    assert.equal(socketMessages.length, 5);
+
+    // Queued batch cancels immediately when signal aborts while an earlier route request is in flight.
+    socketMessages.length = 0;
+    const ac = new AbortController();
+    let blocker;
+    const queued = writeNativeRouteBySocket(
+      {
+        waypoints,
+        legs: [{ fuelPercent: 25 }],
+        name: '',
+        existingRouteIds: new Set(),
+        checkedRoute,
+      },
+      ac.signal,
+      () => {},
+      () => {
+        // Occupy the route queue right before Stage 2 calls sendRouteBatch.
+        blocker = socketGetRoutes();
+      },
+    );
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(socketMessages[0].messageType, 'SHIP_ROUTES_CREATE_ROUTE');
+    dispatchForce({
+      type: 'SHIP_ROUTES_ROUTE',
+      data: { id: 'r6', naturalId: 'RT-TEST-6', name: null, repeats: false, waypoints: [] },
+    });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(
+      socketMessages.map(x => x.messageType),
+      ['SHIP_ROUTES_CREATE_ROUTE', 'SHIP_ROUTES_GET_ROUTES'],
+    );
+    // Abort while Stage 2 sendRouteBatch is queued behind GET_ROUTES: rejects immediately without sending ADD_WAYPOINT.
+    ac.abort();
+    await assert.rejects(queued, err => err?.name === 'AbortError');
+    dispatchForce({ type: 'SHIP_ROUTES_ROUTES', data: { routes: [] } });
+    await blocker;
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(socketMessages.length, 2);
+  },
+);
 
 function nativeCargoUpdateFixture() {
   const route = nativeRouteServer([
