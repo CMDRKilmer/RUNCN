@@ -285,11 +285,15 @@ function paintAmount(
   hasDot: boolean,
   marksBefore: number,
 ) {
-  const head = int === '' ? '0' : Number(int).toLocaleString('en-US');
+  // 整数段为空时要补一个前导 0（`.` → `0.`）；补了就等于多了一个字符，
+  // 光标的目标位置也要加一，否则会停在补出来的 0 与小数点之间，后续输入被接进整数段。
+  const padded = int === '';
+  const head = padded ? '0' : Number(int).toLocaleString('en-US');
   proxy.value = hasDot ? `${head}.${frac}` : head;
+  const target = marksBefore + (padded ? 1 : 0);
   let pos = 0;
   let seen = 0;
-  while (pos < proxy.value.length && seen < marksBefore) {
+  while (pos < proxy.value.length && seen < target) {
     const char = proxy.value[pos];
     if ((char >= '0' && char <= '9') || char === '.') {
       seen++;
