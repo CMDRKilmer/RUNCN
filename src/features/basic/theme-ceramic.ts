@@ -583,9 +583,11 @@ ${P} progress::-webkit-progress-bar {
 }
 ${P} progress::-webkit-progress-value {
   border-radius: 999px;
+  background-color: var(--rp-cc-progress-primary);
 }
 ${P} progress::-moz-progress-bar {
   border-radius: 999px;
+  background-color: var(--rp-cc-progress-primary);
 }
 ${P} [class*='ProgressBar__primary']::-webkit-progress-value {
   background-color: var(--rp-cc-progress-primary) !important;

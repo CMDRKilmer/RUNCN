@@ -256,7 +256,7 @@ html[data-rp-theme] [data-rp-shpi-action] {
   background-color: var(--rp-skin-panel-strong) !important;
   background-image: none !important;
   border: 1px solid var(--rp-skin-border-strong) !important;
-  border-radius: 2px !important;
+  border-radius: var(--rp-ctrl-radius, 3px) !important;
   box-sizing: border-box;
   font-weight: 600;
   text-shadow: none !important;
