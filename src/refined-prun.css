@@ -1696,12 +1696,14 @@ html[data-rp-theme='nebula'][data-rp-theme] {
   width: 232px;
   padding: 8px;
   box-sizing: border-box;
+  overflow-y: auto;
   border: 1px solid var(--rp-pop-border);
   border-radius: var(--rp-pop-radius);
   background: var(--rp-pop-bg);
   color: var(--rp-pop-text);
   box-shadow: var(--rp-pop-shadow), var(--rp-pop-inner-highlight);
   backdrop-filter: blur(8px);
+  outline: none;
   user-select: none;
 }
 
@@ -1740,9 +1742,14 @@ html[data-rp-theme='nebula'][data-rp-theme] {
     color 90ms ease;
 }
 
-.rp-date-nav:hover {
+.rp-date-nav:hover:not(:disabled) {
   background: var(--rp-pop-hover);
   color: var(--rp-pop-text);
+}
+
+.rp-date-nav:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
 }
 
 .rp-date-title {
@@ -1752,8 +1759,14 @@ html[data-rp-theme='nebula'][data-rp-theme] {
   color: var(--rp-pop-text);
 }
 
-.rp-date-weekdays,
 .rp-date-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.rp-date-weekdays,
+.rp-date-row {
   display: grid;
   grid-template-columns: repeat(7, 1fr);
   gap: 2px;
@@ -1767,7 +1780,12 @@ html[data-rp-theme='nebula'][data-rp-theme] {
   padding: 2px 0 4px;
 }
 
+.rp-date-cell {
+  display: flex;
+}
+
 .rp-date-day {
+  width: 100%;
   height: 25px;
   padding: 0;
   border: 0;
@@ -1786,9 +1804,19 @@ html[data-rp-theme='nebula'][data-rp-theme] {
     box-shadow 80ms ease;
 }
 
-.rp-date-day:hover,
+.rp-date-day:hover:not(:disabled),
 .rp-date-day[data-rp-active='on'] {
   background: var(--rp-pop-hover);
+}
+
+.rp-date-day:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--rp-ctrl-ring);
+}
+
+.rp-date-day:disabled {
+  opacity: 0.25;
+  cursor: not-allowed;
 }
 
 .rp-date-day[data-rp-outside='on'] {
@@ -1802,14 +1830,14 @@ html[data-rp-theme='nebula'][data-rp-theme] {
   font-weight: 600;
 }
 
-.rp-date-day[aria-selected='true'] {
+.rp-date-cell[aria-selected='true'] .rp-date-day {
   background: var(--rp-ctrl-checked);
   color: var(--rp-ctrl-on-checked);
   box-shadow: none;
   font-weight: 600;
 }
 
-.rp-date-day[aria-selected='true']:hover {
+.rp-date-cell[aria-selected='true'] .rp-date-day:hover {
   filter: brightness(1.06);
 }
 
@@ -1913,6 +1941,17 @@ html input[type='radio']:disabled {
   cursor: not-allowed;
 }
 
+@media (forced-colors: active) {
+  html input[type='checkbox'],
+  html input[type='radio'] {
+    appearance: auto;
+    -webkit-appearance: auto;
+    background-color: transparent !important;
+    background-image: none !important;
+    border: revert !important;
+  }
+}
+
 /* ============================================================
    RadioItem / Tabs / ContextControls / 弹窗浮层视觉统一
    ============================================================ */
@@ -1981,6 +2020,7 @@ html input[type='radio']:disabled {
 /* Firefox 不支持 ::-webkit-scrollbar，用标准 thin 滚动条保持列表清爽。 */
 @supports not selector(::-webkit-scrollbar) {
   .rp-select-menu,
+  .rp-date-popover,
   [class*='AddressPicker__dropdown'],
   [class*='MaterialPicker__dropdown'] {
     scrollbar-width: thin !important;

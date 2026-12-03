@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useId } from 'vue';
 import PrunButton from '@src/components/PrunButton.vue';
 import { registerEscapeHandler } from '@src/utils/escape-stack';
 
@@ -9,6 +10,9 @@ const { confirmLabel = '确认', onClose } = defineProps<{
   onConfirm: () => void;
 }>();
 
+const instanceId = useId();
+const titleId = `rp-confirm-title-${instanceId}`;
+const bodyId = `rp-confirm-body-${instanceId}`;
 const cardRef = ref<HTMLElement | null>(null);
 let previousFocus: HTMLElement | null = null;
 let unregisterEscape: (() => void) | undefined;
@@ -64,6 +68,8 @@ onBeforeUnmount(() => {
       ref="cardRef"
       role="alertdialog"
       aria-modal="true"
+      :aria-labelledby="titleId"
+      :aria-describedby="bodyId"
       :class="[
         C.ActionConfirmationOverlay.message,
         C.ActionFeedback.message,
@@ -71,8 +77,11 @@ onBeforeUnmount(() => {
         $style.card,
       ]"
       @keydown="onCardKeyDown">
-      <span :class="[C.fonts.fontRegular, C.type.typeLarger, $style.title]">需要确认</span>
+      <span :id="titleId" :class="[C.fonts.fontRegular, C.type.typeLarger, $style.title]">
+        需要确认
+      </span>
       <span
+        :id="bodyId"
         :class="[
           C.ActionConfirmationOverlay.text,
           C.ActionFeedback.text,
