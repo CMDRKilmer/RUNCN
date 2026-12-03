@@ -4119,4 +4119,36 @@ await check('RT writer waits for a late snapshot after every request is acked', 
   assert.equal(countSince('SHIP_ROUTES_GET_ROUTES', 0), 0);
 });
 
+await check('RT writer reports a rejected batch without attempting recovery', async () => {
+  socketMessages.length = 0;
+  fixture.stations.CX = { address: { encoded: 'HOME|STA,CX' } };
+  fixture.materials.H2O = { id: 'water', weight: 1, volume: 1 };
+  const waypoints = [{ location: 'CX', steps: [{ kind: 'load', ticker: 'H2O', amount: 10 }] }];
+  const signal = new AbortController().signal;
+  const checkedRoute = await checkNativeRoute(waypoints, signal);
+  const written = writeNativeRouteBySocket(
+    { waypoints, legs: [{ fuelPercent: 25 }], name: '', existingRouteIds: new Set(), checkedRoute },
+    signal,
+    () => {},
+  );
+  const route = { id: 'r12', naturalId: 'RT-TEST-12', name: null, repeats: false, waypoints: [] };
+  const tick = () => new Promise(resolve => setImmediate(resolve));
+  await tick();
+  dispatchForce({ type: 'SHIP_ROUTES_ROUTE', data: structuredClone(route) });
+  await tick();
+  routeAck('SHIP_ROUTES_ADD_WAYPOINT');
+  const wp = testWaypoint('HOME|STA,CX');
+  route.waypoints.push(wp);
+  dispatchForce({ type: 'SHIP_ROUTES_ROUTE', data: structuredClone(route) });
+  await waitForCount('SHIP_ROUTES_ADD_STEP', 0, 1, 'stage 3 add');
+  routeAck('SHIP_ROUTES_ADD_STEP');
+  wp.steps.push(testStep('l1', 1));
+  dispatchForce({ type: 'SHIP_ROUTES_ROUTE', data: structuredClone(route) });
+  await waitForCount('SHIP_ROUTES_EDIT_LOAD_STEP', 0, 1, 'stage 4 edit');
+  // 服务端拒绝，且从不给航线快照：全部回执到齐后应直接按拒绝报错，不再读回恢复。
+  dispatchActionAck({ actionId: socketMessages.at(-1).payload.actionId, status: 5 });
+  await assert.rejects(written, /服务端拒绝：SHIP_ROUTES_EDIT_LOAD_STEP status=5/);
+  assert.equal(countSince('SHIP_ROUTES_GET_ROUTES', 0), 0);
+});
+
 console.log(`PASS ${passes}/${passes}`);

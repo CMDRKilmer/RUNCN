@@ -402,7 +402,9 @@ function sendRouteBatch(
             finish({ route: latest, converged: false, stalled: unacked.size > 0 || undefined });
             return;
           }
-          finish({ converged: false, stalled: true });
+          // 全部回执到齐却没有任何航线快照：服务端拒绝了这批请求，交给调用方按拒绝报错，不必再读回。
+          const rejected = [...acked.values()].some(x => x.status !== undefined && x.status !== 0);
+          finish({ converged: false, stalled: rejected ? undefined : true });
         }, ROUTE_TIMEOUT_MS);
         signal?.addEventListener('abort', onAbort, { once: true });
         pending.add(request);
@@ -437,30 +439,39 @@ function sendRouteBatch(
 }
 
 // 连接瞬断后按服务端终态续写：等回执/列表请求恢复，再读回真实航线。
+// 截止时间要作用到进行中的列表请求，否则两次 15s 读取会把 30s 预算撑到 33s。
 async function recoverRoute(routeId: string, naturalId: string, signal?: AbortSignal) {
-  const deadline = Date.now() + ROUTE_RECOVERY_WAIT_MS;
-  for (;;) {
-    signal?.throwIfAborted();
-    let routes: RouteData[] | undefined;
-    try {
-      routes = await socketGetRoutes();
-    } catch (err) {
-      if (signal?.aborted) {
-        throw err;
+  const stop = new AbortController();
+  const deadline = setTimeout(() => stop.abort(new Error('恢复超时')), ROUTE_RECOVERY_WAIT_MS);
+  const forwardAbort = () => stop.abort(abortError(signal!));
+  signal?.addEventListener('abort', forwardAbort, { once: true });
+  try {
+    for (;;) {
+      signal?.throwIfAborted();
+      let routes: RouteData[] | undefined;
+      try {
+        routes = await socketGetRoutes(stop.signal);
+      } catch (err) {
+        if (signal?.aborted) {
+          throw err;
+        }
+        if (stop.signal.aborted) {
+          throw new Error(
+            `与服务器的连接无响应，写入已中断。航线 ${naturalId} 已保留，可在卡片上重试或删除。`,
+          );
+        }
+        await sleep(ROUTE_RECOVERY_RETRY_MS);
+        continue;
       }
-      if (Date.now() + ROUTE_RECOVERY_RETRY_MS > deadline) {
-        throw new Error(
-          `与服务器的连接无响应，写入已中断。航线 ${naturalId} 已保留，可在卡片上重试或删除。`,
-        );
+      const route = routes.find(x => x.id === routeId);
+      if (route === undefined) {
+        throw new Error(`航线 ${naturalId} 已不存在，写入无法继续。`);
       }
-      await sleep(ROUTE_RECOVERY_RETRY_MS);
-      continue;
+      return route;
     }
-    const route = routes.find(x => x.id === routeId);
-    if (route === undefined) {
-      throw new Error(`航线 ${naturalId} 已不存在，写入无法继续。`);
-    }
-    return route;
+  } finally {
+    clearTimeout(deadline);
+    signal?.removeEventListener('abort', forwardAbort);
   }
 }
 
@@ -475,7 +486,16 @@ async function settleRoute(
     return result.route ?? route;
   }
   onProgress?.('等待连接恢复', route.waypoints.length);
-  return await recoverRoute(route.id, route.naturalId, signal);
+  try {
+    return await recoverRoute(route.id, route.naturalId, signal);
+  } catch (err) {
+    // 恢复失败会盖掉已经拿到的非 0 回执状态，补回到错误里。
+    const hint = rejectionHint(result);
+    if (hint !== '' && err instanceof Error && !signal?.aborted) {
+      throw new Error(`${err.message}${hint}`);
+    }
+    throw err;
+  }
 }
 
 // 服务端拒绝时不会给数据回包，非 0 回执状态是唯一线索。
@@ -575,10 +595,15 @@ export function hasPendingRouteRequest() {
 }
 
 // 拉取游戏里现有的航线：用来丢弃本地记录里已被删掉的航线（包括在游戏 UI 里删的）。
-export async function socketGetRoutes() {
+export async function socketGetRoutes(signal?: AbortSignal) {
   return await serialize(async () => {
     // 只接受列表响应：单条 SHIP_ROUTES_ROUTE 可能来自游戏里其它窗口。
-    const response = await sendRouteRequest('SHIP_ROUTES_GET_ROUTES', {}, x => x.kind === 'routes');
+    const response = await sendRouteRequest(
+      'SHIP_ROUTES_GET_ROUTES',
+      {},
+      x => x.kind === 'routes',
+      signal,
+    );
     return response.kind === 'routes' ? response.routes : [];
   });
 }
