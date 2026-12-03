@@ -107,12 +107,14 @@ onBeforeUnmount(() => {
   display: flex !important;
   align-items: center !important;
   justify-content: center !important;
+  overflow: auto !important;
   background-color: var(--rp-overlay-backdrop) !important;
   backdrop-filter: blur(3px);
 }
 
 .card {
-  margin: 0 auto !important;
+  /* auto 边距在内容超出视口时退化为 0，让长文案从顶部开始并可滚动，而不是被裁掉上半截。 */
+  margin: auto !important;
   min-width: 240px;
   max-width: min(340px, calc(100% - 24px));
   padding: 12px 14px !important;
