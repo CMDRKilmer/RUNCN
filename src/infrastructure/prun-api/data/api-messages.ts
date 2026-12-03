@@ -15,6 +15,14 @@ const registry = new Map<string, MessageHandler[]>();
 // 检查），供插件主动请求（如 STL 采集的 NOMENCLATURE/SHIP_FLIGHT 响应）在
 // 任意游戏上下文都能收到服务器响应。
 const forceRegistry = new Map<string, MessageHandler[]>();
+const ackHandlers: ((ack: ActionAck) => void)[] = [];
+
+// ACTION_COMPLETED 是服务端对每条请求的独立回执：`message` 为 null 时没有业务数据，
+// 但 actionId/status 仍能确认这条请求有没有被处理（航线数据回包不带 actionId）。
+export interface ActionAck {
+  actionId?: string;
+  status?: number;
+}
 
 export function onAnyApiMessage(handler: MessageHandler) {
   any.push(handler);
@@ -60,6 +68,16 @@ export function dispatch(message: Message) {
     }
   }
   return changed;
+}
+
+export function onActionAck(handler: (ack: ActionAck) => void) {
+  ackHandlers.push(handler);
+}
+
+export function dispatchActionAck(ack: ActionAck) {
+  for (const handler of ackHandlers) {
+    handler(ack);
+  }
 }
 
 export function dispatchForce(message: Message) {

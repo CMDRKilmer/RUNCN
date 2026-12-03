@@ -3,8 +3,8 @@ import { Decoder, Encoder, Packet as SIOPacket, PacketType } from 'socket.io-par
 import { ref } from 'vue';
 import { castArray } from '@src/utils/cast-array';
 
-// 开发用：录制游戏**发往服务器**的请求（客户端→服务器）。用于逆向新接口
-// （如原生 RT 的写入消息），正常玩法不开启。
+// 开发用：录制**发往服务器**的请求（客户端→服务器，含扩展自己发出的）。
+// 用于逆向新接口（如原生 RT 的写入消息），正常玩法不开启。
 export const isRecordingClientMessages = ref(false);
 export const clientMessages = ref<unknown[]>([]);
 
@@ -24,6 +24,10 @@ let activeSocket: WebSocket | undefined;
 export function sendServerMessage(message: unknown): boolean {
   if (!activeSocket || activeSocket.readyState !== WebSocket.OPEN) {
     return false;
+  }
+  // 扩展直接写在原始 socket 上，绕过下面的 send 代理，所以请求录制要在这里补。
+  if (isRecordingClientMessages.value) {
+    clientMessages.value.push(message);
   }
   activeSocket.send(encodeRequestMessage(message));
   return true;
