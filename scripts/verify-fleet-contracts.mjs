@@ -3219,6 +3219,11 @@ await check(
     );
     dispatchForce({ type: 'SHIP_ROUTES_ROUTE', data: structuredClone(driftRoute) });
     await new Promise(resolve => setImmediate(resolve));
+    const driftEdit = socketMessages.at(-1);
+    assert.equal(driftEdit.messageType, 'SHIP_ROUTES_EDIT_LOAD_STEP');
+    assert.equal(driftEdit.payload.stepId, 'd2');
+    assert.deepEqual(driftEdit.payload.minimum, { type: 'ABSOLUTE', units: 15 });
+    assert.deepEqual(driftEdit.payload.maximum, { type: 'ABSOLUTE', units: 15 });
     // Simulate concurrent drift on d1 while d2 reaches 15.
     driftWp.steps[0].minimum.units = 1;
     driftWp.steps[0].maximum.units = 1;
