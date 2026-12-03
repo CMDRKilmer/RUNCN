@@ -106,8 +106,10 @@ onBeforeUnmount(() => {
 <style module>
 .backdrop {
   display: flex !important;
-  align-items: center !important;
-  justify-content: center !important;
+  /* 正剩余空间由卡片上的 auto 边距吃掉（居中），负剩余空间（窄视口）则从起始边排起，
+     溢出留在末端、可滚动；用 center 会让两侧同时溢出，起始侧在滚动容器里够不到。 */
+  align-items: flex-start !important;
+  justify-content: flex-start !important;
   overflow: auto !important;
   background-color: var(--rp-overlay-backdrop) !important;
   backdrop-filter: blur(3px);
