@@ -77,7 +77,7 @@ export const onApiMessageForce = handlers => {
 export function dispatchForce(message) {
   let changed = false;
   for (const handler of forceHandlers.get(message.type) ?? []) {
-    if (handler(message.data)) {
+    if (handler(message.data, message.actionId)) {
       changed = true;
     }
   }

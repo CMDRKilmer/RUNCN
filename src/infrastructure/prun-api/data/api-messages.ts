@@ -1,10 +1,11 @@
 interface Message {
   type: string;
   data?: unknown;
+  actionId?: string;
 }
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-type MessageHandler = (data: any) => void | boolean;
+type MessageHandler = (data: any, actionId?: string) => void | boolean;
 
 type MessageHandlers = { [type: string]: MessageHandler };
 
@@ -66,7 +67,7 @@ export function dispatchForce(message: Message) {
   const handlers = forceRegistry.get(message.type);
   if (handlers) {
     for (const handler of handlers) {
-      const result = handler(message.data);
+      const result = handler(message.data, message.actionId);
       if (result) {
         changed = true;
       }
