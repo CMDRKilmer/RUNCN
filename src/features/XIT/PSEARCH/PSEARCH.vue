@@ -103,12 +103,37 @@ const jumpOriginOptions = computed(() => [
 ]);
 
 const selectedBaseOrigin = computed(() => {
-  const id = jumpOriginText.value.trim().toUpperCase();
-  if (id === '') {
+  const raw = jumpOriginText.value.trim();
+  if (raw === '') {
     return undefined;
   }
-  return baseOrigins.value.find(x => x.id.toUpperCase() === id);
+  const upper = raw.toUpperCase();
+  const byId = baseOrigins.value.find(x => x.id.toUpperCase() === upper);
+  if (byId !== undefined) {
+    return byId;
+  }
+  const lower = raw.toLowerCase();
+  const byName = baseOrigins.value.filter(x => x.name?.toLowerCase() === lower);
+  return byName.length === 1 ? byName.at(0) : undefined;
 });
+
+watch(
+  [() => sitesStore.fetched.value, baseOrigins, jumpOriginText],
+  ([fetched]) => {
+    if (!fetched || jumpOriginText.value.trim() === '') {
+      return;
+    }
+    const matchedBase = selectedBaseOrigin.value;
+    if (matchedBase !== undefined) {
+      if (jumpOriginText.value !== matchedBase.id) {
+        jumpOriginText.value = matchedBase.id;
+      }
+      return;
+    }
+    jumpOriginText.value = '';
+  },
+  { immediate: true },
+);
 
 const selectedJumpOriginValue = computed(() => selectedBaseOrigin.value?.id ?? '');
 
@@ -904,7 +929,7 @@ function topResources(planet: SearchPlanet) {
           <span>星球 / 星系</span>
           <TextInput v-model="keyword" placeholder="名称或 ID" :class="$style.keywordInput" />
         </label>
-        <div :class="$style.field">
+        <label :class="$style.field">
           <span>地表</span>
           <SelectInput
             :model-value="surfaceMode"
@@ -913,7 +938,7 @@ function topResources(planet: SearchPlanet) {
             aria-label="地表"
             :class="$style.selectInput"
             @update:model-value="surfaceMode = ($event ?? 'any') as 'any' | 'rock' | 'gas'" />
-        </div>
+        </label>
         <label :class="$style.field">
           <span>肥沃度 ≥</span>
           <input
@@ -933,7 +958,7 @@ function topResources(planet: SearchPlanet) {
             min="0"
             placeholder="块" />
         </label>
-        <div :class="$style.field">
+        <label :class="$style.field">
           <span>含自然资源</span>
           <SelectInput
             :model-value="resourceTicker"
@@ -942,8 +967,8 @@ function topResources(planet: SearchPlanet) {
             aria-label="含自然资源"
             :class="$style.selectInput"
             @update:model-value="resourceTicker = $event ?? ''" />
-        </div>
-        <div :class="$style.field">
+        </label>
+        <label :class="$style.field">
           <span>排序</span>
           <SelectInput
             :model-value="sortKey"
@@ -954,7 +979,7 @@ function topResources(planet: SearchPlanet) {
             @update:model-value="
               sortKey = ($event ?? 'jumps') as 'fertility' | 'plots' | 'jumps'
             " />
-        </div>
+        </label>
       </div>
 
       <div :class="$style.filterRow">

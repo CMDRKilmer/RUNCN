@@ -71,6 +71,9 @@ async function loadSites() {
     await sleep(100);
   }
   done.value = true;
+  if (!sitesStore.fetched.value) {
+    sitesLoadPromise = undefined;
+  }
 }
 
 export function hasBase(planet: string): boolean {
