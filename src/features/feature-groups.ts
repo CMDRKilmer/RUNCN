@@ -41,6 +41,8 @@ const EXPLICIT: Readonly<Record<string, FeatureGroupId>> = {
   'auto-refuel': 'fleet',
   'auto-resize-buffers': 'ui',
   'browser-tab-name': 'ui',
+  // 外汇下单窗的订单簿：前缀规则只认 cx/lm，这里显式归到「市场与交易」。
+  'fxpo-order-book': 'market',
   'bui-sort-recipes': 'base',
   'clickable-apex-logo': 'ui',
   'exp-expert-eta': 'base',
