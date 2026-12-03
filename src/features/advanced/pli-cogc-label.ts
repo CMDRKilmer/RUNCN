@@ -1,18 +1,7 @@
+import { formatPliCogcLabel } from '@src/core/cogc-programs';
+import { fetchPlanetCogc } from '@src/infrastructure/fio/planet-cogc';
 import { planetsStore } from '@src/infrastructure/prun-api/data/planets';
 import { getI18nValue } from '@src/infrastructure/prun-ui/i18n';
-
-function formatCogcLabel(programType?: string | null) {
-  if (!programType) {
-    return 'CoGC (Inactive)';
-  }
-
-  let localized = getI18nValue(`CoGCProgram.${programType}_SHORT`);
-  localized ??= programType
-    .replace(/^(ADVERTISING|WORKFORCE)_/, '')
-    .replace(/^\w/, c => c.toUpperCase())
-    .replace(/\w+$/, c => c.toLowerCase());
-  return `CoGC (${localized})`;
-}
 
 function onTileReady(tile: PrunTile) {
   const localizedLabel = getI18nValue('PlanetaryProjects.COGC', 'Chamber of Global Commerce');
@@ -21,12 +10,17 @@ function onTileReady(tile: PrunTile) {
     if (link.textContent !== localizedLabel) {
       return;
     }
-    const planet = planetsStore.find(tile.parameter);
-    if (!planet) {
+    const planetId = planetsStore.find(tile.parameter)?.naturalId ?? tile.parameter;
+    if (planetId === undefined || planetId === '') {
       return;
     }
 
-    link.textContent = formatCogcLabel(planet.cogcProgramType);
+    const cogc = await fetchPlanetCogc(planetId);
+    if (cogc === undefined || !link.isConnected) {
+      return;
+    }
+
+    link.textContent = formatPliCogcLabel(cogc, Date.now(), x => getI18nValue(x));
   });
 }
 
@@ -34,4 +28,4 @@ function init() {
   tiles.observe('PLI', onTileReady);
 }
 
-features.add(import.meta.url, init, 'PLI：将"全球商业商会"行标签替换为"CoGC ({program type})"。');
+features.add(import.meta.url, init, 'PLI：在"全球商业商会"行标签后以中文显示当前 CoGC 计划状态。');
