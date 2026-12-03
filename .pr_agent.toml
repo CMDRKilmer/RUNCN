@@ -1,6 +1,6 @@
 [config]
 model = "deepseek/deepseek-chat"
-fallback_models = ["deepseek/deepseek-chat"]
+fallback_models = ["deepseek/deepseek-reasoner"]
 response_language = "zh-CN"
 
 [github_action_config]
@@ -37,9 +37,10 @@ extra_instructions = """
 5. 安全与 CodeQL：避免正则中出现字面量 `-->`（会触发 js/bad-tag-filter），改写为 `(?:-{1,2}>|→)`。
 6. 仓库流程：PR 不应修改 CHANGELOG.md（由维护者合并前统一更新），禁止修改 MEMORY.md / PROJECT_MEMORY.md。
 7. 回归验证：本项目使用 scripts/verify-*.mjs 回归脚本，不要求引入 Jest/Vitest 等单元测试框架。
+8. 输出格式：严格输出合法 YAML；任何字符串字段（尤其是 issue_content、issue_header）若以反引号 ` 开头或包含反引号、冒号，必须使用双引号或 | 块标量包裹，禁止以裸反引号开头。
 """
 
 [pr_code_suggestions]
 extra_instructions = """
-请始终使用简洁的简体中文给出建议，并遵守仓库代码风格：控制流必须带花括号、禁止 .forEach（用 for..of）、对数字/对象做显式 undefined 判断、不添加 TypeScript 可自动推断的冗余类型注解、不在单变量上包裹模板字符串、CSS 零值省略 px。
+请始终使用简洁的简体中文给出建议，并遵守仓库代码风格：控制流必须带花括号、禁止 .forEach（用 for..of）、对数字/对象做显式 undefined 判断、不添加 TypeScript 可自动推断的冗余类型注解、不在单变量上包裹模板字符串、CSS 零值省略 px。输出 YAML 时，若字段值包含反引号或冒号，必须用双引号或 | 块标量包裹，禁止以裸反引号开头。
 """
