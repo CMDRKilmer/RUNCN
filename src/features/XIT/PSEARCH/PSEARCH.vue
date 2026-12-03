@@ -691,6 +691,7 @@ const filtered = computed<SearchPlanet[]>(() => {
 });
 
 const visible = computed(() => filtered.value.slice(0, limit.value));
+const visibleRows = computed(() => visible.value.map(planet => ({ planet, jump: jumpOf(planet) })));
 
 // 详情只对当前结果页按需拉取：没读过、这轮也没请求过的编码凑一批（上限 200），
 // 结果落缓存 30 天；失败就撤销「已请求」标记，下次筛选变化时再试。
@@ -1221,7 +1222,7 @@ function topResources(planet: SearchPlanet) {
         </thead>
         <tbody>
           <tr
-            v-for="planet in visible"
+            v-for="{ planet, jump } in visibleRows"
             :key="planet.id"
             :class="$style.row"
             @click="onPlanetClick(planet)">
@@ -1270,11 +1271,9 @@ function topResources(planet: SearchPlanet) {
               {{ freePlots(planet) }}
             </td>
             <td :class="[$style.center, $style.jumpCol]" @click.stop>
-              <template v-if="jumpOf(planet)">
-                <span v-if="jumpOf(planet)!.code" :class="$style.jumpCode">{{
-                  jumpOf(planet)!.code
-                }}</span>
-                <b :class="$style.jumpValue">{{ jumpOf(planet)!.value }}</b>
+              <template v-if="jump">
+                <span v-if="jump.code" :class="$style.jumpCode">{{ jump.code }}</span>
+                <b :class="$style.jumpValue">{{ jump.value }}</b>
               </template>
               <span v-else :class="$style.muted">—</span>
             </td>
