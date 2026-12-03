@@ -39,7 +39,7 @@
 
 @media (prefers-reduced-motion: reduce) {
   .ring {
-    animation-duration: 2s;
+    animation: none;
   }
 }
 </style>

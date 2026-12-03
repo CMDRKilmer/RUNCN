@@ -65,7 +65,7 @@ function onBlur() {
         autocomplete="off"
         type="text"
         placeholder=""
-        @keyup.enter="onEnterPress"
+        @keydown.enter.prevent="onEnterPress"
         @keydown.esc.prevent="onCancel"
         @blur="onBlur" />
     </template>
