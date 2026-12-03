@@ -262,6 +262,8 @@ Every action that triggers server communication must require a user click, subje
 
 Project exception for `XIT FTC`: the panel preloads the gateway snapshot when it opens. Gateway-enabled calculations and scans can share the in-flight request. There is no server polling.
 
+Project exception for `pli-cogc-label`: on `PLI` tile render, it fetches read-only FIO `/planet/{planetId}` (10-minute in-memory cache, in-flight deduplication, no polling, no game-server requests) to display the planet's active CoGC program status.
+
 Developer-approved exceptions (known ToS violations — do not extend this list without discussion):
 
 

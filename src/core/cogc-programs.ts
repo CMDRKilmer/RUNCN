@@ -1,6 +1,6 @@
-import type { PlanetCogcInfo } from '@src/infrastructure/fio/planet-cogc';
+import type { PlanetCogcInfo, PlanetCogcProgram } from '@src/infrastructure/fio/planet-cogc';
 
-export type { PlanetCogcInfo, PlanetCogcProgram } from '@src/infrastructure/fio/planet-cogc';
+export type { PlanetCogcInfo, PlanetCogcProgram };
 
 export type PlanetCogcState =
   { kind: 'active'; programType: string } | { kind: 'on_strike' } | { kind: 'inactive' };
@@ -29,7 +29,7 @@ export function resolvePlanetCogcState(info: PlanetCogcInfo, now: number): Plane
   }
   if (info.status === 'ACTIVE') {
     const active = info.programs.find(
-      x =>
+      (x): x is PlanetCogcProgram & { ProgramType: string } =>
         typeof x.ProgramType === 'string' &&
         x.ProgramType !== '' &&
         typeof x.StartEpochMs === 'number' &&
@@ -37,7 +37,7 @@ export function resolvePlanetCogcState(info: PlanetCogcInfo, now: number): Plane
         x.StartEpochMs <= now &&
         now < x.EndEpochMs,
     );
-    if (active?.ProgramType !== undefined && active.ProgramType !== null) {
+    if (active !== undefined) {
       return { kind: 'active', programType: active.ProgramType };
     }
   }

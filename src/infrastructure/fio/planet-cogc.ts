@@ -18,18 +18,42 @@ const CACHE_TTL_MS = 10 * 60 * 1000;
 const cache = new Map<string, CacheEntry>();
 const inFlight = new Map<string, Promise<PlanetCogcInfo | undefined>>();
 
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function parsePlanetCogcResponse(data: unknown): PlanetCogcInfo | undefined {
+  if (!isPlainObject(data)) {
+    return undefined;
+  }
+  const rawStatus = data.COGCProgramStatus;
+  if (rawStatus !== null && typeof rawStatus !== 'string') {
+    return undefined;
+  }
+  const rawPrograms = data.COGCPrograms;
+  if (rawPrograms === null || rawPrograms === undefined) {
+    return { status: rawStatus, programs: [] };
+  }
+  if (!Array.isArray(rawPrograms) || !rawPrograms.every(x => isPlainObject(x))) {
+    return undefined;
+  }
+  return {
+    status: rawStatus,
+    programs: rawPrograms as PlanetCogcProgram[],
+  };
+}
+
 export async function fetchPlanetCogc(planetId: string): Promise<PlanetCogcInfo | undefined> {
   const normalized = planetId.trim();
   if (normalized === '') {
     return undefined;
   }
-  const key = normalized.toUpperCase();
-  const cached = cache.get(key);
+  const cached = cache.get(normalized);
   if (cached !== undefined && Date.now() - cached.fetchedAt < CACHE_TTL_MS) {
     return cached.info;
   }
 
-  const pending = inFlight.get(key);
+  const pending = inFlight.get(normalized);
   if (pending !== undefined) {
     return pending;
   }
@@ -40,24 +64,20 @@ export async function fetchPlanetCogc(planetId: string): Promise<PlanetCogcInfo 
       if (!resp.ok || resp.status === 204) {
         return undefined;
       }
-      const data = (await resp.json()) as {
-        COGCProgramStatus?: unknown;
-        COGCPrograms?: unknown;
-      };
-      const status = typeof data.COGCProgramStatus === 'string' ? data.COGCProgramStatus : null;
-      const programs = Array.isArray(data.COGCPrograms)
-        ? (data.COGCPrograms as PlanetCogcProgram[])
-        : [];
-      const info: PlanetCogcInfo = { status, programs };
-      cache.set(key, { fetchedAt: Date.now(), info });
+      const data: unknown = await resp.json();
+      const info = parsePlanetCogcResponse(data);
+      if (info === undefined) {
+        return undefined;
+      }
+      cache.set(normalized, { fetchedAt: Date.now(), info });
       return info;
     } catch {
       return undefined;
     } finally {
-      inFlight.delete(key);
+      inFlight.delete(normalized);
     }
   })();
 
-  inFlight.set(key, request);
+  inFlight.set(normalized, request);
   return request;
 }
