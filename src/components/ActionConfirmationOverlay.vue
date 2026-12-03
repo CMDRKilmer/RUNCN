@@ -53,7 +53,8 @@ onMounted(() => {
   previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   unregisterEscape = registerEscapeHandler(onClose);
   void nextTick(() => {
-    getFocusableButtons().at(0)?.focus();
+    // 长文案时卡片可能高于视口：聚焦按钮不要连带滚动遮罩，保证文案开头可见。
+    getFocusableButtons().at(0)?.focus({ preventScroll: true });
   });
 });
 
