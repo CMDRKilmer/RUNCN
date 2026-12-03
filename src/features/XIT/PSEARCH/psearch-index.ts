@@ -1,3 +1,7 @@
+import { COGC_PROGRAM_LABELS } from '@src/core/cogc-programs';
+
+export { COGC_PROGRAM_LABELS };
+
 // 行星搜索的数据层。
 //
 // 数据来源：PRUNplanner 的搜索索引 `api.prunplanner.org/data/planets/search-index/`。
@@ -167,24 +171,6 @@ export async function refreshIndex(): Promise<CachedIndex> {
   }
   return cache;
 }
-
-/** COGC 项目的中文名。索引里的值是游戏枚举，界面直接显示英文太硬。 */
-export const COGC_PROGRAM_LABELS: Record<string, string> = {
-  ADVERTISING_AGRICULTURE: '农业',
-  ADVERTISING_CHEMISTRY: '化工',
-  ADVERTISING_CONSTRUCTION: '土木',
-  ADVERTISING_ELECTRONICS: '电子',
-  ADVERTISING_FOOD_INDUSTRIES: '食品',
-  ADVERTISING_FUEL_REFINING: '燃料',
-  ADVERTISING_MANUFACTURING: '制造',
-  ADVERTISING_METALLURGY: '冶金',
-  ADVERTISING_RESOURCE_EXTRACTION: '开采',
-  WORKFORCE_PIONEERS: '先驱者',
-  WORKFORCE_SETTLERS: '定居者',
-  WORKFORCE_TECHNICIANS: '技工',
-  WORKFORCE_ENGINEERS: '工程师',
-  WORKFORCE_SCIENTISTS: '科学家',
-};
 
 // 只保留产业项目：五个 WORKFORCE_* 是人口项目，选址时按「这里要招什么人」筛选没有意义，
 // 而且和下面的「失业人口」筛选是两回事，混在一起只会把下拉撑长。

@@ -287,12 +287,10 @@ export async function readWarehouseLevel(planet: string): Promise<number | undef
 }
 
 // 行星项目 id → 原生显示名。PLI 的「行星项目」区块**只列已建成的项目**，
-// 所以命中即代表已建成；名称以 PLI 为准（PPS 里 CoGC 写「全球商会」，PLI 写「CoGC」）。
+// 所以命中即代表已建成；名称以 PLI 为准（PPS 里 CoGC 写「全球商会」，PLI 写「全球商业商会」）。
 //
-// CoGC 要额外认原生本地化名：advanced 里的 pli-cogc-label 只在它自己开启时把行标签
-// 改写成「CoGC (…)」，中文界面 + BASIC 模式下 PLI 显示的是游戏原文「全球商业商会」。
-// 只认 CoGC / Chamber of Global Commerce 会把已建成的 CoGC 判成未建成，
-// 于是把整张建造单再导出一遍。原生名取 i18n，另附中文原文兜底。
+// CoGC 要额外认原生本地化名：advanced 里的 pli-cogc-label 开启时会把行标签改写成
+// 「全球商业商会（…）」，关闭时中文界面显示原文「全球商业商会」。原生名取 i18n，另附中英文兜底。
 function planetProjectLabels(): [string, string[]][] {
   const nativeCogc = getI18nValue('PlanetaryProjects.COGC', '');
   return [
