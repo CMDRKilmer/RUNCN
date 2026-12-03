@@ -239,8 +239,14 @@ function sendRouteRequest(
       },
     };
     if (ackSupported) {
+      // 建航线的回执丢失时，航线可能已经被创建，必须保持「结果未知」语义。
       silenceTimer = setTimeout(
-        () => fail(new Error(`${messageType} 未收到服务端回执，连接可能已断开`)),
+        () =>
+          fail(
+            messageType === 'SHIP_ROUTES_CREATE_ROUTE'
+              ? new RouteCreateUnconfirmedError('未能确认服务器是否已创建航线，连接可能已断开。')
+              : new Error(`${messageType} 未收到服务端回执，连接可能已断开`),
+          ),
         ROUTE_ACK_SILENCE_MS,
       );
     }
@@ -351,12 +357,14 @@ function sendRouteBatch(
           reject(abortError(signal!));
         };
         // 整批一起发，所以只要还有请求没回执、且回执通道确认可用，静默即丢包。
+        // 全部回执到齐时必须清掉残留定时器，否则「回执齐了但航线快照晚到」会被误判为断线。
         const armSilence = () => {
-          if (!ackSupported || unacked.size === 0) {
-            return;
-          }
           if (silenceTimer !== undefined) {
             clearTimeout(silenceTimer);
+            silenceTimer = undefined;
+          }
+          if (!ackSupported || unacked.size === 0) {
+            return;
           }
           silenceTimer = setTimeout(() => {
             finish({ route: latest, converged: false, stalled: true });
