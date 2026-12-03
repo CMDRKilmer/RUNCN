@@ -16,8 +16,8 @@ const pastWindows: WeakSet<Element> = new WeakSet();
 const activeTiles: PrunTile[] = [];
 // FB 面板把原生磁贴 appendChild 搬移、或切换游戏内标签导致磁贴断开再重连时，
 // reconciliate 会把同一个 frame 当成新 frame 再次 activateFrame，从而让所有
-// tiles.observe 回调在同一节点上重复注入 UI（隐藏眼睛图标、别名 / WAREHOUSE
-// 按钮等各多出一份）。记录已激活过的 frame，重激活时先清掉上一轮的注入。
+// tiles.observe 回调在同一节点上重复注入 UI（如隐藏眼睛图标、标题栏开关等
+// 各多出一份）。记录已激活过的 frame，重激活时先清掉上一轮的注入。
 const activatedFrames: WeakSet<Element> = new WeakSet();
 const commandObservers: Map<string, PrunTileObserver[]> = new Map();
 const anyCommandObservers: PrunTileObserver[] = [];
