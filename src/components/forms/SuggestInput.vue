@@ -198,6 +198,14 @@ function onDocumentMouseDown(e: MouseEvent) {
   if (rootRef.value?.contains(target) || menuRef.value?.contains(target)) {
     return;
   }
+  const labels = inputRef.value?.labels;
+  if (labels !== null && labels !== undefined) {
+    for (const label of labels) {
+      if (label.contains(target)) {
+        return;
+      }
+    }
+  }
   closeMenu();
 }
 
