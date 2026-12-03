@@ -957,6 +957,7 @@ function topResources(planet: SearchPlanet) {
             :model-value="surfaceMode"
             :options="SURFACE_OPTIONS"
             :width="124"
+            aria-label="地表"
             :class="$style.selectInput"
             @update:model-value="surfaceMode = ($event ?? 'any') as 'any' | 'rock' | 'gas'" />
         </div>
@@ -985,6 +986,7 @@ function topResources(planet: SearchPlanet) {
             :model-value="resourceTicker"
             :options="resourceSelectOptions"
             :width="140"
+            aria-label="含自然资源"
             :class="$style.selectInput"
             @update:model-value="resourceTicker = $event ?? ''" />
         </div>
@@ -994,6 +996,7 @@ function topResources(planet: SearchPlanet) {
             :model-value="sortKey"
             :options="SORT_OPTIONS"
             :width="96"
+            aria-label="排序"
             :class="$style.selectInput"
             @update:model-value="
               sortKey = ($event ?? 'jumps') as 'fertility' | 'plots' | 'jumps'
