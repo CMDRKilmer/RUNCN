@@ -225,53 +225,54 @@ onBeforeUnmount(() => {
   border-color: #66afe9;
 }
 
-/* 下拉用主题 token 取色：写死 #1e1e1e / rgba(255,255,255,.05) 在浅色（paper/
-   ceramic/light）主题下要么糊成一片、要么 hover 几乎看不出。token 让深/浅主题
-   都拿到与界面同源的底色、文字与高亮。fallback 保留深色值，避免老皮肤无 token。 */
+/* 下拉与全局浮层（--rp-pop-*）共用同一套底色、圆角、投影与左侧强调条，
+   在深/浅自定义主题与原样主题下保持一致，且不含颜色字面量，避免引擎二次重映射。 */
 .dropdown {
-  z-index: 10000;
+  z-index: 2147483600;
   margin: 0;
-  padding: 2px;
+  padding: 4px;
   list-style: none;
-  background: var(--rp-cc-surface, #1e1e1e);
-  color: var(--rp-cc-text-primary, #ddd);
-  border: 1px solid var(--rp-cc-border-default, #555);
-  border-radius: 2px;
+  background: var(--rp-pop-bg);
+  color: var(--rp-pop-text);
+  border: 1px solid var(--rp-pop-border);
+  border-radius: var(--rp-pop-radius);
   max-height: 260px;
   overflow-y: auto;
-  box-shadow: var(--rp-cc-shadow-popover, 0 4px 12px rgba(0, 0, 0, 0.5));
+  box-shadow: var(--rp-pop-shadow), var(--rp-pop-inner-highlight);
+  backdrop-filter: blur(8px);
+  scrollbar-width: thin;
+  scrollbar-color: var(--rp-skin-scroll-thumb, var(--rp-pop-border)) transparent;
 }
 
 .option {
   display: flex;
   gap: 8px;
   align-items: baseline;
-  padding: 3px 6px;
+  padding: 5px 8px;
   cursor: pointer;
-  font-size: 11px;
-  border-radius: 2px;
+  font-size: 11.5px;
+  border-radius: var(--rp-pop-item-radius);
+  transition: background-color 80ms ease;
 }
 
-/* 鼠标悬浮与键盘选中都用「表格选中行」级别的对比度，而不是 5% 白——后者在
-   浅色主题下与底色几乎无差，玩家看不出悬浮在哪一项。 */
 .option:hover {
-  background: var(--rp-cc-table-row-hover, rgba(255, 255, 255, 0.12));
+  background: var(--rp-pop-hover);
 }
 
 .option.active {
-  background: var(--rp-cc-table-row-selected, rgba(102, 175, 233, 0.35));
-  color: var(--rp-cc-text-primary, inherit);
-  outline: 1px solid var(--rp-cc-accent-line, transparent);
+  background: var(--rp-pop-selected);
+  color: var(--rp-pop-text);
+  box-shadow: inset 2.5px 0 0 var(--rp-pop-accent);
 }
 
 .ticker {
   font-family: monospace;
   font-weight: bold;
-  color: var(--rp-cc-warn-accent, #f0ad4e);
+  color: var(--rp-cc-warn-accent, var(--rp-pop-accent));
   min-width: 64px;
 }
 
 .name {
-  color: var(--rp-cc-text-secondary, #ccc);
+  color: var(--rp-pop-text-secondary);
 }
 </style>

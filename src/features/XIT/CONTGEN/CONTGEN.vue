@@ -833,7 +833,8 @@ function applyTotalPrice() {
    input 19px，前者还受 UA 的 13.33px 字号影响），合并成一行后前两个下拉框比后
    三个输入框矮一截。这里强制三者同高同字号，5 个框视觉严格一致。 */
 .embedded .topFields input,
-.embedded .topFields select {
+.embedded .topFields select,
+.embedded .topFields :global(.rp-select-trigger) {
   height: 19px !important;
   min-height: 19px !important;
   max-height: 19px !important;

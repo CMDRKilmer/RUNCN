@@ -135,7 +135,7 @@ applyCssRule(`.${C.Frame.logo}`, $style.logo);
 ### Known limitations
 
 - `C.ColoredValue` only exposes `.positive` and `.negative`. There is no `.danger`/`.warning`. For three-tier color coding (red/orange/green), fall back to inline `style` on the element: `style="color: #d9534f"` (red), `style="color: #f0ad4e"` (orange), `style="color: #5cb85c"` (green).
-- `C.Select` does not exist. For `<select>` elements in Vue templates, use a plain `<select>` (no class binding) or define a local `style module` class. `SelectInput.vue` is the reusable option if you need a styled wrapper.
+- `C.Select` does not exist. For `<select>` elements in Vue templates, use `SelectInput.vue` (custom Teleport dropdown with `.rp-select-trigger` / `.rp-select-menu`, consistent across Chrome/Edge/Firefox; compact callers target `:global(.rp-select-trigger)`) or a plain `<select>` (globally styled with `color-scheme` + progressive `appearance: base-select`).
 
 ---
 
@@ -697,6 +697,10 @@ function init() {
 （顶栏/状态栏/提醒/表格单元格等）只认这个属性，因此新深色主题不必再往选择器里补 id。
 `--rp-cc-text-inverse` 是「实色强调块上的反色字」：浅色主题是纸白、深色主题是深底，划词选区与
 选中块的字色（`--rp-skin-on-accent`）一律指回它，不写死白色。
+浮层（气泡与下拉）统一使用 `refined-prun.css` 里的 `--rp-pop-*` / `--rp-ctrl-*` 派生变量（零颜色字面量，
+由 `--rp-cc-*` 自动推导，原样主题兜底写在 `html:not([data-rp-theme])`）；在 `themes/<id>.css` 之外
+按主题 id 微调样式时必须写双属性 `html[data-rp-theme='<id>'][data-rp-theme]`，避免命中 `theme-palette.ts`
+查找色板块的精确正则。
 
 特异性：斑马纹 `tbody tr:nth-child(even)` 是 (0,3,3)（`:nth-child` 按类级计）。要压过它的规则
 （如选中行）必须再叠一级 `[data-rp-theme]`，同 `!important` 下文档顺序救不了低特异性。

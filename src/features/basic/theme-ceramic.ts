@@ -310,24 +310,95 @@ ${P} :is(button:disabled, [class*='Button__disabled'], [aria-disabled='true']) {
 }
 
 /* ── 表单控件：input/select/textarea/复选/单选/开关/滑块同一套 token ──── */
-${P} :is(input, select, textarea, option) {
+${P} :is(input, select, textarea) {
   color: var(--rp-cc-control-text) !important;
   background-color: var(--rp-cc-control-bg) !important;
-  border: 1px solid var(--rp-cc-border-default) !important;
-  border-radius: 3px;
+  border: 1px solid var(--rp-cc-control-border) !important;
+  border-radius: var(--rp-ctrl-radius, 4px);
   box-sizing: border-box;
+  transition: border-color 120ms ease, box-shadow 120ms ease, background-color 120ms ease;
+}
+${P} select {
+  appearance: none;
+  -webkit-appearance: none;
+  padding: 3px 22px 3px 7px;
+  background-image:
+    linear-gradient(45deg, transparent 50%, var(--rp-cc-text-secondary) 50%),
+    linear-gradient(135deg, var(--rp-cc-text-secondary) 50%, transparent 50%) !important;
+  background-position:
+    calc(100% - 11px) 50%,
+    calc(100% - 7px) 50% !important;
+  background-size: 4px 4px, 4px 4px !important;
+  background-repeat: no-repeat !important;
+  cursor: pointer;
+}
+${P} option {
+  color: var(--rp-pop-text, var(--rp-cc-text-primary)) !important;
+  background-color: var(--rp-cc-surface) !important;
+  border: 0 !important;
 }
 ${P} :is(input, select, textarea):hover {
-  border-color: var(--rp-cc-border-strong) !important;
+  border-color: var(--rp-cc-control-border-strong) !important;
 }
 ${P} :is(input, select, textarea):focus,
 ${P} :is(input, select, textarea):focus-visible {
   border-color: var(--rp-cc-control-focus) !important;
+  box-shadow: 0 0 0 2px var(--rp-cc-ring-halo);
 }
 ${P} :is(input, select, textarea):disabled {
   color: var(--rp-cc-control-disabled-text) !important;
   background-color: var(--rp-cc-control-disabled-bg) !important;
   border-color: var(--rp-cc-border-subtle) !important;
+  cursor: not-allowed;
+}
+/* Chromium 135+ 渐进增强：原生 <select>（含游戏内 React <select>）展开列表同步浮层样式；
+   Firefox 等不支持的浏览器自动忽略并走上方的美化触发框 + 匹配明暗的 option 配色。 */
+@supports (appearance: base-select) {
+  ${P} select,
+  ${P} select::picker(select) {
+    appearance: base-select;
+  }
+  ${P} select {
+    align-items: center;
+    padding: 3px 8px;
+    background-image: none !important;
+  }
+  ${P} select::picker-icon {
+    color: var(--rp-cc-text-secondary);
+    transition: transform 140ms ease, color 120ms ease;
+  }
+  ${P} select:open::picker-icon {
+    transform: rotate(180deg);
+    color: var(--rp-cc-accent-line);
+  }
+  ${P} select::picker(select) {
+    margin-block: 3px;
+    padding: 4px;
+    background: var(--rp-pop-bg, var(--rp-cc-surface)) !important;
+    color: var(--rp-pop-text, var(--rp-cc-text-primary)) !important;
+    border: 1px solid var(--rp-pop-border, var(--rp-cc-border-default)) !important;
+    border-radius: var(--rp-pop-radius, 6px) !important;
+    box-shadow: var(--rp-pop-shadow, var(--rp-cc-shadow-popover)), var(--rp-pop-inner-highlight, none) !important;
+    backdrop-filter: blur(8px);
+  }
+  ${P} select option {
+    padding: 5px 8px;
+    border-radius: var(--rp-pop-item-radius, 4px);
+    background-color: transparent !important;
+    color: var(--rp-pop-text, var(--rp-cc-text-primary)) !important;
+    transition: background-color 80ms ease;
+  }
+  ${P} select option:hover {
+    background-color: var(--rp-pop-hover, var(--rp-cc-table-row-hover)) !important;
+  }
+  ${P} select option:checked {
+    background-color: var(--rp-pop-selected, var(--rp-cc-table-row-selected)) !important;
+    box-shadow: inset 2.5px 0 0 var(--rp-pop-accent, var(--rp-cc-accent-line));
+    font-weight: 500;
+  }
+  ${P} select option::checkmark {
+    color: var(--rp-pop-accent, var(--rp-cc-accent-line));
+  }
 }
 ${P} :is(input[type='checkbox'], input[type='radio']) {
   accent-color: var(--rp-cc-control-checked);
@@ -435,20 +506,31 @@ ${P} :is([class*='Pagination__'], [class*='Selections__selection']) {
   border-color: var(--rp-cc-border-default) !important;
 }
 
-/* ── Tooltip / 提示：只给真正的浮窗深底浅字 ───────────────────────────
+/* ── Tooltip / 悬浮气泡与原生下拉：统一浮层视觉语言 ─────────────────────
    游戏原生 [class*='Tooltip__container'] 是「ⓘ / ❗ 带圈说明图标」本身，
-   不是浮窗。以前把它和浮窗一起染成 --rp-cc-tooltip-bg 深底，图标就变成
-   一块黑底，用户明确要求恢复。游戏自己的 [data-tooltip] 伪元素浮窗由
-   主题引擎重映射成浅底深字，本身就可读，这里不接管，避免引入新变化。
-   伪元素也不能写进 :is()（会让该分支整条失效），所以只列实体容器。 */
-${P} .rp-tooltip-portal {
-  /* 与游戏自己的 [data-tooltip] 气泡统一：浅底深字 + 细描边。以前用
-     --rp-cc-tooltip-bg 的深底浅字，在浅色主题里就是一坨黑块，和其他气泡不是一套。 */
-  color: var(--rp-cc-text-primary) !important;
-  background-color: var(--rp-cc-surface) !important;
-  border: 1px solid var(--rp-cc-border-default) !important;
-  box-shadow: var(--rp-cc-shadow-popover) !important;
-  opacity: 1;
+   必须保持透明无底色。所有真正的悬浮提示（.rp-tooltip-portal、
+   .rp-floating-tooltip、游戏原生 [data-tooltip]::before）共用同一组
+   --rp-pop-* 浮层变量：浅色主题清透浮卡、深色主题微提亮浮层，拒绝黑块和粗橙框。 */
+${P} :is(.rp-tooltip-portal, .rp-floating-tooltip) {
+  color: var(--rp-pop-text, var(--rp-cc-text-primary)) !important;
+  background: var(--rp-pop-bg, var(--rp-cc-surface)) !important;
+  border: 1px solid var(--rp-pop-border, var(--rp-cc-border-default)) !important;
+  border-radius: var(--rp-pop-radius, 6px) !important;
+  box-shadow: var(--rp-pop-shadow, var(--rp-cc-shadow-popover)), var(--rp-pop-inner-highlight, none) !important;
+  backdrop-filter: blur(8px);
+}
+${P} [data-tooltip]::before {
+  color: var(--rp-pop-text, var(--rp-cc-text-primary)) !important;
+  background: var(--rp-pop-bg, var(--rp-cc-surface)) !important;
+  border: 1px solid var(--rp-pop-border, var(--rp-cc-border-default)) !important;
+  border-radius: var(--rp-pop-radius, 6px) !important;
+  box-shadow: var(--rp-pop-shadow, var(--rp-cc-shadow-popover)), var(--rp-pop-inner-highlight, none) !important;
+  backdrop-filter: blur(8px);
+  padding: 6px 10px !important;
+  font-size: 11.5px !important;
+  line-height: 1.45 !important;
+  font-weight: 400 !important;
+  text-shadow: none !important;
 }
 /* 说明图标保持无底色：显式压掉可能被其它规则带来的深底 / 描边。 */
 ${P} :is([class*='Tooltip__container'], .rp-tooltip-icon, [class*='Tooltip__icon']) {
@@ -456,6 +538,36 @@ ${P} :is([class*='Tooltip__container'], .rp-tooltip-icon, [class*='Tooltip__icon
   border: 0 !important;
   box-shadow: none !important;
   color: var(--rp-cc-text-muted) !important;
+}
+
+/* ── 原生 DropDownBox 与顶栏 MenuHeadItem 菜单 ────────────────────────── */
+${P} [class*='DropDownBox__currentItem'] {
+  background-color: var(--rp-cc-control-bg) !important;
+  color: var(--rp-cc-control-text) !important;
+  border: 1px solid var(--rp-cc-control-border) !important;
+  border-radius: var(--rp-ctrl-radius, 4px) !important;
+  transition: border-color 120ms ease, background-color 120ms ease;
+}
+${P} [class*='DropDownBox__currentItem']:hover {
+  border-color: var(--rp-cc-control-border-strong) !important;
+}
+${P} :is([class*='DropDownBox__list'], [class*='MenuHeadItem__menu']) {
+  background: var(--rp-pop-bg, var(--rp-cc-surface)) !important;
+  color: var(--rp-pop-text, var(--rp-cc-text-primary)) !important;
+  border: 1px solid var(--rp-pop-border, var(--rp-cc-border-default)) !important;
+  border-radius: var(--rp-pop-radius, 6px) !important;
+  box-shadow: var(--rp-pop-shadow, var(--rp-cc-shadow-popover)), var(--rp-pop-inner-highlight, none) !important;
+  backdrop-filter: blur(8px);
+  padding: 4px !important;
+}
+${P} :is([class*='DropDownBox__listItem'], [class*='MenuHeadItem__item']) {
+  border-radius: var(--rp-pop-item-radius, 4px) !important;
+  padding: 4px 8px !important;
+  color: var(--rp-pop-text, var(--rp-cc-text-primary)) !important;
+  transition: background-color 80ms ease;
+}
+${P} :is([class*='DropDownBox__listItem'], [class*='MenuHeadItem__item']):hover {
+  background-color: var(--rp-pop-hover, var(--rp-cc-table-row-hover)) !important;
 }
 
 /* ── 进度条 / 资源条：轨道与填充都由 token 决定 ──────────────────────── */

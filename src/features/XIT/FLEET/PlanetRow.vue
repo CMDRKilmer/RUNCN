@@ -656,29 +656,20 @@ html[data-rp-theme][data-rp-theme][data-rp-theme]
   font-size: 12px;
   color: inherit;
 }
-.advanceCell :global(select) {
+.advanceCell :global(.rp-select-trigger) {
   font-weight: normal;
   font-size: 12px;
   color: inherit;
   background-color: transparent;
-  border-color: rgba(61, 74, 84, 0.5);
 }
 
-.faintSelect :global(select) {
+.faintSelect :global(.rp-select-trigger) {
   height: 18px;
+  min-height: 18px;
   box-sizing: border-box;
-  padding: 0 6px;
-  border: 1px solid rgb(61, 74, 84);
-  background: rgb(26, 33, 38);
-  color: rgb(226, 230, 233);
+  padding: 0 5px;
   font: inherit;
-  outline: none;
-}
-
-.faintSelect :global(select:focus) {
-  border-color: rgb(var(--rp-accent-rgb));
-  box-shadow: inset 0 0 0 1px rgb(var(--rp-accent-rgb));
-  background: rgb(30, 38, 44);
+  font-size: 11px;
 }
 
 .invCell {

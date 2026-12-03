@@ -34,6 +34,8 @@ function ensureTooltip() {
   tooltip = document.createElement('div');
   tooltip.className = TOOLTIP_CLASS;
   tooltip.setAttribute('role', 'tooltip');
+  tooltip.style.maxWidth = `min(${MAX_WIDTH}px, calc(100vw - ${GAP * 2}px))`;
+  tooltip.style.display = 'none';
   document.body.appendChild(tooltip);
   return tooltip;
 }
@@ -42,6 +44,7 @@ function place(el: HTMLElement, text: string, position: FloatingTooltipPosition 
   activeTrigger = el;
   watchScroll();
   const box = ensureTooltip();
+  delete box.dataset.rpVisible;
   box.textContent = text;
   box.style.display = 'block';
 
@@ -73,11 +76,18 @@ function place(el: HTMLElement, text: string, position: FloatingTooltipPosition 
 
   box.style.top = `${Math.round(top)}px`;
   box.style.left = `${Math.round(left)}px`;
+
+  requestAnimationFrame(() => {
+    if (activeTrigger === el && tooltip === box) {
+      box.dataset.rpVisible = 'on';
+    }
+  });
 }
 
 function hide() {
   activeTrigger = undefined;
   if (tooltip) {
+    delete tooltip.dataset.rpVisible;
     tooltip.style.display = 'none';
   }
 }
@@ -187,31 +197,4 @@ function watchScroll() {
     capture: true,
     passive: true,
   });
-}
-
-// 一次性注入样式：与游戏自带气泡同款配色，只是定位方式不同。
-if (typeof document !== 'undefined' && !document.getElementById('rp-floating-tooltip-style')) {
-  const style = document.createElement('style');
-  style.id = 'rp-floating-tooltip-style';
-  style.textContent = `
-.${TOOLTIP_CLASS} {
-  position: fixed;
-  z-index: 2147483000;
-  display: none;
-  max-width: min(${MAX_WIDTH}px, calc(100vw - ${GAP * 2}px));
-  overflow-wrap: break-word;
-  padding: 8px;
-  border-radius: 4px;
-  border: 2px solid #c48400;
-  background: #262626;
-  color: #eeeeee;
-  font-size: 11px;
-  font-weight: normal;
-  line-height: 1.3;
-  text-align: left;
-  pointer-events: none;
-  box-sizing: border-box;
-}
-`;
-  document.head.appendChild(style);
 }

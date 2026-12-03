@@ -216,50 +216,53 @@ onBeforeUnmount(() => {
   border-color: #66afe9;
 }
 
-/* 同 AddressPicker：用主题 token 取色，避免写死的深底/5% 白在浅色主题下
-   hover 看不出、文字糊在底色里。fallback 保留原深色值给老皮肤。 */
+/* 同 AddressPicker：共用 --rp-pop-* 浮层语义变量，全主题一致且无颜色字面量。 */
 .dropdown {
-  z-index: 10000;
+  z-index: 2147483600;
   margin: 0;
-  padding: 2px;
+  padding: 4px;
   list-style: none;
-  background: var(--rp-cc-surface, #1e1e1e);
-  color: var(--rp-cc-text-primary, #ddd);
-  border: 1px solid var(--rp-cc-border-default, #555);
-  border-radius: 2px;
+  background: var(--rp-pop-bg);
+  color: var(--rp-pop-text);
+  border: 1px solid var(--rp-pop-border);
+  border-radius: var(--rp-pop-radius);
   max-height: 260px;
   overflow-y: auto;
-  box-shadow: var(--rp-cc-shadow-popover, 0 4px 12px rgba(0, 0, 0, 0.5));
+  box-shadow: var(--rp-pop-shadow), var(--rp-pop-inner-highlight);
+  backdrop-filter: blur(8px);
+  scrollbar-width: thin;
+  scrollbar-color: var(--rp-skin-scroll-thumb, var(--rp-pop-border)) transparent;
 }
 
 .option {
   display: flex;
   gap: 8px;
   align-items: baseline;
-  padding: 3px 6px;
+  padding: 5px 8px;
   cursor: pointer;
-  font-size: 11px;
-  border-radius: 2px;
+  font-size: 11.5px;
+  border-radius: var(--rp-pop-item-radius);
+  transition: background-color 80ms ease;
 }
 
 .option:hover {
-  background: var(--rp-cc-table-row-hover, rgba(255, 255, 255, 0.12));
+  background: var(--rp-pop-hover);
 }
 
 .option.active {
-  background: var(--rp-cc-table-row-selected, rgba(102, 175, 233, 0.35));
-  color: var(--rp-cc-text-primary, inherit);
-  outline: 1px solid var(--rp-cc-accent-line, transparent);
+  background: var(--rp-pop-selected);
+  color: var(--rp-pop-text);
+  box-shadow: inset 2.5px 0 0 var(--rp-pop-accent);
 }
 
 .ticker {
   font-family: monospace;
   font-weight: bold;
-  color: var(--rp-cc-warn-accent, #f0ad4e);
+  color: var(--rp-cc-warn-accent, var(--rp-pop-accent));
   min-width: 40px;
 }
 
 .name {
-  color: var(--rp-cc-text-secondary, #ccc);
+  color: var(--rp-pop-text-secondary);
 }
 </style>

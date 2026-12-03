@@ -57,26 +57,6 @@ function createEl() {
   el = document.createElement('div');
   el.className = 'rp-tooltip-portal';
   el.setAttribute('role', 'tooltip');
-  el.style.position = 'fixed';
-  el.style.pointerEvents = 'none';
-  el.style.zIndex = '2147483647';
-  el.style.transition = 'opacity 120ms ease, transform 120ms ease';
-  el.style.opacity = '0';
-  // 未启用主题（原样界面）时的兜底：跟游戏原生气泡一样的深色块；
-  // 启用主题后由 theme-ceramic.ts 里的 .rp-tooltip-portal 规则统一成
-  // 与游戏原生提示一致的浅底深字（!important 覆盖这里）。
-  el.style.background = '#2a2a2a';
-  el.style.color = '#fff';
-  el.style.padding = '6px 8px';
-  el.style.borderRadius = '4px';
-  el.style.fontSize = '12px';
-  el.style.lineHeight = '1.35';
-  el.style.width = 'max-content';
-  el.style.whiteSpace = 'pre-wrap';
-  el.style.overflowWrap = 'break-word';
-  el.style.boxSizing = 'border-box';
-  el.style.transform = 'translateY(4px)';
-  el.style.boxShadow = '0 2px 6px rgba(0,0,0,0.4)';
   el.addEventListener('mouseenter', onPortalEnter);
   el.addEventListener('mouseleave', onPortalLeave);
   document.body.appendChild(el);
@@ -101,9 +81,9 @@ function show() {
   const tryPositions: TooltipPosition[] = [position, 'top', 'bottom', 'left', 'right'];
   let placed = false;
   // Temporarily make visible off-screen to measure wrapped size.
+  delete el.dataset.rpVisible;
   el.style.left = '0px';
   el.style.top = '-9999px';
-  el.style.opacity = '0';
   el.style.display = 'block';
   const ew = el.offsetWidth;
   const eh = el.offsetHeight;
@@ -159,12 +139,10 @@ function show() {
   }
 
   requestAnimationFrame(() => {
-    if (!el) {
+    if (!el || (!hoveringTarget && !hoveringPortal)) {
       return;
     }
-    el.style.opacity = '1';
-    el.style.transform = 'translateY(0)';
-    el.style.pointerEvents = 'auto';
+    el.dataset.rpVisible = 'on';
   });
 }
 
@@ -180,9 +158,7 @@ function scheduleHide(delay = 80) {
     if (!el) {
       return;
     }
-    el.style.opacity = '0';
-    el.style.transform = 'translateY(4px)';
-    el.style.pointerEvents = 'none';
+    delete el.dataset.rpVisible;
     hideTimeout = null;
   }, delay);
 }
@@ -197,9 +173,7 @@ function hide() {
   if (!el) {
     return;
   }
-  el.style.opacity = '0';
-  el.style.transform = 'translateY(4px)';
-  el.style.pointerEvents = 'none';
+  delete el.dataset.rpVisible;
 }
 
 function removeEl() {
@@ -288,8 +262,5 @@ onBeforeUnmount(() => {
   align-items: center;
   justify-content: center;
   cursor: default;
-}
-.rp-tooltip-portal {
-  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.4);
 }
 </style>

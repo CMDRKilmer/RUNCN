@@ -320,7 +320,7 @@ function tokensFor(theme: string, skin: Skin): string {
     .join('\n');
   return `
 html[data-rp-theme='${theme}'] {
-  color-scheme: light;
+  color-scheme: ${skin.darkText === true ? 'dark' : 'light'};
 ${decls}
 }
 html[data-rp-theme='${theme}'] ::selection {
