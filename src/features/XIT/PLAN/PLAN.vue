@@ -24,8 +24,6 @@ import { exchangesStore } from '@src/infrastructure/prun-api/data/exchanges';
 import { userData } from '@src/store/user-data';
 import { planetsStore } from '@src/infrastructure/prun-api/data/planets';
 import { sitesStore } from '@src/infrastructure/prun-api/data/sites';
-import { companyStore } from '@src/infrastructure/prun-api/data/company';
-import { getEntityNaturalIdFromAddress } from '@src/infrastructure/prun-api/data/addresses';
 import { materialsStore } from '@src/infrastructure/prun-api/data/materials';
 import { sortMaterials } from '@src/core/sort-materials';
 import { EXPERT_BONUSES, EXPERTISE_LABELS } from '@src/core/experts';
@@ -53,9 +51,9 @@ import {
   planEfficiencyBreakdown,
   planWorkforceConsumption,
   sumProductionFeesForMarket,
-  type PlanCompanyHq,
   type ProductionFeeLine,
 } from './plan-production';
+import { getPlanAddedPermits, usePlanCompanyHq } from './use-plan-hq';
 
 // 从 XIT 参数中读取初始星球。
 const parameters = useXitParameters();
@@ -106,66 +104,8 @@ const EXPERTISE_CATEGORIES = [
   'RESOURCE_EXTRACTION',
 ] as const;
 
-const hqId = computed(() =>
-  getEntityNaturalIdFromAddress(companyStore.value?.headquarters?.address),
-);
-const hqPlanet = shallowRef<{ id: string; faction: string | null | undefined }>();
-
-watch(
-  hqId,
-  async (id, _, onCleanup) => {
-    let active = true;
-    onCleanup(() => {
-      active = false;
-    });
-    if (id === undefined) {
-      hqPlanet.value = undefined;
-      return;
-    }
-    const env = await loadPlanetEnvironment(id);
-    if (active) {
-      hqPlanet.value = { id, faction: env?.factionCode };
-    }
-  },
-  { immediate: true },
-);
-
-const companyHq = computed<PlanCompanyHq | undefined>(() => {
-  const current = companyStore.value?.headquarters;
-  const location = hqPlanet.value;
-  if (
-    current === undefined ||
-    location === undefined ||
-    location.id !== hqId.value ||
-    location.faction === undefined ||
-    !Number.isFinite(current.basePermits) ||
-    current.basePermits <= 0 ||
-    !Number.isFinite(current.usedBasePermits) ||
-    current.usedBasePermits < 0
-  ) {
-    return undefined;
-  }
-  return {
-    faction: location.faction,
-    usedPermits: current.usedBasePermits,
-    totalPermits: current.basePermits,
-  };
-});
-
-// 已有基地不重复叠加当前许可证；新星球或扩建时按新增许可证数折算公司总部加成。
-const addedPermits = computed(() => {
-  const targetPermits = Math.max(1, permits.value);
-  const input = planet.value.trim();
-  if (!input) {
-    return targetPermits;
-  }
-  const naturalId = planetsStore.find(input)?.naturalId ?? input;
-  const existingSite = sitesStore.getByPlanetNaturalId(naturalId);
-  if (existingSite !== undefined) {
-    return Math.max(0, targetPermits - existingSite.investedPermits);
-  }
-  return targetPermits;
-});
+const companyHq = usePlanCompanyHq();
+const addedPermits = computed(() => getPlanAddedPermits(planet.value, permits.value));
 
 function getEfficiencyBreakdown(fb: FioBuilding) {
   return planEfficiencyBreakdown(fb.Expertise, experts.value, cogcIndustry.value, {
@@ -808,7 +748,7 @@ const sortedWorkforceConsumption = computed(() => {
 
 const dailyWorkforceCost = computed<number | undefined>(() => {
   const hasWorkers = Object.values(workforceBillableCounts.value).some(x => x > 0);
-  if (hasWorkers && !workforceNeedsStore.fetched) {
+  if (hasWorkers && (!workforceNeedsStore.fetched || workforceNeedsStore.needs === undefined)) {
     return undefined;
   }
   let total = 0;

@@ -2,13 +2,14 @@
 // JH 方案对比（真实模块 src/features/XIT/PLAN/plan-comparison.ts 与 plan-production.ts）。
 // 退出码：0 = 全通过（末行 PASS n/n）；1 = 有失败（FAIL <场景> expected=… actual=…）。
 //
-// 覆盖（11 个场景）：① 生产税 + 生产建筑折损（1/180）计入日利润，非生产建筑不计折损；
+// 覆盖（12 个场景）：① 生产税 + 生产建筑折损（1/180）计入日利润，非生产建筑不计折损；
 //      ② CoGC 效率提升同步放大生产税而不放大折损；③ 生产税币种与交易所不一致时利润置空并告警；
 //      ④ 未指定星球按基础建材折损且生产税为 0；⑤ 指定星球缺少生产税规则时利润置空；
 //      ⑥ 开采建筑（EXT）FIO 配方为空时仍计入折损与生产税；⑦ 畸形费率项安全置空不抛错；
 //      ⑧ 公司总部阵营加成与集团总部 +10% 同步放大产量与生产税；
 //      ⑨ UNIVERSE 全宇宙均价下生产税按 1:1 计入不报币种冲突；
-//      ⑩ 闲置住房人口计入人口消耗品；⑪ 农场肥力系数（含贫瘠星球 -1 不可生产）。
+//      ⑩ 闲置住房人口计入人口消耗品；⑪ 农场肥力系数（含贫瘠星球 -1 不可生产）；
+//      ⑫ 新增许可证折算与无阵营外星区（OUT）总部加成。
 // 局限：不覆盖 Vue 面板渲染与实时 FIO 网络拉取。
 import { register } from 'node:module';
 
@@ -20,6 +21,7 @@ const { cxStore } = await import('@src/infrastructure/fio/cx');
 const { fioBuildingsStore } = await import('../src/features/XIT/PLAN/fio-buildings.ts');
 const { workforceNeedsStore } = await import('../src/features/XIT/PLAN/workforce-needs.ts');
 const { comparePlanAtMarket } = await import('../src/features/XIT/PLAN/plan-comparison.ts');
+const { getAddedPermits } = await import('../src/features/XIT/PLAN/plan-production.ts');
 
 const summary = { pass: 0, fail: 0 };
 
@@ -340,6 +342,23 @@ check('农场肥力系数生效且贫瘠星球(-1)不可生产', failures => {
   const infertile = comparePlanAtMarket(plan, { ...env, fertility: -1 }, 'AI1');
   expectEqual(failures, '贫瘠星球标记不完整', true, infertile?.incomplete);
   expectEqual(failures, '贫瘠星球日利润置空', undefined, infertile?.profit);
+});
+
+check('新增许可证折算与无阵营外星区(OUT)总部加成', failures => {
+  expectEqual(failures, '已有基地不重复叠加', 0, getAddedPermits(1, 1));
+  expectEqual(failures, '已有基地扩建只算增量', 2, getAddedPermits(3, 1));
+  expectEqual(failures, '新星球按全部许可算', 2, getAddedPermits(2));
+  resetStores();
+  const plan = makeBasePlan({
+    buildings: [{ ticker: 'EXT', count: 1, recipes: [{ recipeIdx: 0, count: 1 }] }],
+  });
+  const env = makeEnv({ resources: [{ ticker: 'FE', type: 'MINERAL', factor: 0.5 }] });
+  // OUT(faction=null) 对 RESOURCE_EXTRACTION 加成 0.04；10/20 许可、addedPermits=0 → 1 + 0.04*(3 - 1) = 1.08。
+  const result = comparePlanAtMarket(plan, env, 'AI1', {
+    companyHq: { faction: null, usedPermits: 10, totalPermits: 20 },
+    addedPermits: 0,
+  });
+  expectClose(failures, 'OUT 总部放大生产税', 54, result?.feeTotal);
 });
 
 console.log(

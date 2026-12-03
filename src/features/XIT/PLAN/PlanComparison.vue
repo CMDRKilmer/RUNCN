@@ -4,16 +4,13 @@ import PrunLink from '@src/components/PrunLink.vue';
 import PrunButton from '@src/components/PrunButton.vue';
 import { getExchangeOptions } from '@src/features/XIT/CART/cart-utils';
 import { planetsStore } from '@src/infrastructure/prun-api/data/planets';
-import { sitesStore } from '@src/infrastructure/prun-api/data/sites';
-import { companyStore } from '@src/infrastructure/prun-api/data/company';
-import { getEntityNaturalIdFromAddress } from '@src/infrastructure/prun-api/data/addresses';
 import { materialsStore } from '@src/infrastructure/prun-api/data/materials';
 import { fixed02 } from '@src/utils/format';
 import { comparePlanAtMarket } from './plan-comparison';
-import { type PlanCompanyHq } from './plan-production';
 import { loadPlanetEnvironment, type PlanetEnvironment } from './plan-planet';
 import { fioBuildingsStore, loadFioBuildings } from './fio-buildings';
 import { loadWorkforceNeeds, workforceNeedsStore } from './workforce-needs';
+import { getPlanAddedPermits, usePlanCompanyHq } from './use-plan-hq';
 
 const plans = computed(() => userData.basePlans);
 const firstId = ref(plans.value[0]?.id ?? '');
@@ -29,65 +26,7 @@ const environments = shallowRef(new Map<string, PlanetEnvironment>());
 const loadingEnvironment = ref(false);
 const refresh = ref(0);
 
-const hqId = computed(() =>
-  getEntityNaturalIdFromAddress(companyStore.value?.headquarters?.address),
-);
-const hqPlanet = shallowRef<{ id: string; faction: string | null | undefined }>();
-
-watch(
-  [hqId, refresh],
-  async ([id], _, onCleanup) => {
-    let active = true;
-    onCleanup(() => {
-      active = false;
-    });
-    if (id === undefined) {
-      hqPlanet.value = undefined;
-      return;
-    }
-    const env = await loadPlanetEnvironment(id);
-    if (active) {
-      hqPlanet.value = { id, faction: env?.factionCode };
-    }
-  },
-  { immediate: true },
-);
-
-const companyHq = computed<PlanCompanyHq | undefined>(() => {
-  const current = companyStore.value?.headquarters;
-  const location = hqPlanet.value;
-  if (
-    current === undefined ||
-    location === undefined ||
-    location.id !== hqId.value ||
-    location.faction === undefined ||
-    !Number.isFinite(current.basePermits) ||
-    current.basePermits <= 0 ||
-    !Number.isFinite(current.usedBasePermits) ||
-    current.usedBasePermits < 0
-  ) {
-    return undefined;
-  }
-  return {
-    faction: location.faction,
-    usedPermits: current.usedBasePermits,
-    totalPermits: current.basePermits,
-  };
-});
-
-function addedPermitsFor(plan: UserData.BasePlan) {
-  const targetPermits = Math.max(1, plan.permits);
-  const input = plan.planet.trim();
-  if (!input) {
-    return targetPermits;
-  }
-  const naturalId = planetsStore.find(input)?.naturalId ?? input;
-  const existingSite = sitesStore.getByPlanetNaturalId(naturalId);
-  if (existingSite !== undefined) {
-    return Math.max(0, targetPermits - existingSite.investedPermits);
-  }
-  return targetPermits;
-}
+const companyHq = usePlanCompanyHq(refresh);
 
 function loadData() {
   void loadFioBuildings();
@@ -129,7 +68,7 @@ const left = computed(
     first.value &&
     comparePlanAtMarket(first.value, environments.value.get(first.value.planet), market.value, {
       companyHq: companyHq.value,
-      addedPermits: addedPermitsFor(first.value),
+      addedPermits: getPlanAddedPermits(first.value.planet, first.value.permits),
     }),
 );
 const right = computed(
@@ -137,7 +76,7 @@ const right = computed(
     second.value &&
     comparePlanAtMarket(second.value, environments.value.get(second.value.planet), market.value, {
       companyHq: companyHq.value,
-      addedPermits: addedPermitsFor(second.value),
+      addedPermits: getPlanAddedPermits(second.value.planet, second.value.permits),
     }),
 );
 const purchases = computed(() => {
@@ -213,6 +152,7 @@ function delta(a?: number, b?: number) {
       "
       >部分星球环境数据缺失。</p
     >
+    <p v-if="companyHq === undefined">公司总部数据未就绪，日利润估算暂未含公司总部加成。</p>
     <p v-if="left.incomplete || right.incomplete">部分建筑或配方无法识别。</p>
     <p v-if="!first?.planet || !second?.planet">未指定星球的方案按基础建材核算。</p>
     <table>

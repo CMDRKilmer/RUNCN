@@ -41,6 +41,14 @@ export interface PlanEfficiencyBreakdown {
   cogc: number;
 }
 
+export function getAddedPermits(targetPermits: number, existingInvestedPermits?: number) {
+  const permits = Math.max(1, targetPermits);
+  if (existingInvestedPermits !== undefined) {
+    return Math.max(0, permits - existingInvestedPermits);
+  }
+  return permits;
+}
+
 export function isProductionBuildingInfo(building: FioBuilding) {
   return building.Recipes.length > 0 || RESOURCE_BUILDINGS.has(building.Ticker);
 }
