@@ -2675,7 +2675,7 @@ await check('RT preflight reports unresolved waypoints and materials before crea
 });
 
 await check(
-  'RT writer checks defaults, writes ranged load and unload, and adds UNLOAD_ALL directly',
+  'RT writer checks defaults, pipelines stages, writes ranged load/unload, and adds UNLOAD_ALL directly',
   async () => {
     socketMessages.length = 0;
     fixture.stations.CX = { address: { encoded: 'HOME|STA,CX' } };
@@ -2708,10 +2708,16 @@ await check(
       (_, completed) => completedWaypoints.push(completed),
     );
     const route = { id: 'r1', naturalId: 'RT-TEST-1', repeats: false, waypoints: [] };
-    async function reply(action, response = 'SHIP_ROUTES_ROUTE', data = route) {
+    let cursor = 0;
+    async function nextMessages(expectedTypes) {
       await new Promise(resolve => setImmediate(resolve));
-      assert.equal(socketMessages.at(-1)?.messageType, 'SHIP_ROUTES_' + action);
-      dispatchForce({ type: response, data: structuredClone(data) });
+      const batch = socketMessages.slice(cursor);
+      cursor = socketMessages.length;
+      assert.deepEqual(
+        batch.map(x => x.messageType),
+        expectedTypes.map(x => 'SHIP_ROUTES_' + x),
+      );
+      return batch;
     }
     const first = {
       id: 'w1',
@@ -2729,10 +2735,28 @@ await check(
       preferences: { ...first.preferences, useGateways: false },
       steps: [],
     };
-    await reply('GET_ROUTES', 'SHIP_ROUTES_ROUTES', { routes: [] });
-    await reply('CREATE_ROUTE');
-    route.waypoints.push(first);
-    await reply('ADD_WAYPOINT');
+    await nextMessages(['GET_ROUTES']);
+    dispatchForce({ type: 'SHIP_ROUTES_ROUTES', data: { routes: [] } });
+    await nextMessages(['CREATE_ROUTE']);
+    dispatchForce({ type: 'SHIP_ROUTES_ROUTE', data: structuredClone(route) });
+
+    // Stage 2: both waypoints in one burst.
+    await nextMessages(['ADD_WAYPOINT', 'ADD_WAYPOINT']);
+    route.waypoints.push(first, second);
+    dispatchForce({ type: 'SHIP_ROUTES_ROUTE', data: structuredClone(route) });
+
+    // Stage 3: only w2 needs EDIT_WAYPOINT, plus all 6 ADD_STEP in one burst.
+    const stage3 = await nextMessages([
+      'ADD_STEP',
+      'ADD_STEP',
+      'ADD_STEP',
+      'ADD_STEP',
+      'EDIT_WAYPOINT',
+      'ADD_STEP',
+      'ADD_STEP',
+    ]);
+    assert.equal(stage3.at(-1).payload.type, 'UNLOAD_ALL');
+    second.preferences.useGateways = true;
     const returnUnload = {
       id: 's0',
       type: 'UNLOAD',
@@ -2741,30 +2765,6 @@ await check(
       maximum: { type: 'ABSOLUTE', units: 4 },
       retain: 0,
     };
-    first.steps.push(returnUnload);
-    await reply('ADD_STEP');
-    returnUnload.minimum.units = 0;
-    await reply('EDIT_UNLOAD_STEP');
-    assert.deepEqual(socketMessages.at(-1).payload.minimum, { type: 'ABSOLUTE', units: 0 });
-    assert.deepEqual(socketMessages.at(-1).payload.maximum, { type: 'ABSOLUTE', units: 4 });
-    first.steps.push({
-      id: 's1',
-      type: 'REFUEL',
-      fuel: 'STL',
-      source: 'LOCAL_STORE',
-      minimum: { type: 'CAPACITY', units: 0 },
-      maximum: { type: 'CAPACITY', units: 0 },
-    });
-    await reply('ADD_STEP');
-    first.steps.push({
-      id: 's3',
-      type: 'LOAD',
-      material: { id: 'water' },
-      minimum: { type: 'ABSOLUTE', units: 10 },
-      maximum: { type: 'ABSOLUTE', units: 10 },
-      retain: 0,
-    });
-    await reply('ADD_STEP');
     const optionalLoad = {
       id: 's4',
       type: 'LOAD',
@@ -2773,16 +2773,26 @@ await check(
       maximum: { type: 'ABSOLUTE', units: 8 },
       retain: 0,
     };
-    first.steps.push(optionalLoad);
-    await reply('ADD_STEP');
-    optionalLoad.minimum.units = 0;
-    await reply('EDIT_LOAD_STEP');
-    assert.deepEqual(socketMessages.at(-1).payload.minimum, { type: 'ABSOLUTE', units: 0 });
-    assert.deepEqual(socketMessages.at(-1).payload.maximum, { type: 'ABSOLUTE', units: 8 });
-    route.waypoints.push(second);
-    await reply('ADD_WAYPOINT');
-    second.preferences.useGateways = true;
-    await reply('EDIT_WAYPOINT');
+    first.steps.push(
+      returnUnload,
+      {
+        id: 's1',
+        type: 'REFUEL',
+        fuel: 'STL',
+        source: 'LOCAL_STORE',
+        minimum: { type: 'CAPACITY', units: 0 },
+        maximum: { type: 'CAPACITY', units: 0 },
+      },
+      {
+        id: 's3',
+        type: 'LOAD',
+        material: { id: 'water' },
+        minimum: { type: 'ABSOLUTE', units: 10 },
+        maximum: { type: 'ABSOLUTE', units: 10 },
+        retain: 0,
+      },
+      optionalLoad,
+    );
     const unload = {
       id: 's2',
       type: 'UNLOAD',
@@ -2791,20 +2801,215 @@ await check(
       maximum: { type: 'ABSOLUTE', units: 10 },
       retain: 0,
     };
-    second.steps.push(unload);
-    await reply('ADD_STEP');
+    second.steps.push(unload, { id: 'clear', type: 'UNLOAD_ALL' });
+    dispatchForce({ type: 'SHIP_ROUTES_ROUTE', data: structuredClone(route) });
+
+    // Stage 4: only the 3 non-matching steps are edited in one burst.
+    const stage4 = await nextMessages(['EDIT_UNLOAD_STEP', 'EDIT_LOAD_STEP', 'EDIT_UNLOAD_STEP']);
+    assert.deepEqual(stage4[0].payload.minimum, { type: 'ABSOLUTE', units: 0 });
+    assert.deepEqual(stage4[0].payload.maximum, { type: 'ABSOLUTE', units: 4 });
+    assert.deepEqual(stage4[1].payload.minimum, { type: 'ABSOLUTE', units: 0 });
+    assert.deepEqual(stage4[1].payload.maximum, { type: 'ABSOLUTE', units: 8 });
+    assert.deepEqual(stage4[2].payload.minimum, { type: 'ABSOLUTE', units: 10 });
+    assert.deepEqual(stage4[2].payload.maximum, { type: 'ABSOLUTE', units: 10 });
+    returnUnload.minimum.units = 0;
+    optionalLoad.minimum.units = 0;
     unload.minimum.units = 10;
-    await reply('EDIT_UNLOAD_STEP');
-    second.steps.push({ id: 'clear', type: 'UNLOAD_ALL' });
-    await reply('ADD_STEP');
-    assert.equal(socketMessages.at(-1).payload.type, 'UNLOAD_ALL');
+    dispatchForce({ type: 'SHIP_ROUTES_ROUTE', data: structuredClone(route) });
+
     const result = await written;
     assert.equal(result.routeId, 'r1');
     assert.equal(result.repeats, false);
-    assert.deepEqual(completedWaypoints, [0, 0, 1, 2]);
+    assert.equal(completedWaypoints.at(-1), 2);
     assert.equal(socketMessages.length, 14);
   },
 );
+
+await check(
+  'RT writer skips GET_ROUTES with known route IDs, pipelines rename/repeat, and rejects wrong order',
+  async () => {
+    socketMessages.length = 0;
+    fixture.stations.CX = { address: { encoded: 'HOME|STA,CX' } };
+    fixture.addresses.A = { encoded: 'OTHER|PLA,A' };
+    const waypoints = [
+      { location: 'CX', steps: [] },
+      { location: 'A', steps: [] },
+    ];
+    const signal = new AbortController().signal;
+    const checkedRoute = await checkNativeRoute(waypoints, signal);
+    const written = writeNativeRouteBySocket(
+      {
+        waypoints,
+        legs: [{ fuelPercent: 25 }, { fuelPercent: 25 }],
+        name: 'Loop Chain',
+        repeats: true,
+        existingRouteIds: new Set(['old-1']),
+        checkedRoute,
+      },
+      signal,
+      () => {},
+    );
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(
+      socketMessages.map(x => x.messageType),
+      ['SHIP_ROUTES_CREATE_ROUTE'],
+    );
+    // Unrelated existing or non-empty route responses must be ignored during CREATE_ROUTE.
+    dispatchForce({
+      type: 'SHIP_ROUTES_ROUTE',
+      data: { id: 'old-1', naturalId: 'RT-OLD', waypoints: [] },
+    });
+    dispatchForce({
+      type: 'SHIP_ROUTES_ROUTE',
+      data: { id: 'other-busy', naturalId: 'RT-OTHER', name: 'Other', waypoints: [] },
+    });
+    const route = { id: 'r2', naturalId: 'RT-TEST-2', name: null, repeats: false, waypoints: [] };
+    dispatchForce({ type: 'SHIP_ROUTES_ROUTE', data: structuredClone(route) });
+
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(
+      socketMessages.slice(1).map(x => x.messageType),
+      [
+        'SHIP_ROUTES_ADD_WAYPOINT',
+        'SHIP_ROUTES_ADD_WAYPOINT',
+        'SHIP_ROUTES_RENAME_ROUTE',
+        'SHIP_ROUTES_SET_REPEAT',
+      ],
+    );
+    const wp = (id, destination) => ({
+      id,
+      destination,
+      landing: true,
+      fuelUsageFactor: 0.25,
+      reactorUsageFactor: 0.5,
+      preferences: { ftlPreference: 'LEAST_JUMPS', useGateways: true },
+      steps: [],
+    });
+    route.name = 'Loop Chain';
+    route.repeats = true;
+    route.waypoints.push(wp('w1', 'HOME|STA,CX'), wp('w2', 'OTHER|PLA,A'));
+    dispatchForce({ type: 'SHIP_ROUTES_ROUTE', data: structuredClone(route) });
+    const result = await written;
+    assert.equal(result.routeId, 'r2');
+    assert.equal(result.repeats, true);
+    assert.equal(socketMessages.length, 5);
+
+    // Reversed waypoint order from server must fail loudly.
+    socketMessages.length = 0;
+    const reversed = assert.rejects(
+      writeNativeRouteBySocket(
+        {
+          waypoints,
+          legs: [{ fuelPercent: 25 }, { fuelPercent: 25 }],
+          name: '',
+          existingRouteIds: new Set(['r2']),
+          checkedRoute,
+        },
+        signal,
+        () => {},
+      ),
+      /顺序或地址与计划不一致/,
+    );
+    await new Promise(resolve => setImmediate(resolve));
+    dispatchForce({
+      type: 'SHIP_ROUTES_ROUTE',
+      data: { id: 'r3', naturalId: 'RT-TEST-3', name: null, repeats: false, waypoints: [] },
+    });
+    await new Promise(resolve => setImmediate(resolve));
+    dispatchForce({
+      type: 'SHIP_ROUTES_ROUTE',
+      data: {
+        id: 'r3',
+        naturalId: 'RT-TEST-3',
+        name: null,
+        repeats: false,
+        waypoints: [wp('w2', 'OTHER|PLA,A'), wp('w1', 'HOME|STA,CX')],
+      },
+    });
+    await reversed;
+  },
+);
+
+await check('RT writer repairs missing step edits after partial batch quiet timeout', async () => {
+  socketMessages.length = 0;
+  fixture.stations.CX = { address: { encoded: 'HOME|STA,CX' } };
+  fixture.materials.H2O = { id: 'water', weight: 1, volume: 1 };
+  const waypoints = [
+    {
+      location: 'CX',
+      steps: [
+        { kind: 'load', ticker: 'H2O', amount: 12 },
+        { kind: 'load', ticker: 'H2O', amount: 15 },
+      ],
+    },
+  ];
+  const signal = new AbortController().signal;
+  const checkedRoute = await checkNativeRoute(waypoints, signal);
+  const written = writeNativeRouteBySocket(
+    {
+      waypoints,
+      legs: [{ fuelPercent: 25 }],
+      name: '',
+      existingRouteIds: new Set(),
+      checkedRoute,
+    },
+    signal,
+    () => {},
+  );
+  const route = { id: 'r4', naturalId: 'RT-TEST-4', name: null, repeats: false, waypoints: [] };
+  await new Promise(resolve => setImmediate(resolve));
+  dispatchForce({ type: 'SHIP_ROUTES_ROUTE', data: structuredClone(route) });
+  await new Promise(resolve => setImmediate(resolve));
+  const wp = {
+    id: 'w1',
+    destination: 'HOME|STA,CX',
+    landing: true,
+    fuelUsageFactor: 0.25,
+    reactorUsageFactor: 0.5,
+    preferences: { ftlPreference: 'LEAST_JUMPS', useGateways: true },
+    steps: [],
+  };
+  route.waypoints.push(wp);
+  dispatchForce({ type: 'SHIP_ROUTES_ROUTE', data: structuredClone(route) });
+  await new Promise(resolve => setImmediate(resolve));
+  const s1 = {
+    id: 's1',
+    type: 'LOAD',
+    material: { id: 'water' },
+    minimum: { type: 'ABSOLUTE', units: 1 },
+    maximum: { type: 'ABSOLUTE', units: 1 },
+    retain: 0,
+  };
+  const s2 = {
+    id: 's2',
+    type: 'LOAD',
+    material: { id: 'water' },
+    minimum: { type: 'ABSOLUTE', units: 1 },
+    maximum: { type: 'ABSOLUTE', units: 1 },
+    retain: 0,
+  };
+  wp.steps.push(s1, s2);
+  dispatchForce({ type: 'SHIP_ROUTES_ROUTE', data: structuredClone(route) });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(socketMessages.length, 6);
+  // Only s1 lands in the batch response; s2 must be repaired after the quiet window.
+  s1.minimum.units = 12;
+  s1.maximum.units = 12;
+  dispatchForce({ type: 'SHIP_ROUTES_ROUTE', data: structuredClone(route) });
+  while (socketMessages.length < 7) {
+    await new Promise(resolve => setTimeout(resolve, 50));
+  }
+  const repair = socketMessages.at(-1);
+  assert.equal(repair.messageType, 'SHIP_ROUTES_EDIT_LOAD_STEP');
+  assert.equal(repair.payload.stepId, 's2');
+  assert.equal(repair.payload.maximum.units, 15);
+  s2.minimum.units = 15;
+  s2.maximum.units = 15;
+  dispatchForce({ type: 'SHIP_ROUTES_ROUTE', data: structuredClone(route) });
+  const result = await written;
+  assert.equal(result.routeId, 'r4');
+  assert.equal(socketMessages.length, 7);
+});
 
 function nativeCargoUpdateFixture() {
   const route = nativeRouteServer([
@@ -2877,63 +3082,66 @@ await check('RT cargo preview rejects different steps and different flight setti
   assert.equal(planNativeRouteCargoUpdate(different, plan), undefined);
 });
 
-await check('RT cargo update writes only changed amounts to existing step IDs', async () => {
-  socketMessages.length = 0;
-  const { route, plan } = nativeCargoUpdateFixture();
-  const changes = planNativeRouteCargoUpdate(route, plan);
-  let started = 0;
-  const written = updateNativeRouteCargo(
-    route.id,
-    plan,
-    changes,
-    () => true,
-    () => started++,
-  );
-  await new Promise(resolve => setImmediate(resolve));
-  assert.equal(socketMessages.at(-1).messageType, 'SHIP_ROUTES_GET_ROUTES');
-  dispatchForce({ type: 'SHIP_ROUTES_ROUTES', data: { routes: [structuredClone(route)] } });
-  for (const [index, change] of changes.entries()) {
-    await new Promise(resolve => setImmediate(resolve));
-    const { messageType, payload } = socketMessages.at(-1);
-    assert.equal(
-      messageType,
-      index === 0 ? 'SHIP_ROUTES_EDIT_UNLOAD_STEP' : 'SHIP_ROUTES_EDIT_LOAD_STEP',
-    );
-    assert.equal(payload.routeId, 'route-1');
-    assert.equal(payload.stepId, index === 0 ? 'return' : 'base-load');
-    assert.equal(payload.minimum.units, index === 0 ? 0 : 5);
-    assert.equal(payload.maximum.units, 5);
-    const step = route.waypoints[index].steps.find(step => step.id === change.stepId);
-    step.minimum.units = payload.minimum.units;
-    step.maximum.units = payload.maximum.units;
-    dispatchForce({ type: 'SHIP_ROUTES_ROUTE', data: structuredClone(route) });
-  }
-  assert.equal((await written).naturalId, 'RT-A-1');
-  assert.equal(started, 1);
-  assert.equal(socketMessages.length, 3);
-  assert.deepEqual(planNativeRouteCargoUpdate(route, plan), []);
-
-  const resync = updateNativeRouteCargo(
-    route.id,
-    plan,
-    [],
-    () => true,
-    () => assert.fail('unexpected write'),
-  );
-  await new Promise(resolve => setImmediate(resolve));
-  dispatchForce({ type: 'SHIP_ROUTES_ROUTES', data: { routes: [structuredClone(route)] } });
-  assert.equal((await resync).id, route.id);
-  assert.equal(socketMessages.length, 4);
-  assert.equal(socketMessages.at(-1).messageType, 'SHIP_ROUTES_GET_ROUTES');
-});
-
 await check(
-  'RT cargo update rechecks preview and stops if a ship is assigned mid-write',
+  'RT cargo update writes only changed amounts to existing step IDs in batch',
   async () => {
     socketMessages.length = 0;
     const { route, plan } = nativeCargoUpdateFixture();
     const changes = planNativeRouteCargoUpdate(route, plan);
-    let unassigned = true;
+    let started = 0;
+    const written = updateNativeRouteCargo(
+      route.id,
+      plan,
+      changes,
+      () => true,
+      () => started++,
+    );
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(socketMessages.at(-1).messageType, 'SHIP_ROUTES_GET_ROUTES');
+    dispatchForce({ type: 'SHIP_ROUTES_ROUTES', data: { routes: [structuredClone(route)] } });
+    await new Promise(resolve => setImmediate(resolve));
+    const edits = socketMessages.slice(1);
+    assert.deepEqual(
+      edits.map(x => x.messageType),
+      ['SHIP_ROUTES_EDIT_UNLOAD_STEP', 'SHIP_ROUTES_EDIT_LOAD_STEP'],
+    );
+    for (const [index, change] of changes.entries()) {
+      const { payload } = edits[index];
+      assert.equal(payload.routeId, 'route-1');
+      assert.equal(payload.stepId, index === 0 ? 'return' : 'base-load');
+      assert.equal(payload.minimum.units, index === 0 ? 0 : 5);
+      assert.equal(payload.maximum.units, 5);
+      const step = route.waypoints[index].steps.find(step => step.id === change.stepId);
+      step.minimum.units = payload.minimum.units;
+      step.maximum.units = payload.maximum.units;
+    }
+    dispatchForce({ type: 'SHIP_ROUTES_ROUTE', data: structuredClone(route) });
+    assert.equal((await written).naturalId, 'RT-A-1');
+    assert.equal(started, 1);
+    assert.equal(socketMessages.length, 3);
+    assert.deepEqual(planNativeRouteCargoUpdate(route, plan), []);
+
+    const resync = updateNativeRouteCargo(
+      route.id,
+      plan,
+      [],
+      () => true,
+      () => assert.fail('unexpected write'),
+    );
+    await new Promise(resolve => setImmediate(resolve));
+    dispatchForce({ type: 'SHIP_ROUTES_ROUTES', data: { routes: [structuredClone(route)] } });
+    assert.equal((await resync).id, route.id);
+    assert.equal(socketMessages.length, 4);
+    assert.equal(socketMessages.at(-1).messageType, 'SHIP_ROUTES_GET_ROUTES');
+  },
+);
+
+await check(
+  'RT cargo update rechecks preview and stops between batches if a ship is assigned mid-write',
+  async () => {
+    socketMessages.length = 0;
+    const { route, plan } = nativeCargoUpdateFixture();
+    const changes = planNativeRouteCargoUpdate(route, plan);
     const changedRoute = structuredClone(route);
     changedRoute.waypoints[0].steps[0].maximum.units = 6;
     const stale = assert.rejects(
@@ -2951,28 +3159,59 @@ await check(
     await stale;
     assert.equal(socketMessages.length, 1);
 
+    // 21 changes split into two batches (20 + 1); assigning a ship after batch 1 stops batch 2.
+    socketMessages.length = 0;
+    const bigRoute = nativeRouteServer([{ location: 'CX', fuelPercent: 25 }]);
+    const bigSteps = [];
+    for (let i = 0; i < 21; i++) {
+      bigRoute.waypoints[0].steps.push({
+        id: `s-${i}`,
+        type: 'LOAD',
+        material: { id: 'water', ticker: 'H2O' },
+        minimum: { type: 'ABSOLUTE', units: 10 },
+        maximum: { type: 'ABSOLUTE', units: 10 },
+        retain: 0,
+      });
+      bigSteps.push({ kind: 'load', ticker: 'H2O', amount: 11 + i });
+    }
+    const bigPlan = {
+      waypoints: [{ location: 'CX', steps: bigSteps }],
+      legs: [{ fuelPercent: 25 }],
+      checkedRoute: {
+        issues: [],
+        addresses: new Map([['CX', 'S|PLA|STA,CX']]),
+        materialIds: new Map([['H2O', 'water']]),
+      },
+    };
+    const bigChanges = planNativeRouteCargoUpdate(bigRoute, bigPlan);
+    assert.equal(bigChanges.length, 21);
+    let unassigned = true;
     const partial = assert.rejects(
       updateNativeRouteCargo(
-        route.id,
-        plan,
-        changes,
+        bigRoute.id,
+        bigPlan,
+        bigChanges,
         () => unassigned,
         () => {},
       ),
       /无法确认原生 RT 未分配/,
     );
     await new Promise(resolve => setImmediate(resolve));
-    dispatchForce({ type: 'SHIP_ROUTES_ROUTES', data: { routes: [structuredClone(route)] } });
+    dispatchForce({ type: 'SHIP_ROUTES_ROUTES', data: { routes: [structuredClone(bigRoute)] } });
     await new Promise(resolve => setImmediate(resolve));
-    assert.equal(socketMessages.at(-1).payload.stepId, 'return');
-    route.waypoints[0].steps[0].maximum.units = 5;
+    assert.equal(socketMessages.length, 21);
+    for (let i = 0; i < 20; i++) {
+      const step = bigRoute.waypoints[0].steps[i];
+      step.minimum.units = 11 + i;
+      step.maximum.units = 11 + i;
+    }
     unassigned = false;
-    dispatchForce({ type: 'SHIP_ROUTES_ROUTE', data: structuredClone(route) });
+    dispatchForce({ type: 'SHIP_ROUTES_ROUTE', data: structuredClone(bigRoute) });
     await partial;
-    assert.equal(socketMessages.length, 3);
+    assert.equal(socketMessages.length, 21);
     assert.deepEqual(
-      planNativeRouteCargoUpdate(route, plan).map(x => x.stepId),
-      ['base-load'],
+      planNativeRouteCargoUpdate(bigRoute, bigPlan).map(x => x.stepId),
+      ['s-20'],
     );
   },
 );

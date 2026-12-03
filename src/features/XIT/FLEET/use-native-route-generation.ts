@@ -1,4 +1,5 @@
 import { computeNativeRouteFuel } from './native-route-fuel';
+import { gameRouteDefinitions } from './native-route-live';
 import {
   DEFAULT_WAYPOINT_FUEL_PERCENT,
   withOriginRefuels,
@@ -195,11 +196,17 @@ export function useNativeRouteGeneration(): NativeRouteGenerationController {
           };
         });
         const total = session.waypoints.length;
+        const existingRouteIds =
+          gameRouteDefinitions.value === undefined
+            ? undefined
+            : new Set(gameRouteDefinitions.value.map(x => x.id));
         const result = await writeNativeRouteBySocket(
           {
             waypoints: session.waypoints,
             legs,
             name: state.chainName,
+            repeats: state.loop ? true : undefined,
+            existingRouteIds,
             checkedRoute: session.generation.checkedRoute,
           },
           abort.signal,
@@ -227,7 +234,7 @@ export function useNativeRouteGeneration(): NativeRouteGenerationController {
         state.createdRoute = { id: result.routeId, naturalId: result.naturalId };
         const warnings = [...state.warnings, ...result.warnings];
         let repeats = result.repeats;
-        if (state.loop) {
+        if (state.loop && repeats !== true) {
           state.phase = 'enable-loop';
           state.status = '正在开启循环执行';
           try {
