@@ -2055,13 +2055,13 @@ html:not([data-rp-theme]) option {
 
 /* 原样主题下的渐进增强：原生 <select> 展开列表同步走 --rp-pop-* 浮层样式。 */
 @supports (appearance: base-select) {
-  html:not([data-rp-theme]) select,
-  html:not([data-rp-theme]) select::picker(select) {
+  html:not([data-rp-theme]) select {
     appearance: base-select;
+    align-items: center;
   }
 
-  html:not([data-rp-theme]) select {
-    align-items: center;
+  html:not([data-rp-theme]) select::picker(select) {
+    appearance: base-select;
   }
 
   html:not([data-rp-theme]) select::picker-icon {

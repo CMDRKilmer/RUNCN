@@ -127,11 +127,13 @@ const jumpOriginSuggestions = computed(() => {
   const query = jumpOriginText.value.trim().toLowerCase();
   if (query === '') {
     const bases: { value: string; label: string }[] = [];
+    const seen = new Set<string>();
     for (const site of sitesStore.all.value ?? []) {
       const id = getEntityNaturalIdFromAddress(site.address);
-      if (id === undefined) {
+      if (id === undefined || seen.has(id)) {
         continue;
       }
+      seen.add(id);
       const name = getEntityNameFromAddress(site.address);
       bases.push({
         value: id,
@@ -1169,7 +1171,7 @@ function topResources(planet: SearchPlanet) {
             </button>
             <SuggestInput
               v-model="jumpOriginText"
-              v-floating-tip="'输入星球 ID、星球名或星系 ID 作跃迁起点；留空使用左侧交易所快捷按钮'"
+              tooltip="输入星球 ID、星球名或星系 ID 作跃迁起点；留空使用左侧交易所快捷按钮"
               :options="jumpOriginSuggestions"
               :class="[
                 $style.jumpOriginInput,

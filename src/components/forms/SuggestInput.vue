@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { useId, type CSSProperties } from 'vue';
+import { vFloatingTip } from '@src/utils/floating-tooltip';
 
 export interface SuggestOption {
   value: string;
@@ -14,10 +15,11 @@ const props = withDefaults(
   defineProps<{
     options: SuggestOption[];
     placeholder?: string;
+    tooltip?: string;
     minMenuWidth?: number;
     disabled?: boolean;
   }>(),
-  { placeholder: '', minMenuWidth: 200, disabled: false },
+  { placeholder: '', tooltip: undefined, minMenuWidth: 200, disabled: false },
 );
 
 const VIEWPORT_GAP = 8;
@@ -136,7 +138,7 @@ function onInput() {
 }
 
 function onKeyDown(e: KeyboardEvent) {
-  if (props.disabled) {
+  if (props.disabled || e.isComposing || e.keyCode === 229) {
     return;
   }
   const count = props.options.length;
@@ -168,10 +170,10 @@ function onKeyDown(e: KeyboardEvent) {
     void nextTick(scrollActiveIntoView);
     return;
   }
-  if (e.key === 'Enter' && isMenuVisible.value && !e.isComposing) {
+  if (e.key === 'Enter' && isMenuVisible.value) {
+    e.preventDefault();
     const picked = activeIndex.value >= 0 ? props.options.at(activeIndex.value) : undefined;
     if (picked !== undefined) {
-      e.preventDefault();
       selectOption(picked.value);
     } else {
       closeMenu();
@@ -212,7 +214,7 @@ function onDocumentFocusIn(e: FocusEvent) {
 
 function onWindowScroll(e: Event) {
   const target = e.target as Node | null;
-  if (target && menuRef.value?.contains(target)) {
+  if (target && (rootRef.value?.contains(target) || menuRef.value?.contains(target))) {
     return;
   }
   closeMenu();
@@ -277,6 +279,7 @@ onBeforeUnmount(() => {
       ref="inputRef"
       v-bind="$attrs"
       v-model="model"
+      v-floating-tip="tooltip"
       type="text"
       role="combobox"
       aria-autocomplete="list"
@@ -304,7 +307,7 @@ onBeforeUnmount(() => {
         <li
           v-for="(option, idx) in options"
           :id="optionId(idx)"
-          :key="option.value"
+          :key="`${idx}-${option.value}`"
           role="option"
           class="rp-select-option"
           :aria-selected="option.value === model"
