@@ -21,6 +21,7 @@ export function openBasePlan(plan: UserData.BasePlan) {
   ws.buildings = plan.buildings;
   ws.experts = plan.experts;
   ws.cogcIndustry = plan.cogcIndustry;
+  ws.corporateHq = plan.corporateHq ?? false;
   ws.customInputPrices = plan.customInputPrices;
   ws.customOutputPrices = plan.customOutputPrices;
   ws.customWfPrices = plan.customWfPrices;

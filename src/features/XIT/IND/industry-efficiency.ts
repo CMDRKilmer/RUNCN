@@ -1,6 +1,7 @@
 import { EXPERT_BONUSES } from '@src/core/experts';
 import type { FioBuilding } from '@src/features/XIT/PLAN/fio-buildings';
 import { wfTiers } from '@src/features/XIT/PLAN/plan-housing';
+import { HQ_BONUSES } from '@src/features/XIT/PLAN/plan-production';
 
 export const BASE_EXPERT_LIMIT = 6;
 export const INDUSTRY_EXPERT_LIMIT = EXPERT_BONUSES.length - 1;
@@ -28,14 +29,6 @@ export function allocateIndustryExperts(
   }
   return counts;
 }
-
-const HQ_BONUSES: Record<string, Partial<Record<string, number>>> = {
-  AI: { ELECTRONICS: 0.1 },
-  CI: { MANUFACTURING: 0.1 },
-  IC: { AGRICULTURE: 0.06, FOOD_INDUSTRIES: 0.04 },
-  NC: { METALLURGY: 0.04, CONSTRUCTION: 0.06 },
-  OUT: { CHEMISTRY: 0.04, FUEL_REFINING: 0.04, RESOURCE_EXTRACTION: 0.04 },
-};
 
 export interface IndustryBonuses {
   experts: number;

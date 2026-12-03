@@ -4,9 +4,13 @@ import PrunLink from '@src/components/PrunLink.vue';
 import PrunButton from '@src/components/PrunButton.vue';
 import { getExchangeOptions } from '@src/features/XIT/CART/cart-utils';
 import { planetsStore } from '@src/infrastructure/prun-api/data/planets';
+import { sitesStore } from '@src/infrastructure/prun-api/data/sites';
+import { companyStore } from '@src/infrastructure/prun-api/data/company';
+import { getEntityNaturalIdFromAddress } from '@src/infrastructure/prun-api/data/addresses';
 import { materialsStore } from '@src/infrastructure/prun-api/data/materials';
 import { fixed02 } from '@src/utils/format';
 import { comparePlanAtMarket } from './plan-comparison';
+import { type PlanCompanyHq } from './plan-production';
 import { loadPlanetEnvironment, type PlanetEnvironment } from './plan-planet';
 import { fioBuildingsStore, loadFioBuildings } from './fio-buildings';
 import { loadWorkforceNeeds, workforceNeedsStore } from './workforce-needs';
@@ -16,11 +20,74 @@ const firstId = ref(plans.value[0]?.id ?? '');
 const secondId = ref(plans.value[1]?.id ?? '');
 const first = computed(() => plans.value.find(x => x.id === firstId.value));
 const second = computed(() => plans.value.find(x => x.id === secondId.value));
-const markets = computed(() => getExchangeOptions());
-const market = ref(markets.value[0]?.value ?? 'IC1');
+const markets = computed(() => [
+  { label: '全宇宙均价 (UNIVERSE)', value: 'UNIVERSE' },
+  ...getExchangeOptions(),
+]);
+const market = ref('UNIVERSE');
 const environments = shallowRef(new Map<string, PlanetEnvironment>());
 const loadingEnvironment = ref(false);
 const refresh = ref(0);
+
+const hqId = computed(() =>
+  getEntityNaturalIdFromAddress(companyStore.value?.headquarters?.address),
+);
+const hqPlanet = shallowRef<{ id: string; faction: string | null | undefined }>();
+
+watch(
+  [hqId, refresh],
+  async ([id], _, onCleanup) => {
+    let active = true;
+    onCleanup(() => {
+      active = false;
+    });
+    if (id === undefined) {
+      hqPlanet.value = undefined;
+      return;
+    }
+    const env = await loadPlanetEnvironment(id);
+    if (active) {
+      hqPlanet.value = { id, faction: env?.factionCode };
+    }
+  },
+  { immediate: true },
+);
+
+const companyHq = computed<PlanCompanyHq | undefined>(() => {
+  const current = companyStore.value?.headquarters;
+  const location = hqPlanet.value;
+  if (
+    current === undefined ||
+    location === undefined ||
+    location.id !== hqId.value ||
+    location.faction === undefined ||
+    !Number.isFinite(current.basePermits) ||
+    current.basePermits <= 0 ||
+    !Number.isFinite(current.usedBasePermits) ||
+    current.usedBasePermits < 0
+  ) {
+    return undefined;
+  }
+  return {
+    faction: location.faction,
+    usedPermits: current.usedBasePermits,
+    totalPermits: current.basePermits,
+  };
+});
+
+function addedPermitsFor(plan: UserData.BasePlan) {
+  const targetPermits = Math.max(1, plan.permits);
+  const input = plan.planet.trim();
+  if (!input) {
+    return targetPermits;
+  }
+  const naturalId = planetsStore.find(input)?.naturalId ?? input;
+  const existingSite = sitesStore.getByPlanetNaturalId(naturalId);
+  if (existingSite !== undefined) {
+    return Math.max(0, targetPermits - existingSite.investedPermits);
+  }
+  return targetPermits;
+}
 
 function loadData() {
   void loadFioBuildings();
@@ -60,12 +127,18 @@ watch(
 const left = computed(
   () =>
     first.value &&
-    comparePlanAtMarket(first.value, environments.value.get(first.value.planet), market.value),
+    comparePlanAtMarket(first.value, environments.value.get(first.value.planet), market.value, {
+      companyHq: companyHq.value,
+      addedPermits: addedPermitsFor(first.value),
+    }),
 );
 const right = computed(
   () =>
     second.value &&
-    comparePlanAtMarket(second.value, environments.value.get(second.value.planet), market.value),
+    comparePlanAtMarket(second.value, environments.value.get(second.value.planet), market.value, {
+      companyHq: companyHq.value,
+      addedPermits: addedPermitsFor(second.value),
+    }),
 );
 const purchases = computed(() => {
   const a = left.value?.purchases;
