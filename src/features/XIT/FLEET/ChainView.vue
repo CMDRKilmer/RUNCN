@@ -2689,24 +2689,6 @@ function flightTotalText(shipId: string): string {
   margin: 0;
 }
 
-/* 产业链组下拉：与项目其它下拉框一致的游戏风格外观（同 PlanetRow/ARB 样式），
-   避免 SelectInput 的裸原生 select 外观突兀。 */
-.groupSelect :global(select) {
-  box-sizing: border-box;
-  padding: 2px 6px;
-  border: 1px solid rgb(61, 74, 84);
-  background: rgb(26, 33, 38);
-  color: rgb(226, 230, 233);
-  font: inherit;
-  outline: none;
-}
-
-.groupSelect :global(select:focus) {
-  border-color: rgb(var(--rp-accent-rgb));
-  box-shadow: inset 0 0 0 1px rgb(var(--rp-accent-rgb));
-  background: rgb(30, 38, 44);
-}
-
 .barLabel {
   color: #8a9aa8;
   white-space: nowrap;

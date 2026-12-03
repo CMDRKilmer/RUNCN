@@ -892,7 +892,6 @@ html[data-rp-dark][data-rp-theme][data-rp-theme]
     [class*='MainState__container'],
     [class*='Frame__foot'],
     [class*='StaticInput__static'],
-    [class*='MenuHeadItem__menu'],
     [class*='MenuHeadItem__selector']
   ) {
   background-color: var(--rp-cc-surface) !important;
@@ -1298,45 +1297,313 @@ html[data-rp-rte-compact] .rp-command-RTE [class*='Waypoints__container'] {
 }
 
 /* ============================================================
-   原生「建议列表」下拉（AddressSelector / MaterialSelector / PanelSelector /
-   UserSelector 共用 `suggestions__*` 通用类）统一换主题 token 配色。
-   游戏原生把容器写成近黑底、高亮项写成 rgb(240,240,240)（浅色主题下与浅底
-   几乎同色，看不出选中项）。改用 --rp-cc-* 后深/浅主题都拿到同源对比度：
-   容器=surface、普通项=text-primary、高亮项=table-row-selected 底 + 强调色描边。
-   三重 [data-rp-theme] 把特异性抬到 (0,3,1)，压过游戏带 !important 的同类规则。
+   统一浮层（下拉列表 / 悬浮气泡）语义变量与通用样式
+   · 仅在 html:not([data-rp-theme]) 写原样深色兜底值；
+   · 自定义主题一律由 --rp-cc-* + color-mix() 派生，零颜色字面量，
+     不会被 theme.ts 的 CSSOM 扫描二次重映射，且新增主题自动生效。
+   · 主题微调用双属性前缀（html[data-rp-theme='x'][data-rp-theme]），
+     避免命中 theme-palette.ts 的精确色板块正则。
    ============================================================ */
-/* 注意必须限定 :not(:empty)：游戏会把这些容器常驻在 DOM 里，收起时内容清空但
+html:not([data-rp-theme]) {
+  --rp-pop-bg: rgba(28, 37, 46, 0.97);
+  --rp-pop-header-bg: #24303c;
+  --rp-pop-text: #dce3ea;
+  --rp-pop-text-secondary: #9aa8b6;
+  --rp-pop-text-muted: #788796;
+  --rp-pop-link: #68b5e8;
+  --rp-pop-border: #3d4f60;
+  --rp-pop-border-subtle: #2b3844;
+  --rp-pop-hover: #273543;
+  --rp-pop-selected: rgba(247, 166, 0, 0.16);
+  --rp-pop-accent: #f7a600;
+  --rp-pop-shadow: 0 10px 28px rgba(0, 0, 0, 0.58), 0 2px 6px rgba(0, 0, 0, 0.35);
+  --rp-pop-inner-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.07);
+  --rp-pop-radius: 5px;
+  --rp-pop-item-radius: 3px;
+  --rp-ctrl-bg: #18232d;
+  --rp-ctrl-border: #3d4f60;
+  --rp-ctrl-border-strong: #536878;
+  --rp-ctrl-focus: #f7a600;
+  --rp-ctrl-ring: rgba(247, 166, 0, 0.24);
+  --rp-ctrl-radius: 3px;
+}
+
+html[data-rp-theme] {
+  --rp-pop-bg: color-mix(in srgb, var(--rp-cc-surface) 97%, transparent);
+  --rp-pop-header-bg: var(--rp-cc-surface-alt);
+  --rp-pop-text: var(--rp-cc-text-primary);
+  --rp-pop-text-secondary: var(--rp-cc-text-secondary);
+  --rp-pop-text-muted: var(--rp-cc-text-muted);
+  --rp-pop-link: var(--rp-cc-text-link);
+  --rp-pop-border: var(--rp-cc-border-default);
+  --rp-pop-border-subtle: var(--rp-cc-border-subtle);
+  --rp-pop-hover: var(--rp-cc-table-row-hover);
+  --rp-pop-selected: var(--rp-cc-table-row-selected);
+  --rp-pop-accent: var(--rp-cc-accent-line);
+  --rp-pop-shadow: var(--rp-cc-shadow-popover);
+  --rp-pop-inner-highlight: inset 0 1px 0
+    color-mix(in srgb, var(--rp-cc-text-inverse) 70%, transparent);
+  --rp-pop-radius: 6px;
+  --rp-pop-item-radius: 4px;
+  --rp-ctrl-bg: var(--rp-cc-control-bg);
+  --rp-ctrl-border: var(--rp-cc-control-border);
+  --rp-ctrl-border-strong: var(--rp-cc-control-border-strong);
+  --rp-ctrl-focus: var(--rp-cc-control-focus);
+  --rp-ctrl-ring: var(--rp-cc-ring-halo);
+  --rp-ctrl-radius: 4px;
+}
+
+html[data-rp-dark][data-rp-theme] {
+  --rp-pop-bg: color-mix(in srgb, var(--rp-cc-surface-alt) 92%, var(--rp-cc-surface));
+  --rp-pop-header-bg: var(--rp-cc-surface-alt);
+  --rp-pop-inner-highlight: inset 0 1px 0
+    color-mix(in srgb, var(--rp-cc-text-primary) 10%, transparent);
+}
+
+html[data-rp-theme='htb'][data-rp-theme] {
+  --rp-pop-radius: 4px;
+  --rp-pop-item-radius: 3px;
+  --rp-ctrl-radius: 3px;
+}
+
+html[data-rp-theme='nebula'][data-rp-theme] {
+  --rp-pop-shadow:
+    var(--rp-cc-shadow-popover),
+    0 0 0 1px color-mix(in srgb, var(--rp-cc-accent-line) 22%, transparent);
+}
+
+/* 插件自绘悬浮气泡（Tooltip.vue 与 floating-tooltip.ts 共用外观） */
+.rp-tooltip-portal,
+.rp-floating-tooltip {
+  position: fixed;
+  z-index: 2147483647;
+  box-sizing: border-box;
+  width: max-content;
+  padding: 6px 10px;
+  border: 1px solid var(--rp-pop-border);
+  border-radius: var(--rp-pop-radius);
+  background: var(--rp-pop-bg);
+  color: var(--rp-pop-text);
+  box-shadow: var(--rp-pop-shadow), var(--rp-pop-inner-highlight);
+  backdrop-filter: blur(8px);
+  font-size: 11.5px;
+  font-weight: 400;
+  line-height: 1.45;
+  letter-spacing: 0.01em;
+  text-align: left;
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+  opacity: 0;
+  transform: translateY(3px);
+  pointer-events: none;
+  transition:
+    opacity 110ms ease,
+    transform 110ms ease;
+}
+
+.rp-tooltip-portal[data-rp-visible='on'],
+.rp-floating-tooltip[data-rp-visible='on'] {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+.rp-tooltip-portal[data-rp-visible='on'] {
+  pointer-events: auto;
+}
+
+/* 自定义 SelectInput 下拉触发器与浮层菜单（Chrome / Edge / Firefox 外观完全一致） */
+.rp-select-trigger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  width: 100%;
+  min-height: 22px;
+  padding: 3px 8px;
+  box-sizing: border-box;
+  border: 1px solid var(--rp-ctrl-border);
+  border-radius: var(--rp-ctrl-radius);
+  background: var(--rp-ctrl-bg);
+  color: var(--rp-pop-text);
+  font-family: inherit;
+  font-size: inherit;
+  line-height: 1.3;
+  text-align: left;
+  cursor: pointer;
+  transition:
+    border-color 120ms ease,
+    box-shadow 120ms ease,
+    background-color 120ms ease;
+}
+
+.rp-select-trigger:hover:not(:disabled) {
+  border-color: var(--rp-ctrl-border-strong);
+}
+
+.rp-select-trigger:focus-visible,
+.rp-select-trigger[aria-expanded='true'] {
+  outline: none;
+  border-color: var(--rp-ctrl-focus);
+  box-shadow: 0 0 0 2px var(--rp-ctrl-ring);
+}
+
+.rp-select-trigger:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.rp-select-label {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rp-select-chevron {
+  flex: 0 0 auto;
+  width: 11px;
+  height: 11px;
+  color: var(--rp-pop-text-secondary);
+  transition:
+    transform 140ms ease,
+    color 120ms ease;
+}
+
+.rp-select-trigger[aria-expanded='true'] .rp-select-chevron {
+  transform: rotate(180deg);
+  color: var(--rp-pop-accent);
+}
+
+.rp-select-menu {
+  position: fixed;
+  z-index: 2147483600;
+  margin: 0;
+  padding: 4px;
+  list-style: none;
+  box-sizing: border-box;
+  max-height: 260px;
+  overflow-y: auto;
+  border: 1px solid var(--rp-pop-border);
+  border-radius: var(--rp-pop-radius);
+  background: var(--rp-pop-bg);
+  color: var(--rp-pop-text);
+  box-shadow: var(--rp-pop-shadow), var(--rp-pop-inner-highlight);
+  backdrop-filter: blur(8px);
+}
+
+.rp-select-option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 8px;
+  border-radius: var(--rp-pop-item-radius);
+  color: var(--rp-pop-text);
+  font-size: 12px;
+  line-height: 1.35;
+  cursor: pointer;
+  user-select: none;
+  transition: background-color 80ms ease;
+}
+
+.rp-select-option:hover,
+.rp-select-option[data-rp-active='on'] {
+  background: var(--rp-pop-hover);
+}
+
+.rp-select-option[aria-selected='true'] {
+  background: var(--rp-pop-selected);
+  box-shadow: inset 2.5px 0 0 var(--rp-pop-accent);
+  font-weight: 500;
+}
+
+.rp-select-check {
+  flex: 0 0 auto;
+  color: var(--rp-pop-accent);
+  font-size: 11px;
+  line-height: 1;
+}
+
+/* Firefox 不支持 ::-webkit-scrollbar，用标准 thin 滚动条保持列表清爽。 */
+@supports not selector(::-webkit-scrollbar) {
+  .rp-select-menu,
+  [class*='AddressPicker__dropdown'],
+  [class*='MaterialPicker__dropdown'] {
+    scrollbar-width: thin !important;
+    scrollbar-color: var(--rp-skin-scroll-thumb, var(--rp-pop-border)) transparent !important;
+  }
+}
+
+/* ============================================================
+   原生「建议列表」下拉（AddressSelector / MaterialSelector / PanelSelector /
+   UserSelector 共用 `suggestions__*` 通用类）统一换浮层语义变量配色。
+   注意必须限定 :not(:empty)：游戏会把这些容器常驻在 DOM 里，收起时内容清空但
    节点仍在（宽度有、高度靠 1px 边框撑出 2px，且是 position:fixed）。若不排除
    空容器，给它设的边框+底色会在界面上留下一条 2px 灰线，而且因为是 fixed，
-   拖动窗口时它不跟随、停在原地。只对有候选内容的容器上色。 */
+   拖动窗口时它不跟随、停在原地。只对有候选内容的容器上色。
+   ============================================================ */
 html[data-rp-theme][data-rp-theme][data-rp-theme]
   [class*='suggestions__suggestionsContainer']:not(:empty) {
-  background: var(--rp-cc-surface) !important;
-  color: var(--rp-cc-text-primary) !important;
-  border: 1px solid var(--rp-cc-border-default) !important;
-  box-shadow: var(--rp-cc-shadow-popover) !important;
+  background: var(--rp-pop-bg) !important;
+  color: var(--rp-pop-text) !important;
+  border: 1px solid var(--rp-pop-border) !important;
+  border-radius: var(--rp-pop-radius) !important;
+  box-shadow: var(--rp-pop-shadow), var(--rp-pop-inner-highlight) !important;
+  backdrop-filter: blur(8px);
+  padding: 4px !important;
+  box-sizing: border-box;
+  scrollbar-width: thin;
+  scrollbar-color: var(--rp-skin-scroll-thumb) transparent;
 }
-/* 分组标题（“搜索结果”“最近联系人”等）降为次级色，仍保持可读。 */
+html[data-rp-theme][data-rp-theme][data-rp-theme]
+  [class*='suggestions__suggestionsContainer']:not(:empty)::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+  background: transparent;
+}
+html[data-rp-theme][data-rp-theme][data-rp-theme]
+  [class*='suggestions__suggestionsContainer']:not(:empty)::-webkit-scrollbar-thumb {
+  background-color: var(--rp-skin-scroll-thumb);
+  border-radius: 3px;
+}
+/* 分组标题（“搜索结果”“最近联系人”等）弱化为次级小标题，并给后续分组补分隔线。 */
 html[data-rp-theme][data-rp-theme][data-rp-theme] [class*='suggestions__sectionTitle'] {
-  color: var(--rp-cc-text-secondary) !important;
+  color: var(--rp-pop-text-muted) !important;
+  font-size: 10px !important;
+  font-weight: 600 !important;
+  letter-spacing: 0.04em;
+  padding: 5px 8px 3px !important;
+  margin-top: 2px;
+  border-top: 1px solid var(--rp-pop-border-subtle);
 }
-/* 普通候选行：正文色（原生是 #999 灰，浅底上偏淡）。 */
+html[data-rp-theme][data-rp-theme][data-rp-theme]
+  [class*='suggestions__sectionContainer']:first-child
+  [class*='suggestions__sectionTitle'] {
+  margin-top: 0;
+  padding-top: 2px !important;
+  border-top: 0;
+}
+/* 普通候选行：圆角行 + 舒适内边距 + 平滑悬停反馈。 */
 html[data-rp-theme][data-rp-theme][data-rp-theme] [class*='suggestions__suggestion___'] {
-  color: var(--rp-cc-text-primary) !important;
+  color: var(--rp-pop-text) !important;
+  padding: 5px 8px !important;
+  border-radius: var(--rp-pop-item-radius) !important;
+  transition: background-color 80ms ease;
 }
-/* 高亮行：鼠标悬浮 / 键盘上下选中的那一项。用选中行底色 + 强调色描边，
-   保证浅色主题下也能一眼看出落在哪一项（原生只有极浅的灰）。 */
+/* 高亮行：柔底 + 左侧 2.5px 主题强调色条（取代生硬的 outline 线框）。 */
 html[data-rp-theme][data-rp-theme][data-rp-theme] [class*='suggestions__suggestionHighlighted'] {
-  background: var(--rp-cc-table-row-selected) !important;
-  color: var(--rp-cc-text-primary) !important;
-  outline: 1px solid var(--rp-cc-accent-line) !important;
-  outline-offset: -1px !important;
+  background: var(--rp-pop-selected) !important;
+  color: var(--rp-pop-text) !important;
+  outline: none !important;
+  box-shadow: inset 2.5px 0 0 var(--rp-pop-accent) !important;
 }
 /* 高亮行的补全片段（StringHighlight）保留强调色，避免整行同色后看不出匹配位置。 */
 html[data-rp-theme][data-rp-theme][data-rp-theme]
   [class*='suggestions__suggestionHighlighted']
   [class*='StringHighlight'] {
-  color: var(--rp-cc-text-link) !important;
+  color: var(--rp-pop-link) !important;
+  font-weight: 600;
 }
 
 /* ============================================================

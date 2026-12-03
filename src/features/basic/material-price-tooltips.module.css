@@ -3,39 +3,44 @@
   z-index: 2147483647;
   pointer-events: none;
   max-width: calc(100vw - 8px);
-  background: #222222;
-  border: 1px solid #2b485a;
-  box-shadow: 0 0 5px rgba(63, 162, 222, 0.5);
-  border-radius: 2px;
+  overflow: hidden;
+  background: var(--rp-pop-bg);
+  border: 1px solid var(--rp-pop-border);
+  box-shadow: var(--rp-pop-shadow), var(--rp-pop-inner-highlight);
+  backdrop-filter: blur(8px);
+  border-radius: var(--rp-pop-radius);
   font-family: 'Droid Sans', sans-serif;
-  font-size: 10px;
-  color: #bbbbbb;
+  font-size: 10.5px;
+  color: var(--rp-pop-text);
 }
 
 .title {
-  border-bottom: 1px solid #2b485a;
-  background-color: rgba(63, 162, 222, 0.15);
-  padding: 6px 8px;
-  font-size: 11px;
-  color: #dddddd;
+  border-bottom: 1px solid var(--rp-pop-border-subtle);
+  background-color: var(--rp-pop-header-bg);
+  padding: 6px 10px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--rp-pop-text);
 }
 
 .table {
   border-collapse: collapse;
   width: 100%;
+  background: transparent;
 }
 
 .table th,
 .table td {
-  padding: 3px 6px;
+  padding: 3px 8px;
   text-align: right;
   white-space: nowrap;
-  border-bottom: 1px solid #333333;
+  border-bottom: 1px solid var(--rp-pop-border-subtle);
 }
 
 .table th {
-  color: #8ab4d8;
-  font-weight: normal;
+  color: var(--rp-pop-text-secondary);
+  font-weight: 600;
+  background: transparent;
 }
 
 .table th:first-child,
@@ -44,37 +49,37 @@
 }
 
 .label {
-  color: #999999;
+  color: var(--rp-pop-text-secondary);
 }
 
 .value {
   font-variant-numeric: tabular-nums;
   /* 供给 / 需求的单行数量格，与价格行第一行保持同样的颜色和行高 */
-  color: #dddddd;
+  color: var(--rp-pop-text);
   line-height: 1.3;
 }
 
 /* 价格行第一行：单价 */
 .price {
-  color: #dddddd;
+  color: var(--rp-pop-text);
   line-height: 1.3;
 }
 
 /* 价格行第二行：按当前数量的合计金额；无数量时留空占位，保持价格行之间行高一致 */
 .total {
   min-height: 1em;
-  color: #8ab4d8;
-  font-size: 9px;
+  color: var(--rp-pop-link);
+  font-size: 9.5px;
   line-height: 1.3;
 }
 
 .empty {
-  padding: 6px 8px;
-  color: #888888;
+  padding: 8px 10px;
+  color: var(--rp-pop-text-muted);
 }
 
 .footer {
-  padding: 4px 8px;
-  color: #777777;
-  font-size: 9px;
+  padding: 5px 10px;
+  color: var(--rp-pop-text-muted);
+  font-size: 9.5px;
 }
