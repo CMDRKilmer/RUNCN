@@ -55,7 +55,9 @@ export function ensureSitesLoaded() {
   if (sitesStore.fetched.value) {
     return Promise.resolve();
   }
-  sitesLoadPromise ??= loadSites();
+  sitesLoadPromise ??= loadSites().finally(() => {
+    sitesLoadPromise = undefined;
+  });
   return sitesLoadPromise;
 }
 
@@ -71,9 +73,6 @@ async function loadSites() {
     await sleep(100);
   }
   done.value = true;
-  if (!sitesStore.fetched.value) {
-    sitesLoadPromise = undefined;
-  }
 }
 
 export function hasBase(planet: string): boolean {

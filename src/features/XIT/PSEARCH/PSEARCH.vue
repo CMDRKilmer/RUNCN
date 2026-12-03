@@ -98,7 +98,7 @@ const baseOrigins = computed(() => {
 });
 
 const jumpOriginOptions = computed(() => [
-  { value: '', label: '自选基地' },
+  { value: '', label: '不指定（按交易所）' },
   ...baseOrigins.value.map(x => ({ value: x.id, label: x.label })),
 ]);
 
