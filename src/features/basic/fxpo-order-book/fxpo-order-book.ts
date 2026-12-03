@@ -343,7 +343,9 @@ function mountAmountInput(form: Element) {
       const caret = proxy!.selectionStart ?? raw.length;
       const marksBefore = raw.slice(0, caret).replace(/[^\d.]/g, '').length;
       const { int, frac, hasDot } = splitAmount(raw);
-      if (int === '' && frac === '') {
+      // 只有「什么都没留下」才清空。先敲 `.` 时 int 与 frac 都是空、但 hasDot 为真，
+      // 不能当成空输入清掉，否则后续数字会被当成整数金额（`.2500` 变成 2,500）。
+      if (int === '' && frac === '' && !hasDot) {
         proxy!.value = '';
         changeInputValue(native, '');
         showLots(form, undefined);
