@@ -25,7 +25,7 @@ const props = withDefaults(
 const VIEWPORT_GAP = 8;
 const MENU_GAP = 3;
 const MAX_MENU_HEIGHT = 260;
-const HIDDEN_MENU_STYLE: CSSProperties = { visibility: 'hidden', top: '-9999px', left: '0px' };
+const HIDDEN_MENU_STYLE: CSSProperties = { visibility: 'hidden', top: '-9999px', left: '0' };
 
 const instanceId = useId();
 const listboxId = `rp-suggest-list-${instanceId}`;
@@ -135,6 +135,14 @@ function onClick() {
 function onInput() {
   activeIndex.value = -1;
   openMenu();
+}
+
+function onBlur() {
+  // 菜单未显示时全局监听未绑定，失焦须复位 open，防止异步候选到达后自行弹出；
+  // 菜单已显示时交由文档级 mousedown/focusin 关闭，避免拖动列表滚动条触发失焦误关。
+  if (!isMenuVisible.value) {
+    closeMenu();
+  }
 }
 
 function onKeyDown(e: KeyboardEvent) {
@@ -303,6 +311,7 @@ onBeforeUnmount(() => {
       @focus="onFocus"
       @click="onClick"
       @input="onInput"
+      @blur="onBlur"
       @keydown="onKeyDown" />
     <Teleport to="body">
       <ul
