@@ -1,6 +1,6 @@
 [config]
-model = "deepseek/deepseek-chat"
-fallback_models = ["deepseek/deepseek-reasoner"]
+model = "deepseek/deepseek-flash"
+fallback_models = ["deepseek/deepseek-chat", "deepseek/deepseek-reasoner"]
 response_language = "zh-CN"
 
 [github_action_config]
