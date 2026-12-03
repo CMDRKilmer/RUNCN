@@ -48,10 +48,14 @@ const { placeholder = '', containerClass } = defineProps<{
   width: 10px;
   height: 10px;
   transform: translateY(-50%);
-  /* --rp-skin-* 不会被主题引擎二次重映射（见 refined-prun.css 说明），
-     原样主题没有该变量时回退到继承色。R01：不写裸色值。 */
-  color: var(--rp-skin-ink, currentColor);
+  /* 走语义变量避免被主题引擎二次重映射，聚焦时随输入焦点高亮。 */
+  color: var(--rp-ctrl-muted, currentColor);
   pointer-events: none;
+  transition: color 120ms ease;
+}
+
+.wrapper:focus-within .icon {
+  color: var(--rp-ctrl-focus, currentColor);
 }
 
 /* 给图标让出位置。用 .wrapper.wrapper 把特异性抬到 (0,2,1)，

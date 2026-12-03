@@ -35,7 +35,14 @@ function onClick() {
 </script>
 
 <template>
-  <div :class="buttonClass" @click="onClick">
+  <div
+    :class="buttonClass"
+    role="checkbox"
+    :aria-checked="model"
+    tabindex="0"
+    @click="onClick"
+    @keydown.enter.prevent="onClick"
+    @keydown.space.prevent="onClick">
     <div :class="barClass" />
     <div :class="labelClass">
       <slot />

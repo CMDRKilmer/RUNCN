@@ -96,6 +96,8 @@ function selectNone() {
 .filterBar {
   display: flex;
   align-items: center;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  gap: 4px;
+  padding-bottom: 4px;
+  border-bottom: 1px solid var(--rp-pop-border-subtle);
 }
 </style>
