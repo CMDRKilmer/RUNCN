@@ -8,6 +8,8 @@
 // 也从这里一键进入，省掉「记住编码再敲命令」这一步。
 import PrunButton from '@src/components/PrunButton.vue';
 import ColoredIcon from '@src/components/ColoredIcon.vue';
+import SelectInput from '@src/components/forms/SelectInput.vue';
+import SuggestInput from '@src/components/forms/SuggestInput.vue';
 import TextInput from '@src/components/forms/TextInput.vue';
 import { showBuffer } from '@src/infrastructure/prun-ui/buffers';
 import { vFloatingTip } from '@src/utils/floating-tooltip';
@@ -77,7 +79,6 @@ const jumpLimit = computed<number | undefined>(() => {
 });
 const jumpTarget = ref<'nearest' | ExchangeCode>('nearest');
 const jumpOriginText = ref('');
-const jumpOriginListId = `psearch-jump-origin-${Math.random().toString(36).slice(2, 8)}`;
 const JUMP_TARGETS = Object.keys(CX_SYSTEMS) as ExchangeCode[];
 
 const starRefs = computed(() =>
@@ -220,6 +221,17 @@ const wfActive = computed(() => WF_KEYS.some(key => asNumber(wfFilter.value[key]
 
 const sortKey = ref<'fertility' | 'plots' | 'jumps'>('jumps');
 const limit = ref(120);
+
+const SURFACE_OPTIONS = [
+  { value: 'any', label: '任意' },
+  { value: 'rock', label: '岩质（可建基地）' },
+  { value: 'gas', label: '气态' },
+];
+const SORT_OPTIONS = [
+  { value: 'jumps', label: '跃迁距离' },
+  { value: 'fertility', label: '肥沃度' },
+  { value: 'plots', label: '空闲地块' },
+];
 
 const TRAIT_LABELS: Record<PlanetTrait, string> = { LOW: '低', NORMAL: '中', HIGH: '高' };
 const TRAITS: PlanetTrait[] = ['LOW', 'NORMAL', 'HIGH'];
@@ -788,6 +800,11 @@ const resourceOptions = computed(() => {
     });
 });
 
+const resourceSelectOptions = computed(() => [
+  { value: '', label: '不限' },
+  ...resourceOptions.value,
+]);
+
 function dataAge(): string {
   const savedAt = cache.value?.savedAt;
   if (savedAt === undefined) {
@@ -932,14 +949,15 @@ function topResources(planet: SearchPlanet) {
           <span>星球 / 星系</span>
           <TextInput v-model="keyword" placeholder="名称或 ID" :class="$style.keywordInput" />
         </label>
-        <label :class="$style.field">
+        <div :class="$style.field">
           <span>地表</span>
-          <select v-model="surfaceMode" :class="$style.select">
-            <option value="any">任意</option>
-            <option value="rock">岩质（可建基地）</option>
-            <option value="gas">气态</option>
-          </select>
-        </label>
+          <SelectInput
+            :model-value="surfaceMode"
+            :options="SURFACE_OPTIONS"
+            :width="124"
+            :class="$style.selectInput"
+            @update:model-value="surfaceMode = ($event ?? 'any') as 'any' | 'rock' | 'gas'" />
+        </div>
         <label :class="$style.field">
           <span>肥沃度 ≥</span>
           <input
@@ -959,22 +977,25 @@ function topResources(planet: SearchPlanet) {
             min="0"
             placeholder="块" />
         </label>
-        <label :class="$style.field">
+        <div :class="$style.field">
           <span>含自然资源</span>
-          <select v-model="resourceTicker" :class="$style.select">
-            <option value="">不限</option>
-            <option v-for="option in resourceOptions" :key="option.value" :value="option.value">
-              {{ option.label }}
-            </option>
-          </select>
-        </label>
+          <SelectInput
+            :model-value="resourceTicker"
+            :options="resourceSelectOptions"
+            :width="140"
+            :class="$style.selectInput"
+            @update:model-value="resourceTicker = $event ?? ''" />
+        </div>
         <div :class="$style.field">
           <span>排序</span>
-          <select v-model="sortKey" :class="$style.select">
-            <option value="jumps">跃迁距离</option>
-            <option value="fertility">肥沃度</option>
-            <option value="plots">空闲地块</option>
-          </select>
+          <SelectInput
+            :model-value="sortKey"
+            :options="SORT_OPTIONS"
+            :width="96"
+            :class="$style.selectInput"
+            @update:model-value="
+              sortKey = ($event ?? 'jumps') as 'fertility' | 'plots' | 'jumps'
+            " />
         </div>
       </div>
 
@@ -1146,25 +1167,16 @@ function topResources(planet: SearchPlanet) {
               @click="selectJumpPreset(code)">
               {{ code }}
             </button>
-            <input
+            <SuggestInput
               v-model="jumpOriginText"
               v-floating-tip="'输入星球 ID、星球名或星系 ID 作跃迁起点；留空使用左侧交易所快捷按钮'"
-              :list="jumpOriginListId"
+              :options="jumpOriginSuggestions"
               :class="[
                 $style.jumpOriginInput,
                 resolvedJumpOrigin !== undefined && $style.jumpOriginActive,
                 jumpOriginInvalid && $style.jumpOriginInvalid,
               ]"
-              type="text"
-              placeholder="自选星球/星系"
-              autocomplete="off"
-              data-1p-ignore="true"
-              data-lpignore="true" />
-            <datalist :id="jumpOriginListId">
-              <option v-for="item in jumpOriginSuggestions" :key="item.value" :value="item.value">
-                {{ item.label }}
-              </option>
-            </datalist>
+              placeholder="自选星球/星系" />
             <span v-if="jumpOriginInvalid" :class="$style.jumpWarn">未识别起点</span>
             <input
               :value="jumpLimitText"
@@ -1395,30 +1407,45 @@ function topResources(planet: SearchPlanet) {
   flex: 1;
 }
 
-.select,
 .number {
+  box-sizing: border-box;
+  width: 76px;
+  min-width: 0;
   height: 22px;
-  min-width: 96px;
   padding: 0 4px;
+  border: 1px solid var(--rp-ctrl-border);
+  border-radius: var(--rp-ctrl-radius);
+  background: var(--rp-ctrl-bg);
+  color: var(--rp-ctrl-text);
   font: inherit;
+  font-size: 11.5px;
+  text-align: right;
+}
+
+.selectInput {
+  margin-left: 0;
+}
+
+.selectInput :global(.rp-select-trigger) {
+  height: 22px;
+  min-height: 22px;
+  padding: 0 6px;
   font-size: 11.5px;
 }
 
 /* TextInput 组件自带一套更大的输入样式，和旁边的 select / number 不齐。
-   只改这一处的内层 input，让首行五个控件同高同字号。 */
+   只改这一处的内层 input，让首行控件同高同字号并随主题配色。 */
 .keywordInput input {
   box-sizing: border-box;
   height: 22px;
   min-width: 96px;
-  padding: 0 4px;
+  padding: 0 5px;
+  border: 1px solid var(--rp-ctrl-border);
+  border-radius: var(--rp-ctrl-radius);
+  background: var(--rp-ctrl-bg);
+  color: var(--rp-ctrl-text);
   font: inherit;
   font-size: 11.5px;
-}
-
-.number {
-  width: 76px;
-  min-width: 0;
-  text-align: right;
 }
 
 .chips {
@@ -1611,10 +1638,10 @@ function topResources(planet: SearchPlanet) {
   position: sticky;
   top: 0;
   z-index: 1;
-  background: rgb(232, 237, 241);
+  background: var(--rp-pop-header-bg);
   text-align: left;
   font-weight: 600;
-  color: rgb(140, 152, 162);
+  color: var(--rp-pop-text-secondary);
   padding: 3px 6px;
   border-bottom: 1px solid rgba(128, 128, 128, 0.3);
   white-space: nowrap;

@@ -1,5 +1,4 @@
 <script setup lang="ts">
-import { useId } from 'vue';
 import ActionBar from '@src/components/ActionBar.vue';
 import LoadingSpinner from '@src/components/LoadingSpinner.vue';
 import MaterialIcon from '@src/components/MaterialIcon.vue';
@@ -12,6 +11,7 @@ import Active from '@src/components/forms/Active.vue';
 import NumberInput from '@src/components/forms/NumberInput.vue';
 import RadioItem from '@src/components/forms/RadioItem.vue';
 import SelectInput from '@src/components/forms/SelectInput.vue';
+import SuggestInput from '@src/components/forms/SuggestInput.vue';
 import TextInput from '@src/components/forms/TextInput.vue';
 import { calculatePlanetBurn } from '@src/core/burn';
 import { EXPERTISE_LABELS } from '@src/core/experts';
@@ -93,7 +93,6 @@ const dailyTargets = reactive<Partial<Record<string, number>>>({});
 const productionCounts = reactive<Partial<Record<string, number>>>({});
 const manualQueueOrders = shallowRef(new Map<string, ReadonlyMap<string, number>>());
 const warehouseCounts = reactive<Partial<Record<string, number>>>({});
-const planetListId = useId();
 
 const sites = computed(() => sitesStore.all.value ?? []);
 const baseData = computed(() =>
@@ -219,7 +218,11 @@ const planetSuggestions = computed(() => {
   }
   return (planetsStore.all.value ?? [])
     .filter(x => x.naturalId.toUpperCase().includes(query) || x.name.toUpperCase().includes(query))
-    .slice(0, 20);
+    .slice(0, 20)
+    .map(x => ({
+      value: x.naturalId,
+      label: x.name !== x.naturalId ? x.name : undefined,
+    }));
 });
 const candidatePlanet = computed(() => planetsStore.find(planet.value.trim()));
 watch(
@@ -889,13 +892,8 @@ function formatPayback(
         </details>
         <div :class="$style.fields">
           <Active label="候选星球" tooltip="输入星球代码或名称">
-            <TextInput v-model="planet" :list="planetListId" />
+            <SuggestInput v-model="planet" :options="planetSuggestions" />
           </Active>
-          <datalist :id="planetListId">
-            <option v-for="p in planetSuggestions" :key="p.naturalId" :value="p.naturalId">{{
-              p.name
-            }}</option>
-          </datalist>
           <PrunButton
             primary
             :disabled="

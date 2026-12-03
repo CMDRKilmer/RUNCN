@@ -1329,6 +1329,7 @@ html[data-rp-rte-compact] .rp-command-RTE [class*='Waypoints__container'] {
      避免命中 theme-palette.ts 的精确色板块正则。
    ============================================================ */
 html:not([data-rp-theme]) {
+  color-scheme: dark;
   --rp-pop-bg: rgba(28, 37, 46, 0.97);
   --rp-pop-header-bg: #24303c;
   --rp-pop-text: #dce3ea;
@@ -1548,6 +1549,21 @@ html[data-rp-theme='nebula'][data-rp-theme] {
   backdrop-filter: blur(8px);
 }
 
+.rp-select-menu::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+  background: transparent;
+}
+
+.rp-select-menu::-webkit-scrollbar-thumb {
+  background-color: var(--rp-scroll-thumb);
+  border-radius: 999px;
+}
+
+.rp-select-menu::-webkit-scrollbar-thumb:hover {
+  background-color: var(--rp-scroll-thumb-hover);
+}
+
 .rp-select-option {
   display: flex;
   align-items: center;
@@ -1572,6 +1588,25 @@ html[data-rp-theme='nebula'][data-rp-theme] {
   background: var(--rp-pop-selected);
   box-shadow: inset 2.5px 0 0 var(--rp-pop-accent);
   font-weight: 500;
+}
+
+.rp-select-value {
+  flex: 0 0 auto;
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--rp-pop-text);
+}
+
+.rp-select-sub {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: right;
+  font-size: 11px;
+  color: var(--rp-pop-text-secondary);
 }
 
 .rp-select-check {
@@ -2011,6 +2046,68 @@ html:not([data-rp-theme])
   outline: none;
   border-color: var(--rp-ctrl-focus);
   box-shadow: 0 0 0 2px var(--rp-ctrl-ring);
+}
+
+html:not([data-rp-theme]) option {
+  background-color: var(--rp-ctrl-bg);
+  color: var(--rp-ctrl-text);
+}
+
+/* 原样主题下的渐进增强：原生 <select> 展开列表同步走 --rp-pop-* 浮层样式。 */
+@supports (appearance: base-select) {
+  html:not([data-rp-theme]) select,
+  html:not([data-rp-theme]) select::picker(select) {
+    appearance: base-select;
+  }
+
+  html:not([data-rp-theme]) select {
+    align-items: center;
+  }
+
+  html:not([data-rp-theme]) select::picker-icon {
+    color: var(--rp-pop-text-secondary);
+    transition:
+      transform 140ms ease,
+      color 120ms ease;
+  }
+
+  html:not([data-rp-theme]) select:open::picker-icon {
+    transform: rotate(180deg);
+    color: var(--rp-pop-accent);
+  }
+
+  html:not([data-rp-theme]) select::picker(select) {
+    margin-block: 3px;
+    padding: 4px;
+    background: var(--rp-pop-bg);
+    color: var(--rp-pop-text);
+    border: 1px solid var(--rp-pop-border);
+    border-radius: var(--rp-pop-radius);
+    box-shadow: var(--rp-pop-shadow), var(--rp-pop-inner-highlight);
+    backdrop-filter: blur(8px);
+  }
+
+  html:not([data-rp-theme]) select option {
+    padding: 5px 8px;
+    border-radius: var(--rp-pop-item-radius);
+    background-color: transparent;
+    color: var(--rp-pop-text);
+    transition: background-color 80ms ease;
+  }
+
+  html:not([data-rp-theme]) select option:hover {
+    background-color: var(--rp-pop-hover);
+  }
+
+  html:not([data-rp-theme]) select option:checked {
+    background-color: var(--rp-pop-selected);
+    box-shadow: inset 2.5px 0 0 var(--rp-pop-accent);
+    font-weight: 500;
+  }
+
+  html:not([data-rp-theme]) select option::checkmark {
+    color: var(--rp-pop-accent);
+  }
 }
 
 html:not([data-rp-theme]) progress,
