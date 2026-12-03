@@ -113,6 +113,19 @@ async function fillNative(anchor: Element, side: Side, price: string, lots?: num
   changeInputValue(limitInput, price);
 }
 
+/** 金额框当前对应的手数；没有金额框（功能关掉或表单里没有该行）时返回 undefined。 */
+function amountLots(anchor: Element): number | undefined {
+  const form = anchor.querySelector('form');
+  if (!form) {
+    return undefined;
+  }
+  const proxy = rowByRole(form, 'amount')?.querySelector<HTMLInputElement>(`[${AMOUNT_ATTR}]`);
+  if (!proxy) {
+    return undefined;
+  }
+  return lotsOfAmount(proxy.value, lotSizeOf(form));
+}
+
 async function submitOrder(anchor: Element, side: Side) {
   // 读左侧已填的值：手数是两个方向共用的，限价取当前方向那个框。
   const current = currentSide(anchor);
@@ -139,6 +152,12 @@ async function submitOrder(anchor: Element, side: Side) {
     const freshLots = findInput(anchor, LOTS_INPUT);
     const freshLimit = findInput(anchor, LIMIT_INPUT[side]);
     const submit = findSubmit(anchor);
+    // 玩家可能在等待期间改了金额：此时原生手数已被改写，不能拿开始时读到的旧手数去下单，
+    // 否则金额框显示一百手、实际只挂十手。对不上就整笔放弃，让玩家重新确认后再说。
+    const shownLots = amountLots(anchor);
+    if (shownLots !== undefined && shownLots !== Number(lots)) {
+      return;
+    }
     if (freshLots?.value === lots && freshLimit?.value === price && submit) {
       submit.click();
       return;
@@ -241,25 +260,49 @@ function setAmountFromLots(form: Element, lots: number | undefined) {
   showLots(form, lots);
 }
 
-/** 金额是整数单位的数量：小数点及其后的内容直接丢掉（`2,500.50` → `2,500`）。
- *  不能只把非数字字符滤掉——那样 `2,500.50` 会变成 250050，等于放大一百倍。 */
-function integerDigits(text: string): string {
-  return text.split('.')[0].replace(/[^\d]/g, '');
+/** 金额按整数段与小数段拆开：手数只看整数段（货币以整数单位结算），
+ *  小数段只是玩家输入过程中的中间态，留着显示、不参与换算。
+ *  不能把小数点当普通字符滤掉——那样 `2.500` 会拼成 2500，等于凭空放大一千倍。 */
+function splitAmount(text: string): { int: string; frac: string; hasDot: boolean } {
+  const cleaned = text.replace(/[^\d.]/g, '');
+  const dot = cleaned.indexOf('.');
+  if (dot === -1) {
+    return { int: cleaned, frac: '', hasDot: false };
+  }
+  return {
+    int: cleaned.slice(0, dot).replace(/\./g, ''),
+    frac: cleaned.slice(dot + 1).replace(/\./g, ''),
+    hasDot: true,
+  };
 }
 
-/** 把纯数字串按千分位写回输入框，并尽量把光标留在原来的数字位置。 */
-function paintAmount(proxy: HTMLInputElement, digits: string, digitsBefore: number) {
-  proxy.value = Number(digits).toLocaleString('en-US');
+/** 按千分位重绘输入框内容（只有整数段带千分位），并把光标留在原来的「数字/小数点」位置。
+ *  正在输入小数点时（`2.`）要把它留在框里，否则下一次按键会接到整数后面。 */
+function paintAmount(
+  proxy: HTMLInputElement,
+  int: string,
+  frac: string,
+  hasDot: boolean,
+  marksBefore: number,
+) {
+  const head = int === '' ? '0' : Number(int).toLocaleString('en-US');
+  proxy.value = hasDot ? `${head}.${frac}` : head;
   let pos = 0;
   let seen = 0;
-  while (pos < proxy.value.length && seen < digitsBefore) {
+  while (pos < proxy.value.length && seen < marksBefore) {
     const char = proxy.value[pos];
-    if (char >= '0' && char <= '9') {
+    if ((char >= '0' && char <= '9') || char === '.') {
       seen++;
     }
     pos++;
   }
   proxy.setSelectionRange(pos, pos);
+}
+
+/** 输入框内容对应的手数（只取整数段，不足一手向下取整）。 */
+function lotsOfAmount(text: string, lotSize: number): number {
+  const { int } = splitAmount(text);
+  return int === '' ? 0 : Math.floor(Number(int) / lotSize);
 }
 
 /**
@@ -295,28 +338,26 @@ function mountAmountInput(form: Element) {
     ].join(';');
     native.style.display = 'none';
     native.parentElement?.appendChild(proxy);
-    const commit = (digits: string, digitsBefore: number) => {
-      if (digits === '') {
+    proxy.addEventListener('input', () => {
+      const raw = proxy!.value;
+      const caret = proxy!.selectionStart ?? raw.length;
+      const marksBefore = raw.slice(0, caret).replace(/[^\d.]/g, '').length;
+      const { int, frac, hasDot } = splitAmount(raw);
+      if (int === '' && frac === '') {
         proxy!.value = '';
         changeInputValue(native, '');
         showLots(form, undefined);
         return;
       }
-      paintAmount(proxy!, digits, digitsBefore);
+      paintAmount(proxy!, int, frac, hasDot, marksBefore);
       // 手数必须是整数：不足一手的零头直接舍掉（宁可少买，也不越界）。
-      const lots = Math.floor(Number(digits) / lotSize);
+      const lots = lotsOfAmount(raw, lotSize);
       changeInputValue(native, String(lots));
       showLots(form, lots);
-    };
-    proxy.addEventListener('input', () => {
-      const raw = proxy!.value;
-      const caret = proxy!.selectionStart ?? raw.length;
-      commit(integerDigits(raw), integerDigits(raw.slice(0, caret)).length);
     });
-    // 失焦时把金额对齐到整手：输入 2,500 会变成 2,000（两手），与「手数」行一致。
+    // 失焦时把金额对齐到整手：2,500 会变成 2,000（两手），2.500 不足一手直接清空。
     proxy.addEventListener('blur', () => {
-      const digits = integerDigits(proxy!.value);
-      const lots = digits === '' ? 0 : Math.floor(Number(digits) / lotSize);
+      const lots = lotsOfAmount(proxy!.value, lotSize);
       proxy!.value = lots === 0 ? '' : (lots * lotSize).toLocaleString('en-US');
       changeInputValue(native, lots === 0 ? '' : String(lots));
       showLots(form, lots === 0 ? undefined : lots);
