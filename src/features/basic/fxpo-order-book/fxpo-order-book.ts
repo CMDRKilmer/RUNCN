@@ -91,21 +91,23 @@ async function switchDirection(anchor: Element, side: Side) {
 
 /** 把挂单行的价格（可选手数）写进原生表单，游戏会自己算出数量 / 总价 / 费用。 */
 async function fillNative(anchor: Element, side: Side, price: string, lots?: number) {
+  // 切方向会让 React 重建表单，玩家已经填好的手数会跟着没掉；点价格列时先记下来，切完再写回。
+  const keptLots = lots ?? Number(findInput(anchor, LOTS_INPUT)?.value.trim() ?? '');
   await switchDirection(anchor, side);
   const limitInput = await waitFor(() => findInput(anchor, LIMIT_INPUT[side]), 400);
   if (!limitInput) {
     return;
   }
-  // 点价格列只写价格，保留玩家已填的手数；点手数列才连数量一起写。
-  if (lots !== undefined) {
+  // 点价格列只写价格（手数保持原样），点手数列才连手数一起改。
+  if (Number.isFinite(keptLots) && keptLots > 0) {
     const lotsInput = await waitFor(() => findInput(anchor, LOTS_INPUT), 400);
     if (!lotsInput) {
       return;
     }
-    changeInputValue(lotsInput, String(lots));
+    changeInputValue(lotsInput, String(keptLots));
     const form = anchor.querySelector('form');
     if (form) {
-      setAmountFromLots(form, lots);
+      setAmountFromLots(form, keptLots);
     }
   }
   changeInputValue(limitInput, price);
@@ -132,8 +134,13 @@ async function submitOrder(anchor: Element, side: Side) {
     changeInputValue(lotsInput, lots);
     changeInputValue(limitInput, price);
     await delay(80);
-    if (lotsInput.value === lots && limitInput.value === price) {
-      findSubmit(anchor)?.click();
+    // 这 80ms 里 React 可能已经把表单换掉：旧节点仍留着刚写进去的值，拿它比较会「校验通过」
+    // 却点了新表单的提交按钮（新表单的价量还是空的）。所以校验必须重新取当前节点。
+    const freshLots = findInput(anchor, LOTS_INPUT);
+    const freshLimit = findInput(anchor, LIMIT_INPUT[side]);
+    const submit = findSubmit(anchor);
+    if (freshLots?.value === lots && freshLimit?.value === price && submit) {
+      submit.click();
       return;
     }
   }
@@ -234,6 +241,12 @@ function setAmountFromLots(form: Element, lots: number | undefined) {
   showLots(form, lots);
 }
 
+/** 金额是整数单位的数量：小数点及其后的内容直接丢掉（`2,500.50` → `2,500`）。
+ *  不能只把非数字字符滤掉——那样 `2,500.50` 会变成 250050，等于放大一百倍。 */
+function integerDigits(text: string): string {
+  return text.split('.')[0].replace(/[^\d]/g, '');
+}
+
 /** 把纯数字串按千分位写回输入框，并尽量把光标留在原来的数字位置。 */
 function paintAmount(proxy: HTMLInputElement, digits: string, digitsBefore: number) {
   proxy.value = Number(digits).toLocaleString('en-US');
@@ -298,11 +311,11 @@ function mountAmountInput(form: Element) {
     proxy.addEventListener('input', () => {
       const raw = proxy!.value;
       const caret = proxy!.selectionStart ?? raw.length;
-      commit(raw.replace(/[^\d]/g, ''), raw.slice(0, caret).replace(/[^\d]/g, '').length);
+      commit(integerDigits(raw), integerDigits(raw.slice(0, caret)).length);
     });
     // 失焦时把金额对齐到整手：输入 2,500 会变成 2,000（两手），与「手数」行一致。
     proxy.addEventListener('blur', () => {
-      const digits = proxy!.value.replace(/[^\d]/g, '');
+      const digits = integerDigits(proxy!.value);
       const lots = digits === '' ? 0 : Math.floor(Number(digits) / lotSize);
       proxy!.value = lots === 0 ? '' : (lots * lotSize).toLocaleString('en-US');
       changeInputValue(native, lots === 0 ? '' : String(lots));
