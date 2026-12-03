@@ -2077,8 +2077,9 @@ html:not([data-rp-theme]) [class*='ProgressBar__danger']::-moz-progress-bar {
   background-color: var(--rp-progress-danger);
 }
 
-/* 原样主题下 SFC / XIT FLT 燃料小条保持 3px 紧凑圆角，不与普通胶囊进度条混淆。 */
+/* 原样主题下 SFC / XIT FLT 燃料小条保持 3px 紧凑圆角且不加边框，避免 1px 上下边框压缩小条填充高度。 */
 html:not([data-rp-theme]) [class*='ShipFuel__container'] [class*='ProgressBar__progress'] {
+  border: 0;
   border-radius: 3px;
 }
 
