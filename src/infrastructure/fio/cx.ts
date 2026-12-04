@@ -4,28 +4,37 @@ import { isPresent } from 'ts-extras';
 
 const updateInterval = dayjs.duration(15, 'minutes').asMilliseconds();
 
-// 行情来源优先级：
-// 1) FIO 的 /exchange/all —— 字段与这里一一对应，且数据是实时的（响应头 Cache-Control
-//    只有 15 分钟），实测与游戏订单簿的买卖一完全一致；
-// 2) refined-prun 的 refined-prices 静态快照 —— FIO 不可达时的兜底，但它依赖上游定时抓取，
-//    上游停摆时会静默给出几天前的数据（2026-12-04 就停更了 20 小时），因此不再作为首选；
-// 3) jsDelivr 镜像 —— GitHub Pages 被屏蔽时的备用地址。
-const priceUrls = [
-  'https://rest.fnar.net/exchange/all',
+// 两路行情字段互补，各自独立失败：
+// 1) FIO /exchange/all —— Ask / Bid / Supply / Demand / PriceAverage 是实时的，
+//    但不含 VWAP7D / VWAP30D / Traded7D / Traded30D 这些历史字段；
+// 2) refined-prun/refined-prices 静态快照 —— 历史字段齐全，但依赖上游定时抓取，
+//    会静默停在几天前（2026-12-04 实测停更 20 小时），只用它算实时价会误导。
+// 合并规则：实时字段优先取 FIO，历史字段保留快照，缺什么补什么。
+const livePriceUrls = ['https://rest.fnar.net/exchange/all'];
+const snapshotPriceUrls = [
   'https://refined-prun.github.io/refined-prices/all.json',
   'https://cdn.jsdelivr.net/gh/refined-prun/refined-prices@main/all.json',
 ];
 
-async function fetchTickerPrices(): Promise<TickerPriceInfo[]> {
+interface PriceSource {
+  list: TickerPriceInfo[];
+  /** 数据采集时间（ISO），取响应的 last-modified / date。 */
+  time?: string;
+}
+
+async function fetchPriceSource(urls: string[]): Promise<PriceSource> {
   let lastError: unknown;
-  for (const url of priceUrls) {
+  for (const url of urls) {
     try {
       const response = await fetch(url);
       if (!response.ok) {
         throw new Error(`HTTP error! status: ${response.status}`);
       }
-      const json = await response.json();
-      return json as TickerPriceInfo[];
+      const list = (await response.json()) as TickerPriceInfo[];
+      const header = response.headers.get('last-modified') ?? response.headers.get('date');
+      const time =
+        header !== null && header.length > 0 ? new Date(header).toISOString() : undefined;
+      return { list, time };
     } catch (error) {
       lastError = error;
     }
@@ -33,11 +42,58 @@ async function fetchTickerPrices(): Promise<TickerPriceInfo[]> {
   throw lastError;
 }
 
+function sourceKey(info: TickerPriceInfo) {
+  return `${info.ExchangeCode}|${info.MaterialTicker}`;
+}
+
+/**
+ * 合并两路行情：FIO 的实时字段覆盖快照，快照独有的历史字段保留。
+ * VWAP7D / VWAP30D 定价依赖这些历史字段，缺了会退化成 0（getPrice 里是 `?? 0`）。
+ */
+function mergePriceSources(snapshot: PriceSource | undefined, live: PriceSource | undefined) {
+  const map = new Map<string, TickerPriceInfo>();
+  for (const info of snapshot?.list ?? []) {
+    map.set(sourceKey(info), { ...info });
+  }
+  for (const info of live?.list ?? []) {
+    const key = sourceKey(info);
+    const base = map.get(key);
+    if (base === undefined) {
+      map.set(key, { ...info, Timestamp: live?.time ?? info.Timestamp });
+      continue;
+    }
+    map.set(key, {
+      ...base,
+      Ask: info.Ask ?? base.Ask,
+      AskCount: info.AskCount ?? base.AskCount,
+      Bid: info.Bid ?? base.Bid,
+      BidCount: info.BidCount ?? base.BidCount,
+      Supply: info.Supply ?? base.Supply,
+      Demand: info.Demand ?? base.Demand,
+      MMBuy: info.MMBuy ?? base.MMBuy,
+      MMSell: info.MMSell ?? base.MMSell,
+      PriceAverage: info.PriceAverage ?? base.PriceAverage,
+      // 价格取的是 FIO 的实时值，时间也得跟 FIO 走，不能沿用快照的旧采集时间。
+      Timestamp: live?.time ?? info.Timestamp ?? base.Timestamp,
+    });
+  }
+  return [...map.values()];
+}
+
 export async function fetchPrices() {
   setTimeout(fetchPrices, updateInterval);
 
   try {
-    const tickersInfo = await fetchTickerPrices();
+    const [liveResult, snapshotResult] = await Promise.allSettled([
+      fetchPriceSource(livePriceUrls),
+      fetchPriceSource(snapshotPriceUrls),
+    ]);
+    const live = liveResult.status === 'fulfilled' ? liveResult.value : undefined;
+    const snapshot = snapshotResult.status === 'fulfilled' ? snapshotResult.value : undefined;
+    if (live === undefined && snapshot === undefined) {
+      throw new Error('all price sources failed');
+    }
+    const tickersInfo = mergePriceSources(snapshot, live);
 
     const prices = new Map<string, CXPriceInfo>();
     const tickers = new Set<string>();
