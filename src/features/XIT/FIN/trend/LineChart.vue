@@ -254,13 +254,15 @@ const outerContainer = useTemplateRef<HTMLDivElement>('outer-container');
 
 onMounted(() => {
   const container = outerContainer.value!;
-  const resizeObserver = new ResizeObserver(() => {
+  const measure = () => {
     chartWidth.value = container.clientWidth;
     chartHeight.value = maintainAspectRatio
       ? container.clientWidth / (container.clientWidth < 400 ? 1.4 : 2)
       : container.clientHeight;
-  });
-
+  };
+  // 先同步量一次，避免首帧按默认比例渲染。
+  measure();
+  const resizeObserver = new ResizeObserver(measure);
   resizeObserver.observe(container);
 });
 </script>
