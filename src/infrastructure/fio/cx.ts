@@ -3,6 +3,9 @@ import dayjs from 'dayjs';
 import { isPresent } from 'ts-extras';
 
 const updateInterval = dayjs.duration(15, 'minutes').asMilliseconds();
+// 单个来源的请求 + 响应体读取上限。allSettled 会等所有输入结束，
+// 没有超时的话，一个卡住的来源会连带阻塞另一个已经成功的结果写入。
+const fetchTimeout = dayjs.duration(20, 'seconds').asMilliseconds();
 
 // 两路行情字段互补，各自独立失败：
 // 1) FIO /exchange/all —— Ask / Bid / Supply / Demand / PriceAverage 是实时的，
@@ -18,25 +21,26 @@ const snapshotPriceUrls = [
 
 interface PriceSource {
   list: TickerPriceInfo[];
-  /** 数据采集时间（ISO），取响应的 last-modified / date。 */
-  time?: string;
 }
 
 async function fetchPriceSource(urls: string[]): Promise<PriceSource> {
   let lastError: unknown;
   for (const url of urls) {
+    // 超时必须覆盖到 response.json()：只给 fetch 设超时，响应体迟迟不结束时
+    // 仍会挂住。AbortSignal 同时作用于请求与响应体读取。
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), fetchTimeout);
     try {
-      const response = await fetch(url);
+      const response = await fetch(url, { signal: controller.signal });
       if (!response.ok) {
         throw new Error(`HTTP error! status: ${response.status}`);
       }
       const list = (await response.json()) as TickerPriceInfo[];
-      const header = response.headers.get('last-modified') ?? response.headers.get('date');
-      const time =
-        header !== null && header.length > 0 ? new Date(header).toISOString() : undefined;
-      return { list, time };
+      return { list };
     } catch (error) {
       lastError = error;
+    } finally {
+      clearTimeout(timer);
     }
   }
   throw lastError;
@@ -59,7 +63,7 @@ function mergePriceSources(snapshot: PriceSource | undefined, live: PriceSource 
     const key = sourceKey(info);
     const base = map.get(key);
     if (base === undefined) {
-      map.set(key, { ...info, Timestamp: live?.time ?? info.Timestamp });
+      map.set(key, { ...info });
       continue;
     }
     map.set(key, {
@@ -73,8 +77,10 @@ function mergePriceSources(snapshot: PriceSource | undefined, live: PriceSource 
       MMBuy: info.MMBuy ?? base.MMBuy,
       MMSell: info.MMSell ?? base.MMSell,
       PriceAverage: info.PriceAverage ?? base.PriceAverage,
-      // 价格取的是 FIO 的实时值，时间也得跟 FIO 走，不能沿用快照的旧采集时间。
-      Timestamp: live?.time ?? info.Timestamp ?? base.Timestamp,
+      // 价格取的是 FIO 的实时值。FIO 响应不提供采集时间（HTTP Date /
+      // last-modified 只是响应生成时间），所以这里留「时间未知」，
+      // 让浮窗回退到本地抓取时间；不能沿用快照的旧采集时间。
+      Timestamp: undefined,
     });
   }
   return [...map.values()];
