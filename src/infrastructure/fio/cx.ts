@@ -4,8 +4,14 @@ import { isPresent } from 'ts-extras';
 
 const updateInterval = dayjs.duration(15, 'minutes').asMilliseconds();
 
-// GitHub Pages 有时无法访问（如网络屏蔽），失败时回退到 jsDelivr 镜像。
+// 行情来源优先级：
+// 1) FIO 的 /exchange/all —— 字段与这里一一对应，且数据是实时的（响应头 Cache-Control
+//    只有 15 分钟），实测与游戏订单簿的买卖一完全一致；
+// 2) refined-prun 的 refined-prices 静态快照 —— FIO 不可达时的兜底，但它依赖上游定时抓取，
+//    上游停摆时会静默给出几天前的数据（2026-12-04 就停更了 20 小时），因此不再作为首选；
+// 3) jsDelivr 镜像 —— GitHub Pages 被屏蔽时的备用地址。
 const priceUrls = [
+  'https://rest.fnar.net/exchange/all',
   'https://refined-prun.github.io/refined-prices/all.json',
   'https://cdn.jsdelivr.net/gh/refined-prun/refined-prices@main/all.json',
 ];
