@@ -82,13 +82,16 @@ const items = computed<CashItem[]>(() =>
     }),
   ),
 );
+// 余额为 0 的币种只在还有合同或本位币时才列出来，避免空币种占按钮。
 const currencies = computed(() => {
-  const codes = new Set((balancesStore.all.value ?? []).map(x => x.currency));
+  const codes = new Set(items.value.map(x => x.currency));
+  for (const balance of balancesStore.all.value ?? []) {
+    if (balance.amount !== 0) {
+      codes.add(balance.currency);
+    }
+  }
   if (balancesStore.ownCurrency.value) {
     codes.add(balancesStore.ownCurrency.value);
-  }
-  for (const item of items.value) {
-    codes.add(item.currency);
   }
   return [...codes].sort();
 });

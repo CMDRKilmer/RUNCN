@@ -30,11 +30,12 @@ const values = computed(() => ratios());
 const cashReport = computed(() => cash());
 const locations = computed(() => calculateLocationAssets() ?? []);
 
+// 余额为 0 的币种不占卡片；本位币排最前。
 const currencies = computed(() => {
   const own = cashReport.value.ownCurrency;
-  return [...cashReport.value.byCurrency].sort(
-    (a, b) => Number(b.currency === own) - Number(a.currency === own),
-  );
+  return cashReport.value.byCurrency
+    .filter(x => x.amount !== 0)
+    .sort((a, b) => Number(b.currency === own) - Number(a.currency === own));
 });
 
 // 较上周：上周末的历史快照 vs 当前值。快照里没有的项为 undefined，不显示涨跌。
@@ -281,8 +282,12 @@ const loading = computed(
               :value="money(entry.amount)"
               :sub="entry.currency === cashReport.ownCurrency ? '本位币' : undefined" />
           </div>
-          <EmptyState v-else>尚未收到现金余额：打开一次原生 FIN 后回来即可。</EmptyState>
-          <p :class="fin.note">各币种分别显示，不换汇；未加载的币种不显示。</p>
+          <EmptyState v-else>{{
+            cashReport.byCurrency.length === 0
+              ? '尚未收到现金余额：打开一次原生 FIN 后回来即可。'
+              : '各币种现金余额均为 0。'
+          }}</EmptyState>
+          <p :class="fin.note">各币种分别显示，不换汇；未加载或余额为 0 的币种不显示。</p>
 
           <FinHeader>资产分布</FinHeader>
           <StackBar v-if="assetSegments !== undefined" :segments="assetSegments" />
