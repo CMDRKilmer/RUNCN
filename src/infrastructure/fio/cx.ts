@@ -51,6 +51,15 @@ function sourceKey(info: TickerPriceInfo) {
 }
 
 /**
+ * 实时字段的合并：只在 FIO 字段缺失（undefined）时回退快照，
+ * 显式 null 必须保留 —— FIO 用它表示「当前无报价」，回退旧价会让
+ * getPrice 的 ASK/BID 模式返回过期价格。
+ */
+function liveField<T>(live: T | null | undefined, fallback: T | null | undefined) {
+  return live === undefined ? fallback : live;
+}
+
+/**
  * 合并两路行情：FIO 的实时字段覆盖快照，快照独有的历史字段保留。
  * VWAP7D / VWAP30D 定价依赖这些历史字段，缺了会退化成 0（getPrice 里是 `?? 0`）。
  */
@@ -68,15 +77,15 @@ function mergePriceSources(snapshot: PriceSource | undefined, live: PriceSource 
     }
     map.set(key, {
       ...base,
-      Ask: info.Ask ?? base.Ask,
-      AskCount: info.AskCount ?? base.AskCount,
-      Bid: info.Bid ?? base.Bid,
-      BidCount: info.BidCount ?? base.BidCount,
-      Supply: info.Supply ?? base.Supply,
-      Demand: info.Demand ?? base.Demand,
-      MMBuy: info.MMBuy ?? base.MMBuy,
-      MMSell: info.MMSell ?? base.MMSell,
-      PriceAverage: info.PriceAverage ?? base.PriceAverage,
+      Ask: liveField(info.Ask, base.Ask),
+      AskCount: liveField(info.AskCount, base.AskCount),
+      Bid: liveField(info.Bid, base.Bid),
+      BidCount: liveField(info.BidCount, base.BidCount),
+      Supply: liveField(info.Supply, base.Supply),
+      Demand: liveField(info.Demand, base.Demand),
+      MMBuy: liveField(info.MMBuy, base.MMBuy),
+      MMSell: liveField(info.MMSell, base.MMSell),
+      PriceAverage: liveField(info.PriceAverage, base.PriceAverage),
       // 价格取的是 FIO 的实时值。FIO 响应不提供采集时间（HTTP Date /
       // last-modified 只是响应生成时间），所以这里留「时间未知」，
       // 让浮窗回退到本地抓取时间；不能沿用快照的旧采集时间。
