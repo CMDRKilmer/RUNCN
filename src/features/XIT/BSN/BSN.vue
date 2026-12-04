@@ -1,11 +1,13 @@
 <script setup lang="ts">
-// 基地别名管理面板：列出玩家所有基地，
-// 已设置别名的可在此修改或清除，未设置的可直接填写新别名。
-// 同步支持为每基地配置产物 ticker 列表与供应链分组，供 XIT FLEET 产业链环线读取。
-import { computed, reactive, ref } from 'vue';
+// 基地管理面板：一张表把所有基地摊开，按分组分节。
+//
+// 每行可直接改别名 / 产物 / 分组，右侧四列是到四个交易所的跳数；
+// 节头行给出「N 个基地 · 最远 X 跳」，已有分组可在这里重命名，
+// 尚未分组的基地按 ≤ N 跳聚成「建议组合」，命名写入即成正式分组。
+//
+// 聚类、距离换算与分组读写在 ./jump-cluster，这里只管草稿、过滤与渲染。
+import { computed, reactive, ref, watch } from 'vue';
 import { userData } from '@src/store/user-data';
-import { sitesStore } from '@src/infrastructure/prun-api/data/sites';
-import { getEntityNameFromAddress } from '@src/infrastructure/prun-api/data/addresses';
 import { setBaseAlias, clearBaseAlias } from '@src/core/base-aliases';
 import { setBaseProducts, clearBaseProducts, formatBaseProducts } from '@src/core/base-products';
 import { setBaseGroups, clearBaseGroups, formatBaseGroups } from '@src/core/base-groups';
@@ -13,50 +15,44 @@ import { getPlanetBurn } from '@src/core/burn';
 import PrunLink from '@src/components/PrunLink.vue';
 import Tooltip from '@src/components/Tooltip.vue';
 import SectionHeader from '@src/components/SectionHeader.vue';
+import {
+  CX_CODES,
+  bestCxJump,
+  clusterByJumps,
+  collectBases,
+  cxJumpOf,
+  describeNamedGroups,
+  renameGroupTag,
+  suggestDefaultName,
+  writeClusterTag,
+  type BaseEntry,
+} from './jump-cluster';
 
-interface BaseRow {
-  siteId: string;
-  naturalId: string;
-  planetName: string;
-  alias: string;
-  products: string[];
-  groups: string[];
+type BaseRow = BaseEntry;
+
+/** 同一条航线允许的最大跳数：组内任意两座基地都不超过它。 */
+const DEFAULT_LIMIT = 3;
+// 沿用原 BSR 的 key，升级后用户已经调过的阈值不会丢。
+const LIMIT_KEY = 'rp-bsr-jump-limit';
+
+function loadLimit(): number {
+  const raw = Number(localStorage.getItem(LIMIT_KEY));
+  return Number.isFinite(raw) && raw >= 1 && raw <= 8 ? raw : DEFAULT_LIMIT;
 }
 
-const baseRows = computed<BaseRow[]>(() => {
-  const allSites = sitesStore.all.value ?? [];
-  const out: BaseRow[] = [];
-  for (const site of allSites) {
-    // AddressLine 的兜底变体（UnknownAddressLine）上 entity 是可选的，而内联箭头
-    // 谓词没有类型守卫，收窄不掉这个变体，故逐级判空；取不到时由下方跳过该基地。
-    const naturalId = site.address.lines.find(x => x.type === 'PLANET')?.entity?.naturalId;
-    if (!naturalId) {
-      continue;
-    }
-    out.push({
-      siteId: site.siteId,
-      naturalId,
-      planetName: getEntityNameFromAddress(site.address) ?? naturalId,
-      alias: userData.baseAliases[site.siteId] ?? '',
-      products: userData.baseProducts[site.siteId] ?? [],
-      groups: userData.baseGroups[site.siteId] ?? [],
-    });
+const limit = ref(loadLimit());
+watch(limit, value => {
+  const rounded = Math.round(value);
+  const next = Math.min(8, Math.max(1, Number.isFinite(rounded) ? rounded : DEFAULT_LIMIT));
+  if (next !== value) {
+    limit.value = next;
+    return;
   }
-  // 有别名的基地按别名排序；其余按 naturalId 排在末尾。
-  out.sort((a, b) => {
-    if (a.alias && b.alias) {
-      return a.alias.toLowerCase().localeCompare(b.alias.toLowerCase());
-    }
-    if (a.alias) {
-      return -1;
-    }
-    if (b.alias) {
-      return 1;
-    }
-    return a.naturalId.localeCompare(b.naturalId);
-  });
-  return out;
+  localStorage.setItem(LIMIT_KEY, String(next));
 });
+
+// collectBases 已按「有别名优先、其余按自然 ID」排好序；聚类按这个顺序贪心，结果才稳定。
+const baseRows = computed<BaseRow[]>(() => collectBases());
 
 const aliasedCount = computed(() => baseRows.value.filter(x => x.alias.length > 0).length);
 const productsCount = computed(() => baseRows.value.filter(x => x.products.length > 0).length);
@@ -84,6 +80,167 @@ const rows = computed(() => {
   });
 });
 
+/**
+ * 节头行。三种节共用一套字段，模板只按 sectionKind 分支，
+ * 免得在模板里对联合类型做嵌套收窄（vue-tsc 对嵌套判别不太稳）。
+ */
+interface SectionRow {
+  kind: 'section';
+  key: string;
+  sectionKind: 'group' | 'suggest' | 'single';
+  /** 已拼好的标题文案。 */
+  title: string;
+  /** 已有分组的名字，用于重命名；建议与落单节为空串。 */
+  groupName: string;
+  /** 组内最远跳数超过阈值。 */
+  over: boolean;
+  /** 完整成员（算最远跳数用），members 是过完搜索过滤后的可见成员。 */
+  bases: BaseEntry[];
+  members: BaseEntry[];
+  /** 建议节在全部建议里的序号，用于默认名 R1/R2…；非建议节为 -1。 */
+  suggestIndex: number;
+}
+
+type TableRow = { kind: 'section'; section: SectionRow } | { kind: 'base'; base: BaseEntry };
+
+const namedGroups = computed(() => describeNamedGroups(baseRows.value, limit.value));
+
+/**
+ * 拼表格行：已有分组 → 建议组合 → 未分组的落单基地，每节后面跟它的成员行。
+ * 节的结构（成员、最远跳数）一律用全量算，只对「显示哪些成员」过一遍搜索过滤，
+ * 否则搜一个关键词就会把「最远 N 跳」算成剩下一两座基地的距离。
+ */
+const tableRows = computed<TableRow[]>(() => {
+  const visible = new Set(rows.value.map(x => x.siteId));
+  const out: TableRow[] = [];
+
+  for (const group of namedGroups.value) {
+    const members = group.bases.filter(x => visible.has(x.siteId));
+    if (members.length === 0) {
+      continue;
+    }
+    out.push({
+      kind: 'section',
+      section: {
+        kind: 'section',
+        key: `g:${group.name}`,
+        sectionKind: 'group',
+        title: `${group.name} · ${group.bases.length} 个基地 · 最远 ${group.maxJumps ?? '?'} 跳`,
+        groupName: group.name,
+        over: group.over,
+        bases: group.bases,
+        members,
+        suggestIndex: -1,
+      },
+    });
+    for (const base of members) {
+      out.push({ kind: 'base', base });
+    }
+  }
+
+  const ungrouped = baseRows.value.filter(x => x.groups.length === 0);
+  // 落单的（自己一组）先收集，最后合并成一个「未分组」节，
+  // 否则四座互不相邻的基地会各自占一个节头，白占四行。
+  const singles: BaseEntry[] = [];
+  let suggestIndex = 0;
+  for (const cluster of clusterByJumps(ungrouped, limit.value)) {
+    if (cluster.bases.length === 1) {
+      singles.push(...cluster.bases);
+      continue;
+    }
+    const members = cluster.bases.filter(x => visible.has(x.siteId));
+    if (members.length === 0) {
+      continue;
+    }
+    out.push({
+      kind: 'section',
+      section: {
+        kind: 'section',
+        key: `s:${cluster.bases[0].siteId}`,
+        sectionKind: 'suggest',
+        title: `建议 ${suggestIndex + 1} · ${cluster.bases.length} 个基地 · 最远 ${cluster.maxJumps} 跳`,
+        groupName: '',
+        over: false,
+        bases: cluster.bases,
+        members,
+        suggestIndex,
+      },
+    });
+    suggestIndex++;
+    for (const base of members) {
+      out.push({ kind: 'base', base });
+    }
+  }
+
+  const singleMembers = singles.filter(x => visible.has(x.siteId));
+  if (singleMembers.length > 0) {
+    out.push({
+      kind: 'section',
+      section: {
+        kind: 'section',
+        key: 'u:singles',
+        sectionKind: 'single',
+        title: `未分组 · ${singles.length} 个基地 · 与其它未分组基地都超过 ${limit.value} 跳`,
+        groupName: '',
+        over: false,
+        bases: singles,
+        members: singleMembers,
+        suggestIndex: -1,
+      },
+    });
+    for (const base of singleMembers) {
+      out.push({ kind: 'base', base });
+    }
+  }
+  return out;
+});
+
+/** 建议组的默认名 + 用户改过的名字。 */
+const suggestDrafts = ref<Record<string, string>>({});
+/** 已有分组的重命名草稿，key 是组名。 */
+const renameDrafts = ref<Record<string, string>>({});
+
+function suggestNameFor(section: SectionRow): string {
+  const draft = suggestDrafts.value[section.key];
+  if (draft !== undefined) {
+    return draft;
+  }
+  return suggestDefaultName(
+    namedGroups.value.map(x => x.name),
+    section.suggestIndex,
+  );
+}
+
+function setSuggestDraft(section: SectionRow, value: string) {
+  suggestDrafts.value = { ...suggestDrafts.value, [section.key]: value };
+}
+
+function onWriteSuggestion(section: SectionRow) {
+  writeClusterTag(section.bases, suggestNameFor(section));
+  const copy = { ...suggestDrafts.value };
+  delete copy[section.key];
+  suggestDrafts.value = copy;
+}
+
+function renameDraftFor(name: string): string {
+  return renameDrafts.value[name] ?? '';
+}
+
+function setRenameDraft(name: string, value: string) {
+  renameDrafts.value = { ...renameDrafts.value, [name]: value };
+}
+
+function commitRename(name: string) {
+  const next = (renameDrafts.value[name] ?? '').trim();
+  if (next === '') {
+    return;
+  }
+  renameGroupTag(baseRows.value, name, next);
+  const copy = { ...renameDrafts.value };
+  delete copy[name];
+  renameDrafts.value = copy;
+}
+
 // 有内容才渲染「清除」：原来每行一个红色按钮，30 行就是 30 个红块。
 function hasContent(row: BaseRow): boolean {
   return row.alias.length > 0 || row.products.length > 0 || row.groups.length > 0;
@@ -92,13 +249,15 @@ function hasContent(row: BaseRow): boolean {
 // 两列的表头提示。产物列很容易被误解为「已填好」——占位来自 BURN 净产出，其中
 // 还混着中间产品；分组列则是 XIT FLEET 环线的入口，光看列名看不出来。
 const productsHint =
-  '占位值是 XIT BURN 的净产出推测，没写进你的配置——中间产品的净产出也会列进来，' +
-  '所以不一定都是这个基地真正的产物。点进来输入你认可的 ticker（逗号或空格分隔）：' +
-  'XIT FLEET 环线只把这里写下的、且 BURN 里确有净产出的物料当作组内自产，自动装船也按这份清单装。';
+  '该基地自产的物料 ticker，逗号或空格分隔。' +
+  '灰字占位来自 XIT BURN 的净产出推算（含中间产品），未写入配置前仅供参考；' +
+  'XIT FLEET 环线只把此处填写的物料算作组内自产，并据此装船。';
 const groupsHint =
-  'XIT FLEET 的产业链环线按这个分组挑基地：在 FLEET 顶部选中某个分组，同分组的基地会一起进这条环线的' +
-  '补给计算，组内自产的物料优先内部供给、不再外购，航线名也取这个分组名。' +
-  '填分组名（如 CCD），不是产物 ticker；留空就不参与任何环线。';
+  '供应链分组名（如 CCD），逗号或空格分隔，留空表示不参与环线。' +
+  'XIT FLEET 顶部选中某分组后，同组基地一并纳入该环线的补给计算，航线名取分组名。';
+const jumpHint =
+  '到 AI1 / CI1 / IC1 / NC1 四个交易所的最短跳数，取自星图（天然连接 + 在线网关）。加粗者为最近交易所。';
+const limitHint = '同一条航线允许的最大跳数：组内任意两座基地都不超过它。修改立即生效。';
 
 // 产物占位文案：BURN 预读产出 (output > 0) 的 ticker。
 // 仅在产品列表未设置时使用，让玩家看见本基地产什么。
@@ -265,10 +424,12 @@ function resetFilters() {
 
 <template>
   <SectionHeader>基地别名</SectionHeader>
+
   <div :class="$style.toolbar">
     <span :class="$style.badge">别名 {{ aliasedCount }}/{{ baseRows.length }}</span>
     <span :class="$style.badge">产物 {{ productsCount }}</span>
     <span :class="$style.badge">分组 {{ groupsCount }}</span>
+    <span :class="$style.badge">未分组 {{ baseRows.length - groupsCount }}</span>
     <button
       type="button"
       :class="[$style.chip, onlyUnset && $style.chipOn]"
@@ -278,6 +439,18 @@ function resetFilters() {
       <span :class="$style.chipMark" aria-hidden="true">{{ onlyUnset ? '✓' : '' }}</span>
       只看未设 {{ unsetCount }}
     </button>
+    <label :class="$style.limit">
+      ≤
+      <input
+        v-model.number="limit"
+        type="number"
+        min="1"
+        max="8"
+        step="1"
+        :class="$style.limitInput" />
+      跳
+      <Tooltip position="bottom" :max-width="300" :tooltip="limitHint" />
+    </label>
     <span :class="$style.search">
       <input
         v-model="query"
@@ -288,97 +461,176 @@ function resetFilters() {
         aria-label="搜索基地" />
     </span>
   </div>
-  <table v-if="rows.length > 0" :class="$style.table">
-    <!-- 列宽按比例：窄窗先压输入列，标签列与自然ID 不参与收缩。 -->
+
+  <table v-if="tableRows.length > 0" :class="$style.table">
+    <!-- 九列：前四列逐基地编辑，中间四列是到各交易所的跳数，最后一列是操作。
+         列宽写死百分比，节头行与数据行共用一个 colgroup，边界天生对齐。 -->
     <colgroup>
-      <col style="width: 19%" />
-      <col style="width: 27%" />
-      <col style="width: 14%" />
-      <col style="width: 30%" />
-      <col style="width: 10%" />
+      <col style="width: 17.5%" />
+      <col style="width: 20.8%" />
+      <col style="width: 17.5%" />
+      <col style="width: 20.8%" />
+      <col style="width: 4.375%" />
+      <col style="width: 4.375%" />
+      <col style="width: 4.375%" />
+      <col style="width: 4.375%" />
+      <col style="width: 6%" />
     </colgroup>
     <thead>
       <tr>
         <th>别名</th>
         <th>
-          产物
+          <span>产物</span>
           <Tooltip position="bottom" :max-width="280" :tooltip="productsHint" />
         </th>
         <th>
-          分组
+          <span>分组</span>
           <Tooltip position="bottom" :max-width="280" :tooltip="groupsHint" />
         </th>
         <th>基地</th>
+        <th v-for="code in CX_CODES" :key="code" :class="$style.jumpHead">
+          <span v-if="code === CX_CODES[0]" :class="$style.hintLeft">
+            <Tooltip position="bottom" :max-width="300" :tooltip="jumpHint" />
+          </span>
+          <span>{{ code }}</span>
+        </th>
         <th />
       </tr>
     </thead>
     <tbody>
-      <tr v-for="row in rows" :key="row.siteId">
-        <td :class="$style.nameCell">
-          <input
-            :value="draftFor(row.siteId)"
-            :class="$style.ghost"
-            type="text"
-            autocomplete="off"
-            spellcheck="false"
-            placeholder="+ 设别名"
-            :aria-label="`${row.planetName} 的别名`"
-            @input="onAliasInput(row.siteId, ($event.target as HTMLInputElement).value)"
-            @blur="onAliasBlur(row.siteId)"
-            @keydown.enter.prevent="onAliasEnter(row.siteId, $event)"
-            @keydown.esc="onAliasEscape(row.siteId, $event)" />
-        </td>
-        <td>
-          <input
-            :value="productDraftFor(row.siteId)"
-            :class="$style.ghost"
-            type="text"
-            autocomplete="off"
-            spellcheck="false"
-            :placeholder="productsPlaceholder(row.siteId)"
-            :aria-label="`${row.planetName} 的产物 ticker`"
-            title="逗号或空格分隔的 ticker 列表；环线提取最终产物时优先读取此处"
-            @input="onProductsInput(row.siteId, ($event.target as HTMLInputElement).value)"
-            @blur="onProductsBlur(row.siteId)"
-            @keydown.enter.prevent="onProductsEnter(row.siteId, $event)"
-            @keydown.esc="onProductsEscape(row.siteId, $event)" />
-        </td>
-        <td>
-          <input
-            :value="groupDraftFor(row.siteId)"
-            :class="$style.ghost"
-            type="text"
-            autocomplete="off"
-            spellcheck="false"
-            placeholder="+ 分组"
-            :aria-label="`${row.planetName} 的供应链分组`"
-            title="逗号或空格分隔的分组名；产业链环线按分组载入基地"
-            @input="onGroupsInput(row.siteId, ($event.target as HTMLInputElement).value)"
-            @blur="onGroupsBlur(row.siteId)"
-            @keydown.enter.prevent="onGroupsEnter(row.siteId, $event)"
-            @keydown.esc="onGroupsEscape(row.siteId, $event)" />
-        </td>
-        <!-- 「基地」与「星球标识符」并成一列：主行星球名，次行自然ID（BS 入口）。
-             自然ID 不参与收缩，窄窗先截星球名。 -->
-        <td :class="$style.placeCell">
-          <span :class="$style.planetName" :title="row.planetName">{{ row.planetName }}</span>
-          <span :class="$style.naturalId"
-            ><PrunLink :command="`BS ${row.naturalId}`">{{ row.naturalId }}</PrunLink></span
-          >
-        </td>
-        <td :class="$style.actionCell">
-          <button
-            v-if="hasContent(row)"
-            type="button"
-            :class="$style.clear"
-            :title="`清除 ${row.alias || row.planetName} 的别名 / 产物 / 分组`"
-            :aria-label="`清除 ${row.planetName} 的别名、产物与分组`"
-            @mousedown.prevent
-            @click="onClear(row.siteId)">
-            清除
-          </button>
-        </td>
-      </tr>
+      <template
+        v-for="row in tableRows"
+        :key="row.kind === 'section' ? row.section.key : row.base.siteId">
+        <tr v-if="row.kind === 'section'">
+          <td colspan="9" :class="$style.sectionCell">
+            <div :class="$style.sectionInner">
+              <span :class="[$style.sectionTitle, row.section.over && $style.sectionOver]">
+                {{ row.section.title }}{{ row.section.over ? '（超出阈值）' : '' }}
+              </span>
+              <template v-if="row.section.sectionKind === 'group'">
+                <input
+                  :value="renameDraftFor(row.section.groupName)"
+                  :class="$style.sectionInput"
+                  type="text"
+                  autocomplete="off"
+                  spellcheck="false"
+                  :placeholder="row.section.groupName"
+                  :aria-label="`把 ${row.section.groupName} 重命名为`"
+                  @input="
+                    setRenameDraft(row.section.groupName, ($event.target as HTMLInputElement).value)
+                  "
+                  @keyup.enter="commitRename(row.section.groupName)" />
+                <button
+                  type="button"
+                  :class="$style.sectionButton"
+                  @click="commitRename(row.section.groupName)">
+                  重命名
+                </button>
+              </template>
+              <template v-else-if="row.section.sectionKind === 'suggest'">
+                <input
+                  :value="suggestNameFor(row.section)"
+                  :class="$style.sectionInput"
+                  type="text"
+                  autocomplete="off"
+                  spellcheck="false"
+                  :aria-label="`建议分组的名字`"
+                  @input="
+                    setSuggestDraft(row.section, ($event.target as HTMLInputElement).value)
+                  " />
+                <button
+                  type="button"
+                  :class="$style.sectionButton"
+                  @click="onWriteSuggestion(row.section)">
+                  写入分组
+                </button>
+              </template>
+            </div>
+          </td>
+        </tr>
+        <tr v-else>
+          <td :class="$style.nameCell">
+            <input
+              :value="draftFor(row.base.siteId)"
+              :class="$style.ghost"
+              type="text"
+              autocomplete="off"
+              spellcheck="false"
+              placeholder="+ 设别名"
+              :aria-label="`${row.base.planetName} 的别名`"
+              @input="onAliasInput(row.base.siteId, ($event.target as HTMLInputElement).value)"
+              @blur="onAliasBlur(row.base.siteId)"
+              @keydown.enter.prevent="onAliasEnter(row.base.siteId, $event)"
+              @keydown.esc="onAliasEscape(row.base.siteId, $event)" />
+          </td>
+          <td>
+            <input
+              :value="productDraftFor(row.base.siteId)"
+              :class="$style.ghost"
+              type="text"
+              autocomplete="off"
+              spellcheck="false"
+              :placeholder="productsPlaceholder(row.base.siteId)"
+              :aria-label="`${row.base.planetName} 的产物 ticker`"
+              title="逗号或空格分隔的 ticker 列表；环线提取最终产物时优先读取此处"
+              @input="onProductsInput(row.base.siteId, ($event.target as HTMLInputElement).value)"
+              @blur="onProductsBlur(row.base.siteId)"
+              @keydown.enter.prevent="onProductsEnter(row.base.siteId, $event)"
+              @keydown.esc="onProductsEscape(row.base.siteId, $event)" />
+          </td>
+          <td>
+            <input
+              :value="groupDraftFor(row.base.siteId)"
+              :class="$style.ghost"
+              type="text"
+              autocomplete="off"
+              spellcheck="false"
+              placeholder="+ 分组"
+              :aria-label="`${row.base.planetName} 的供应链分组`"
+              title="逗号或空格分隔的分组名；产业链环线按分组载入基地"
+              @input="onGroupsInput(row.base.siteId, ($event.target as HTMLInputElement).value)"
+              @blur="onGroupsBlur(row.base.siteId)"
+              @keydown.enter.prevent="onGroupsEnter(row.base.siteId, $event)"
+              @keydown.esc="onGroupsEscape(row.base.siteId, $event)" />
+          </td>
+          <!-- 「基地」与「星球标识符」并成一列：主行星球名，次行自然ID（BS 入口）。
+               自然ID 不参与收缩，窄窗先截星球名。 -->
+          <td :class="$style.placeCell">
+            <span :class="$style.planetName" :title="row.base.planetName">{{
+              row.base.planetName
+            }}</span>
+            <span :class="$style.naturalId"
+              ><PrunLink :command="`BS ${row.base.naturalId}`">{{
+                row.base.naturalId
+              }}</PrunLink></span
+            >
+          </td>
+          <td
+            v-for="code in CX_CODES"
+            :key="code"
+            :class="[
+              $style.jump,
+              cxJumpOf(row.base, code) !== undefined &&
+              cxJumpOf(row.base, code) === bestCxJump(row.base)
+                ? $style.jumpBest
+                : undefined,
+            ]">
+            {{ cxJumpOf(row.base, code) ?? '–' }}
+          </td>
+          <td :class="$style.actionCell">
+            <button
+              v-if="hasContent(row.base)"
+              type="button"
+              :class="$style.clear"
+              :title="`清除 ${row.base.alias || row.base.planetName} 的别名 / 产物 / 分组`"
+              :aria-label="`清除 ${row.base.planetName} 的别名、产物与分组`"
+              @mousedown.prevent
+              @click="onClear(row.base.siteId)">
+              清除
+            </button>
+          </td>
+        </tr>
+      </template>
     </tbody>
   </table>
   <div v-else-if="baseRows.length === 0" :class="$style.empty">
@@ -505,6 +757,7 @@ function resetFilters() {
 /* ── 表格：列宽按比例，窄窗先压输入列 ── */
 .table {
   width: 100%;
+  /* 跟着窗口伸缩：列宽全是百分比，窗口多宽表格就多宽。 */
   table-layout: fixed;
 }
 
@@ -621,5 +874,91 @@ function resetFilters() {
 
 .clear:hover {
   background: rgba(192, 57, 43, 0.14);
+}
+
+/* ── 挨着搜索框的「≤ N 跳」 ── */
+.limit {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 11px;
+  opacity: 0.85;
+  flex: 0 0 auto;
+}
+
+.limitInput {
+  width: 38px;
+  font-size: 11px;
+  text-align: center;
+}
+
+/* ── 节头行（已有分组 / 建议组合 / 未分组） ──
+   用中性灰底，主题引擎不会把它当「彩色背景」降饱和，深浅主题都稳。 */
+.table .sectionCell {
+  /* 右内边距和操作列一致（2px），节头那三个控件的右边缘才和「清除」落在同一条竖线上。 */
+  padding: 3px 2px 3px 6px;
+  background: rgba(128, 128, 128, 0.13);
+}
+
+.sectionInner {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.sectionTitle {
+  /* 吃满整行，把输入框和「重命名」推到右端，与表格末列的「清除」右边缘对齐。 */
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sectionOver {
+  color: #c08a2e;
+}
+
+.sectionInput {
+  flex: 0 0 88px;
+  /* input 的 min-width 默认 auto，会被「20 个字符」的固有宽度顶到 149px，
+     必须显式归零，flex-basis 才真的生效。 */
+  min-width: 0;
+  font-size: 11px;
+}
+
+.sectionButton {
+  flex: 0 0 auto;
+  font-size: 11px;
+  line-height: 16px;
+  padding: 0 6px;
+  cursor: pointer;
+}
+
+/* ── 跳数列：右对齐 + 等宽数字，最近交易所加粗 ── */
+.table .jumpHead {
+  position: relative;
+  text-align: right;
+}
+
+/* 跳数的说明图标挂在 AI1 列左边界外侧：放进列里会把 AI1 挤得和 CI1/IC1/NC1 不齐。 */
+.hintLeft {
+  position: absolute;
+  right: 100%;
+  top: 1px;
+  line-height: 1;
+}
+
+.table .jump {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  opacity: 0.62;
+}
+
+.jumpBest {
+  opacity: 1;
+  font-weight: 600;
 }
 </style>
