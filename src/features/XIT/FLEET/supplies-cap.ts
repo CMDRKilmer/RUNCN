@@ -1,7 +1,6 @@
 // 补给天数容量上限（suppliesCapDays）的读取与钳制工具。
 // 汇总以下调用点（改本文件语义时逐个复核）：
 //   - PlanetRow.vue 天数输入框 watch / inputDaysCap / daysTooltip
-//   - FLEET.vue planConfig：「填满库存」开关下每天的天数口径
 //   - utils.ts computeResupplyBill（按物料钳制）
 //   - chain-data.ts 输入快照的目标天数；CART/BuyTable.vue、BURN/MaterialRow.vue 的目标天数
 //   - use-chain-planning.ts 环线的补给容量上限
@@ -19,15 +18,6 @@ export function normalizeSuppliesCap(capDays: number | undefined): number {
 /** 从基地 site 读取补给容量上限（天）。 */
 export function getSuppliesCap(site: PrunApi.Site | undefined): number {
   return normalizeSuppliesCap(site ? getBaseStorageAnalysis(site)?.suppliesCapDays : undefined);
-}
-
-/**
- * 「填满库存」开关下每天实际使用的计划天数。
- * capDays = 本基地仓储上限（getSuppliesCap：未加载/非有限数 → Infinity）。
- * 有上限时取上限；无上限时保留手填天数。
- */
-export function fillInventoryDays(capDays: number, manualDays: number) {
-  return Number.isFinite(capDays) ? capDays : manualDays;
 }
 
 /** 钳制目标天数到容量上限内（保留精度）。 */

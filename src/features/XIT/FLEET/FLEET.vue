@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import LoadingSpinner from '@src/components/LoadingSpinner.vue';
 import PrunButton from '@src/components/PrunButton.vue';
-import Tooltip from '@src/components/Tooltip.vue';
 import RadioItem from '@src/components/forms/RadioItem.vue';
 import SearchInput from '@src/components/forms/SearchInput.vue';
 import PlanetRow from '@src/features/XIT/FLEET/PlanetRow.vue';
@@ -28,7 +27,6 @@ import GripHeaderCell from '@src/components/grip/GripHeaderCell.vue';
 import { useTile } from '@src/hooks/use-tile';
 import fa from '@src/utils/font-awesome.module.css';
 import { DispatchBaseConfig, combinedBaseBill, getShipsAtCX } from '@src/features/XIT/FLEET/utils';
-import { fillInventoryDays, getSuppliesCap } from '@src/features/XIT/FLEET/supplies-cap';
 
 interface BaseEntry {
   siteId: string;
@@ -51,22 +49,11 @@ const routeGeneration = useNativeRouteGeneration();
 
 // Plan mode state
 const baseConfigs = useTileState<Record<string, DispatchBaseConfig>>('baseConfigs', {});
-const savedPlanCxBuy = useTileState<boolean | undefined>('planCxBuy', undefined);
-const planCxBuy = computed({
-  get: () =>
-    savedPlanCxBuy.value ??
-    Object.values(baseConfigs.value).every(config => config.cxBuy !== false),
-  set: enabled => {
-    savedPlanCxBuy.value = enabled;
-  },
-});
 const baseOrder = useTileState<string[]>('baseOrder', []);
 // 默认按列头排序；用户拖过行之后只认手动顺序，再点列头又回到自动排序。
 // 没有这个开关时 baseOrder（拖拽 / 飞船分组写入）会永久覆盖列排序。
 const manualOrder = useTileState<boolean>('manualOrder', false);
 const orderedIds = ref<string[]>([]);
-// 全局「填满库存」：按仓储安全上限补满。
-const fillInventory = useTileState<boolean>('fillInventory', false);
 
 // Column visibility。「消耗」列常驻且可排序，因此不提供开关；
 // 「维修」开关同时控制 维修 / 维护 / 提前 三列。
@@ -100,23 +87,14 @@ function createBaseConfig(naturalId: string): DispatchBaseConfig {
   };
 }
 
-// 计划口径：忽略已下线的每基地物资开关（材料全量参与），采购跟随顶部「CX 购买」。
-function basePlanConfig(config: DispatchBaseConfig): DispatchBaseConfig {
+// 计划口径：忽略已下线的每基地物资开关（材料全量参与），采购按 CX 购买。
+function planConfig(config: DispatchBaseConfig): DispatchBaseConfig {
   return {
     ...config,
     consumablesOnly: true,
     includeConsumables: true,
-    cxBuy: planCxBuy.value,
+    cxBuy: true,
   };
-}
-
-// 「填满库存」开启时按本基地仓储上限补满，关闭时保留每基地手填天数。
-function planConfig(config: DispatchBaseConfig, site: PrunApi.Site): DispatchBaseConfig {
-  const base = basePlanConfig(config);
-  if (!fillInventory.value) {
-    return base;
-  }
-  return { ...base, days: fillInventoryDays(getSuppliesCap(site), config.days) };
 }
 
 function burnDaysRemaining(siteId: string) {
@@ -198,7 +176,7 @@ const chainBases = computed<ChainPlannerBase[]>(() =>
     naturalId: base.naturalId,
     planetName: base.planetName,
     site: base.site,
-    config: planConfig(config, base.site),
+    config: planConfig(config),
   })),
 );
 
@@ -273,7 +251,7 @@ const billByBase = computed(() => {
     if (!config.resupply && !config.repair) {
       continue;
     }
-    const bill = combinedBaseBill(base.naturalId, planConfig(config, base.site), base.site);
+    const bill = combinedBaseBill(base.naturalId, planConfig(config), base.site);
     if (bill) {
       map.set(base.naturalId, bill);
     }
@@ -314,29 +292,11 @@ const dragOptions = {
 const dragBinding = [orderedIds, dragOptions];
 
 const cxShips = computed(() => getShipsAtCX() ?? []);
-
-// 每行实际使用的计划天数。
-const rowPlannedDays = computed(() => {
-  const map = new Map<string, number>();
-  for (const { base, config } of rows.value) {
-    map.set(base.naturalId, planConfig(config, base.site).days);
-  }
-  return map;
-});
-
-function reset() {
-  baseConfigs.value = {};
-  planCxBuy.value = true;
-  fillInventory.value = false;
-  baseOrder.value = [];
-  manualOrder.value = false;
-}
 </script>
 
 <template>
   <div :class="$style.layout">
-    <!-- 顶部工具栏分两行：第一行是视图模式、列开关与操作按钮（右上按钮位置不变）；
-         第二行放采购与填满库存开关。 -->
+    <!-- 顶部工具栏：视图模式、列开关与搜索。 -->
     <div :class="[C.ComExOrdersPanel.filter, $style.filterBar]">
       <div :class="$style.filterRow">
         <RadioItem
@@ -373,18 +333,7 @@ function reset() {
               {{ '' }}
             </PrunButton>
           </div>
-          <div :class="$style.spacer" />
-          <PrunButton dark @click="reset">重置</PrunButton>
         </template>
-      </div>
-      <div v-if="viewMode === 'plan'" :class="$style.filterRow">
-        <RadioItem v-model="planCxBuy" horizontal>CX 购买</RadioItem>
-        <Tooltip
-          no-icon
-          position="top"
-          tooltip="开启后各基地按仓储安全上限补满库存；关闭时沿用每基地手填天数。">
-          <RadioItem v-model="fillInventory" horizontal>填满库存</RadioItem>
-        </Tooltip>
       </div>
     </div>
 
@@ -438,9 +387,7 @@ function reset() {
                   :show-prod="showProd"
                   :show-repair="showRepair"
                   :show-inv="showInv"
-                  :show-fill="showFill"
-                  :fill-inventory="fillInventory"
-                  :effective-days="rowPlannedDays.get(id)" />
+                  :show-fill="showFill" />
               </template>
             </tbody>
           </table>
@@ -462,11 +409,6 @@ function reset() {
   overflow: hidden;
 }
 
-.spacer {
-  flex: 1;
-}
-
-/* 顶部工具栏固定两行；右上「重置」仍由 .spacer 推在第一行最右。 */
 .filterBar {
   display: flex;
   flex-direction: column;

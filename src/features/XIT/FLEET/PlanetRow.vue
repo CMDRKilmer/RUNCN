@@ -37,8 +37,6 @@ const {
   showRepair,
   showInv,
   showFill,
-  fillInventory,
-  effectiveDays,
   storeId,
   analysis,
 } = defineProps<{
@@ -50,8 +48,6 @@ const {
   showRepair: boolean;
   showInv: boolean;
   showFill: boolean;
-  fillInventory: boolean;
-  effectiveDays?: number;
   storeId: string;
   analysis?: BaseStorageAnalysis;
 }>();
@@ -68,11 +64,6 @@ const days = computed(() => (burn.value ? countDays(burn.value.burn) : undefined
 watch(
   [() => config.days, () => analysis?.suppliesCapDays],
   ([daysVal, capDays]) => {
-    // 「填满库存」开启时输入框是只读展示，这里再改写 config.days 只会让用户关掉开关后
-    // 看到一个自己没设过的数字（旧 fitShip 路径靠这道钳制收尾，现在不再需要）。
-    if (fillInventory) {
-      return;
-    }
     // 截断到上限,向下取两位小数。
     config.days = clampDaysInput(daysVal, capDays);
   },
@@ -167,33 +158,8 @@ const inputDaysCap = computed(() => {
   return Math.max(0, cap);
 });
 
-const daysModel = computed({
-  get: () => {
-    if (!fillInventory) {
-      return config.days;
-    }
-    return effectiveDays ?? config.days;
-  },
-  set: value => {
-    // 只读展示期间丢弃写入（输入框已禁用，这里只是防御性判断）。
-    if (!fillInventory) {
-      config.days = value;
-    }
-  },
-});
-
 const daysTooltip = computed(() => {
   const capDays = analysis?.suppliesCapDays;
-  if (fillInventory) {
-    if (effectiveDays === undefined) {
-      return '填满库存：仓储分析未加载，暂用当前天数';
-    }
-    const capText =
-      capDays === undefined || !isFinite(capDays)
-        ? ''
-        : `，本基地仓储上限 ${formatBurnDays(capDays)} 天`;
-    return `填满库存：目标 ${formatBurnDays(effectiveDays)} 天${capText}`;
-  }
   if (capDays === undefined) {
     return '天数上限: -- (仓储分析未加载)';
   }
@@ -335,8 +301,7 @@ const barAlarmReason = computed(() =>
     <td :class="$style.inputCell">
       <Tooltip no-icon position="top" :tooltip="daysTooltip">
         <NumberInput
-          v-model="daysModel"
-          :disabled="fillInventory"
+          v-model="config.days"
           :min="0"
           :max="inputDaysCap"
           :class="$style.faintInput" />
