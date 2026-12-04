@@ -5,6 +5,7 @@ import Active from '@src/components/forms/Active.vue';
 import NumberInput from '@src/components/forms/NumberInput.vue';
 import ExchangeSelector from '@src/components/forms/ExchangeSelector.vue';
 import RadioItem from '@src/components/forms/RadioItem.vue';
+import ToggleButton from '@src/components/forms/ToggleButton.vue';
 import Commands from '@src/components/forms/Commands.vue';
 import { userData } from '@src/store/user-data';
 import { calculatePlanetBurn, computeNeed } from '@src/core/burn';
@@ -541,7 +542,7 @@ function onGenerateClick() {
         </span>
       </Active>
       <Active label="打开航行控制" tooltip="转移完成后自动打开 SFC 并输入目的地。">
-        <RadioItem v-model="openSfc">打开航行控制</RadioItem>
+        <ToggleButton v-model="openSfc">打开航行控制</ToggleButton>
       </Active>
       <Active
         label="卸货包"

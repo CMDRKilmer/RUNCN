@@ -4,6 +4,7 @@ import SectionHeader from '@src/components/SectionHeader.vue';
 import Active from '@src/components/forms/Active.vue';
 import ExchangeSelector from '@src/components/forms/ExchangeSelector.vue';
 import NumberInput from '@src/components/forms/NumberInput.vue';
+import ToggleButton from '@src/components/forms/ToggleButton.vue';
 import Commands from '@src/components/forms/Commands.vue';
 import { cogcsStore } from '@src/infrastructure/prun-api/data/cogcs';
 import { planetsStore } from '@src/infrastructure/prun-api/data/planets';
@@ -137,7 +138,7 @@ function onGenerateClick() {
         <span>倍（默认 1 倍）</span>
       </Active>
       <Active label="打开航行控制" tooltip="转移完成后自动打开 SFC 并输入目的地。">
-        <RadioItem v-model="openSfc">打开航行控制</RadioItem>
+        <ToggleButton v-model="openSfc">打开航行控制</ToggleButton>
       </Active>
 
       <Active v-if="!materials" label="材料">
