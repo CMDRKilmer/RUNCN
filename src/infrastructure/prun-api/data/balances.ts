@@ -1,7 +1,7 @@
 import { onApiMessage } from '@src/infrastructure/prun-api/data/api-messages';
 import { createEntityStore } from '@src/infrastructure/prun-api/data/create-entity-store';
-import { context } from '@src/infrastructure/prun-api/data/screens';
 import { companyContextId } from '@src/infrastructure/prun-api/data/user-data';
+import { isCompanyContext } from './context-guard';
 
 interface Payload {
   ownCurrency: PrunApi.Currency;
@@ -65,19 +65,9 @@ watch(
   { immediate: true },
 );
 
-// 政府管理视图（URL 的 `context=` 是管理机构 id）里，服务器推的是**政府金库**的
-// 会计数据：账户里通常只有 ICA 有余额（实测 ICA 6.3 万，NCC/AIC/CIS 全是 0）。
-// 原实现无条件 setAll，会把公司的四种货币余额覆盖成政府那一份 —— 右下角余额因此
-// 只剩 ICA，切回公司视图后还继续显示政府的数字，直到下次重新登录。
-// 所以只在公司上下文（context 缺省或等于公司 id）接受现金余额，其它上下文一律
-// 忽略；政府视图要显示公司余额时用 snapshot 兜底。
-function isCompanyContext() {
-  const urlContext = context.value;
-  if (!urlContext || !companyContextId.value) {
-    return true;
-  }
-  return urlContext === companyContextId.value;
-}
+// 政府管理视图（URL 的 `context=` 是管理机构 id）里的现金余额是政府金库的
+// 会计数据（通常只有 ICA 有余额），接受它会把公司的四种货币覆盖掉，切回公司
+// 视图后还继续显示政府的数字。所以只在公司上下文接受，政府视图用 snapshot 兜底。
 
 onApiMessage({
   ACCOUNTING_CASH_BALANCES(data: Payload) {
@@ -89,6 +79,25 @@ onApiMessage({
     store.setAll(amounts);
     store.setFetched();
     writeSnapshot(companyContextId.value, amounts);
+  },
+  ACCOUNTING_CASH_BOOKINGS(data: { items?: PrunApi.BookingItem[] }) {
+    if (!isCompanyContext() || store.state.fetched.value) {
+      return;
+    }
+    const items = data.items;
+    if (!Array.isArray(items) || items.length === 0) {
+      return;
+    }
+    // 快照消息（ACCOUNTING_CASH_BALANCES）只在玩家打开原生会计窗口时下发，
+    // 而这条现金流水在登录后就到，末条 balance 即各货币当前现金。
+    // 只当兜底用：已拿到快照就不再回退到流水里的旧数字。
+    for (const item of items) {
+      if (!item.cash) {
+        continue;
+      }
+      store.setOne(item.balance);
+    }
+    store.setFetched();
   },
   ACCOUNTING_BOOKINGS(data: { items: PrunApi.BookingItem[] }) {
     if (!isCompanyContext()) {

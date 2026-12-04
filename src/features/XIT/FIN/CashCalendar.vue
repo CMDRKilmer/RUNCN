@@ -1,12 +1,18 @@
 <script setup lang="ts">
 import dayjs from 'dayjs';
 import ContractLink from '@src/features/XIT/CONTS/ContractLink.vue';
-import FinHeader from './FinHeader.vue';
+import PrunButton from '@src/components/PrunButton.vue';
+import SelectInput from '@src/components/forms/SelectInput.vue';
 import { calculateDeadline } from '@src/core/balance/contract-conditions';
 import { balancesStore } from '@src/infrastructure/prun-api/data/balances';
 import { contractsStore } from '@src/infrastructure/prun-api/data/contracts';
 import { timestampEachMinute } from '@src/utils/dayjs';
 import { ddmmyyyy, fixed02 } from '@src/utils/format';
+import EmptyState from './parts/EmptyState.vue';
+import EstimateBanner from './parts/EstimateBanner.vue';
+import StatCard from './parts/StatCard.vue';
+import fin from './fin.module.css';
+import { useTier } from './fin-context';
 
 interface CashItem {
   id: string;
@@ -18,6 +24,9 @@ interface CashItem {
   amount: number;
   currency: string;
 }
+
+const tier = useTier();
+const asTable = computed(() => tier.value === 'm' || tier.value === 'l');
 
 const ready = computed(() => balancesStore.fetched.value && contractsStore.fetched.value);
 const startDay = computed(() => dayjs(timestampEachMinute.value).startOf('day'));
@@ -126,56 +135,149 @@ const days = computed(() => {
     return { date: dayStart, balance, incoming, outgoing, conditional, due };
   });
 });
+
+// 7 日内最低预计余额：负数标红并写明哪一天，方便提前补资金。
+const lowest = computed(() => {
+  let result: { balance: number; date: number } | undefined;
+  for (const day of days.value) {
+    if (day.balance !== undefined && (result === undefined || day.balance < result.balance)) {
+      result = { balance: day.balance, date: day.date };
+    }
+  }
+  return result;
+});
+
+function negativeClass(value: number | undefined) {
+  return value !== undefined && value < 0 ? C.ColoredValue.negative : undefined;
+}
 </script>
 
 <template>
-  <FinHeader>未来 7 天资金日历</FinHeader>
-  <p v-if="!ready">等待余额和合同数据。</p>
-  <template v-else-if="currency">
-    <label>
-      币种
-      <select :value="currency" @change="chosen = ($event.target as HTMLSelectElement).value">
-        <option v-for="code in currencies" :key="code" :value="code">{{ code }}</option>
-      </select>
-    </label>
-    <span>
-      · 当前余额 {{ selectedBalance === undefined ? '未加载' : fixed02(selectedBalance) }}</span
+  <div :class="fin.page">
+    <EstimateBanner
+      >预测：按合同条款截止日估算日末余额，待履约收入另列，已逾期的条款列在今天。</EstimateBanner
     >
-    <p>按条款截止日估算日末余额。待履约收入另列，已逾期的条款列在今天。</p>
-    <table>
-      <thead
-        ><tr
-          ><th>日期</th><th>应收</th><th>待履约应收</th><th>应付</th><th>预计日末</th
-          ><th>合同</th></tr
-        ></thead
-      >
-      <tbody>
-        <tr v-for="day in days" :key="day.date">
-          <td>{{ ddmmyyyy(day.date) }}</td
-          ><td>{{ fixed02(day.incoming) }}</td> <td>{{ fixed02(day.conditional) }}</td
-          ><td>{{ fixed02(day.outgoing) }}</td>
-          <td
-            :class="
-              day.balance !== undefined && day.balance < 0 ? C.ColoredValue.negative : undefined
-            ">
-            {{ day.balance === undefined ? '—' : fixed02(day.balance) }}
-          </td>
-          <td>
-            <div v-for="item in day.due" :key="item.id">
-              <ContractLink :contract="item.contract" />
-              {{ item.incoming ? '+' : '−' }}{{ fixed02(item.amount) }}
-              <span v-if="item.estimated"> · 截止日估算</span>
+    <EmptyState v-if="!ready" loading />
+    <template v-else-if="currency">
+      <div :class="fin.estimate">
+        <div :class="$style.currencies">
+          <template v-if="currencies.length <= 4">
+            <PrunButton
+              v-for="code in currencies"
+              :key="code"
+              :dark="code !== currency"
+              @click="chosen = code">
+              {{ code }}
+            </PrunButton>
+          </template>
+          <SelectInput v-else v-model="chosen" :options="currencies" width="100px" />
+        </div>
+
+        <div :class="[fin.grid, $style.summary]">
+          <StatCard
+            label="当前余额"
+            :value="selectedBalance === undefined ? '未加载' : fixed02(selectedBalance)" />
+          <StatCard
+            label="7 日内最低预计余额"
+            :value="lowest === undefined ? '—' : fixed02(lowest.balance)"
+            :value-class="negativeClass(lowest?.balance)"
+            :sub="lowest === undefined ? undefined : ddmmyyyy(lowest.date)" />
+        </div>
+
+        <div v-if="asTable" :class="fin.tableWrap">
+          <table :class="fin.table">
+            <thead>
+              <tr>
+                <th>日期</th>
+                <th :class="fin.num">应收</th>
+                <th :class="fin.num">待履约应收</th>
+                <th :class="fin.num">应付</th>
+                <th :class="fin.num">预计日末</th>
+                <th>合同</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="day in days" :key="day.date">
+                <td>{{ ddmmyyyy(day.date) }}</td>
+                <td :class="fin.num">{{ fixed02(day.incoming) }}</td>
+                <td :class="fin.num">{{ fixed02(day.conditional) }}</td>
+                <td :class="fin.num">{{ fixed02(day.outgoing) }}</td>
+                <td :class="[fin.num, negativeClass(day.balance)]">
+                  {{ day.balance === undefined ? '—' : fixed02(day.balance) }}
+                </td>
+                <td>
+                  <div v-for="item in day.due" :key="item.id">
+                    <ContractLink :contract="item.contract" />
+                    {{ item.incoming ? '+' : '−' }}{{ fixed02(item.amount) }}
+                    <span v-if="item.estimated"> · 截止日估算</span>
+                  </div>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <div v-else :class="$style.days">
+          <div v-for="(day, i) in days" :key="day.date" :class="[fin.card, $style.day]">
+            <div :class="$style.dayHead">
+              <span>
+                {{ ddmmyyyy(day.date) }}
+                <span v-if="i === 0" :class="fin.tag">今天</span>
+              </span>
+              <span :class="[fin.num, negativeClass(day.balance)]">
+                {{ day.balance === undefined ? '—' : fixed02(day.balance) }}
+              </span>
             </div>
-          </td>
-        </tr>
-      </tbody>
-    </table>
-    <details v-if="unscheduled.length > 0">
-      <summary>无可用截止日（{{ unscheduled.length }} 笔）</summary>
-      <div v-for="item in unscheduled" :key="item.id">
-        <ContractLink :contract="item.contract" />
-        {{ item.incoming ? '+' : '−' }}{{ fixed02(item.amount) }}
+            <div :class="fin.cardSub">
+              应收 +{{ fixed02(day.incoming) }} · 待履约 +{{ fixed02(day.conditional) }} · 应付 −{{
+                fixed02(day.outgoing)
+              }}
+            </div>
+            <details v-if="day.due.length > 0">
+              <summary>合同（{{ day.due.length }}）</summary>
+              <div v-for="item in day.due" :key="item.id">
+                <ContractLink :contract="item.contract" />
+                {{ item.incoming ? '+' : '−' }}{{ fixed02(item.amount) }}
+                <span v-if="item.estimated"> · 截止日估算</span>
+              </div>
+            </details>
+          </div>
+        </div>
+
+        <details v-if="unscheduled.length > 0">
+          <summary>无可用截止日（{{ unscheduled.length }} 笔）</summary>
+          <div v-for="item in unscheduled" :key="item.id">
+            <ContractLink :contract="item.contract" />
+            {{ item.incoming ? '+' : '−' }}{{ fixed02(item.amount) }}
+          </div>
+        </details>
       </div>
-    </details>
-  </template>
+    </template>
+    <EmptyState v-else>暂无币种数据。</EmptyState>
+  </div>
 </template>
+
+<style module>
+.currencies {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-bottom: 6px;
+}
+
+.summary {
+  margin-bottom: 6px;
+}
+
+.days {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.dayHead {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  font-weight: 600;
+}
+</style>

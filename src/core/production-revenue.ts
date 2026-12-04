@@ -5,7 +5,7 @@
 //   - productionTemplates(每个建筑最多2个,executor 等无 orders 的建筑用 templates)
 //     → 用 template.outputFactors/inputs 的 factor × line.efficiency × msInDay / duration
 //
-// 价格读取:统一走 userData.settings.pricing.method,与 FINPR / XIT FIN RP 对齐,
+// 价格读取:统一走 userData.settings.pricing.method,与 XIT FIN 经营页的估算口径一致,
 // 默认 VWAP7D(可选 ASK / BID / AVG / VWAP7D / VWAP30D)。旧版硬编码 Bid/Ask spread
 // 会把买卖价差全算成亏损,与用户期望的"实际成交均价"语义不一致——已修正。
 //
@@ -23,10 +23,10 @@ function getMaterialPrice(ticker: string): number {
   return getPrice(ticker) ?? 0;
 }
 
-// 从 order 的 amount/duration 算 per-line per-day 净产值(照搬 FINPR 算法)。
-// 注意:照搬 FINPR::getRecurringOrders——只用 queued(!started) orders。
+// 从 order 的 amount/duration 算 per-line per-day 净产值(与 core/profitability 同一算法)。
+// 注意:只用 queued(!started) orders。
 // started order 是「正在跑的批次」，其 duration 是当前 batch 的剩余/总时间，
-// 会被反复加进 totalDuration;FINPR 故意排除以避免重复计算。
+// 会被反复加进 totalDuration;所以故意排除以避免重复计算。
 function revenueFromOrders(line: PrunApi.ProductionLine): number | undefined {
   // 跳过无 duration 的 queued orders(避免 totalDuration 变 Infinity 导致 perDayAmount=0)。
   const orders = getRecurringOrders(line).filter(o => o.duration?.millis != null);
@@ -86,6 +86,6 @@ function revenueFromTemplates(line: PrunApi.ProductionLine): number | undefined 
 }
 
 export function calculateProductionRevenue(line: PrunApi.ProductionLine): number | undefined {
-  // 优先用活跃订单(FINPR/BURN 同源算法);无订单时回退到 templates。
+  // 优先用活跃订单（与 BURN 同源算法）；无订单时回退到 templates。
   return revenueFromOrders(line) ?? revenueFromTemplates(line);
 }

@@ -1,11 +1,10 @@
 <script setup lang="ts">
-import BalanceSheetSection from '@src/features/XIT/FINBS/BalanceSheetSection.vue';
+import BalanceSheetTable from './balance-sheet/BalanceSheetTable.vue';
+import { useTier } from './fin-context';
 import * as summary from '@src/core/balance/balance-sheet-summary';
-import { SectionData } from '@src/features/XIT/FINBS/balance-section';
-import { liveBalanceSheet } from '@src/core/balance/balance-sheet-live';
-import { ddmmyyyy } from '@src/utils/format';
-import { lastBalance, previousBalance } from '@src/store/user-data-balance';
+import { SectionData } from './balance-sheet/section';
 import { userData } from '@src/store/user-data';
+import { cash } from '@src/core/finance/model';
 
 const currentAssets = computed<SectionData>(() => ({
   name: '流动资产',
@@ -21,6 +20,7 @@ const currentAssets = computed<SectionData>(() => ({
           name: '现金',
           chartId: 'CA CASH',
           value: x => x.assets?.current?.cashAndCashEquivalents?.cash,
+          figure: () => cash().total,
         },
         {
           name: '存款',
@@ -331,45 +331,38 @@ const equity = computed<SectionData>(() => ({
   ],
 }));
 
-const sections = [
-  currentAssets,
-  nonCurrentAssets,
-  currentLiabilities,
-  nonCurrentLiabilities,
-  equity,
-];
+// L 档左右并排（传统 T 形账）：左栏资产，右栏负债与权益；其余档位单栏纵向。
+const assetSections = computed(() => [currentAssets.value, nonCurrentAssets.value]);
+const otherSections = computed(() => [
+  currentLiabilities.value,
+  nonCurrentLiabilities.value,
+  equity.value,
+]);
+const allSections = computed(() => [...assetSections.value, ...otherSections.value]);
+
+const tier = useTier();
 </script>
 
 <template>
-  <table>
-    <thead>
-      <tr>
-        <th>&nbsp;</th>
-        <th>当前期间</th>
-        <th>
-          <template v-if="lastBalance">{{ ddmmyyyy(lastBalance.timestamp) }}</template>
-          <template v-else>上一期间</template>
-        </th>
-        <th>
-          <template v-if="previousBalance">{{ ddmmyyyy(previousBalance.timestamp) }}</template>
-          <template v-else>前一期间</template>
-        </th>
-        <th>变化</th>
-        <th />
-      </tr>
-    </thead>
-    <BalanceSheetSection
-      v-for="section in sections"
-      :key="section.value.name"
-      :current="liveBalanceSheet"
-      :last="lastBalance"
-      :previous="previousBalance"
-      :section="section.value" />
-  </table>
+  <div :class="$style.root">
+    <div v-if="tier === 'l'" :class="$style.columns">
+      <BalanceSheetTable :sections="assetSections" />
+      <BalanceSheetTable :sections="otherSections" />
+    </div>
+    <BalanceSheetTable v-else :sections="allSections" />
+  </div>
 </template>
 
-<style scoped>
-table tr > :not(:first-child) {
-  text-align: right;
+<style module>
+.root {
+  padding: 4px 8px 12px;
+  min-width: 0;
+}
+
+.columns {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+  align-items: start;
 }
 </style>

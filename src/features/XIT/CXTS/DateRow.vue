@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { fixed0, ddmm, ddmmyyyy, mmyyyy } from '@src/utils/format';
-import RowExpandButton from '@src/features/XIT/FINBS/RowExpandButton.vue';
+import RowExpandButton from '@src/components/RowExpandButton.vue';
 
 type Granularity = 'daily' | 'weekly' | 'monthly';
 

@@ -2,6 +2,7 @@ declare namespace UserData {
   interface BalanceHistory {
     v1: UserData.BalanceSheetDataV1[];
     v2: UserData.BalanceSheetDataV2[];
+    v3: UserData.BalanceSheetDataV3[];
   }
 
   type BalanceSheetDataV1 = [
@@ -57,5 +58,17 @@ declare namespace UserData {
     accountsPayable: number,
     materialsPayable: number,
     debtsPrincipal: number,
+  ];
+
+  /**
+   * V2 的估值快照字段 + 原生期间摘要。
+   * period 为 0 表示这次快照没有关联的会计期间，此时 revenue/expense 无意义，
+   * 读方必须先判 period。
+   */
+  type BalanceSheetDataV3 = [
+    ...UserData.BalanceSheetDataV2,
+    period: number,
+    revenue: number,
+    expense: number,
   ];
 }

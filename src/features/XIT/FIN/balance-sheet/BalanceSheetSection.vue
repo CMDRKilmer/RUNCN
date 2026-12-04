@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import { formatChange } from '@src/features/XIT/FINBS/utils';
-import { SectionData } from '@src/features/XIT/FINBS/balance-section';
+import { formatChange } from './utils';
+import { SectionData } from './section';
 import { PartialBalanceSheet } from '@src/core/balance/balance-sheet';
-import BalanceSheetRow from '@src/features/XIT/FINBS/BalanceSheetRow.vue';
+import BalanceSheetRow from './BalanceSheetRow.vue';
 import { formatCurrency } from '@src/utils/format';
-import ChartButtonCell from '@src/features/XIT/FINBS/ChartButtonCell.vue';
+import ChartButtonCell from './ChartButtonCell.vue';
+import { useSheetColumns } from './columns';
 
 const { current, last, previous, section } = defineProps<{
   current: PartialBalanceSheet;
@@ -12,6 +13,8 @@ const { current, last, previous, section } = defineProps<{
   previous?: PartialBalanceSheet;
   section: SectionData;
 }>();
+
+const columns = useSheetColumns();
 
 function calculate(
   sheet: PartialBalanceSheet | undefined,
@@ -48,7 +51,7 @@ const totalClass = computed(() => {
 <template>
   <tbody>
     <tr>
-      <th colspan="5">{{ section.name }}</th>
+      <th :colspan="columns.count.value">{{ section.name }}</th>
     </tr>
     <BalanceSheetRow
       v-for="row in section.children"
@@ -62,10 +65,12 @@ const totalClass = computed(() => {
     <tr :class="C.IncomeStatementPanel.totals">
       <td :class="C.IncomeStatementPanel.number">合计</td>
       <td>{{ formatCurrency(calculate(current, section.value)) }}</td>
-      <td>{{ formatCurrency(calculate(last, section.value)) }}</td>
-      <td>{{ formatCurrency(calculate(previous, section.value)) }}</td>
+      <td v-if="columns.showLast.value">{{ formatCurrency(calculate(last, section.value)) }}</td>
+      <td v-if="columns.showPrevious.value">
+        {{ formatCurrency(calculate(previous, section.value)) }}
+      </td>
       <td :class="totalClass">{{ formatChange(calculateChange(section.value)) }}</td>
-      <ChartButtonCell :chart-id="section.chartId" />
+      <ChartButtonCell v-if="columns.showChart.value" :chart-id="section.chartId" />
     </tr>
   </tbody>
 </template>

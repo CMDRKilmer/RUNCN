@@ -250,7 +250,9 @@ onMounted(() => {
   const container = outerContainer.value!;
   const resizeObserver = new ResizeObserver(() => {
     chartWidth.value = container.clientWidth;
-    chartHeight.value = maintainAspectRatio ? container.clientWidth / 2 : container.clientHeight;
+    chartHeight.value = maintainAspectRatio
+      ? container.clientWidth / (container.clientWidth < 400 ? 1.4 : 2)
+      : container.clientHeight;
   });
 
   resizeObserver.observe(container);

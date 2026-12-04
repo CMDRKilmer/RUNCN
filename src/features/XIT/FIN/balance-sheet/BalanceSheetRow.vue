@@ -1,12 +1,15 @@
 <script setup lang="ts">
 import { PartialBalanceSheet } from '@src/core/balance/balance-sheet';
-import { SectionData } from '@src/features/XIT/FINBS/balance-section';
-import { formatAmount, formatChange } from '@src/features/XIT/FINBS/utils';
-import RowExpandButton from '@src/features/XIT/FINBS/RowExpandButton.vue';
+import { SectionData } from './section';
+import { formatAmount, formatChange } from './utils';
+import RowExpandButton from '@src/components/RowExpandButton.vue';
 import Tooltip from '@src/components/Tooltip.vue';
-import ChartButtonCell from '@src/features/XIT/FINBS/ChartButtonCell.vue';
+import ChartButtonCell from './ChartButtonCell.vue';
+import SourceDot from '@src/features/XIT/FIN/parts/SourceDot.vue';
+import { vFloatingTip } from '@src/utils/floating-tooltip';
+import { useSheetColumns } from './columns';
 
-const { last, previous, excluded } = defineProps<{
+const { current, indent, last, previous, row, excluded } = defineProps<{
   current: PartialBalanceSheet;
   indent: number;
   last?: PartialBalanceSheet;
@@ -18,11 +21,22 @@ const { last, previous, excluded } = defineProps<{
 const $style = useCssModule();
 
 const excludedClass = computed(() => (excluded ? $style.excluded : null));
+const columns = useSheetColumns();
 
 const expanded = ref(false);
 
 function formatRowAmount(sheet: PartialBalanceSheet | undefined, row: SectionData) {
   const amount = calculate(sheet, row.value);
+  if (amount === undefined) {
+    return '--';
+  }
+  const formatted = formatAmount(amount);
+  return row.less ? `(${formatted})` : formatted;
+}
+
+/** 当前列：模型给了取值就优先用它，否则从估值快照算。 */
+function formatCurrentAmount() {
+  const amount = row.figure !== undefined ? row.figure().value : calculate(current, row.value);
   if (amount === undefined) {
     return '--';
   }
@@ -45,6 +59,18 @@ function calculateChange(selector: (x: PartialBalanceSheet) => number | undefine
   }
   return (fromLast - fromPrevious) / fromPrevious;
 }
+
+// 窄屏隐藏的列放进气泡，不丢数据。
+const hiddenTip = computed(() => {
+  const parts: string[] = [];
+  if (!columns.showLast.value) {
+    parts.push(`上周 ${formatRowAmount(last, row)}`);
+  }
+  if (!columns.showPrevious.value) {
+    parts.push(`再上周 ${formatRowAmount(previous, row)}`);
+  }
+  return parts.length > 0 ? parts.join(' · ') : undefined;
+});
 </script>
 
 <template>
@@ -62,12 +88,13 @@ function calculateChange(selector: (x: PartialBalanceSheet) => number | undefine
          要包含它，请在 XIT SET FIN 中开启完整权益模式。"
         :class="$style.tooltip" />
       <Tooltip v-else-if="row.tooltip" :tooltip="row.tooltip" :class="$style.tooltip" />
+      <SourceDot v-if="row.figure" :figure="row.figure()" />
     </td>
-    <td>{{ formatRowAmount(current, row) }}</td>
-    <td>{{ formatRowAmount(last, row) }}</td>
-    <td>{{ formatRowAmount(previous, row) }}</td>
+    <td v-floating-tip="hiddenTip">{{ formatCurrentAmount() }}</td>
+    <td v-if="columns.showLast.value">{{ formatRowAmount(last, row) }}</td>
+    <td v-if="columns.showPrevious.value">{{ formatRowAmount(previous, row) }}</td>
     <td>{{ formatChange(calculateChange(row.value)) }}</td>
-    <ChartButtonCell :chart-id="row.chartId" />
+    <ChartButtonCell v-if="columns.showChart.value" :chart-id="row.chartId" />
   </tr>
   <template v-if="row.children && expanded">
     <BalanceSheetRow
@@ -88,7 +115,7 @@ function calculateChange(selector: (x: PartialBalanceSheet) => number | undefine
 }
 
 .excluded {
-  color: #888;
+  opacity: 0.7;
 }
 
 .tooltip {

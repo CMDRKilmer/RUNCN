@@ -467,7 +467,7 @@ ${P} table {
   font-variant-numeric: tabular-nums;
   font-feature-settings: 'tnum' 1;
 }
-/* 正负语义色类可能直接挂在 td 上（XIT FINBS 的变动百分比），而原生 FIN 的
+/* 正负语义色类可能直接挂在 td 上（资产负债表的变动百分比），而原生 FIN 的
    同类数字挂在 span 上。若这里把 td/th 的 color 一律改成中性表格文字色，
    前者会被压成中性灰、后者仍是语义绿/红，两类财务窗口的数字颜色就分裂了。
    因此带 ColoredValue 类的单元格不覆盖文字色（保留主题引擎重映射后的语义色），

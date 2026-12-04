@@ -17,10 +17,31 @@ import { percent2 } from '@src/utils/format';
 
 Chart.register(PieController, ArcElement, Tooltip, Legend, CategoryScale);
 
-const { labelData, numericalData } = defineProps<{
+const { labelData, numericalData, fill } = defineProps<{
   labelData: string[];
   numericalData: number[];
+  /** 铺满父容器高度（单图窗口）；否则按 5:4 宽高比、最高 420px。 */
+  fill?: boolean;
 }>();
+
+// 容器宽度决定两侧给分类名留多少边距：窄 tile 下 60px 边距会把饼挤没。
+const box = useTemplateRef<HTMLDivElement>('box');
+const boxWidth = ref(400);
+let observer: ResizeObserver | undefined;
+
+onMounted(() => {
+  const element = box.value;
+  if (element === null) {
+    return;
+  }
+  boxWidth.value = element.clientWidth;
+  observer = new ResizeObserver(() => {
+    boxWidth.value = element.clientWidth;
+  });
+  observer.observe(element);
+});
+
+onBeforeUnmount(() => observer?.disconnect());
 
 // 颜色来源统一交给主题 token 层：其它主题仍用原 8 色，陶瓷白主题按
 // --rp-cc-cat-1..8-chart 取色。同一序号的扇区颜色全站一致，并由
@@ -59,7 +80,7 @@ const chartData = computed<ChartData<'pie', number[], string>>(() => ({
 }));
 
 const chartOptions = computed<ChartOptions<'pie'>>(() => ({
-  responsive: false,
+  responsive: true,
   maintainAspectRatio: false,
   plugins: {
     legend: {
@@ -93,9 +114,9 @@ const chartOptions = computed<ChartOptions<'pie'>>(() => ({
   },
   layout: {
     padding: {
-      left: 60,
+      left: boxWidth.value < 400 ? 24 : 60,
       top: 0,
-      right: 60,
+      right: boxWidth.value < 400 ? 24 : 60,
       bottom: 0,
     },
   },
@@ -106,5 +127,23 @@ const chartPlugins = [ChartDataLabels as any];
 </script>
 
 <template>
-  <Pie :options="chartOptions" :data="chartData" :plugins="chartPlugins" />
+  <div ref="box" :class="[$style.box, fill ? $style.fill : $style.ratio]">
+    <Pie :options="chartOptions" :data="chartData" :plugins="chartPlugins" />
+  </div>
 </template>
+
+<style module>
+.box {
+  position: relative;
+  width: 100%;
+}
+
+.ratio {
+  aspect-ratio: 5 / 4;
+  max-height: 420px;
+}
+
+.fill {
+  height: 100%;
+}
+</style>
