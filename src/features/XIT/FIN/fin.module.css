@@ -184,7 +184,11 @@
 
 /* 数据条：宽度 = --share；负数取绝对值，在调用方换算。 */
 .dataBar {
-  background-image: linear-gradient(to right, var(--fin-bar) var(--share, 0%), transparent var(--share, 0%));
+  background-image: linear-gradient(
+    to right,
+    var(--fin-bar) var(--share, 0%),
+    transparent var(--share, 0%)
+  );
   background-repeat: no-repeat;
 }
 
@@ -333,6 +337,7 @@
   color: inherit;
   text-align: left;
   background: none;
+  cursor: pointer;
 }
 
 /* 估算口径：虚线边框 + 琥珀标签，和已入账数据一眼可分。 */

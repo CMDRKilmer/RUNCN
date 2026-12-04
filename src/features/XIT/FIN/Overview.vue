@@ -316,7 +316,7 @@ const loading = computed(
           <button
             v-if="locations.length > LOCATION_LIMIT"
             type="button"
-            :class="[fin.clickable, fin.linkButton]"
+            :class="fin.linkButton"
             @click="showAllLocations = !showAllLocations">
             {{ showAllLocations ? '收起' : `展开全部（${locations.length}）` }}
           </button>

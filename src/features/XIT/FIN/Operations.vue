@@ -4,7 +4,6 @@ import { calculateSiteProfitability } from '@src/core/profitability';
 import { estimatedDailyProfit } from '@src/core/finance/model';
 import { sumBy } from '@src/utils/sum-by';
 import { fixed0, formatCurrency, percent2 } from '@src/utils/format';
-import { map } from '@src/utils/map-values';
 import EmptyState from './parts/EmptyState.vue';
 import EstimateBanner from './parts/EstimateBanner.vue';
 import StatCard from './parts/StatCard.vue';
@@ -29,9 +28,13 @@ const dailyRepairs = computed(() => sumBy(entries.value, x => x.repairs));
 const dailyRevenue = computed(() => sumBy(entries.value, x => x.revenue));
 const dailyProfit = computed(() => estimatedDailyProfit());
 const dailyMargin = computed(() => {
-  return map([dailyRevenue.value, dailyProfit.value.value], (revenue, profit) =>
-    revenue !== 0 ? profit / revenue : 0,
-  );
+  const revenue = dailyRevenue.value;
+  const profit = dailyProfit.value.value;
+  // 收入为 0 时利润率没有定义，不能显示成 0%。
+  if (revenue === undefined || profit === undefined || revenue === 0) {
+    return undefined;
+  }
+  return profit / revenue;
 });
 
 function totalText(value: number) {

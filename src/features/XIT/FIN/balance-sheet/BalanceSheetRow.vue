@@ -7,7 +7,9 @@ import Tooltip from '@src/components/Tooltip.vue';
 import ChartButtonCell from './ChartButtonCell.vue';
 import SourceDot from '@src/features/XIT/FIN/parts/SourceDot.vue';
 import { vFloatingTip } from '@src/utils/floating-tooltip';
+import { showBuffer } from '@src/infrastructure/prun-ui/buffers';
 import { useSheetColumns } from './columns';
+import fin from '@src/features/XIT/FIN/fin.module.css';
 
 const { current, indent, last, previous, row, excluded } = defineProps<{
   current: PartialBalanceSheet;
@@ -22,8 +24,14 @@ const $style = useCssModule();
 
 const excludedClass = computed(() => (excluded ? $style.excluded : null));
 const columns = useSheetColumns();
+// XS 档没有图表列，改由行名称打开图表。
+const chartViaName = computed(() => !columns.showChart.value);
 
 const expanded = ref(false);
+
+function openChart() {
+  showBuffer(`XIT FIN TREND ${row.chartId}`);
+}
 
 function formatRowAmount(sheet: PartialBalanceSheet | undefined, row: SectionData) {
   const amount = calculate(sheet, row.value);
@@ -81,7 +89,10 @@ const hiddenTip = computed(() => {
       </template>
       <RowExpandButton v-model="expanded" :class="!row.children ? $style.hidden : null" />
       <template v-if="row.less"> 减项：</template>
-      {{ row.name }}
+      <button v-if="chartViaName" type="button" :class="fin.linkButton" @click="openChart">
+        {{ row.name }}
+      </button>
+      <template v-else>{{ row.name }}</template>
       <Tooltip
         v-if="row.excluded"
         tooltip="此条目未包含在权益计算中。

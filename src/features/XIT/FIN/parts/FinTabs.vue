@@ -76,7 +76,7 @@ function onKeyDown(e: KeyboardEvent) {
           role="tab"
           :tabindex="model === tab.id ? 0 : -1"
           :aria-selected="model === tab.id"
-          :aria-controls="finPanelId(domIdPrefix, tab.id)"
+          :aria-controls="model === tab.id ? finPanelId(domIdPrefix, tab.id) : undefined"
           :data-active="model === tab.id"
           @click="model = tab.id">
           <a
