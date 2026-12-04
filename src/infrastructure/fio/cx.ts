@@ -3,35 +3,112 @@ import dayjs from 'dayjs';
 import { isPresent } from 'ts-extras';
 
 const updateInterval = dayjs.duration(15, 'minutes').asMilliseconds();
+// 单个来源的请求 + 响应体读取上限。allSettled 会等所有输入结束，
+// 没有超时的话，一个卡住的来源会连带阻塞另一个已经成功的结果写入。
+const fetchTimeout = dayjs.duration(20, 'seconds').asMilliseconds();
 
-// GitHub Pages 有时无法访问（如网络屏蔽），失败时回退到 jsDelivr 镜像。
-const priceUrls = [
+// 两路行情字段互补，各自独立失败：
+// 1) FIO /exchange/all —— Ask / Bid / Supply / Demand / PriceAverage 是实时的，
+//    但不含 VWAP7D / VWAP30D / Traded7D / Traded30D 这些历史字段；
+// 2) refined-prun/refined-prices 静态快照 —— 历史字段齐全，但依赖上游定时抓取，
+//    会静默停在几天前（2026-12-04 实测停更 20 小时），只用它算实时价会误导。
+// 合并规则：实时字段优先取 FIO，历史字段保留快照，缺什么补什么。
+const livePriceUrls = ['https://rest.fnar.net/exchange/all'];
+const snapshotPriceUrls = [
   'https://refined-prun.github.io/refined-prices/all.json',
   'https://cdn.jsdelivr.net/gh/refined-prun/refined-prices@main/all.json',
 ];
 
-async function fetchTickerPrices(): Promise<TickerPriceInfo[]> {
+interface PriceSource {
+  list: TickerPriceInfo[];
+}
+
+async function fetchPriceSource(urls: string[]): Promise<PriceSource> {
   let lastError: unknown;
-  for (const url of priceUrls) {
+  for (const url of urls) {
+    // 超时必须覆盖到 response.json()：只给 fetch 设超时，响应体迟迟不结束时
+    // 仍会挂住。AbortSignal 同时作用于请求与响应体读取。
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), fetchTimeout);
     try {
-      const response = await fetch(url);
+      const response = await fetch(url, { signal: controller.signal });
       if (!response.ok) {
         throw new Error(`HTTP error! status: ${response.status}`);
       }
-      const json = await response.json();
-      return json as TickerPriceInfo[];
+      const list = (await response.json()) as TickerPriceInfo[];
+      return { list };
     } catch (error) {
       lastError = error;
+    } finally {
+      clearTimeout(timer);
     }
   }
   throw lastError;
+}
+
+function sourceKey(info: TickerPriceInfo) {
+  return `${info.ExchangeCode}|${info.MaterialTicker}`;
+}
+
+/**
+ * 实时字段的合并：只在 FIO 字段缺失（undefined）时回退快照，
+ * 显式 null 必须保留 —— FIO 用它表示「当前无报价」，回退旧价会让
+ * getPrice 的 ASK/BID 模式返回过期价格。
+ */
+function liveField<T>(live: T | null | undefined, fallback: T | null | undefined) {
+  return live === undefined ? fallback : live;
+}
+
+/**
+ * 合并两路行情：FIO 的实时字段覆盖快照，快照独有的历史字段保留。
+ * VWAP7D / VWAP30D 定价依赖这些历史字段，缺了会退化成 0（getPrice 里是 `?? 0`）。
+ */
+function mergePriceSources(snapshot: PriceSource | undefined, live: PriceSource | undefined) {
+  const map = new Map<string, TickerPriceInfo>();
+  for (const info of snapshot?.list ?? []) {
+    map.set(sourceKey(info), { ...info });
+  }
+  for (const info of live?.list ?? []) {
+    const key = sourceKey(info);
+    const base = map.get(key);
+    if (base === undefined) {
+      map.set(key, { ...info });
+      continue;
+    }
+    map.set(key, {
+      ...base,
+      Ask: liveField(info.Ask, base.Ask),
+      AskCount: liveField(info.AskCount, base.AskCount),
+      Bid: liveField(info.Bid, base.Bid),
+      BidCount: liveField(info.BidCount, base.BidCount),
+      Supply: liveField(info.Supply, base.Supply),
+      Demand: liveField(info.Demand, base.Demand),
+      MMBuy: liveField(info.MMBuy, base.MMBuy),
+      MMSell: liveField(info.MMSell, base.MMSell),
+      PriceAverage: liveField(info.PriceAverage, base.PriceAverage),
+      // 价格取的是 FIO 的实时值。FIO 响应不提供采集时间（HTTP Date /
+      // last-modified 只是响应生成时间），所以这里留「时间未知」，
+      // 让浮窗回退到本地抓取时间；不能沿用快照的旧采集时间。
+      Timestamp: undefined,
+    });
+  }
+  return [...map.values()];
 }
 
 export async function fetchPrices() {
   setTimeout(fetchPrices, updateInterval);
 
   try {
-    const tickersInfo = await fetchTickerPrices();
+    const [liveResult, snapshotResult] = await Promise.allSettled([
+      fetchPriceSource(livePriceUrls),
+      fetchPriceSource(snapshotPriceUrls),
+    ]);
+    const live = liveResult.status === 'fulfilled' ? liveResult.value : undefined;
+    const snapshot = snapshotResult.status === 'fulfilled' ? snapshotResult.value : undefined;
+    if (live === undefined && snapshot === undefined) {
+      throw new Error('all price sources failed');
+    }
+    const tickersInfo = mergePriceSources(snapshot, live);
 
     const prices = new Map<string, CXPriceInfo>();
     const tickers = new Set<string>();
@@ -99,6 +176,11 @@ export interface TickerPriceInfo {
   VWAP30D?: number | null;
   Traded30D?: number | null;
   AverageTraded30D?: number | null;
+  /**
+   * 这份行情数据本身的采集时间（ISO 字符串），由 refined-prices 写入。
+   * 注意它和本地拉取时间不是一回事：上游抓取可能停摆，数据可能是几天前的。
+   */
+  Timestamp?: string | null;
 }
 
 type CXPriceInfo = Map<string, TickerPriceInfo>;

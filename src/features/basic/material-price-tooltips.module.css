@@ -83,3 +83,8 @@
   color: var(--rp-pop-text-muted);
   font-size: 9.5px;
 }
+
+/* 数据超过一小时：提示这份行情不是刚采的（上游可能停更），不要照着直接下单。 */
+.stale {
+  color: var(--rp-skin-warning, #c08a2e);
+}
