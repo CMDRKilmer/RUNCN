@@ -30,9 +30,14 @@ function deleteBalanceHistoryDataPoint(index: number) {
   const history = userData.balanceHistory;
   if (index < history.v1.length) {
     history.v1.splice(index, 1);
-  } else {
-    history.v2.splice(index - history.v1.length, 1);
+    return;
   }
+  const v2Index = index - history.v1.length;
+  if (v2Index < history.v2.length) {
+    history.v2.splice(v2Index, 1);
+    return;
+  }
+  history.v3.splice(v2Index - history.v2.length, 1);
 }
 
 function confirmAllDataDelete(ev: Event) {

@@ -6,7 +6,7 @@ const { chartId } = defineProps<{ chartId: string }>();
 </script>
 
 <template>
-  <td :class="[fa.solid, $style.cell]" @click="showBuffer(`XIT FINCH ${chartId}`)">
+  <td :class="[fa.solid, $style.cell]" @click="showBuffer(`XIT FIN TREND ${chartId}`)">
     {{ '\uf201' }}
   </td>
 </template>

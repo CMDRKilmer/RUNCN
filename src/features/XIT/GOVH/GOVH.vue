@@ -1569,7 +1569,7 @@ onUnmounted(() => {
   font-size: 11px;
 }
 /* 页签栏：选中底色用 background-image 而不是 background-color —— 主题引擎会把
-   带色背景改写成面板色，选中态就整块消失（与 FINIS 的一级科目行同一个坑）。 */
+   带色背景改写成面板色，选中态就整块消失（与 XIT FIN 利润表的一级科目行同一个坑）。 */
 .tabs {
   display: flex;
   gap: 4px;

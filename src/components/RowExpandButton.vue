@@ -8,12 +8,24 @@ const buttonClass = computed(() => ({
 </script>
 
 <template>
-  <span :class="[$style.button, buttonClass]" @click="model = !model">▶</span>
+  <button
+    type="button"
+    :class="[$style.button, buttonClass]"
+    :aria-expanded="model === true"
+    @click="model = !model">
+    ▶
+  </button>
 </template>
 
 <style module>
 .button {
   display: inline-block;
+  padding: 0;
+  border: none;
+  color: inherit;
+  font: inherit;
+  line-height: inherit;
+  background: none;
   cursor: pointer;
   user-select: none;
   position: relative;

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import PieChart from '@src/features/XIT/FINCH/PieChart.vue';
+import PieChart from './PieChart.vue';
 import { calculateLocationAssets } from '@src/core/financials';
 
 const locations = computed(() => calculateLocationAssets() ?? []);

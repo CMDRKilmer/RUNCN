@@ -588,7 +588,7 @@ html[data-rp-theme][data-rp-theme][data-rp-theme]
   border-color: var(--rp-skin-border, currentColor) !important;
 }
 
-/* XIT FIN / FINPR「关键指标」：10 张指标卡只靠 1px 外边距互相分隔，卡片底色
+/* 原生 FIN「关键指标」：10 张指标卡只靠 1px 外边距互相分隔，卡片底色
    被主题引擎重映射成 rgb(240,240,240)、与窗口底色几乎相同，浅色主题下各指标
    边界看不出来。这里只在财务窗口作用域给每张卡补一圈内描边（box-shadow inset
    不占盒模型，避免 2px 边框把 4 卡一行挤成 3 卡，见 R14），并把底色钉到

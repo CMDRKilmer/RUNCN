@@ -1,14 +1,14 @@
 import { onApiMessage } from '@src/infrastructure/prun-api/data/api-messages';
 import { sendServerMessage } from '../socket-io-middleware';
 import { companyContextId } from './user-data';
-import { context } from './screens';
+import { isCompanyContext } from './context-guard';
 
 // 游戏下发的会计期间余额（ACCOUNTING_BALANCES）。
 //
 // 每条 period 里的 accounts[] 就是该期期末各科目余额；其中**收入/支出类科目
 // 的余额本身就是当期发生额**（每期结转到利润），所以利润表直接读它们即可，
 // 不需要再对 bookings 做差。
-interface Account {
+export interface Account {
   category: string;
   type: number;
   number: number;
@@ -16,23 +16,12 @@ interface Account {
   currencyBalance: PrunApi.CurrencyAmount;
 }
 
-interface Period {
+export interface Period {
   period: number;
   accounts: Account[];
 }
 
 const periods = ref<Period[]>([]);
-
-// 政府管理视图（URL 的 `context=` 是管理机构 id）里，服务器推的是**政府**的会计数据。
-// 判断与 balancesStore 保持一致：只在公司上下文接受。否则政府的收入/支出会留在这里，
-// 切回公司后利润表显示的还是政府那份，而且页面因为「已有数据」不再请求，等于卡死。
-function isCompanyContext() {
-  const urlContext = context.value;
-  if (!urlContext || !companyContextId.value) {
-    return true;
-  }
-  return urlContext === companyContextId.value;
-}
 
 onApiMessage({
   ACCOUNTING_BALANCES(data: { periods?: Period[] }) {

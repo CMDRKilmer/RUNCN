@@ -1,0 +1,394 @@
+/*
+ * XIT FIN 共享样式。
+ * 响应式只用容器查询：tile 宽度由玩家拖拽决定，窗口级 media query 无效。
+ * 断点（容器内容宽度）：XS < 400，S 400–639，M 640–959，L ≥ 960。
+ * 结构性变化（隐藏列、合并行）由 `fin-context` 的 tier 决定；这里只管视觉。
+ * 背景一律用 background-image：主题引擎会改写带色的 background-color。
+ */
+
+.root {
+  --fin-line: var(--rp-cc-border-subtle, rgba(128, 128, 128, 0.35));
+  --fin-fill: rgba(128, 128, 128, 0.1);
+  --fin-bar: rgba(128, 128, 128, 0.3);
+  --fin-warn: var(--rp-cc-status-warning-text, #f0ad4e);
+  --fin-danger: var(--rp-cc-status-danger-text, #d9534f);
+
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  container: fin / inline-size;
+}
+
+.toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  flex: none;
+  padding: 4px 8px;
+}
+
+.field {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.status {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+  font-size: 0.85em;
+  opacity: 0.85;
+}
+
+.statusButton {
+  cursor: pointer;
+  color: var(--fin-warn);
+  background: none;
+  border: none;
+  padding: 0;
+  font: inherit;
+}
+
+.content {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+
+.page {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 4px 8px 12px;
+  min-width: 0;
+}
+
+.section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.sectionHead {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.sectionHead h2 {
+  margin: 0;
+}
+
+/* 指标网格：列数随容器宽度自动变化，最窄 120px。 */
+.grid {
+  display: grid;
+  gap: 8px;
+  grid-template-columns: repeat(auto-fit, minmax(clamp(120px, 28cqi, 180px), 1fr));
+}
+
+/* 主指标：窄屏权益独占一行，其余两列；≥ 400 三列并排。 */
+.heroGrid {
+  display: grid;
+  gap: 8px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.heroGrid > :first-child {
+  grid-column: 1 / -1;
+}
+
+@container fin (min-width: 400px) {
+  .heroGrid {
+    grid-template-columns: 1.4fr 1fr 1fr;
+  }
+
+  .heroGrid > :first-child {
+    grid-column: auto;
+  }
+}
+
+/* 概览下半部分：L 档左右并排。 */
+.split {
+  display: grid;
+  gap: 12px;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: start;
+}
+
+@container fin (min-width: 960px) {
+  .split {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  padding: 6px 10px;
+  box-sizing: border-box;
+  border: 1px solid var(--fin-line);
+  border-radius: var(--rp-ctrl-radius, 2px);
+  background-image: linear-gradient(var(--fin-fill), var(--fin-fill));
+}
+
+.cardLabel {
+  font-size: 0.85em;
+  opacity: 0.85;
+}
+
+.cardValue {
+  font-size: clamp(1.05rem, 5.2cqi, 1.5rem);
+  font-weight: 700;
+  line-height: 1.2;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.hero .cardValue {
+  font-size: clamp(1.25rem, 7cqi, 2rem);
+}
+
+.cardSub {
+  font-size: 0.85em;
+  opacity: 0.85;
+  font-variant-numeric: tabular-nums;
+}
+
+.cardDot {
+  position: absolute;
+  top: 6px;
+  right: 8px;
+}
+
+.note {
+  font-size: 0.9em;
+  opacity: 0.75;
+  margin: 0;
+}
+
+.num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+/* 数据条：宽度 = --share；负数取绝对值，在调用方换算。 */
+.dataBar {
+  background-image: linear-gradient(
+    to right,
+    var(--fin-bar) var(--share, 0%),
+    transparent var(--share, 0%)
+  );
+  background-repeat: no-repeat;
+}
+
+.bar {
+  position: relative;
+  height: 8px;
+  border-radius: 4px;
+  background-image: linear-gradient(var(--fin-fill), var(--fin-fill));
+  border: 1px solid var(--fin-line);
+  box-sizing: border-box;
+}
+
+.barFill {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  border-radius: 3px;
+  background-image: linear-gradient(var(--fin-bar), var(--fin-bar));
+}
+
+.barFill.warn {
+  background-image: linear-gradient(var(--fin-warn), var(--fin-warn));
+}
+
+.barFill.bad {
+  background-image: linear-gradient(var(--fin-danger), var(--fin-danger));
+}
+
+.barMark {
+  position: absolute;
+  top: -3px;
+  bottom: -3px;
+  width: 2px;
+  margin-left: -1px;
+  background-image: linear-gradient(currentColor, currentColor);
+  opacity: 0.7;
+}
+
+.stack {
+  display: flex;
+  height: 14px;
+  border-radius: 3px;
+  overflow: hidden;
+  border: 1px solid var(--fin-line);
+  box-sizing: border-box;
+}
+
+.stackPart {
+  min-width: 2px;
+}
+
+.legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 12px;
+  margin-top: 4px;
+  font-size: 0.9em;
+}
+
+.legendItem {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-variant-numeric: tabular-nums;
+}
+
+.swatch {
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+  flex: none;
+}
+
+/* 表格 */
+.table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.table th,
+.table td {
+  padding: 2px 6px;
+  text-align: left;
+  vertical-align: baseline;
+}
+
+.table th.num,
+.table td.num {
+  text-align: right;
+  white-space: nowrap;
+}
+
+/* 名称列允许换行，不截断。 */
+.table td:first-child,
+.table th:first-child {
+  overflow-wrap: anywhere;
+}
+
+.tableWrap {
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+.tableSection td,
+.tableSection th {
+  padding-top: 6px;
+  padding-bottom: 2px;
+  font-size: 1.1em;
+  font-weight: 700;
+  background-image: linear-gradient(var(--fin-bar), var(--fin-bar));
+  border-top: 1px solid var(--fin-line);
+  border-bottom: 1px solid var(--fin-line);
+}
+
+.tableGroup td {
+  padding-top: 6px;
+  font-weight: 600;
+  opacity: 0.85;
+}
+
+.tableSubtotal td {
+  font-weight: 600;
+  border-top: 1px solid var(--fin-line);
+}
+
+.tableTotal td {
+  font-weight: 700;
+  border-top: 1px solid var(--fin-line);
+}
+
+.table .indent {
+  padding-left: 22px;
+}
+
+.clickable {
+  cursor: pointer;
+}
+
+/* 文字按钮：外观与正文一致，保留键盘可达性。 */
+.linkButton {
+  align-self: flex-start;
+  padding: 0;
+  border: none;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  background: none;
+  cursor: pointer;
+}
+
+/* 估算口径：虚线边框 + 琥珀标签，和已入账数据一眼可分。 */
+.estimate {
+  border: 1px dashed var(--fin-warn);
+  border-radius: var(--rp-ctrl-radius, 2px);
+  padding: 6px 8px;
+}
+
+.tag {
+  display: inline-block;
+  padding: 0 4px;
+  margin-left: 4px;
+  font-size: 0.75em;
+  line-height: 1.5;
+  border: 1px solid var(--fin-warn);
+  border-radius: 3px;
+  color: var(--fin-warn);
+  white-space: nowrap;
+}
+
+.empty {
+  padding: 12px 8px;
+  opacity: 0.85;
+}
+
+.skeleton {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px;
+}
+
+.skeletonBar {
+  height: 14px;
+  border-radius: 3px;
+  background-image: linear-gradient(var(--fin-fill), var(--fin-fill));
+  animation: finPulse 1.2s ease-in-out infinite alternate;
+}
+
+@keyframes finPulse {
+  from {
+    opacity: 0.4;
+  }
+
+  to {
+    opacity: 1;
+  }
+}
+
+.refreshing {
+  opacity: 0.7;
+  transition: opacity 0.15s;
+}

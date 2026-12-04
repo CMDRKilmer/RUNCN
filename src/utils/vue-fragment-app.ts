@@ -4,6 +4,7 @@ import onNodeDisconnected from '@src/utils/on-node-disconnected';
 export type FragmentAppData = Record<string, unknown>;
 
 let scope: FragmentAppScope | undefined = undefined;
+let appCount = 0;
 
 export class FragmentApp {
   fragment: DocumentFragment;
@@ -12,6 +13,8 @@ export class FragmentApp {
   constructor(rootComponent: Component, rootProps?: FragmentAppData | null) {
     this.fragment = document.createDocumentFragment();
     this.app = createApp({ render: () => h(rootComponent, rootProps) });
+    // useId() 只保证应用内唯一；每个 XIT 窗口是独立应用，前缀要跨应用唯一。
+    this.app.config.idPrefix = `rp${++appCount}`;
     this.addToScope(scope);
   }
 

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import LineChart from '@src/features/XIT/FINCH/LineChart.vue';
+import LineChart from './LineChart.vue';
 import { percent0 } from '@src/utils/format';
 import { balanceHistory } from '@src/store/user-data-balance';
 import { useTileState } from '@src/store/user-data-tiles';
@@ -7,7 +7,7 @@ import dayjs from 'dayjs';
 import RangeInput from '@src/components/forms/RangeInput.vue';
 import Active from '@src/components/forms/Active.vue';
 import SelectInput from '@src/components/forms/SelectInput.vue';
-import { ChartDef, charts } from '@src/features/XIT/FINCH/charts';
+import { ChartDef, charts } from './charts';
 import { showBuffer } from '@src/infrastructure/prun-ui/buffers';
 import Passive from '@src/components/forms/Passive.vue';
 
@@ -75,7 +75,7 @@ const lineChartData = computed(() => {
 
 function onChartClick() {
   if (!chartDef) {
-    showBuffer(`XIT FINCH ${selectedChart.value}`);
+    showBuffer(`XIT FIN TREND ${selectedChart.value}`);
   }
 }
 </script>

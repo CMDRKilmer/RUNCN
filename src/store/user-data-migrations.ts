@@ -156,6 +156,13 @@ function disableLegacyFleetRouteTriggers(data: {
 // 新的迁移应添加到列表顶部。
 // 日期仅供参考，不影响迁移顺序。
 const migrations: MigrationEntry[] = [
+  [
+    '04.12.2026 Add balance history V3 container',
+    userData => {
+      // V3 只新增一个数组容器，V1/V2 老数据保持原样可读。
+      userData.balanceHistory.v3 ??= [];
+    },
+  ],
   ['24.11.2026 Disable legacy FLEET route triggers', disableLegacyFleetRouteTriggers],
   [
     '14.11.2026 Split INV compact layout per base',

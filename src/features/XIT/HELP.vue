@@ -5,10 +5,6 @@ import { castArray } from '@src/utils/cast-array';
 const categoryMap: Record<string, string> = {
   // 经济与财务
   FIN: '经济与财务',
-  FINPR: '经济与财务',
-  FINBS: '经济与财务',
-  FINCH: '经济与财务',
-  FINIS: '经济与财务',
   ARB: '经济与财务',
   CINV: '经济与财务',
   CQ: '经济与财务',

@@ -112,6 +112,7 @@ export function importPmmgFinancialHistory() {
     userData.balanceHistory = {
       v1: shallowReactive(json.History.map(item => mapBalanceEntry(item).map(Math.round))),
       v2: shallowReactive([]),
+      v3: shallowReactive([]),
     };
   });
 }
