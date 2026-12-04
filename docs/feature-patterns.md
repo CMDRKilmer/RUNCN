@@ -513,6 +513,8 @@ sitesStore.fetched.value  // boolean
 
 A few stores (e.g. `blueprintsStore`) are wrapped in `createRequestStore` — accessing any property triggers a guarded one-shot fetch, so reading `blueprintsStore.all.value` opens the `BLU` buffer once automatically and manual requesting is unnecessary.
 
+交易所仓库库存统一走 `@src/features/XIT/CART/cbuy-inventory.ts` 的 `getExchangeWarehouseInventory(code)`（`exchangesStore → warehousesStore → storagesStore` 的 WAREHOUSE_STORE），用 `isCbuyInventoryReady()` 判断三个 store 是否就绪；不要自己另拼这条链路。BPC / BMAT 的「四仓汇总抵扣」封装在 `BPC/bp-inventory.ts`。
+
 ---
 
 ## Data & Reactivity Rules
