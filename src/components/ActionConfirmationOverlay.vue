@@ -53,7 +53,8 @@ onMounted(() => {
   previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   unregisterEscape = registerEscapeHandler(onClose);
   void nextTick(() => {
-    getFocusableButtons().at(0)?.focus();
+    // 长文案时卡片可能高于视口：聚焦按钮不要连带滚动遮罩，保证文案开头可见。
+    getFocusableButtons().at(0)?.focus({ preventScroll: true });
   });
 });
 
@@ -104,11 +105,19 @@ onBeforeUnmount(() => {
 
 <style module>
 .backdrop {
+  display: flex !important;
+  /* 正剩余空间由卡片上的 auto 边距吃掉（居中），负剩余空间（窄视口）则从起始边排起，
+     溢出留在末端、可滚动；用 center 会让两侧同时溢出，起始侧在滚动容器里够不到。 */
+  align-items: flex-start !important;
+  justify-content: flex-start !important;
+  overflow: auto !important;
   background-color: var(--rp-overlay-backdrop) !important;
   backdrop-filter: blur(3px);
 }
 
 .card {
+  /* auto 边距在内容超出视口时退化为 0，让长文案从顶部开始并可滚动，而不是被裁掉上半截。 */
+  margin: auto !important;
   min-width: 240px;
   max-width: min(340px, calc(100% - 24px));
   padding: 12px 14px !important;
