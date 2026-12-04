@@ -1016,16 +1016,6 @@ html[data-rp-dark][data-rp-theme][data-rp-theme]
   border-bottom-color: transparent !important;
 }
 
-/* BURN 星球行右侧的「命令」列：默认显示；由 basic/burn-command-column 功能
-   在 <html> 上加 data-rp-burn-commands 控制，开关在 XIT SET → 功能。 */
-[data-rp-burn-commands-col] {
-  display: none;
-}
-
-html[data-rp-burn-commands] [data-rp-burn-commands-col] {
-  display: table-cell;
-}
-
 /* ── RTE 航线执行：顶部「取消分配 + 航线 / 船只 / 状态 / 行程」压成一行 ────
    原生把「取消分配」按钮放在单独一行，四个 FormComponent__containerPassive
    再各竖排一行。这里只在 RTE 磁贴内，把按钮与四字段放进同一个 flex-wrap 行：
