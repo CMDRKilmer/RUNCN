@@ -170,7 +170,12 @@ function negativeClass(value: number | undefined) {
               {{ code }}
             </PrunButton>
           </template>
-          <SelectInput v-else v-model="chosen" :options="currencies" width="100px" />
+          <SelectInput
+            v-else
+            :model-value="currency"
+            :options="currencies"
+            width="100px"
+            @update:model-value="chosen = $event ?? ''" />
         </div>
 
         <div :class="[fin.grid, $style.summary]">

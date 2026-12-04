@@ -158,9 +158,12 @@ const secondary = computed(() => {
   ].filter(x => !x.hidden);
 });
 
-// 资产分布：只给大类，细项在资产负债表里展开。
-const assetSegments = computed<StackSegment[]>(() => {
+// 资产分布：只给大类，细项在资产负债表里展开。估值未就绪时不画空条。
+const assetSegments = computed<StackSegment[] | undefined>(() => {
   const sheet = liveBalanceSheet;
+  if (calcTotalAssets(sheet) === undefined) {
+    return undefined;
+  }
   const cashValue = calcTotalCashAndCashEquivalents(sheet) ?? 0;
   const inventory = calcTotalInventory(sheet) ?? 0;
   const receivables =
@@ -189,7 +192,13 @@ function share(value: number) {
   return maxLocation.value > 0 ? `${(Math.abs(value) / maxLocation.value) * 100}%` : '0%';
 }
 
-const loading = computed(() => values.value.totalAssets.value === undefined);
+// 只有一条数据源都没就绪时才显示骨架；任一数据源可用就先渲染可用部分。
+const loading = computed(
+  () =>
+    values.value.totalAssets.value === undefined &&
+    cashReport.value.byCurrency.length === 0 &&
+    locations.value.length === 0,
+);
 </script>
 
 <template>
@@ -276,7 +285,8 @@ const loading = computed(() => values.value.totalAssets.value === undefined);
           <p :class="fin.note">各币种分别显示，不换汇；未加载的币种不显示。</p>
 
           <FinHeader>资产分布</FinHeader>
-          <StackBar :segments="assetSegments" />
+          <StackBar v-if="assetSegments !== undefined" :segments="assetSegments" />
+          <EmptyState v-else>资产估值尚未就绪。</EmptyState>
         </div>
 
         <div :class="fin.section">
@@ -303,12 +313,13 @@ const loading = computed(() => values.value.totalAssets.value === undefined);
             </tbody>
           </table>
           <EmptyState v-else>暂无地点资产数据。</EmptyState>
-          <a
+          <button
             v-if="locations.length > LOCATION_LIMIT"
-            :class="fin.clickable"
+            type="button"
+            :class="[fin.clickable, fin.linkButton]"
             @click="showAllLocations = !showAllLocations">
             {{ showAllLocations ? '收起' : `展开全部（${locations.length}）` }}
-          </a>
+          </button>
         </div>
       </div>
     </template>

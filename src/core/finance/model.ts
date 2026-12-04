@@ -162,7 +162,7 @@ export function cash(): CashReport {
   return {
     ownCurrency: nativeLedger.ownCurrency,
     byCurrency,
-    total: reconcile('cash', sumAmounts(native), derived.cashAndEquivalents.value),
+    total: reconcile('cash', sumAmounts(native), derived.cash.value),
   };
 }
 
@@ -193,8 +193,8 @@ export function trend(): TrendPoint[] {
 }
 
 /**
- * 按基地产量与价格估的日利润合计。
- * 站点数据未加载时为 undefined；加载了但没有可估算的基地时是 0。
+ * 按基地产量与价格估的日利润合计；数据不全时只含可估算的基地。
+ * 站点数据未加载、或有基地但一个都估算不出来时为 undefined，不能当 0。
  */
 export function estimatedDailyProfit(): Figure {
   const sites = sitesStore.all.value;
@@ -207,6 +207,9 @@ export function estimatedDailyProfit(): Figure {
     if (entry !== undefined) {
       profits.push(entry.profit);
     }
+  }
+  if (sites.length > 0 && profits.length === 0) {
+    return figure(undefined, 'derived');
   }
   return figure(
     sumBy(profits, x => x),

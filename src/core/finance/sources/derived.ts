@@ -27,6 +27,8 @@ import { liveBalanceSheet } from '@src/core/balance/balance-sheet-live';
 const sheet = liveBalanceSheet;
 
 export const derived = {
+  // 与原生现金同口径：只有现金余额，不含存款与 MM 材料。
+  cash: computed(() => sheet.assets?.current?.cashAndCashEquivalents?.cash),
   cashAndEquivalents: computed(() => calcTotalCashAndCashEquivalents(sheet)),
   deposits: computed(() => calcTotalDeposits(sheet)),
 

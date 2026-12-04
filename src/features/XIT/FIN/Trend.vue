@@ -85,7 +85,7 @@ const chartDef = computed(() => charts.value.find(x => x.value === parameter.val
   grid-template-columns: minmax(0, 1fr);
 }
 
-@container (min-width: 640px) {
+@container fin (min-width: 640px) {
   .pies {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }

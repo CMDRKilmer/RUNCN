@@ -19,7 +19,7 @@ import Overview from './Overview.vue';
 import Trend from './Trend.vue';
 import FinTabs, { type FinTab } from './parts/FinTabs.vue';
 import fin from './fin.module.css';
-import { finContextKey, tierOf, type Tier } from './fin-context';
+import { finContextKey, finPanelId, finTabId, tierOf, type Tier } from './fin-context';
 
 const TABS: (FinTab & { component: Component; usesPeriod?: boolean })[] = [
   { id: 'overview', label: '概览', group: 'done', component: Overview },
@@ -41,7 +41,11 @@ const TAB_ALIASES: Record<string, string> = {
 };
 
 const parameters = useXitParameters();
-const subParameter = computed(() => parameters[1]);
+// 图表标识可能含空格（`XIT FIN TREND TOTAL ASSETS`），要拼回完整标识。
+const subParameter = computed(() => {
+  const joined = parameters.slice(1).join(' ');
+  return joined === '' ? undefined : joined;
+});
 const focusedTrend = computed(
   () => (parameters[0] ?? '').toUpperCase() === 'TREND' && Boolean(subParameter.value),
 );
@@ -185,7 +189,11 @@ const LEGEND =
       <div v-if="governmentView" :class="[fin.note, fin.page]">
         当前为政府视图：服务器不推公司会计数据，现金余额显示上次公司快照。
       </div>
-      <div :class="[fin.content, refreshing && fin.refreshing]">
+      <div
+        :id="finPanelId(active.id)"
+        :class="[fin.content, refreshing && fin.refreshing]"
+        role="tabpanel"
+        :aria-labelledby="finTabId(active.id)">
         <component :is="active.component" :key="active.id" />
       </div>
     </template>

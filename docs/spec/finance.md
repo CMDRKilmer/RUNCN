@@ -122,9 +122,9 @@ interface Figure {
 - 已实测的原生科目结构：
   - `accountCategory` 实际取值见 `LIQUID_ASSETS`（现金：`accountType` 1800，子账户 1801=AIC、1805=ICA）、`CURRENT_ASSETS`（库存 1000）、`EXPENSES`（燃料 5010）。还没有负债类样本，负债的 `category` 与 type 号都未知。
   - `ACCOUNTING_BOOKINGS` 推的是单笔记账（带 `period`、`time`），不是余额表；余额表 `ACCOUNTING_BALANCES` 只在打开原生会计窗口时下发。
-  - `ACCOUNTING_CASH_BOOKINGS` 是现金流水列表（实测 140 条），每条带 `balance`，末条即各货币当前现金；扩展目前不处理这条消息，所以没开过原生窗口时现金可能一直未加载。
+  - `ACCOUNTING_CASH_BOOKINGS` 是现金流水列表（实测 140 条），每条带 `balance`，末条即各货币当前现金；`balances` store 在原生快照未下发时用它兜底，所以没开过原生窗口也能拿到现金。
 - 因此应收应付仍只接估值侧；接入原生前需要一份带应付/借款记录的日志。
-- 对账阈值需实测：原生现金（1800）是否包含 CX 挂单冻结未确定，而估值侧 `cashAndCashEquivalents` 明确包含 CX/FX 存款，两者对比会把存款差额报成 mismatch。
-- 删除旧命令会让用户已保存的屏幕布局里的 `FINBS` 等 tile 失效；已写入 `CHANGELOG.md` 的 Breaking Changes。
+- 现金对账两侧同口径：原生现金余额 vs 估值侧 `derived.cash`（同样只含现金余额）。CX/FX 存款与 MM 材料只在 `cashAndCashEquivalents` 合计里出现，不参与现金对账，否则存款差额会一直被报成 mismatch。
+- 删除旧命令会让用户已保存的屏幕布局里的 `FINBS` 等 tile 失效，属于 Breaking Changes；发布说明由维护者在合并前补写。
 - 政府视图下服务器不推公司会计数据，沿用现有 `snapshot` 兜底，不扩展。
 

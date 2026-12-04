@@ -97,6 +97,13 @@ function calculateMovingAverage(data: number[], factor: number) {
   return movingAverage;
 }
 
+// 画布尺寸由容器决定；Chart.js 的比例约束要用同一比例，否则窄屏只多出空白。
+const chartWidth = ref(400);
+const chartHeight = ref(200);
+const aspectRatio = computed(() =>
+  chartHeight.value > 0 ? chartWidth.value / chartHeight.value : 2,
+);
+
 const chartData = computed<ChartData<'line', number[], number | string | Date>>(() => ({
   labels: xdata,
   datasets: [
@@ -122,6 +129,7 @@ const chartData = computed<ChartData<'line', number[], number | string | Date>>(
 
 const chartOptions = computed<ChartOptions<'line'>>(() => ({
   maintainAspectRatio: maintainAspectRatio,
+  aspectRatio: aspectRatio.value,
   scales: {
     x: {
       type: 'time',
@@ -243,8 +251,6 @@ function formatY(value: number, divisor: number, suffix: string) {
 }
 
 const outerContainer = useTemplateRef<HTMLDivElement>('outer-container');
-const chartWidth = ref(400);
-const chartHeight = ref(200);
 
 onMounted(() => {
   const container = outerContainer.value!;

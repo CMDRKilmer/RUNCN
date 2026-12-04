@@ -33,6 +33,15 @@ export interface FinContext {
 
 export const finContextKey = Symbol() as InjectionKey<FinContext>;
 
+/** 标签与内容区的 DOM id，供 `aria-controls` / `aria-labelledby` 关联。 */
+export function finTabId(id: string) {
+  return `fin-tab-${id}`;
+}
+
+export function finPanelId(id: string) {
+  return `fin-panel-${id}`;
+}
+
 export function useTier() {
   return useFinContext().tier;
 }

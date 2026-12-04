@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import fin from '@src/features/XIT/FIN/fin.module.css';
+import { finPanelId, finTabId } from '@src/features/XIT/FIN/fin-context';
 
 // 沿用原生 Tabs 的外观（C.Tabs.*），增加分组与横向滑动：
 // 窄 tile 下标签条横向滚动，激活标签自动滚入视野。
@@ -29,17 +30,52 @@ function revealActive() {
 
 watch(model, revealActive);
 onMounted(revealActive);
+
+function selectAt(index: number) {
+  const tab = tabs.at(index);
+  if (tab === undefined) {
+    return;
+  }
+  model.value = tab.id;
+  void nextTick(() => document.getElementById(finTabId(tab.id))?.focus());
+}
+
+// 左右方向键在标签间移动，Home / End 跳到两端；与 ARIA tabs 模式一致。
+function onKeyDown(e: KeyboardEvent) {
+  const index = tabs.findIndex(x => x.id === model.value);
+  if (index < 0) {
+    return;
+  }
+  let target: number | undefined;
+  if (e.key === 'ArrowRight') {
+    target = (index + 1) % tabs.length;
+  } else if (e.key === 'ArrowLeft') {
+    target = (index - 1 + tabs.length) % tabs.length;
+  } else if (e.key === 'Home') {
+    target = 0;
+  } else if (e.key === 'End') {
+    target = tabs.length - 1;
+  }
+  if (target === undefined) {
+    return;
+  }
+  e.preventDefault();
+  selectAt(target);
+}
 </script>
 
 <template>
-  <div ref="strip" :class="$style.strip" role="tablist">
+  <div ref="strip" :class="$style.strip" role="tablist" @keydown="onKeyDown">
     <div :class="[C.Tabs.tabs, $style.row]">
       <template v-for="{ tab, separated } in items" :key="tab.id">
         <span v-if="separated" :class="$style.separator" aria-hidden="true" />
         <div
+          :id="finTabId(tab.id)"
           :class="C.Tabs.header"
           role="tab"
+          :tabindex="model === tab.id ? 0 : -1"
           :aria-selected="model === tab.id"
+          :aria-controls="finPanelId(tab.id)"
           :data-active="model === tab.id"
           @click="model = tab.id">
           <a

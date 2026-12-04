@@ -15,14 +15,13 @@ import { useTier } from './fin-context';
 const tier = useTier();
 const compactList = computed(() => tier.value === 'xs' || tier.value === 's');
 
-const entries = computed(() => {
-  return (
-    sitesStore.all.value
-      ?.map(x => calculateSiteProfitability(x))
-      .filter(x => x !== undefined)
-      .sort((a, b) => b.profit - a.profit) ?? []
-  );
-});
+const estimated = computed(() => sitesStore.all.value?.map(x => calculateSiteProfitability(x)));
+const entries = computed(
+  () => estimated.value?.filter(x => x !== undefined).sort((a, b) => b.profit - a.profit) ?? [],
+);
+// 缺少劳动力或价格数据的基地估算不出来；合计只含可估算的部分，不能当成 0。
+const unevaluable = computed(() => estimated.value?.filter(x => x === undefined).length ?? 0);
+const totalsAvailable = computed(() => entries.value.length > 0);
 
 const dailyWorkforceCost = computed(() => sumBy(entries.value, x => x.workforceCost));
 const dailyMaterialCost = computed(() => sumBy(entries.value, x => x.materialCost));
@@ -33,6 +32,20 @@ const dailyMargin = computed(() => {
   return map([dailyRevenue.value, dailyProfit.value.value], (revenue, profit) =>
     revenue !== 0 ? profit / revenue : 0,
   );
+});
+
+function totalText(value: number) {
+  return totalsAvailable.value ? formatCurrency(value) : '—';
+}
+
+const profitText = computed(() => {
+  const value = dailyProfit.value.value;
+  return value === undefined ? '—' : formatCurrency(value);
+});
+
+const marginText = computed(() => {
+  const value = dailyMargin.value;
+  return totalsAvailable.value && value !== undefined ? percent2(value) : '—';
 });
 
 function profitClass(value: number | undefined) {
@@ -60,21 +73,26 @@ const loading = computed(() => sitesStore.all.value === undefined);
         <StatCard
           hero
           label="估算日利润"
-          :value="formatCurrency(dailyProfit.value)"
+          :value="profitText"
           :figure="dailyProfit"
           :value-class="profitClass(dailyProfit.value)" />
-        <StatCard label="每日收入" :value="formatCurrency(dailyRevenue)" />
-        <StatCard label="每日劳动力" :value="formatCurrency(dailyWorkforceCost)" />
-        <StatCard label="每日材料" :value="formatCurrency(dailyMaterialCost)" />
-        <StatCard label="每日维修" :value="formatCurrency(dailyRepairs)" />
-        <StatCard
-          label="每日利润率"
-          :value="dailyMargin !== undefined ? percent2(dailyMargin) : '—'"
-          :value-class="profitClass(dailyMargin)" />
+        <StatCard label="每日收入" :value="totalText(dailyRevenue)" />
+        <StatCard label="每日劳动力" :value="totalText(dailyWorkforceCost)" />
+        <StatCard label="每日材料" :value="totalText(dailyMaterialCost)" />
+        <StatCard label="每日维修" :value="totalText(dailyRepairs)" />
+        <StatCard label="每日利润率" :value="marginText" :value-class="profitClass(dailyMargin)" />
       </div>
+      <p v-if="totalsAvailable && unevaluable > 0" :class="fin.note">
+        另有 {{ unevaluable }} 个基地缺少劳动力或价格数据，无法估算；以上合计只含可估算的
+        {{ entries.length }} 个基地。
+      </p>
 
       <FinHeader>按星球分布</FinHeader>
-      <EmptyState v-if="entries.length === 0">暂无可估算的基地。</EmptyState>
+      <EmptyState v-if="entries.length === 0">
+        暂无可估算的基地{{
+          unevaluable > 0 ? `（${unevaluable} 个基地缺少劳动力或价格数据）` : ''
+        }}。
+      </EmptyState>
       <div v-else-if="compactList" :class="$style.list">
         <details v-for="entry in entries" :key="entry.name" :class="fin.card">
           <summary :class="$style.summary">
