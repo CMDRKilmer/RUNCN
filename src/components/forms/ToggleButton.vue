@@ -5,7 +5,7 @@ const model = defineModel<boolean>({ default: false });
 </script>
 
 <template>
-  <PrunButton :primary="model" :dark="!model" :aria-pressed="model" @click="model = !model">
+  <PrunButton :primary="model" :neutral="!model" :aria-pressed="model" @click="model = !model">
     <slot />
   </PrunButton>
 </template>
