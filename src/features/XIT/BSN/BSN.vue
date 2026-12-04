@@ -118,6 +118,16 @@ interface SectionRow {
 type TableRow =
   { kind: 'section'; section: SectionRow } | { kind: 'base'; base: BaseEntry; sectionKey: string };
 
+/**
+ * 行 key：把行类型和各部分分别编码，避免节头与基地行的 key 撞车。
+ * 组名允许含冒号，基地 siteId 也可能和组名重合，简单拼字符串无法保证唯一。
+ */
+function rowKey(row: TableRow): string {
+  return row.kind === 'section'
+    ? JSON.stringify(['section', row.section.key])
+    : JSON.stringify(['base', row.sectionKey, row.base.siteId]);
+}
+
 const namedGroups = computed(() => describeNamedGroups(baseRows.value, limit.value));
 
 /**
@@ -531,9 +541,7 @@ function resetFilters() {
       </tr>
     </thead>
     <tbody>
-      <template
-        v-for="row in tableRows"
-        :key="row.kind === 'section' ? row.section.key : `${row.sectionKey}:${row.base.siteId}`">
+      <template v-for="row in tableRows" :key="rowKey(row)">
         <tr v-if="row.kind === 'section'">
           <td colspan="9" :class="$style.sectionCell">
             <div :class="$style.sectionInner">
