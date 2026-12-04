@@ -256,6 +256,8 @@ Use `data-tooltip` attribute for instant tooltips (PrUn-style). Don't use `title
 
 Because `data-tooltip` is a `position: absolute` pseudo-element on the trigger itself, any ancestor with `overflow: hidden`/`auto` or a tile edge will clip it. Also never place `data-tooltip` directly on `<th>`/`<td>`: the game's `[data-tooltip]` rule overrides `display: table-cell`, so consecutive tooltipped cells collapse into a single anonymous cell and shift subsequent columns left. For triggers inside tables, `overflow: hidden` text/panes, or near tile borders, use a body-portal tooltip instead: `<Tooltip>` (`src/components/Tooltip.vue`, supports `:max-width`) or `vFloatingTip` / `attachFloatingTooltip` (`src/utils/floating-tooltip.ts`, `.bottom` modifier prefers below).
 
+Keep bubbles off inputs. `<Tooltip>` defaults to `right` and is vertically centered on the trigger, so the ⓘ next to an `Active`/`Passive` label spills below the label onto the input under it — pass `tooltip-position="top"` for fields with an input. Don't hang a hint on an input inside a table row, or on its cell: above or below it always lands on the neighbouring row's input. Move it to the column header ⓘ (`position="right"` on the last column pushes the bubble outside the table).
+
 ### Server Communication & ToS
 
 Every action that triggers server communication must require a user click, subject to the exceptions below.
