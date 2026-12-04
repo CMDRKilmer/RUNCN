@@ -223,12 +223,22 @@ export function cxJumpOf(base: BaseEntry, code: CxCode): number | undefined {
   return base.jumps?.[code];
 }
 
+/**
+ * 行内分组编辑（BSN.vue 的 commitGroups）按空格/逗号/顿号拆分名称，
+ * 所以新入口写入的名称也必须遵守同一格式，否则下次编辑行内分组时
+ * 一个名字会被拆成多个分组，导致基地退出原分组。
+ */
+export function isValidGroupName(name: string): boolean {
+  const tag = name.trim();
+  return tag.length > 0 && !/[,\s，、]/.test(tag);
+}
+
 /** 把一批基地写成同一个分组名：追加到各自的分组里，不动它们已有的其它分组。 */
 export function writeClusterTag(list: BaseEntry[], name: string): void {
-  const tag = name.trim();
-  if (tag === '') {
+  if (!isValidGroupName(name)) {
     return;
   }
+  const tag = name.trim();
   for (const base of list) {
     if (base.groups.some(x => x.toLowerCase() === tag.toLowerCase())) {
       continue;
@@ -239,10 +249,10 @@ export function writeClusterTag(list: BaseEntry[], name: string): void {
 
 /** 把单座基地加进某个已有分组。 */
 export function addGroupTag(base: BaseEntry, name: string): void {
-  const tag = name.trim();
-  if (tag === '') {
+  if (!isValidGroupName(name)) {
     return;
   }
+  const tag = name.trim();
   if (base.groups.some(x => x.toLowerCase() === tag.toLowerCase())) {
     return;
   }
@@ -259,8 +269,11 @@ export function removeGroupTag(base: BaseEntry, name: string): void {
 
 /** 重命名 / 并入：把 from 这个名字整体换成 to（同一个基地上会去重）。 */
 export function renameGroupTag(bases: BaseEntry[], from: string, to: string): void {
+  if (!isValidGroupName(to)) {
+    return;
+  }
   const tag = to.trim();
-  if (tag === '' || tag.toLowerCase() === from.toLowerCase()) {
+  if (tag.toLowerCase() === from.toLowerCase()) {
     return;
   }
   for (const base of bases) {

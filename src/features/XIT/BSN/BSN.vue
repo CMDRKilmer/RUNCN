@@ -22,6 +22,7 @@ import {
   collectBases,
   cxJumpOf,
   describeNamedGroups,
+  isValidGroupName,
   renameGroupTag,
   suggestDefaultName,
   writeClusterTag,
@@ -36,7 +37,14 @@ const DEFAULT_LIMIT = 3;
 const LIMIT_KEY = 'rp-bsr-jump-limit';
 
 function loadLimit(): number {
-  const raw = Number(localStorage.getItem(LIMIT_KEY));
+  let stored: string | null = null;
+  try {
+    stored = localStorage.getItem(LIMIT_KEY);
+  } catch {
+    // 站点禁止持久化时 localStorage 会抛 SecurityError，回退到默认阈值。
+    return DEFAULT_LIMIT;
+  }
+  const raw = Number(stored);
   return Number.isFinite(raw) && raw >= 1 && raw <= 8 ? raw : DEFAULT_LIMIT;
 }
 
@@ -48,7 +56,11 @@ watch(limit, value => {
     limit.value = next;
     return;
   }
-  localStorage.setItem(LIMIT_KEY, String(next));
+  try {
+    localStorage.setItem(LIMIT_KEY, String(next));
+  } catch {
+    // 写不进去就保留内存中的阈值，不让异常中断组件。
+  }
 });
 
 // collectBases 已按「有别名优先、其余按自然 ID」排好序；聚类按这个顺序贪心，结果才稳定。
@@ -101,7 +113,10 @@ interface SectionRow {
   suggestIndex: number;
 }
 
-type TableRow = { kind: 'section'; section: SectionRow } | { kind: 'base'; base: BaseEntry };
+// base 行带上所属节的 key：基地可同时属于多个分组，会出现在多节里，
+// 行 key 必须用「节 key + siteId」才唯一（草稿仍按 siteId 共享）。
+type TableRow =
+  { kind: 'section'; section: SectionRow } | { kind: 'base'; base: BaseEntry; sectionKey: string };
 
 const namedGroups = computed(() => describeNamedGroups(baseRows.value, limit.value));
 
@@ -134,7 +149,7 @@ const tableRows = computed<TableRow[]>(() => {
       },
     });
     for (const base of members) {
-      out.push({ kind: 'base', base });
+      out.push({ kind: 'base', base, sectionKey: `g:${group.name}` });
     }
   }
 
@@ -168,7 +183,7 @@ const tableRows = computed<TableRow[]>(() => {
     });
     suggestIndex++;
     for (const base of members) {
-      out.push({ kind: 'base', base });
+      out.push({ kind: 'base', base, sectionKey: `s:${cluster.bases[0].siteId}` });
     }
   }
 
@@ -180,7 +195,7 @@ const tableRows = computed<TableRow[]>(() => {
         kind: 'section',
         key: 'u:singles',
         sectionKind: 'single',
-        title: `未分组 · ${singles.length} 个基地 · 与其它未分组基地都超过 ${limit.value} 跳`,
+        title: `未分组 · ${singles.length} 个基地 · 未形成建议组合`,
         groupName: '',
         over: false,
         bases: singles,
@@ -189,7 +204,7 @@ const tableRows = computed<TableRow[]>(() => {
       },
     });
     for (const base of singleMembers) {
-      out.push({ kind: 'base', base });
+      out.push({ kind: 'base', base, sectionKey: 'u:singles' });
     }
   }
   return out;
@@ -199,6 +214,17 @@ const tableRows = computed<TableRow[]>(() => {
 const suggestDrafts = ref<Record<string, string>>({});
 /** 已有分组的重命名草稿，key 是组名。 */
 const renameDrafts = ref<Record<string, string>>({});
+// 分组名含空格/逗号/顿号会被行编辑拆成多个组，拒绝写入并提示用户。
+const groupNameError = ref('');
+
+function rejectInvalidName(name: string): boolean {
+  if (isValidGroupName(name)) {
+    groupNameError.value = '';
+    return false;
+  }
+  groupNameError.value = '分组名不能含空格、逗号或顿号';
+  return true;
+}
 
 function suggestNameFor(section: SectionRow): string {
   const draft = suggestDrafts.value[section.key];
@@ -216,7 +242,11 @@ function setSuggestDraft(section: SectionRow, value: string) {
 }
 
 function onWriteSuggestion(section: SectionRow) {
-  writeClusterTag(section.bases, suggestNameFor(section));
+  const name = suggestNameFor(section);
+  if (rejectInvalidName(name)) {
+    return;
+  }
+  writeClusterTag(section.bases, name);
   const copy = { ...suggestDrafts.value };
   delete copy[section.key];
   suggestDrafts.value = copy;
@@ -232,7 +262,7 @@ function setRenameDraft(name: string, value: string) {
 
 function commitRename(name: string) {
   const next = (renameDrafts.value[name] ?? '').trim();
-  if (next === '') {
+  if (next === '' || rejectInvalidName(next)) {
     return;
   }
   renameGroupTag(baseRows.value, name, next);
@@ -460,6 +490,9 @@ function resetFilters() {
         placeholder="搜索基地 / 别名 / 产物"
         aria-label="搜索基地" />
     </span>
+    <span v-if="groupNameError" :class="$style.nameError" role="alert">
+      {{ groupNameError }}
+    </span>
   </div>
 
   <table v-if="tableRows.length > 0" :class="$style.table">
@@ -500,7 +533,7 @@ function resetFilters() {
     <tbody>
       <template
         v-for="row in tableRows"
-        :key="row.kind === 'section' ? row.section.key : row.base.siteId">
+        :key="row.kind === 'section' ? row.section.key : `${row.sectionKey}:${row.base.siteId}`">
         <tr v-if="row.kind === 'section'">
           <td colspan="9" :class="$style.sectionCell">
             <div :class="$style.sectionInner">
@@ -664,6 +697,12 @@ function resetFilters() {
   align-items: center;
   gap: 6px;
   padding: 2px 0 6px;
+}
+
+.nameError {
+  font-size: 11.5px;
+  line-height: 16px;
+  color: var(--rp-skin-warning, #e5a50a);
 }
 
 /* 中性灰底/灰边：主题引擎不会把中性色当「彩色背景」重写，深/浅主题都稳。 */
