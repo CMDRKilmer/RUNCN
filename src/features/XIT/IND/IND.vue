@@ -891,7 +891,7 @@ function formatPayback(
           </table>
         </details>
         <div :class="$style.fields">
-          <Active label="候选星球" tooltip="输入星球代码或名称">
+          <Active label="候选星球" tooltip="输入星球代码或名称" tooltip-position="top">
             <SuggestInput v-model="planet" :options="planetSuggestions" />
           </Active>
           <PrunButton
@@ -930,7 +930,8 @@ function formatPayback(
               v-for="item in warehouses.options"
               :key="item.ticker"
               :label="`${item.ticker} ${BUILDING_NAMES_ZH[item.ticker] ?? ''}`"
-              :tooltip="`每栋 +${item.weight} t / +${item.volume} m³，占地 ${item.area}`">
+              :tooltip="`每栋 +${item.weight} t / +${item.volume} m³，占地 ${item.area}`"
+              tooltip-position="top">
               <NumberInput
                 :class="$style.compactNumber"
                 :model-value="item.count"
@@ -945,8 +946,9 @@ function formatPayback(
             <thead>
               <tr
                 ><th>原料</th><th :class="$style.textCell">配方</th
-                ><th :class="$style.textCell">CoGC 行业</th><th>日缺口</th><th>目标日产量</th></tr
-              >
+                ><th :class="$style.textCell">CoGC 行业</th><th>日缺口</th
+                ><th>目标日产量 <Tooltip tooltip="留空时按日缺口试算" position="right" /></th
+              ></tr>
             </thead>
             <tbody>
               <tr v-for="item in materialPlans" :key="item.ticker">
@@ -967,7 +969,7 @@ function formatPayback(
                     : '—'
                 }}</td>
                 <td>{{ fixed2(item.deficit) }}</td>
-                <td :data-tooltip="`留空时按日缺口 ${fixed2(item.deficit)} 试算`">
+                <td>
                   <NumberInput
                     v-model="dailyTargets[item.ticker]"
                     :class="C.forms.input"
@@ -983,12 +985,12 @@ function formatPayback(
                 v-model="productionCounts[ticker]"
                 optional
                 :min="0"
-                :class="$style.compactNumber"
-                data-tooltip="留空自动安排栋数，填 0 则不建设" />
+                :class="$style.compactNumber" />
             </Active>
           </div>
           <p :class="[C.type.typeSmall, $style.note]">
-            栋数留空时按面积安排。原目标放不下时，在固定栋数和队列槽位内按每日净节省分配整数订单。
+            栋数留空时按面积安排，填 0
+            则不建设。原目标放不下时，在固定栋数和队列槽位内按每日净节省分配整数订单。
           </p>
           <div :class="$style.fields">
             <Active
@@ -1045,8 +1047,11 @@ function formatPayback(
                 <thead>
                   <tr>
                     <th :class="$style.textCell">配方</th>
-                    <th data-tooltip="按整数订单比例试算，每单为 1 个标准批次，0 单表示停产">
+                    <th>
                       循环订单数
+                      <Tooltip
+                        tooltip="按整数订单比例试算，每单为 1 个标准批次，0 单表示停产"
+                        position="right" />
                     </th>
                   </tr>
                 </thead>
