@@ -1,5 +1,4 @@
 <script setup lang="ts">
-import PrunButton from '@src/components/PrunButton.vue';
 import RadioItem from '@src/components/forms/RadioItem.vue';
 import NumberInput from '@src/components/forms/NumberInput.vue';
 import SelectInput from '@src/components/forms/SelectInput.vue';
@@ -15,7 +14,6 @@ import { getBuildingBuildMaterials, isRepairableBuilding } from '@src/core/build
 import { getBuildingLastRepair } from '@src/infrastructure/prun-api/data/sites';
 import { timestampEachMinute } from '@src/utils/dayjs';
 import { sitesStore } from '@src/infrastructure/prun-api/data/sites';
-import { shipsStore } from '@src/infrastructure/prun-api/data/ships';
 import { fixed0 } from '@src/utils/format';
 import { showBuffer } from '@src/infrastructure/prun-ui/buffers';
 import { selectAddress } from '@src/infrastructure/prun-ui/utils/select-address';
@@ -34,7 +32,6 @@ const {
   siteId,
   naturalId,
   config,
-  overloaded,
   bill,
   showProd,
   showRepair,
@@ -42,14 +39,12 @@ const {
   showFill,
   fillInventory,
   effectiveDays,
-  fittedDays,
   storeId,
   analysis,
 } = defineProps<{
   siteId: string;
   naturalId: string;
   config: DispatchBaseConfig;
-  overloaded: boolean;
   bill?: Record<string, number>;
   showProd: boolean;
   showRepair: boolean;
@@ -57,14 +52,8 @@ const {
   showFill: boolean;
   fillInventory: boolean;
   effectiveDays?: number;
-  // effectiveDays 是否真的来自「按该船剩余容量适配」（false = 退回仓储上限或手填天数）。
-  fittedDays?: boolean;
   storeId: string;
   analysis?: BaseStorageAnalysis;
-}>();
-
-const emit = defineEmits<{
-  assignShip: [shipId: string];
 }>();
 
 const burn = computed(() => getPlanetBurn(siteId));
@@ -203,11 +192,7 @@ const daysTooltip = computed(() => {
       capDays === undefined || !isFinite(capDays)
         ? ''
         : `，本基地仓储上限 ${formatBurnDays(capDays)} 天`;
-    if (!fittedDays) {
-      // 未分配船只 / 船不在 CX 列表 / 缺 cargoStore：天数是仓储上限，不是按船算出来的。
-      return `填满库存：目标 ${formatBurnDays(effectiveDays)} 天（该行未按船只容量适配${capText}）`;
-    }
-    return `填满库存：目标 ${formatBurnDays(effectiveDays)} 天（按该船剩余容量适配${capText}）`;
+    return `填满库存：目标 ${formatBurnDays(effectiveDays)} 天${capText}`;
   }
   if (capDays === undefined) {
     return '天数上限: -- (仓储分析未加载)';
@@ -245,50 +230,6 @@ const loadText = computed(() => {
   const totals = billTotals(bill);
   return `${fixed0(totals.weight)}t - ${fixed0(totals.volume)}m³`;
 });
-
-const assignedShip = computed(() => (config.ship ? shipsStore.getById(config.ship) : undefined));
-
-const shipLabel = computed(
-  () => assignedShip.value?.name ?? assignedShip.value?.registration ?? config.ship,
-);
-
-const dragOver = ref(false);
-
-function onDragEnter(event: DragEvent) {
-  event.preventDefault();
-  event.stopPropagation();
-  event.dataTransfer!.dropEffect = 'copy';
-  dragOver.value = true;
-}
-
-function onDragOver(event: DragEvent) {
-  event.preventDefault();
-  event.stopPropagation();
-  event.dataTransfer!.dropEffect = 'copy';
-  dragOver.value = true;
-}
-
-function onDragLeave() {
-  dragOver.value = false;
-}
-
-function onDrop(event: DragEvent) {
-  event.preventDefault();
-  event.stopPropagation();
-  dragOver.value = false;
-  const shipId = event.dataTransfer?.getData('text/plain');
-  if (!shipId) {
-    return;
-  }
-
-  setTimeout(() => {
-    emit('assignShip', shipId);
-  }, 0);
-}
-
-function clearShip() {
-  config.ship = undefined;
-}
 
 // 点击基地行时：若当前有正在聚焦/打开的游戏原生 AddressSelector（如 SFC 目的地框），
 // 则直接将该基地填入该框；否则维持现状打开 BS 命令。
@@ -378,24 +319,6 @@ const barAlarmReason = computed(() =>
 
 <template>
   <tr :class="$style.row">
-    <td
-      :class="[$style.shipCell, dragOver && $style.shipCellOver]"
-      @dragenter="onDragEnter"
-      @dragover="onDragOver"
-      @dragleave="onDragLeave"
-      @drop="onDrop">
-      <template v-if="config.ship && shipLabel">
-        <div :class="$style.shipAssigned">
-          <PrunButton primary inline :class="$style.shipButton">
-            <span :class="$style.shipLabel">{{ shipLabel }}</span>
-          </PrunButton>
-          <PrunButton dark inline :class="$style.clearButton" @click="clearShip"
-            >&times;</PrunButton
-          >
-        </div>
-      </template>
-      <div v-else :class="$style.shipPlaceholder" />
-    </td>
     <GripCell />
     <td :class="$style.planetCell">
       <div
@@ -456,12 +379,7 @@ const barAlarmReason = computed(() =>
           { label: '+48h', value: '48' },
         ]" />
     </td>
-    <td
-      :class="[
-        C.type.typeSmall,
-        $style.loadCell,
-        overloaded && [C.Workforces.daysMissing, $style.loadOverloaded],
-      ]">
+    <td :class="[C.type.typeSmall, $style.loadCell]">
       {{ loadText }}
     </td>
     <td v-if="showFill" :class="$style.statusCell">
@@ -541,66 +459,6 @@ const barAlarmReason = computed(() =>
   padding: 0 6px;
   text-align: center;
   color: #f7a600;
-}
-
-.loadOverloaded {
-  color: inherit;
-}
-
-.shipCell {
-  width: 0;
-  white-space: nowrap;
-  padding: 0 4px;
-  vertical-align: middle;
-}
-
-.row .shipCell {
-  border-left: 1px solid #f7a600;
-}
-
-.shipCellOver {
-  background: #2b485a;
-}
-
-.shipPlaceholder {
-  border: 1px dashed #444;
-  height: 18px;
-  width: 84px;
-  border-radius: 2px;
-  box-sizing: border-box;
-}
-
-.shipAssigned {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  width: 84px;
-  box-sizing: border-box;
-}
-
-.shipButton {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-}
-
-.shipLabel {
-  display: block;
-  width: 100%;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.clearButton {
-  display: flex;
-  justify-content: center;
-  align-items: center;
-  flex-shrink: 0;
-  width: 18px;
-  height: 18px;
-  font-size: 11px;
-  padding: 0;
 }
 
 .inputCell {

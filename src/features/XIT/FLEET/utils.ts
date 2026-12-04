@@ -9,11 +9,7 @@ import {
 import { materialsStore } from '@src/infrastructure/prun-api/data/materials';
 import { calculatePlanetBurn, computeNeed } from '@src/core/burn';
 import type { MaterialBurn } from '@src/core/burn';
-import {
-  clampTargetDays,
-  fitTargetDays,
-  getSuppliesCap,
-} from '@src/features/XIT/FLEET/supplies-cap';
+import { clampTargetDays, getSuppliesCap } from '@src/features/XIT/FLEET/supplies-cap';
 import { isRepairableBuilding } from '@src/core/buildings';
 import { sitesStore } from '@src/infrastructure/prun-api/data/sites';
 import { workforcesStore } from '@src/infrastructure/prun-api/data/workforces';
@@ -79,31 +75,6 @@ function isResupplyMaterial(mat: MaterialBurn, data: ResupplyFilter) {
     return false;
   }
   return true;
-}
-
-// 基地过滤后净消耗物料的最小库存可用天数(与补给账单口径一致)。
-// 库存口径与 BURN/ACT Resupply 对齐：只看 matBurn.inventory，不计
-// remainingAllocation，使 fitDaysForShip 算出的饱和点与实际账单一致。
-// 数据未加载时返回 undefined；无净消耗物料时返回 Infinity。
-export function getBaseInventoryDays(data: ResupplyFilter, planet: string | undefined) {
-  const planetBurn = getPlanetBurnForResupply(data, planet);
-  if (!planetBurn) {
-    return undefined;
-  }
-  let days = Infinity;
-  for (const ticker of Object.keys(planetBurn)) {
-    const mat = planetBurn[ticker];
-    if (!isResupplyMaterial(mat, data)) {
-      continue;
-    }
-    const dailyConsume = -mat.dailyAmount;
-    if (dailyConsume <= 0) {
-      continue;
-    }
-    const invDays = mat.inventory > 0 ? mat.inventory / dailyConsume : 0;
-    days = Math.min(days, invDays);
-  }
-  return days;
 }
 
 export function computeResupplyBill(
@@ -298,98 +269,6 @@ export function combinedBaseBill(
   }
 
   return mergeBills(resupply, repair);
-}
-
-// Groups rows assigned to the same ship together: when a base is assigned a
-// ship that already has an earlier base in `order`, it moves immediately
-// after that ship's last grouped row instead of staying wherever it was.
-export function regroupByShip(order: string[], shipOf: Map<string, string>): string[] {
-  const result: string[] = [];
-  const lastIndexForShip = new Map<string, number>();
-  for (const id of order) {
-    const ship = shipOf.get(id);
-    if (ship && lastIndexForShip.has(ship)) {
-      const insertAt = lastIndexForShip.get(ship)! + 1;
-      result.splice(insertAt, 0, id);
-      for (const [otherShip, index] of lastIndexForShip) {
-        if (index >= insertAt) {
-          lastIndexForShip.set(otherShip, index + 1);
-        }
-      }
-      lastIndexForShip.set(ship, insertAt);
-    } else {
-      result.push(id);
-      if (ship) {
-        lastIndexForShip.set(ship, result.length - 1);
-      }
-    }
-  }
-  return result;
-}
-
-export function fitDaysForShip(
-  shipId: string,
-  bases: { naturalId: string; config: DispatchBaseConfig; site: PrunApi.Site }[],
-  cargoStore: PrunApi.Store,
-): number | undefined {
-  const sharing = bases.filter(x => x.config.ship === shipId);
-
-  let repairWeight = 0;
-  let repairVolume = 0;
-  for (const base of sharing) {
-    if (!base.config.repair) {
-      continue;
-    }
-    const bill = computeRepairBill(base.site, base.config.repAdvance);
-    const totals = billTotals(bill);
-    repairWeight += totals.weight;
-    repairVolume += totals.volume;
-  }
-
-  const freeWeight = cargoStore.weightCapacity - cargoStore.weightLoad - repairWeight;
-  const freeVolume = cargoStore.volumeCapacity - cargoStore.volumeLoad - repairVolume;
-  if (freeWeight < 0 || freeVolume < 0) {
-    return 0;
-  }
-
-  const fits = (days: number) => {
-    let weight = 0;
-    let volume = 0;
-    for (const base of sharing) {
-      if (!base.config.resupply) {
-        continue;
-      }
-      const entries = computeResupplyBill(base.config, base.naturalId, days)!;
-      const totals = billTotals(entries);
-      weight += totals.weight;
-      volume += totals.volume;
-      if (weight > freeWeight || volume > freeVolume) {
-        return false;
-      }
-    }
-    return true;
-  };
-
-  // 各补给基地的库存可用天数(同时验证消耗数据已加载),
-  // 以及账单饱和点:目标天数达到 suppliesCapDays 后该基地账单不再增长。
-  // 与 computeResupplyBill 语义对齐：days 为总目标天数（补到第 N 天）。
-  let saturation = 0;
-  let hasResupply = false;
-  for (const base of sharing) {
-    if (!base.config.resupply) {
-      continue;
-    }
-    hasResupply = true;
-    const invDays = getBaseInventoryDays(base.config, base.naturalId);
-    if (invDays === undefined) {
-      return undefined;
-    }
-    // 与 computeResupplyBill 一致的补给容量上限(suppliesCapDays)。
-    if (invDays !== Infinity) {
-      saturation = Math.max(saturation, getSuppliesCap(base.site));
-    }
-  }
-  return fitTargetDays(hasResupply ? saturation : 999, fits);
 }
 
 export function formatBurnDays(days: number) {
