@@ -4,6 +4,7 @@ import type { TickerPriceInfo } from '@src/infrastructure/fio/cx';
 import { getMaterialNameByTicker } from '@src/core/game-lookups';
 import { userData } from '@src/store/user-data';
 import { fixed0, fixed02, hhmm } from '@src/utils/format';
+import dayjs from 'dayjs';
 
 // 只展示常用的四个交易所。CI2 / NC2 / UNIVERSE 不显示、不读取、也不参与计算。
 const exchangeOrder = ['AI1', 'CI1', 'IC1', 'NC1'];
@@ -96,6 +97,37 @@ function createCell(tag: 'th' | 'td', text: string, className?: string) {
   return cell;
 }
 
+// 浮窗底部的「数据时间」要用数据自身的采集时间（TickerPriceInfo.Timestamp），
+// 不是本地拉到 all.json 的时间：上游抓取可能停摆好几天，而本地每 15 分钟照常下载，
+// 后者会让人以为价格是刚刚的。
+function latestDataTime(infos: (TickerPriceInfo | undefined)[]) {
+  let latest: number | undefined;
+  for (const info of infos) {
+    const raw = info?.Timestamp;
+    if (raw === undefined || raw === null || raw === '') {
+      continue;
+    }
+    const value = dayjs(raw).valueOf();
+    if (!Number.isFinite(value)) {
+      continue;
+    }
+    if (latest === undefined || value > latest) {
+      latest = value;
+    }
+  }
+  return latest;
+}
+
+function describeAge(minutes: number) {
+  if (minutes < 60) {
+    return `${minutes} 分钟前`;
+  }
+  if (minutes < 24 * 60) {
+    return `${Math.floor(minutes / 60)} 小时前`;
+  }
+  return `${Math.floor(minutes / (24 * 60))} 天前`;
+}
+
 function createTooltip(container: Element) {
   const ticker = getTicker(container);
   if (ticker === undefined) {
@@ -134,12 +166,12 @@ function createTooltip(container: Element) {
   head.appendChild(headRow);
   table.appendChild(head);
 
+  const infos = exchanges.map(code => cxStore.prices.get(code)?.get(ticker));
   const body = document.createElement('tbody');
   for (const row of rows) {
     const tr = document.createElement('tr');
     tr.appendChild(createCell('td', row.label, $style.label));
-    for (const code of exchanges) {
-      const info = cxStore.prices.get(code)?.get(ticker);
+    for (const info of infos) {
       const value = info !== undefined ? row.value(info) : undefined;
       // 价格行显示「单价 / 合计」两行；供给、需求只有数量，用单行文本格，
       // 不生成第二行空占位，避免该行被撑成两行高度。
@@ -155,7 +187,19 @@ function createTooltip(container: Element) {
 
   const footer = document.createElement('div');
   footer.className = $style.footer;
-  footer.textContent = `价格更新 ${hhmm(cxStore.age)}`;
+  const dataTime = latestDataTime(infos);
+  if (dataTime === undefined) {
+    footer.textContent = `价格更新 ${hhmm(cxStore.age)}`;
+  } else {
+    const minutes = Math.max(0, Math.round((Date.now() - dataTime) / 60000));
+    const sameDay = dayjs(dataTime).isSame(dayjs(), 'day');
+    const stamp = dayjs(dataTime).format(sameDay ? 'HH:mm' : 'MM-DD HH:mm');
+    footer.textContent = `数据时间 ${stamp} · ${describeAge(minutes)}`;
+    // 超过一小时就标成警示色：这份行情来自社区聚合，上游可能停更。
+    if (minutes >= 60) {
+      footer.classList.add($style.stale);
+    }
+  }
   root.appendChild(footer);
   return root;
 }

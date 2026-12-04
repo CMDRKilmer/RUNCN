@@ -99,6 +99,11 @@ export interface TickerPriceInfo {
   VWAP30D?: number | null;
   Traded30D?: number | null;
   AverageTraded30D?: number | null;
+  /**
+   * 这份行情数据本身的采集时间（ISO 字符串），由 refined-prices 写入。
+   * 注意它和本地拉取时间不是一回事：上游抓取可能停摆，数据可能是几天前的。
+   */
+  Timestamp?: string | null;
 }
 
 type CXPriceInfo = Map<string, TickerPriceInfo>;
