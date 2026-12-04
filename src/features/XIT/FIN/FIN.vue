@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useId } from 'vue';
 import PrunButton from '@src/components/PrunButton.vue';
 import Tooltip from '@src/components/Tooltip.vue';
 import SelectInput from '@src/components/forms/SelectInput.vue';
@@ -142,11 +143,15 @@ onMounted(() => {
 
 onBeforeUnmount(() => observer?.disconnect());
 
+// 同时开多个财务窗口时，标签与内容区的 DOM id 需要各窗口独立。
+const domIdPrefix = useId();
+
 provide(finContextKey, {
   period,
   available,
   subParameter,
   tier,
+  domIdPrefix,
   refresh,
   refreshing,
 });
@@ -190,10 +195,10 @@ const LEGEND =
         当前为政府视图：服务器不推公司会计数据，现金余额显示上次公司快照。
       </div>
       <div
-        :id="finPanelId(active.id)"
+        :id="finPanelId(domIdPrefix, active.id)"
         :class="[fin.content, refreshing && fin.refreshing]"
         role="tabpanel"
-        :aria-labelledby="finTabId(active.id)">
+        :aria-labelledby="finTabId(domIdPrefix, active.id)">
         <component :is="active.component" :key="active.id" />
       </div>
     </template>

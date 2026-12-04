@@ -25,6 +25,8 @@ export interface FinContext {
   subParameter: Ref<string | undefined>;
   /** tile 内容区宽度档位。 */
   tier: Ref<Tier>;
+  /** 本窗口唯一的 DOM id 前缀；同时开多个财务窗口时各自生成一段。 */
+  domIdPrefix: string;
   /** 由用户动作触发的重新请求。 */
   refresh(): void;
   /** 请求中。 */
@@ -34,12 +36,12 @@ export interface FinContext {
 export const finContextKey = Symbol() as InjectionKey<FinContext>;
 
 /** 标签与内容区的 DOM id，供 `aria-controls` / `aria-labelledby` 关联。 */
-export function finTabId(id: string) {
-  return `fin-tab-${id}`;
+export function finTabId(prefix: string, id: string) {
+  return `${prefix}-tab-${id}`;
 }
 
-export function finPanelId(id: string) {
-  return `fin-panel-${id}`;
+export function finPanelId(prefix: string, id: string) {
+  return `${prefix}-panel-${id}`;
 }
 
 export function useTier() {

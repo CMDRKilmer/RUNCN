@@ -91,13 +91,18 @@ onApiMessage({
     // 快照消息（ACCOUNTING_CASH_BALANCES）只在玩家打开原生会计窗口时下发，
     // 而这条现金流水在登录后就到，末条 balance 即各货币当前现金。
     // 只当兜底用：已拿到快照就不再回退到流水里的旧数字。
+    let matched = false;
     for (const item of items) {
       if (!item.cash) {
         continue;
       }
       store.setOne(item.balance);
+      matched = true;
     }
-    store.setFetched();
+    // 一条余额都没读到就不算已加载，否则后续推送会被上面的 fetched 守卫丢掉。
+    if (matched) {
+      store.setFetched();
+    }
   },
   ACCOUNTING_BOOKINGS(data: { items: PrunApi.BookingItem[] }) {
     if (!isCompanyContext()) {

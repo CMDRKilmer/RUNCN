@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import fin from '@src/features/XIT/FIN/fin.module.css';
-import { finPanelId, finTabId } from '@src/features/XIT/FIN/fin-context';
+import { finPanelId, finTabId, useFinContext } from '@src/features/XIT/FIN/fin-context';
 
 // 沿用原生 Tabs 的外观（C.Tabs.*），增加分组与横向滑动：
 // 窄 tile 下标签条横向滚动，激活标签自动滚入视野。
@@ -14,6 +14,7 @@ export interface FinTab {
 
 const { tabs } = defineProps<{ tabs: FinTab[] }>();
 const model = defineModel<string>({ required: true });
+const { domIdPrefix } = useFinContext();
 
 const items = computed(() =>
   tabs.map((tab, i) => ({ tab, separated: i > 0 && tabs[i - 1].group !== tab.group })),
@@ -37,7 +38,7 @@ function selectAt(index: number) {
     return;
   }
   model.value = tab.id;
-  void nextTick(() => document.getElementById(finTabId(tab.id))?.focus());
+  void nextTick(() => document.getElementById(finTabId(domIdPrefix, tab.id))?.focus());
 }
 
 // 左右方向键在标签间移动，Home / End 跳到两端；与 ARIA tabs 模式一致。
@@ -70,12 +71,12 @@ function onKeyDown(e: KeyboardEvent) {
       <template v-for="{ tab, separated } in items" :key="tab.id">
         <span v-if="separated" :class="$style.separator" aria-hidden="true" />
         <div
-          :id="finTabId(tab.id)"
+          :id="finTabId(domIdPrefix, tab.id)"
           :class="C.Tabs.header"
           role="tab"
           :tabindex="model === tab.id ? 0 : -1"
           :aria-selected="model === tab.id"
-          :aria-controls="finPanelId(tab.id)"
+          :aria-controls="finPanelId(domIdPrefix, tab.id)"
           :data-active="model === tab.id"
           @click="model = tab.id">
           <a
