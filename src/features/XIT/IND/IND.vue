@@ -947,7 +947,7 @@ function formatPayback(
               <tr
                 ><th>原料</th><th :class="$style.textCell">配方</th
                 ><th :class="$style.textCell">CoGC 行业</th><th>日缺口</th
-                ><th>目标日产量 <Tooltip tooltip="留空时按日缺口试算" position="top" /></th
+                ><th>目标日产量 <Tooltip tooltip="留空时按日缺口试算" position="right" /></th
               ></tr>
             </thead>
             <tbody>
