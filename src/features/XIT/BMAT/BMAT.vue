@@ -23,6 +23,15 @@ import {
 } from '@src/features/XIT/PLAN/plan-materials';
 import type { PlannedBuilding } from '@src/features/XIT/PLAN/tile-state';
 import { computeComponents, computeTotals, type BpcExchange } from '../BPC/bp-utils';
+import {
+  applyCxDeduction,
+  collectCxInventories,
+  collectCxTransfers,
+  deductCxInventory,
+  isCxInventoryReady,
+  type CxTransferRequest,
+} from '../BPC/bp-inventory';
+import { vFloatingTip } from '@src/utils/floating-tooltip';
 
 // 建材需求依赖 FIO 建筑数据（一次会话只请求一次）。
 loadFioBuildings();
@@ -162,8 +171,39 @@ const exchanges: BpcExchange[] = [
   { code: 'NC1', currency: 'NCC' },
 ];
 
-const components = computed(() => computeComponents(needs.value, exchanges));
+// CX 仓库库存抵扣：默认开启。汇总四家 CX 仓库后隐藏已完全满足的建材，
+// 部分满足的建材按剩余量参与比价 / ACT / CONTGEN。
+const deductInventory = ref(true);
+const inventoryReady = computed(() => isCxInventoryReady());
+const exchangeInventories = computed(() => collectCxInventories(exchanges.map(x => x.code)));
+const deductionActive = computed(() => deductInventory.value && inventoryReady.value);
+const deductions = computed(() => deductCxInventory(needs.value, exchangeInventories.value));
+const effectiveNeeds = computed(() =>
+  deductionActive.value ? applyCxDeduction(needs.value, deductions.value) : needs.value,
+);
+const satisfiedCount = computed(() => {
+  if (!deductionActive.value) {
+    return 0;
+  }
+  return needs.value.filter(need => {
+    const deduction = deductions.value.get(need.ticker);
+    return deduction !== undefined && deduction.gross > 0 && deduction.remaining === 0;
+  }).length;
+});
+const allCoveredByInventory = computed(
+  () => deductionActive.value && needs.value.length > 0 && components.value.length === 0,
+);
+
+const components = computed(() => computeComponents(effectiveNeeds.value, exchanges));
 const totals = computed(() => computeTotals(components.value, exchanges, selectedTickers.value));
+
+// 库存变化可能让已选建材完全满足并消失；清掉这些勾选，避免导出引用了不存在的行。
+watch(components, list => {
+  const visible = new Set(list.map(c => c.ticker));
+  if ([...selectedTickers.value].some(ticker => !visible.has(ticker))) {
+    selectedTickers.value = new Set([...selectedTickers.value].filter(t => visible.has(t)));
+  }
+});
 
 const noPlans = computed(() => plans.value.length === 0);
 const noFioBuildings = computed(() => !fioBuildingsStore.buildings);
@@ -282,7 +322,29 @@ const actGroups = computed(() => {
   return selectedByExchange.value;
 });
 
-const canGenerateActOptions = computed(() => actGroups.value.size > 0);
+// 抵扣把整张表都满足时没有可采购的行；此时仍按库存生成只含 MTRA 的搬运包。
+const transferRequests = computed<CxTransferRequest[]>(() => {
+  if (!deductionActive.value) {
+    return [];
+  }
+  const requests: CxTransferRequest[] = [];
+  for (const [code, materials] of actGroups.value) {
+    for (const [ticker, amount] of Object.entries(materials)) {
+      requests.push({ ticker, remaining: amount, buyExchange: code });
+    }
+  }
+  // 完全由库存满足的建材没有表格行、无法勾选，但它们的库存同样要搬到飞船 / 基地。
+  for (const need of needs.value) {
+    if (deductions.value.get(need.ticker)?.remaining === 0) {
+      requests.push({ ticker: need.ticker, remaining: 0 });
+    }
+  }
+  return requests;
+});
+
+const canGenerateActOptions = computed(
+  () => actGroups.value.size > 0 || (allCoveredByInventory.value && transferToShip.value),
+);
 
 // 与 BPC 一致的 ASCII 净化：XIT 参数仅吃 ASCII。
 function asciiSafe(value: string): string {
@@ -294,7 +356,8 @@ function asciiSafe(value: string): string {
 }
 
 function generateAct() {
-  if (actGroups.value.size === 0) {
+  const transferOnly = actGroups.value.size === 0;
+  if (transferOnly && !canGenerateActOptions.value) {
     return;
   }
   const groups: UserData.MaterialGroupData[] = [];
@@ -310,25 +373,40 @@ function generateAct() {
       priceLimits: {},
       buyPartial: false,
       allowUnfilled: false,
-      useCXInv: true,
+      // 抵扣开启时组内已是扣掉四家 CX 仓库后的剩余量，再让 ACT 扣一次
+      // useCXInv 会二次抵扣（与 cbuy-inventory.ts 的约定一致）。
+      useCXInv: !deductionActive.value,
     });
-    if (!transferToShip.value) {
-      continue;
+  }
+  // 抵扣只减少采购量，不会让料自己到基地：转移组仍按完整需求生成，
+  // 抵扣掉的库存从它所在的仓库搬，剩余采购量从购买市场搬（同 CART 的 _TRANSFER 组）。
+  if (transferToShip.value) {
+    const transferGroups = deductionActive.value
+      ? collectCxTransfers(transferRequests.value, deductions.value)
+      : actGroups.value;
+    for (const [exchangeCode, materials] of transferGroups) {
+      let groupName = `BMAT_${exchangeCode}`;
+      if (deductionActive.value) {
+        groupName = `BMAT_${exchangeCode}_TRANSFER`;
+        groups.push({ type: 'Manual', name: groupName, materials });
+      }
+      actions.push({
+        type: 'MTRA',
+        name: `Transfer_${exchangeCode}`,
+        group: groupName,
+        origin: getWarehouseName(exchangeCode),
+        dest: configurableValue,
+      });
     }
-    actions.push({
-      type: 'MTRA',
-      name: `Transfer_${exchangeCode}`,
-      group: groupName,
-      origin: getWarehouseName(exchangeCode),
-      dest: configurableValue,
-    });
   }
   const plan = selectedPlan.value;
   const asciiName = asciiSafe(plan?.name ?? '');
   const asciiPlanet = asciiSafe(plan?.planet ?? '');
   // 用星球 + 计划名做可读包名（如 "Mars Alpha Plan Buy"），避免与
   // GenerateConstructionActDialog 的 GOUCAI_<planet> 冲突。
-  const name = [asciiPlanet, asciiName, 'Buy'].filter(Boolean).join(' ') || 'BMAT Buy';
+  // 只有搬运（全部由库存满足）时用 Move 后缀，避免覆盖同计划的购买包。
+  const suffix = transferOnly ? 'Move' : 'Buy';
+  const name = [asciiPlanet, asciiName, suffix].filter(Boolean).join(' ') || `BMAT ${suffix}`;
   const pkg: UserData.ActionPackageData = { global: { name }, groups, actions };
   const existing = userData.actionPackages.findIndex(p => p.global.name === name);
   if (existing >= 0) {
@@ -392,6 +470,22 @@ function refreshPrices() {
 function localized(component: { ticker: string; name: string }): string {
   const material = materialsStore.getByTicker(component.ticker);
   return getMaterialName(material) ?? component.name ?? component.ticker;
+}
+
+// 需求列的悬停明细：原始需求 / 各 CX 仓库抵扣 / 剩余采购量。
+function deductionTip(component: { ticker: string }) {
+  if (!deductionActive.value) {
+    return undefined;
+  }
+  const deduction = deductions.value.get(component.ticker);
+  if (!deduction || deduction.deducted <= 0) {
+    return undefined;
+  }
+  return [
+    `需求 ${fixed0(deduction.gross)}`,
+    ...deduction.byExchange.map(x => `${x.code} −${fixed0(x.amount)}`),
+    `剩余 ${fixed0(deduction.remaining)}`,
+  ].join(' · ');
 }
 
 const search = ref('');
@@ -494,9 +588,19 @@ function isBest(component: { bestExchange?: string }, code: string) {
         name="bmat-search"
         :class="$style.input"
         placeholder="搜索建材 ticker 或名称" />
-      <PrunButton primary :disabled="needs.length === 0" @click="refreshPrices"
+      <PrunButton primary :disabled="components.length === 0" @click="refreshPrices"
         >更新价格</PrunButton
       >
+      <label
+        v-floating-tip.bottom="'汇总 AI1/CI1/IC1/NC1 仓库已有的建材；满足的部分不再计入需求并隐藏'"
+        :class="$style.control">
+        <input
+          id="bmat-deduct-inventory"
+          v-model="deductInventory"
+          name="bmat-deduct-inventory"
+          type="checkbox" />
+        <span :class="$style.controlLabel">扣除 CX 仓库库存</span>
+      </label>
       <label :class="$style.control">
         <input
           id="bmat-single-market"
@@ -551,6 +655,12 @@ function isBest(component: { bestExchange?: string }, code: string) {
           <strong>{{ components.length }}</strong> 种
           <span v-if="selectedTickers.size > 0" :class="$style.summaryProfit">
             · 已选 <strong>{{ selectedTickers.size }}</strong> 种</span
+          >
+          <span v-if="deductionActive && satisfiedCount > 0" :class="$style.summaryProfit">
+            · CX 仓库已满足 <strong>{{ satisfiedCount }}</strong> 种</span
+          >
+          <span v-if="deductInventory && !inventoryReady" :class="$style.summaryWarn">
+            · 仓库库存数据未就绪</span
           >
           <span v-if="totals.mixedMissing > 0" :class="$style.summaryWarn">
             · {{ totals.mixedMissing }} 种无报价</span
@@ -655,7 +765,15 @@ function isBest(component: { bestExchange?: string }, code: string) {
           <tbody v-if="filtered.length === 0">
             <tr>
               <td colspan="100" :class="$style.empty">
-                {{ components.length === 0 ? '该计划暂无可比价的建材。' : '没有匹配的建材。' }}
+                {{
+                  allCoveredByInventory
+                    ? transferToShip
+                      ? '全部建材已由 CX 仓库满足，可生成搬运包。'
+                      : '全部建材已由 CX 仓库满足，无需采购；勾选「转移到飞船」可生成搬运包。'
+                    : components.length === 0
+                      ? '该计划暂无可比价的建材。'
+                      : '没有匹配的建材。'
+                }}
               </td>
             </tr>
           </tbody>
@@ -673,7 +791,9 @@ function isBest(component: { bestExchange?: string }, code: string) {
                   localized(c)
                 }}</span>
               </td>
-              <td :class="$style.numCell">{{ fixed0(c.amount) }}</td>
+              <td v-floating-tip="deductionTip(c)" :class="$style.numCell">{{
+                fixed0(c.amount)
+              }}</td>
               <td
                 v-for="ex in exchanges"
                 :key="ex.code"
