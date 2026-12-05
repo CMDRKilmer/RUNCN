@@ -1,7 +1,10 @@
 import FxOrderBook from './FxOrderBook.vue';
+import FxPairButtons from './FxPairButtons.vue';
 import { changeInputValue } from '@src/utils/dom';
 import { increaseDefaultBufferSize } from '@src/infrastructure/prun-ui/buffer-sizes';
 import { initFxMatrixOpenOrder } from '../fx-matrix-open-order';
+import { UI_TILES_CHANGE_COMMAND } from '@src/infrastructure/prun-api/client-messages';
+import { dispatchClientPrunMessage } from '@src/infrastructure/prun-api/prun-api-listener';
 
 type Side = 'buy' | 'sell';
 
@@ -530,22 +533,59 @@ function onTileReady(tile: PrunTile) {
   const anchor = tile.anchor;
   let scheduled = false;
 
+  // 从 DOM 实时读命令：tile.parameter 是激活时的快照，切命令后游戏可能复用 frame 而不重建
+  // tile，此时 parameter 不会更新。命令文本在标题栏 cmd 节点上，始终是最新的。
+  const readTicker = () => {
+    const cmd = (tile.frame.querySelector<HTMLElement>(`.${C.TileFrame.cmd}`)?.textContent ?? '')
+      .trim()
+      .toUpperCase();
+    const space = cmd.indexOf(' ');
+    return space > 0 ? cmd.slice(space + 1) : undefined;
+  };
+
+  // 顶部货币对按钮：点选走游戏原生命令切 ticker，不搬移任何 DOM。
+  // 只发一条命令：先发 null 清空表单、setTimeout 再发新命令会让游戏经历「清空→重建」
+  // 两次渲染，窗口明显闪动。游戏收到 FXPO <pair> 会自行替换表单内容，单条即可干净切换。
+  const pickPair = (pair: string) => {
+    if (pair === readTicker()) {
+      return;
+    }
+    dispatchClientPrunMessage(UI_TILES_CHANGE_COMMAND(tile.id, `FXPO ${pair}`));
+  };
+
+  let mountedTicker: string | undefined;
+
   const ensure = () => {
     const form = anchor.querySelector<HTMLElement>(`.${C.ForExPlaceOrderForm.form}`);
     const parent = form?.parentElement;
     if (!form || !parent) {
       return;
     }
-    if (parent.querySelector('[data-rp-fxpo-book]') === null) {
+    const ticker = readTicker();
+    if (!ticker) {
+      return;
+    }
+
+    // 按钮挂在 form 与盘口那一行的外层容器（Tabs__content）里，独占一行、不被 flex 拉伸。
+    // ticker 变化时移除旧节点重建，保证按钮选中态与盘口都跟当前命令一致。
+    const buttonHost = parent.parentElement;
+    if (buttonHost && mountedTicker !== ticker) {
+      buttonHost.querySelector('[data-rp-fxpo-pairs]')?.remove();
+      parent.querySelector('[data-rp-fxpo-book]')?.remove();
+      const host = document.createElement('div');
+      host.setAttribute('data-rp-fxpo-pairs', '');
+      buttonHost.insertBefore(host, parent);
+      createFragmentApp(FxPairButtons, { current: ticker, onPick: pickPair }).appendTo(host);
+
       parent.style.display = 'flex';
       parent.style.alignItems = 'flex-start';
-      // 左栏回到原生行为：占据窗口剩余宽度（与右侧盘口按比例分），过窄时允许收缩。
       form.style.flex = '1 1 auto';
       form.style.minWidth = '0';
       createFragmentApp(FxOrderBook, {
-        ticker: tile.parameter,
+        ticker,
         onPick: (side, price, lots) => void enqueue(() => fillNative(anchor, side, price, lots)),
       }).appendTo(parent);
+      mountedTicker = ticker;
     }
     // 原生页签条隐藏：方向只由买入/卖出两枚按钮决定（节点保留，程序化点击仍有效）。
     const tabBar = anchor.querySelector<HTMLElement>('[class*="Tabs__tabs"]');
