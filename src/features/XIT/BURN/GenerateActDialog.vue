@@ -83,7 +83,7 @@ if (!exchanges.value.includes(exchange.value)) {
 // Auto-derive warehouse name from selected exchange.
 const warehouseName = computed(() => `${exchangeStationMap[exchange.value]} Warehouse`);
 
-// ── 标准货箱填满 ──────────────────────────────────────────────
+// ── 标准货箱 ────────────────────────────────────────────────
 // 标准货箱容量（重量t / 体积m³），从大到小：
 // LCB → WCB → HCB → VCB → MCB → SCB → VSC → TCB
 const boxSizes: Record<string, { weight: number; volume: number }> = {
