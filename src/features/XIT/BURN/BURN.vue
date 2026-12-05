@@ -18,6 +18,7 @@ import { filterBurnValues, mergeBurnValues } from '@src/features/XIT/BURN/burn-t
 import { useExchangeBurn } from '@src/features/XIT/BURN/use-exchange-burn';
 import {
   exchangeBurnParameters,
+  openExchangeBurnGenerator,
   pendingExchangeBurnQuote,
 } from '@src/features/XIT/BURN/exchange-burn-actions';
 import InlineFlex from '@src/components/InlineFlex.vue';
@@ -156,6 +157,19 @@ function onTrialClick() {
     showBuffer(`XIT CBUY ${trialNaturalId.value}`);
   }
 }
+
+// ACT 与「比价」同条件：只有单星球或 CX BURN 才有明确的目标基地 / 仓库。
+function onActClick() {
+  const code = exchangeSection.value?.exchangeCode;
+  if (isExchange && code !== undefined) {
+    openExchangeBurnGenerator(code, prod.value, wf.value);
+    return;
+  }
+  const planet = trialNaturalId.value ? planetBurn.value?.[0] : undefined;
+  if (planet !== undefined) {
+    showBuffer(`XIT BURNGEN ${planet.planetName}`);
+  }
+}
 </script>
 
 <template>
@@ -187,6 +201,13 @@ function onTrialClick() {
       <div :class="$style.separator" />
       <RadioItem v-model="io" horizontal>I/O</RadioItem>
       <div :class="$style.spacer" />
+      <PrunButton
+        v-if="isExchange || trialNaturalId"
+        dark
+        :disabled="isExchange && exchangeSection === undefined"
+        @click="onActClick"
+        >ACT</PrunButton
+      >
       <PrunButton
         v-if="isExchange || trialNaturalId"
         primary
@@ -231,7 +252,6 @@ function onTrialClick() {
             </InlineFlex>
           </th>
           <th>天数</th>
-          <th data-rp-burn-commands-col>命令</th>
         </tr>
       </thead>
       <tbody :class="$style.fakeRow">
