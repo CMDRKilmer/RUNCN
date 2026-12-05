@@ -437,7 +437,7 @@ function onGenerateClick() {
       </Active>
       <Active
         label="标准货箱"
-        tooltip="按箱容量筛选飞船，并显示本次补给占箱情况；天数仍按「补充天数」计算。再次点击取消选择。">
+        tooltip="按箱容量筛选飞船，并显示本次补给占箱情况（跟随「按限仓购买」后的实际补给量）；天数仍按「补充天数」计算。再次点击取消选择。">
         <ExchangeSelector v-model="boxSize" :options="boxSizeOptions" deselectable />
         <span v-if="boxLoad" :class="boxLoad.over ? $style.overCapacity : $style.shipHint">
           {{ boxLoad.text }}
