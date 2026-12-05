@@ -51,7 +51,7 @@ const routeGeneration = useNativeRouteGeneration();
 const baseConfigs = useTileState<Record<string, DispatchBaseConfig>>('baseConfigs', {});
 const baseOrder = useTileState<string[]>('baseOrder', []);
 // 默认按列头排序；用户拖过行之后只认手动顺序，再点列头又回到自动排序。
-// 没有这个开关时 baseOrder（拖拽 / 飞船分组写入）会永久覆盖列排序。
+// 没有这个开关时 baseOrder（拖拽写入）会永久覆盖列排序。
 const manualOrder = useTileState<boolean>('manualOrder', false);
 const orderedIds = ref<string[]>([]);
 
@@ -70,7 +70,7 @@ const planetFilter = ref('');
 
 function toggleBurnSort() {
   sortDirection.value = sortDirection.value === 'asc' ? 'desc' : 'asc';
-  // 点列头即要求按这一列重排，放弃手动拖拽 / 飞船分组固化的顺序。
+  // 点列头即要求按这一列重排，放弃手动拖拽固化的顺序。
   manualOrder.value = false;
   baseOrder.value = [];
 }
