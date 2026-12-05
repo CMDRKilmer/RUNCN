@@ -247,7 +247,9 @@ function generateAct() {
       priceLimits: {},
       buyPartial: false,
       allowUnfilled: false,
-      useCXInv: true,
+      // 抵扣开启时组内已是扣掉四家 CX 仓库后的剩余量，再让 ACT 扣一次
+      // useCXInv 会二次抵扣（与 cbuy-inventory.ts 的约定一致）。
+      useCXInv: !deductionActive.value,
     });
     if (!transferToShip.value) {
       // 不勾"转移到飞船"：跳过 MTRA，由玩家手动从仓库转运。

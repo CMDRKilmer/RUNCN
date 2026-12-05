@@ -348,7 +348,9 @@ function generateAct() {
       priceLimits: {},
       buyPartial: false,
       allowUnfilled: false,
-      useCXInv: true,
+      // 抵扣开启时组内已是扣掉四家 CX 仓库后的剩余量，再让 ACT 扣一次
+      // useCXInv 会二次抵扣（与 cbuy-inventory.ts 的约定一致）。
+      useCXInv: !deductionActive.value,
     });
     if (!transferToShip.value) {
       continue;
@@ -728,7 +730,9 @@ function isBest(component: { bestExchange?: string }, code: string) {
                 {{
                   allCoveredByInventory
                     ? '全部建材已由 CX 仓库满足，无需采购。'
-                    : '没有匹配的建材。'
+                    : components.length === 0
+                      ? '该计划暂无可比价的建材。'
+                      : '没有匹配的建材。'
                 }}
               </td>
             </tr>
