@@ -136,4 +136,18 @@ check('④ 部分满足 + 完全满足混排时，两者都生成转移组', () 
   });
 });
 
+check('④ 同一 ticker 拆到多个请求时，库存抵扣量只计一次', () => {
+  const needs = [{ ticker: 'DW', amount: 10 }];
+  const deductions = deductCxInventory(needs, { AI1: { DW: 4 } });
+  const requests = [
+    { ticker: 'DW', remaining: 6, buyExchange: 'CI1' },
+    { ticker: 'DW', remaining: 4, buyExchange: 'IC1' },
+  ];
+  assert.deepEqual(Object.fromEntries(collectCxTransfers(requests, deductions)), {
+    AI1: { DW: 4 },
+    CI1: { DW: 6 },
+    IC1: { DW: 4 },
+  });
+});
+
 console.log(`\n${pass} 项通过`);

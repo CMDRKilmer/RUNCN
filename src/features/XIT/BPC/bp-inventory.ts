@@ -97,6 +97,7 @@ export interface CxTransferRequest {
 // 因此按交易所拆出「完整需求」——抵扣掉的库存从它所在的仓库搬，剩余采购量从购买市场搬，
 // 与 CART/cbuy-inventory 的 transfer 口径一致（见 BuyTable.vue 的 _TRANSFER 组）。
 // remaining = 0 的条目照样生成库存转移，供「全部由库存满足」时生成只含 MTRA 的包。
+// 每个 ticker 的库存只计一次：同一 ticker 若因多市场拆分出现多条请求，抵扣量仍只加一遍。
 export function collectCxTransfers(
   requests: Iterable<CxTransferRequest>,
   deductions: ReadonlyMap<string, CxInventoryDeduction>,
@@ -110,6 +111,7 @@ export function collectCxTransfers(
     bucket[ticker] = (bucket[ticker] ?? 0) + amount;
     result.set(code, bucket);
   };
+  const stockCounted = new Set<string>();
   for (const request of requests) {
     const deduction = deductions.get(request.ticker);
     if (deduction === undefined) {
@@ -118,8 +120,11 @@ export function collectCxTransfers(
       }
       continue;
     }
-    for (const source of deduction.byExchange) {
-      add(source.code, request.ticker, source.amount);
+    if (!stockCounted.has(request.ticker)) {
+      for (const source of deduction.byExchange) {
+        add(source.code, request.ticker, source.amount);
+      }
+      stockCounted.add(request.ticker);
     }
     if (request.buyExchange !== undefined) {
       add(request.buyExchange, request.ticker, request.remaining);
