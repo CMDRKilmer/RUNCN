@@ -3,6 +3,7 @@ import PrunButton from '@src/components/PrunButton.vue';
 import SectionHeader from '@src/components/SectionHeader.vue';
 import Active from '@src/components/forms/Active.vue';
 import RadioItem from '@src/components/forms/RadioItem.vue';
+import ToggleButton from '@src/components/forms/ToggleButton.vue';
 import ExchangeSelector from '@src/components/forms/ExchangeSelector.vue';
 import SelectInput from '@src/components/forms/SelectInput.vue';
 import Commands from '@src/components/forms/Commands.vue';
@@ -312,7 +313,7 @@ function generateFromPreset(siteId: string) {
           ]" />
       </Active>
       <Active label="打开航行控制" tooltip="转移完成后自动打开 SFC 并输入目的地。">
-        <RadioItem v-model="openSfc">打开航行控制</RadioItem>
+        <ToggleButton v-model="openSfc">打开航行控制</ToggleButton>
       </Active>
       <Active
         label="自动提交维修"
