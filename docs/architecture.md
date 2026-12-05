@@ -181,7 +181,7 @@ New action types must be added to the `ActionType` union in `src/store/user-data
 
 Programmatically generated packages (BURN ACT) may legitimately contain **empty** material groups — a stop with nothing to buy/unload/extract. Contract: a `Manual` group with empty `materials` generates an empty bill (warning, not error), `MTRA` treats an empty bill as a no-op, and `CX Buy` iterates zero materials naturally. Never let an empty group abort the package — a failed action stops the whole package (`assert` throws in step generation), which would strand later actions like `OPEN SFC`.
 
-Two structural rules for generated packages:
+The structural rule for generated packages:
 
 - `OPEN SFC` resolves its ship by reading the `dest` (serialized ship store) of the MTRA named in `shipSourceAction` — it reads action **data**, not execution results, so it works even if that MTRA no-opped. Every package that flies must keep one MTRA with `dest` = the ship's cargo store.
 
