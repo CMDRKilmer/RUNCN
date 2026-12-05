@@ -119,4 +119,21 @@ check('④ 完全由库存满足（remaining 0）仍生成转移组，供只含 
   });
 });
 
+check('④ 部分满足 + 完全满足混排时，两者都生成转移组', () => {
+  const needs = [
+    { ticker: 'DW', amount: 10 },
+    { ticker: 'RAT', amount: 10 },
+  ];
+  const deductions = deductCxInventory(needs, { AI1: { DW: 4 }, IC1: { RAT: 10 } });
+  const requests = [
+    { ticker: 'DW', remaining: 6, buyExchange: 'CI1' },
+    { ticker: 'RAT', remaining: 0 },
+  ];
+  assert.deepEqual(Object.fromEntries(collectCxTransfers(requests, deductions)), {
+    AI1: { DW: 4 },
+    CI1: { DW: 6 },
+    IC1: { RAT: 10 },
+  });
+});
+
 console.log(`\n${pass} 项通过`);

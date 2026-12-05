@@ -241,8 +241,9 @@ const transferRequests = computed<CxTransferRequest[]>(() => {
       requests.push({ ticker, remaining: amount, buyExchange: code });
     }
   }
-  if (requests.length === 0 && allCoveredByInventory.value) {
-    for (const need of needs.value) {
+  // 完全由库存满足的配件没有表格行、无法勾选，但它们的库存同样要搬到飞船 / 基地。
+  for (const need of needs.value) {
+    if (deductions.value.get(need.ticker)?.remaining === 0) {
       requests.push({ ticker: need.ticker, remaining: 0 });
     }
   }
