@@ -84,7 +84,7 @@ if (!exchanges.value.includes(exchange.value)) {
 // Auto-derive warehouse name from selected exchange.
 const warehouseName = computed(() => `${exchangeStationMap[exchange.value]} Warehouse`);
 
-// ── 标准货箱填满 ──────────────────────────────────────────────
+// ── 标准货箱 ────────────────────────────────────────────────
 // 标准货箱容量（重量t / 体积m³），从大到小：
 // LCB → WCB → HCB → VCB → MCB → SCB → VSC → TCB
 const boxSizes: Record<string, { weight: number; volume: number }> = {
@@ -438,7 +438,7 @@ function onGenerateClick() {
       </Active>
       <Active
         label="标准货箱"
-        tooltip="按箱容量筛选飞船，并显示本次补给占箱情况；天数仍按「补充天数」计算。再次点击取消选择。">
+        tooltip="按箱容量筛选飞船，并显示本次补给占箱情况（跟随「按限仓购买」后的实际补给量）；天数仍按「补充天数」计算。再次点击取消选择。">
         <ExchangeSelector v-model="boxSize" :options="boxSizeOptions" deselectable />
         <span v-if="boxLoad" :class="boxLoad.over ? $style.overCapacity : $style.shipHint">
           {{ boxLoad.text }}
