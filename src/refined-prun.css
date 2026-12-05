@@ -950,8 +950,6 @@ html[data-rp-dark][data-rp-theme][data-rp-theme]
     [class*='AdminMaterialItemView__name'],
     [class*='ShipStore__pointer'],
     [class*='ShipStore__store'],
-    [class*='ShipPool__shipLabel'],
-    [class*='PlanetRow__shipLabel'],
     [class*='closeAllBtn']
   ) {
   color: var(--rp-cc-text-primary) !important;
@@ -1007,23 +1005,13 @@ html[data-rp-dark][data-rp-theme][data-rp-theme] :is(td, th) {
 html[data-rp-dark][data-rp-theme][data-rp-theme] :is(td, th, tr, tbody, thead, tfoot, table) {
   border-color: var(--rp-cc-border-subtle) !important;
 }
-/* FLEET XIT（ShipPool 船池 / PlanetRow 行星行）：横向行分隔线会一直画到右侧
-   空白区，每行都留一条线、显得碎。去掉横向行线（保留纵向拖放列），空白区更干净。 */
+/* FLEET XIT（PlanetRow 行星行）：横向行分隔线会一直画到右侧空白区，
+   每行都留一条线、显得碎。去掉横向行线（保留纵向拖放列），空白区更干净。 */
 html[data-rp-dark][data-rp-theme][data-rp-theme]
-  :is([class*='rp-ShipPool'], [class*='rp-PlanetRow'], [class*='rp-grip'])
+  :is([class*='rp-PlanetRow'], [class*='rp-grip'])
   :is(tr, td, th, tbody, thead, tfoot) {
   border-top-color: transparent !important;
   border-bottom-color: transparent !important;
-}
-
-/* BURN 星球行右侧的「命令」列：默认显示；由 basic/burn-command-column 功能
-   在 <html> 上加 data-rp-burn-commands 控制，开关在 XIT SET → 功能。 */
-[data-rp-burn-commands-col] {
-  display: none;
-}
-
-html[data-rp-burn-commands] [data-rp-burn-commands-col] {
-  display: table-cell;
 }
 
 /* ── RTE 航线执行：顶部「取消分配 + 航线 / 船只 / 状态 / 行程」压成一行 ────

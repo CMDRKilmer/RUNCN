@@ -157,6 +157,12 @@ function disableLegacyFleetRouteTriggers(data: {
 // 日期仅供参考，不影响迁移顺序。
 const migrations: MigrationEntry[] = [
   [
+    '04.12.2026 Remove burn-command-column',
+    userData => {
+      removeFeature(userData, 'burn-command-column');
+    },
+  ],
+  [
     '04.12.2026 Add balance history V3 container',
     userData => {
       // V3 只新增一个数组容器，V1/V2 老数据保持原样可读。

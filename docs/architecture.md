@@ -161,7 +161,7 @@ Event-driven ACT execution. Two event source kinds (`event-sources.ts`):
 
 Execution modes per trigger: `CONFIRM` (desktop notification; click executes) and `AUTO` (execute immediately, gated by the global `userData.settings.triggers.autoEnabled`, default off, with a ToS warning in the panel — see the "user click" hard rule in `docs/contributing.md`).
 
-**One-shot triggers (`TriggerData.autoDelete`)**: a trigger marked `autoDelete` is removed automatically once its action package executes successfully — `ExecuteActionPackage.vue` deletes it on success independently of the package's own `autoDelete`. Used by FLEET's 到港卸货 feature: clicking 执行 in `XIT FLEET` upserts one `FLIGHT_ENDED` trigger per dispatched base (`ship` + `planet` filter, `packageName` = the base's `<星球> Unload` package, mode `CONFIRM`, togglable via the FLEET toolbar's 到港卸货 switch) so the ship is unloaded automatically when it arrives at that base.
+**One-shot triggers (`TriggerData.autoDelete`)**: a trigger marked `autoDelete` is removed automatically once its action package executes successfully — `ExecuteActionPackage.vue` deletes it on success independently of the package's own `autoDelete`.
 
 ### Built-in automation stays out of the trigger engine
 
@@ -179,13 +179,11 @@ New action types must be added to the `ActionType` union in `src/store/user-data
 
 ### Generating packages programmatically
 
-Programmatically generated packages (FLEET 派遣, BURN ACT) may legitimately contain **empty** material groups — a stop with nothing to buy/unload/extract. Contract: a `Manual` group with empty `materials` generates an empty bill (warning, not error), `MTRA` treats an empty bill as a no-op, and `CX Buy` iterates zero materials naturally. Never let an empty group abort the package — a failed action stops the whole package (`assert` throws in step generation), which would strand later actions like `OPEN SFC`.
+Programmatically generated packages (BURN ACT) may legitimately contain **empty** material groups — a stop with nothing to buy/unload/extract. Contract: a `Manual` group with empty `materials` generates an empty bill (warning, not error), `MTRA` treats an empty bill as a no-op, and `CX Buy` iterates zero materials naturally. Never let an empty group abort the package — a failed action stops the whole package (`assert` throws in step generation), which would strand later actions like `OPEN SFC`.
 
-Two structural rules for generated packages:
+The structural rule for generated packages:
 
 - `OPEN SFC` resolves its ship by reading the `dest` (serialized ship store) of the MTRA named in `shipSourceAction` — it reads action **data**, not execution results, so it works even if that MTRA no-opped. Every package that flies must keep one MTRA with `dest` = the ship's cargo store.
-- 自动发船（`DEPART`）: FLEET 工具栏「自动发船」开启时，`execute` 在每个 `OPEN SFC` 后追加一个 `DEPART` 动作（携带 `registration`）。步骤用 `tiles.find('SFC <reg>', true).at(0)` 定位上一步打开的面板，轮询等指令表单（`C.FormComponent.containerCommand`）内 `C.Button.success` 出现且未带 `C.Button.disabled`（目的地/燃料计算就绪）后 `clickElement`。
-- Match the FLEET 派遣包 shape: one `Manual` group per base (`name` = planet name, `planet` = naturalId, `materials` = that base's bill), a merged `购买 <CX>` group containing only bases with `cxBuy` on (CX Buy action references it), and a merged `装载 <ship>` group for the warehouse→ship MTRA.
 
 `ActionStepExecuteContext` has **no** `globalOptions` — generateSteps-time global flags (like `skipMissingMaterials`) must be baked into the step data at emit time (`CXPO_BUY`/`CXPO_SELL` carry a `skipMissing` field).
 
@@ -230,7 +228,7 @@ The natural, gateway, and mixed-route verifiers share `scripts/lib/flight-path-p
 
 - `chain-types.ts` defines transport plans. `chain-planner.ts` is the single-route façade: `chain-data.ts` captures stores, bills, production projections, material dimensions and planet ordering into a `ChainPlanningSnapshot`; `chain-plan-core.ts` computes from that snapshot without live store or clock access. Number formatting is an explicit argument. `chain-allocation.ts` partitions routes and reserves shared warehouse stock and CX supply across ships. Future return cargo never offsets current departure purchases. Combined candidate plans do not apply one ship's exchange supply limit; subplans apply each ship's exchange.
 - Single-ship native RT loops use `use-chain-loop-planning.ts` to freeze one production snapshot and departure time, estimate each leg with its actual load and remaining fuel, and confirm the resulting cycle reproduces the same integer unload and load steps. A failed flight estimate, a non-converged schedule, or an infeasible recurring transfer blocks generation. `chain-plan-core.ts` uses each base's net BURN and reserves return capacity for cargo that the next round must reload at the origin. `native-route-loop.ts` calculates the first- and later-round bills. Current warehouse stock and CX supply appear as readiness gaps in `ChainView.vue`. `use-native-route-generation.ts` writes the confirmed plan by socket and enables Loop when configured. `native-route-registry.ts` keeps the estimates and origin return quantities, and `native-route-game.ts` retains return credit while the native waypoint transfers still match.
-- `dispatch-actions.ts` builds ordinary fleet dispatch packages. `native-route-purchase.ts` builds RT purchase and replenishment packages. Both use the shared ACT runner through FLEETACT.
+- `native-route-purchase.ts` builds RT purchase and replenishment packages and runs them through the shared ACT runner via FLEETACT.
 - `use-chain-planning.ts` owns reactive planning, time allocation and flight estimates. Clearing selection or disposing its scope invalidates pending estimates. `ChainView.vue` renders the plans, checks the selected single-ship plan on submission, switches directly to the 「运行中」 tab for the target route (collapsing other cards by default), and exposes socket ship assignment once creation completes. `FLEET.vue` keeps the headless generation session (`use-native-route-generation.ts`) alive across view changes and cleans up partial routes on unmount.
 - The user-data migration disables identifiable generated arrival triggers from retired FLEET routes. Existing ACT packages stay available, including the cargo verification action used by previously saved packages.
 
