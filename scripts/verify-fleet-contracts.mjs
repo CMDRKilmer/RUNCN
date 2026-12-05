@@ -29,7 +29,7 @@ const { collectChainPlanningSnapshot } = await import('../src/features/XIT/FLEET
 const { computeChainPlan } = await import('../src/features/XIT/FLEET/chain-plan-core.ts');
 const { useChainPlanning } = await import('../src/features/XIT/FLEET/use-chain-planning.ts');
 const { computeLoopPlan } = await import('../src/features/XIT/FLEET/use-chain-loop-planning.ts');
-const { fillInventoryDays, fitResupplyDays } =
+const { clampTargetDays, fitResupplyDays } =
   await import('../src/features/XIT/FLEET/supplies-cap.ts');
 const { planChainRoute } = await import('../src/features/XIT/FLEET/chain-planner.ts');
 const { planFastestChainSegments, splitChainPlanAcrossShips } =
@@ -2007,18 +2007,12 @@ await check(
   },
 );
 
-// ---- 「填满库存」：按船适配天数 → 每基地天数（FLEET.vue planConfig 的口径）----
-await check('fill inventory: fitted days clamp to each base cap', () => {
-  // 单基地：适配值在 cap 内 → 用适配值。
-  assert.equal(fillInventoryDays(40, 40, 10), 40);
-  // 一船挂多个补给基地：fitDaysForShip 的饱和点取各基地 cap 的最大值，
-  // cap 较小的基地必须被钳回自己的上限，否则「目标 40 天 > 仓储上限 25 天」。
-  assert.equal(fillInventoryDays(40, 25, 10), 25);
-  assert.equal(fillInventoryDays(40, Infinity, 10), 40);
-  // 未适配（无船/船不在 CX/缺货舱）：退回仓储上限；无上限则保留手填天数。
-  assert.equal(fillInventoryDays(undefined, 25, 10), 25);
-  assert.equal(fillInventoryDays(undefined, Infinity, 10), 10);
-  assert.equal(fillInventoryDays(undefined, 0, 10), 0);
+// ---- 基地补给天数：每基地手填值由本基地仓储上限钳制 ----
+await check('target days clamp to the base supplies cap', () => {
+  assert.equal(clampTargetDays(40, 25), 25);
+  assert.equal(clampTargetDays(10, 25), 10);
+  assert.equal(clampTargetDays(40, undefined), 40);
+  assert.equal(clampTargetDays(-5, 25), 0);
 });
 
 await check('limited resupply fits the additional bill on top of current stock', () => {

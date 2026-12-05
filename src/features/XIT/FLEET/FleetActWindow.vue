@@ -13,6 +13,6 @@ watch(
 </script>
 
 <template>
-  <div v-if="!stagedDispatch">暂无暂存内容。请打开 XIT FLEET 并点击执行。</div>
+  <div v-if="!stagedDispatch">暂无暂存内容。请在 XIT FLEET 生成采购或补货包后重试。</div>
   <ExecuteActionPackage v-else :key="pkgKey" :pkg="stagedDispatch.pkg" />
 </template>

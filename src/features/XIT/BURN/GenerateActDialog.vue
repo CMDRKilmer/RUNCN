@@ -22,7 +22,7 @@ import {
   getEntityNameFromAddress,
   getEntityNaturalIdFromAddress,
 } from '@src/infrastructure/prun-api/data/addresses';
-import { fixed02, fixed2 } from '@src/utils/format';
+import { fixed01, fixed02, fixed2 } from '@src/utils/format';
 import { persistedRef } from '@src/utils/persisted-ref';
 import { showBuffer } from '@src/infrastructure/prun-ui/buffers';
 import { serializeStorage } from '@src/features/XIT/ACT/actions/utils';
@@ -229,103 +229,6 @@ watch([exchange, boxSize], () => {
   }
 });
 
-// 选中标准货箱时自动计算最大天数（平衡天数）。
-watch([boxSize, includeConsumables, includeInputs, useBaseInv], () => {
-  const box = boxSize.value ? boxSizes[boxSize.value] : undefined;
-  if (!box) {
-    return;
-  }
-  const wCap = box.weight;
-  const vCap = box.volume;
-
-  if (wCap <= 0 || vCap <= 0) {
-    return;
-  }
-
-  // 二分搜索最大平衡天数（支持小数）
-  let lo = 1;
-  let hi = 9999;
-  let best = 1;
-  let bestWeight = 0;
-  let bestVolume = 0;
-
-  // 进行小数精度的二分搜索
-  for (let iter = 0; iter < 100; iter++) {
-    const mid = (lo + hi) / 2;
-    const { weight, volume } = calcLoadAmounts(mid);
-    if (weight <= wCap && volume <= vCap) {
-      best = mid;
-      bestWeight = weight;
-      bestVolume = volume;
-      lo = mid;
-    } else {
-      hi = mid;
-    }
-  }
-
-  // 尝试增加小数天数，找到更接近填满的组合
-  let optimalDays = best;
-  let optimalWeight = bestWeight;
-  let optimalVolume = bestVolume;
-
-  // 测试不同的小数增量，确保不超容
-  const increments = [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9];
-  for (const inc of increments) {
-    const testDays = best + inc;
-    const { weight, volume } = calcLoadAmounts(testDays);
-    if (weight <= wCap && volume <= vCap) {
-      const weightUtil = weight / wCap;
-      const volumeUtil = volume / vCap;
-      const totalUtil = (weightUtil + volumeUtil) / 2;
-
-      const currentUtil = (optimalWeight / wCap + optimalVolume / vCap) / 2;
-
-      if (totalUtil > currentUtil) {
-        optimalDays = testDays;
-        optimalWeight = weight;
-        optimalVolume = volume;
-      }
-    }
-  }
-
-  // 最后验证一次，确保不超容
-  let finalDays = optimalDays;
-  let finalResult = calcLoadAmounts(finalDays);
-
-  // 如果超容，逐步减少天数直到不超容
-  while (finalResult.weight > wCap || finalResult.volume > vCap) {
-    finalDays -= 0.1;
-    if (finalDays < 1) {
-      break;
-    }
-    finalResult = calcLoadAmounts(finalDays);
-  }
-
-  // 全面搜索最优解，尽可能填满容量
-  let bestDays = finalDays;
-  let bestUtilization = (finalResult.weight / wCap + finalResult.volume / vCap) / 2;
-
-  // 搜索范围：从当前天数的0.9倍到1.1倍
-  const searchStart = Math.max(1, finalDays * 0.9);
-  const searchEnd = finalDays * 1.1;
-
-  // 以0.001为步长进行全面搜索
-  for (let testDays = searchStart; testDays <= searchEnd; testDays += 0.001) {
-    const testResult = calcLoadAmounts(testDays);
-    if (testResult.weight <= wCap && testResult.volume <= vCap) {
-      const utilization = (testResult.weight / wCap + testResult.volume / vCap) / 2;
-      if (utilization > bestUtilization) {
-        bestDays = testDays;
-        bestUtilization = utilization;
-      }
-    }
-  }
-
-  // 直接使用最佳天数，不进行四舍五入
-  // 这样可以更精确地填满容量
-  days.value = bestDays;
-});
-
 const packageName = computed(() => {
   const name = burn.value?.planetName ?? planetName.value;
   return `${name} Resupply ${days.value}d`;
@@ -338,6 +241,21 @@ const materialBill = computed(() => {
   }
   const { loadAmounts } = loadResult.value;
   return Object.keys(loadAmounts).length > 0 ? loadAmounts : undefined;
+});
+
+// 标准货箱只用于筛选飞船和展示占箱情况，补给天数始终取「补充天数」。
+const boxLoad = computed(() => {
+  const box = boxSize.value ? boxSizes[boxSize.value] : undefined;
+  if (!box || !materialBill.value) {
+    return undefined;
+  }
+  const { weight, volume } = loadResult.value;
+  const over = weight > box.weight || volume > box.volume;
+  const text =
+    `${over ? '超出货箱容量：' : '货箱占用：'}` +
+    `${fixed01(weight)}/${fixed01(box.weight)} t · ` +
+    `${fixed01(volume)}/${fixed01(box.volume)} m³`;
+  return { over, text };
 });
 
 // Preview: total volume and weight.
@@ -520,8 +438,11 @@ function onGenerateClick() {
       </Active>
       <Active
         label="标准货箱"
-        tooltip="选择标准货箱，按容量自动计算能装多少天补给，填满飞船；再次点击取消选择。">
+        tooltip="按箱容量筛选飞船，并显示本次补给占箱情况；天数仍按「补充天数」计算。再次点击取消选择。">
         <ExchangeSelector v-model="boxSize" :options="boxSizeOptions" deselectable />
+        <span v-if="boxLoad" :class="boxLoad.over ? $style.overCapacity : $style.shipHint">
+          {{ boxLoad.text }}
+        </span>
       </Active>
       <Active
         v-if="boxSize"
@@ -613,6 +534,12 @@ function onGenerateClick() {
 .shipHint {
   padding-left: 8px;
   color: rgb(167, 176, 183);
+  font-size: 12px;
+}
+
+.overCapacity {
+  padding-left: 8px;
+  color: rgb(217, 83, 79);
   font-size: 12px;
 }
 </style>
