@@ -26,6 +26,7 @@ import { computeComponents, computeTotals, type BpcExchange } from '../BPC/bp-ut
 import {
   applyCxDeduction,
   collectCxInventories,
+  collectCxTransfers,
   deductCxInventory,
   isCxInventoryReady,
 } from '../BPC/bp-inventory';
@@ -352,16 +353,27 @@ function generateAct() {
       // useCXInv 会二次抵扣（与 cbuy-inventory.ts 的约定一致）。
       useCXInv: !deductionActive.value,
     });
-    if (!transferToShip.value) {
-      continue;
+  }
+  // 抵扣只减少采购量，不会让料自己到基地：转移组仍按完整需求生成，
+  // 抵扣掉的库存从它所在的仓库搬，剩余采购量从购买市场搬（同 CART 的 _TRANSFER 组）。
+  if (transferToShip.value) {
+    const transferGroups = deductionActive.value
+      ? collectCxTransfers(actGroups.value, deductions.value)
+      : actGroups.value;
+    for (const [exchangeCode, materials] of transferGroups) {
+      let groupName = `BMAT_${exchangeCode}`;
+      if (deductionActive.value) {
+        groupName = `BMAT_${exchangeCode}_TRANSFER`;
+        groups.push({ type: 'Manual', name: groupName, materials });
+      }
+      actions.push({
+        type: 'MTRA',
+        name: `Transfer_${exchangeCode}`,
+        group: groupName,
+        origin: getWarehouseName(exchangeCode),
+        dest: configurableValue,
+      });
     }
-    actions.push({
-      type: 'MTRA',
-      name: `Transfer_${exchangeCode}`,
-      group: groupName,
-      origin: getWarehouseName(exchangeCode),
-      dest: configurableValue,
-    });
   }
   const plan = selectedPlan.value;
   const asciiName = asciiSafe(plan?.name ?? '');

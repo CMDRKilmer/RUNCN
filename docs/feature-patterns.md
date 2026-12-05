@@ -513,7 +513,7 @@ sitesStore.fetched.value  // boolean
 
 A few stores (e.g. `blueprintsStore`) are wrapped in `createRequestStore` — accessing any property triggers a guarded one-shot fetch, so reading `blueprintsStore.all.value` opens the `BLU` buffer once automatically and manual requesting is unnecessary.
 
-交易所仓库库存统一走 `@src/features/XIT/CART/cbuy-inventory.ts` 的 `getExchangeWarehouseInventory(code)`（`exchangesStore → warehousesStore → storagesStore` 的 WAREHOUSE_STORE），用 `isCbuyInventoryReady()` 判断三个 store 是否就绪；不要自己另拼这条链路。BPC / BMAT 的「四仓汇总抵扣」封装在 `BPC/bp-inventory.ts`。
+交易所仓库库存统一走 `@src/features/XIT/CART/cbuy-inventory.ts` 的 `getExchangeWarehouseInventory(code)`（`exchangesStore → warehousesStore → storagesStore` 的 WAREHOUSE_STORE），用 `isCbuyInventoryReady()` 判断三个 store 是否就绪；不要自己另拼这条链路。BPC / BMAT 的「四仓汇总抵扣」封装在 `BPC/bp-inventory.ts`。抵扣只减少**采购量**：ACT 的购买组取剩余量，转移组必须按完整需求（`collectCxTransfers`）拆到「库存所在仓库 + 购买市场」，否则仓库里原有的那部分永远运不到飞船 / 基地——与 `deductNeeds` 的 `transfer` 口径一致。
 
 ---
 

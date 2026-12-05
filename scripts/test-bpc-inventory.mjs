@@ -5,15 +5,16 @@
 // 当前契约：
 //   ① 四家 CX 仓库按给出顺序汇总抵扣，同一配件分散在多家也算已满足；
 //   ② 抵扣量不超过需求，剩余量 = 需求 − 抵扣量；
-//   ③ applyCxDeduction 丢弃完全满足的条目，部分满足的条目改写为剩余量并保留名称。
+//   ③ applyCxDeduction 丢弃完全满足的条目，部分满足的条目改写为剩余量并保留名称；
+//   ④ collectCxTransfers 按「完整需求」拆转移量：抵扣库存从所在仓库搬，剩余从购买市场搬。
 //
 // 局限：不读取游戏 store（由 scripts/lib/bpc-node-stub.mjs 替身），
-// 只驱动纯函数 deductCxInventory / applyCxDeduction。
+// 只驱动纯函数 deductCxInventory / applyCxDeduction / collectCxTransfers。
 import assert from 'node:assert/strict';
 import { register } from 'node:module';
 
 register('./lib/bpc-node-loader.mjs', import.meta.url);
-const { deductCxInventory, applyCxDeduction } =
+const { deductCxInventory, applyCxDeduction, collectCxTransfers } =
   await import('../src/features/XIT/BPC/bp-inventory.ts');
 
 let pass = 0;
@@ -78,6 +79,34 @@ check('③ 完全满足的条目被丢弃，部分满足的改写为剩余量', 
   const deductions = deductCxInventory(needs, { AI1: { DW: 10, RAT: 4 } });
   const remaining = applyCxDeduction(needs, deductions);
   assert.deepEqual(remaining, [{ ticker: 'RAT', name: 'Rations', amount: 6 }]);
+});
+
+check('④ 转移按完整需求拆分：库存所在仓库 + 购买市场', () => {
+  const needs = [{ ticker: 'DW', amount: 10 }];
+  const deductions = deductCxInventory(needs, { AI1: { DW: 4 } });
+  const buy = new Map([['CI1', { DW: 6 }]]);
+  assert.deepEqual(Object.fromEntries(collectCxTransfers(buy, deductions)), {
+    AI1: { DW: 4 },
+    CI1: { DW: 6 },
+  });
+});
+
+check('④ 购买市场与库存同仓时合并为一个转移组', () => {
+  const needs = [{ ticker: 'DW', amount: 10 }];
+  const deductions = deductCxInventory(needs, { AI1: { DW: 4 } });
+  const buy = new Map([['AI1', { DW: 6 }]]);
+  assert.deepEqual(Object.fromEntries(collectCxTransfers(buy, deductions)), {
+    AI1: { DW: 10 },
+  });
+});
+
+check('④ 无抵扣条目时整单仍从购买市场转移', () => {
+  const needs = [{ ticker: 'DW', amount: 10 }];
+  const deductions = deductCxInventory(needs, {});
+  const buy = new Map([['CI1', { DW: 10 }]]);
+  assert.deepEqual(Object.fromEntries(collectCxTransfers(buy, deductions)), {
+    CI1: { DW: 10 },
+  });
 });
 
 console.log(`\n${pass} 项通过`);

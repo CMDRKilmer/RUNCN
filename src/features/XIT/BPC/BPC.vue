@@ -25,6 +25,7 @@ import {
 import {
   applyCxDeduction,
   collectCxInventories,
+  collectCxTransfers,
   deductCxInventory,
   isCxInventoryReady,
 } from './bp-inventory';
@@ -251,17 +252,27 @@ function generateAct() {
       // useCXInv 会二次抵扣（与 cbuy-inventory.ts 的约定一致）。
       useCXInv: !deductionActive.value,
     });
-    if (!transferToShip.value) {
-      // 不勾"转移到飞船"：跳过 MTRA，由玩家手动从仓库转运。
-      continue;
+  }
+  // 抵扣只减少采购量，不会让料自己到飞船：转移组仍按完整需求生成，
+  // 抵扣掉的库存从它所在的仓库搬，剩余采购量从购买市场搬（同 CART 的 _TRANSFER 组）。
+  if (transferToShip.value) {
+    const transferGroups = deductionActive.value
+      ? collectCxTransfers(actGroups.value, deductions.value)
+      : actGroups.value;
+    for (const [exchangeCode, materials] of transferGroups) {
+      let groupName = `BPC_${exchangeCode}`;
+      if (deductionActive.value) {
+        groupName = `BPC_${exchangeCode}_TRANSFER`;
+        groups.push({ type: 'Manual', name: groupName, materials });
+      }
+      actions.push({
+        type: 'MTRA',
+        name: `Transfer_${exchangeCode}`,
+        group: groupName,
+        origin: getWarehouseName(exchangeCode),
+        dest: configurableValue,
+      });
     }
-    actions.push({
-      type: 'MTRA',
-      name: `Transfer_${exchangeCode}`,
-      group: groupName,
-      origin: getWarehouseName(exchangeCode),
-      dest: configurableValue,
-    });
   }
   // 包名用 blueprint.naturalId（必为 ASCII ID 如 BP-DHEZ-4037）做前缀，
   // 配合 blueprint.name 做完整可读名（如 "BP-DHEZ-4037 HWS Defense Missile Buy"）。

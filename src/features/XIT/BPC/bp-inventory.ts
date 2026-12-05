@@ -84,3 +84,35 @@ export function applyCxDeduction<T extends { ticker: string; amount: number }>(
   }
   return result;
 }
+
+// ACT 的转移量：抵扣只减少采购量，不会让料自己到基地 / 飞船。
+// 因此按交易所拆出「完整需求」——抵扣掉的库存从它所在的仓库搬，剩余采购量从购买市场搬，
+// 与 CART/cbuy-inventory 的 transfer 口径一致（见 BuyTable.vue 的 _TRANSFER 组）。
+export function collectCxTransfers(
+  buyGroups: ReadonlyMap<string, Readonly<Record<string, number>>>,
+  deductions: ReadonlyMap<string, CxInventoryDeduction>,
+): Map<string, Record<string, number>> {
+  const result = new Map<string, Record<string, number>>();
+  const add = (code: string, ticker: string, amount: number) => {
+    if (amount <= 0) {
+      return;
+    }
+    const bucket = result.get(code) ?? {};
+    bucket[ticker] = (bucket[ticker] ?? 0) + amount;
+    result.set(code, bucket);
+  };
+  for (const [code, materials] of buyGroups) {
+    for (const [ticker, amount] of Object.entries(materials)) {
+      const deduction = deductions.get(ticker);
+      if (deduction === undefined) {
+        add(code, ticker, amount);
+        continue;
+      }
+      for (const source of deduction.byExchange) {
+        add(source.code, ticker, source.amount);
+      }
+      add(code, ticker, deduction.remaining);
+    }
+  }
+  return result;
+}
