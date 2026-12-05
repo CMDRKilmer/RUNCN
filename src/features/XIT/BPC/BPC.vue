@@ -28,6 +28,7 @@ import {
   collectCxTransfers,
   deductCxInventory,
   isCxInventoryReady,
+  type CxTransferRequest,
 } from './bp-inventory';
 
 const search = ref('');
@@ -229,10 +230,32 @@ const actGroups = computed(() => {
   return selectedByExchange.value;
 });
 
-const canGenerateActOptions = computed(() => actGroups.value.size > 0);
+// 抵扣把整张表都满足时没有可采购的行；此时仍按库存生成只含 MTRA 的搬运包。
+const transferRequests = computed<CxTransferRequest[]>(() => {
+  if (!deductionActive.value) {
+    return [];
+  }
+  const requests: CxTransferRequest[] = [];
+  for (const [code, materials] of actGroups.value) {
+    for (const [ticker, amount] of Object.entries(materials)) {
+      requests.push({ ticker, remaining: amount, buyExchange: code });
+    }
+  }
+  if (requests.length === 0 && allCoveredByInventory.value) {
+    for (const need of needs.value) {
+      requests.push({ ticker: need.ticker, remaining: 0 });
+    }
+  }
+  return requests;
+});
+
+const canGenerateActOptions = computed(
+  () => actGroups.value.size > 0 || (allCoveredByInventory.value && transferToShip.value),
+);
 
 function generateAct() {
-  if (actGroups.value.size === 0) {
+  const transferOnly = actGroups.value.size === 0;
+  if (transferOnly && !canGenerateActOptions.value) {
     return;
   }
   const groups: UserData.MaterialGroupData[] = [];
@@ -257,7 +280,7 @@ function generateAct() {
   // 抵扣掉的库存从它所在的仓库搬，剩余采购量从购买市场搬（同 CART 的 _TRANSFER 组）。
   if (transferToShip.value) {
     const transferGroups = deductionActive.value
-      ? collectCxTransfers(actGroups.value, deductions.value)
+      ? collectCxTransfers(transferRequests.value, deductions.value)
       : actGroups.value;
     for (const [exchangeCode, materials] of transferGroups) {
       let groupName = `BPC_${exchangeCode}`;
@@ -288,7 +311,9 @@ function generateAct() {
     .replace(/[^A-Za-z0-9-]+/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
-  const name = asciiName ? `${bpId} ${asciiName} Buy` : `${bpId} Buy`;
+  // 只有搬运（全部由库存满足）时用 Move 后缀，避免覆盖同蓝图的购买包。
+  const suffix = transferOnly ? 'Move' : 'Buy';
+  const name = asciiName ? `${bpId} ${asciiName} ${suffix}` : `${bpId} ${suffix}`;
   const pkg: UserData.ActionPackageData = { global: { name }, groups, actions };
   // 与 CART.generateAct 一致：若同名包已存在则覆盖，避免重复建包。
   const existing = userData.actionPackages.findIndex(p => p.global.name === name);
@@ -612,7 +637,9 @@ function isBest(component: { bestExchange?: string }, code: string) {
                   needs.length === 0
                     ? '该蓝图暂无物料清单。'
                     : allCoveredByInventory
-                      ? '全部配件已由 CX 仓库满足，无需采购。'
+                      ? transferToShip
+                        ? '全部配件已由 CX 仓库满足，可生成搬运包。'
+                        : '全部配件已由 CX 仓库满足，无需采购；勾选「转移到飞船」可生成搬运包。'
                       : '没有匹配的配件。'
                 }}
               </td>

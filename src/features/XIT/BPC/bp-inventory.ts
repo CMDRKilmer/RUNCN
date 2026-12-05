@@ -85,11 +85,20 @@ export function applyCxDeduction<T extends { ticker: string; amount: number }>(
   return result;
 }
 
+export interface CxTransferRequest {
+  ticker: string;
+  // 抵扣后仍需采购的数量；0 表示完全由库存满足。
+  remaining: number;
+  // 采购市场。完全由库存满足时没有采购动作，省略。
+  buyExchange?: string;
+}
+
 // ACT 的转移量：抵扣只减少采购量，不会让料自己到基地 / 飞船。
 // 因此按交易所拆出「完整需求」——抵扣掉的库存从它所在的仓库搬，剩余采购量从购买市场搬，
 // 与 CART/cbuy-inventory 的 transfer 口径一致（见 BuyTable.vue 的 _TRANSFER 组）。
+// remaining = 0 的条目照样生成库存转移，供「全部由库存满足」时生成只含 MTRA 的包。
 export function collectCxTransfers(
-  buyGroups: ReadonlyMap<string, Readonly<Record<string, number>>>,
+  requests: Iterable<CxTransferRequest>,
   deductions: ReadonlyMap<string, CxInventoryDeduction>,
 ): Map<string, Record<string, number>> {
   const result = new Map<string, Record<string, number>>();
@@ -101,17 +110,19 @@ export function collectCxTransfers(
     bucket[ticker] = (bucket[ticker] ?? 0) + amount;
     result.set(code, bucket);
   };
-  for (const [code, materials] of buyGroups) {
-    for (const [ticker, amount] of Object.entries(materials)) {
-      const deduction = deductions.get(ticker);
-      if (deduction === undefined) {
-        add(code, ticker, amount);
-        continue;
+  for (const request of requests) {
+    const deduction = deductions.get(request.ticker);
+    if (deduction === undefined) {
+      if (request.buyExchange !== undefined) {
+        add(request.buyExchange, request.ticker, request.remaining);
       }
-      for (const source of deduction.byExchange) {
-        add(source.code, ticker, source.amount);
-      }
-      add(code, ticker, deduction.remaining);
+      continue;
+    }
+    for (const source of deduction.byExchange) {
+      add(source.code, request.ticker, source.amount);
+    }
+    if (request.buyExchange !== undefined) {
+      add(request.buyExchange, request.ticker, request.remaining);
     }
   }
   return result;

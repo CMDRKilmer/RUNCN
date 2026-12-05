@@ -29,6 +29,7 @@ import {
   collectCxTransfers,
   deductCxInventory,
   isCxInventoryReady,
+  type CxTransferRequest,
 } from '../BPC/bp-inventory';
 import { vFloatingTip } from '@src/utils/floating-tooltip';
 
@@ -321,7 +322,28 @@ const actGroups = computed(() => {
   return selectedByExchange.value;
 });
 
-const canGenerateActOptions = computed(() => actGroups.value.size > 0);
+// 抵扣把整张表都满足时没有可采购的行；此时仍按库存生成只含 MTRA 的搬运包。
+const transferRequests = computed<CxTransferRequest[]>(() => {
+  if (!deductionActive.value) {
+    return [];
+  }
+  const requests: CxTransferRequest[] = [];
+  for (const [code, materials] of actGroups.value) {
+    for (const [ticker, amount] of Object.entries(materials)) {
+      requests.push({ ticker, remaining: amount, buyExchange: code });
+    }
+  }
+  if (requests.length === 0 && allCoveredByInventory.value) {
+    for (const need of needs.value) {
+      requests.push({ ticker: need.ticker, remaining: 0 });
+    }
+  }
+  return requests;
+});
+
+const canGenerateActOptions = computed(
+  () => actGroups.value.size > 0 || (allCoveredByInventory.value && transferToShip.value),
+);
 
 // 与 BPC 一致的 ASCII 净化：XIT 参数仅吃 ASCII。
 function asciiSafe(value: string): string {
@@ -333,7 +355,8 @@ function asciiSafe(value: string): string {
 }
 
 function generateAct() {
-  if (actGroups.value.size === 0) {
+  const transferOnly = actGroups.value.size === 0;
+  if (transferOnly && !canGenerateActOptions.value) {
     return;
   }
   const groups: UserData.MaterialGroupData[] = [];
@@ -358,7 +381,7 @@ function generateAct() {
   // 抵扣掉的库存从它所在的仓库搬，剩余采购量从购买市场搬（同 CART 的 _TRANSFER 组）。
   if (transferToShip.value) {
     const transferGroups = deductionActive.value
-      ? collectCxTransfers(actGroups.value, deductions.value)
+      ? collectCxTransfers(transferRequests.value, deductions.value)
       : actGroups.value;
     for (const [exchangeCode, materials] of transferGroups) {
       let groupName = `BMAT_${exchangeCode}`;
@@ -380,7 +403,9 @@ function generateAct() {
   const asciiPlanet = asciiSafe(plan?.planet ?? '');
   // 用星球 + 计划名做可读包名（如 "Mars Alpha Plan Buy"），避免与
   // GenerateConstructionActDialog 的 GOUCAI_<planet> 冲突。
-  const name = [asciiPlanet, asciiName, 'Buy'].filter(Boolean).join(' ') || 'BMAT Buy';
+  // 只有搬运（全部由库存满足）时用 Move 后缀，避免覆盖同计划的购买包。
+  const suffix = transferOnly ? 'Move' : 'Buy';
+  const name = [asciiPlanet, asciiName, suffix].filter(Boolean).join(' ') || `BMAT ${suffix}`;
   const pkg: UserData.ActionPackageData = { global: { name }, groups, actions };
   const existing = userData.actionPackages.findIndex(p => p.global.name === name);
   if (existing >= 0) {
@@ -741,7 +766,9 @@ function isBest(component: { bestExchange?: string }, code: string) {
               <td colspan="100" :class="$style.empty">
                 {{
                   allCoveredByInventory
-                    ? '全部建材已由 CX 仓库满足，无需采购。'
+                    ? transferToShip
+                      ? '全部建材已由 CX 仓库满足，可生成搬运包。'
+                      : '全部建材已由 CX 仓库满足，无需采购；勾选「转移到飞船」可生成搬运包。'
                     : components.length === 0
                       ? '该计划暂无可比价的建材。'
                       : '没有匹配的建材。'

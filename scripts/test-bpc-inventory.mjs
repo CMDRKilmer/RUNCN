@@ -6,7 +6,8 @@
 //   ① 四家 CX 仓库按给出顺序汇总抵扣，同一配件分散在多家也算已满足；
 //   ② 抵扣量不超过需求，剩余量 = 需求 − 抵扣量；
 //   ③ applyCxDeduction 丢弃完全满足的条目，部分满足的条目改写为剩余量并保留名称；
-//   ④ collectCxTransfers 按「完整需求」拆转移量：抵扣库存从所在仓库搬，剩余从购买市场搬。
+//   ④ collectCxTransfers 按「完整需求」拆转移量：抵扣库存从所在仓库搬，剩余从购买市场搬；
+//      remaining 0（完全由库存满足）也生成转移组，用于只含 MTRA 的搬运包。
 //
 // 局限：不读取游戏 store（由 scripts/lib/bpc-node-stub.mjs 替身），
 // 只驱动纯函数 deductCxInventory / applyCxDeduction / collectCxTransfers。
@@ -84,8 +85,8 @@ check('③ 完全满足的条目被丢弃，部分满足的改写为剩余量', 
 check('④ 转移按完整需求拆分：库存所在仓库 + 购买市场', () => {
   const needs = [{ ticker: 'DW', amount: 10 }];
   const deductions = deductCxInventory(needs, { AI1: { DW: 4 } });
-  const buy = new Map([['CI1', { DW: 6 }]]);
-  assert.deepEqual(Object.fromEntries(collectCxTransfers(buy, deductions)), {
+  const requests = [{ ticker: 'DW', remaining: 6, buyExchange: 'CI1' }];
+  assert.deepEqual(Object.fromEntries(collectCxTransfers(requests, deductions)), {
     AI1: { DW: 4 },
     CI1: { DW: 6 },
   });
@@ -94,8 +95,8 @@ check('④ 转移按完整需求拆分：库存所在仓库 + 购买市场', () 
 check('④ 购买市场与库存同仓时合并为一个转移组', () => {
   const needs = [{ ticker: 'DW', amount: 10 }];
   const deductions = deductCxInventory(needs, { AI1: { DW: 4 } });
-  const buy = new Map([['AI1', { DW: 6 }]]);
-  assert.deepEqual(Object.fromEntries(collectCxTransfers(buy, deductions)), {
+  const requests = [{ ticker: 'DW', remaining: 6, buyExchange: 'AI1' }];
+  assert.deepEqual(Object.fromEntries(collectCxTransfers(requests, deductions)), {
     AI1: { DW: 10 },
   });
 });
@@ -103,9 +104,18 @@ check('④ 购买市场与库存同仓时合并为一个转移组', () => {
 check('④ 无抵扣条目时整单仍从购买市场转移', () => {
   const needs = [{ ticker: 'DW', amount: 10 }];
   const deductions = deductCxInventory(needs, {});
-  const buy = new Map([['CI1', { DW: 10 }]]);
-  assert.deepEqual(Object.fromEntries(collectCxTransfers(buy, deductions)), {
+  const requests = [{ ticker: 'DW', remaining: 10, buyExchange: 'CI1' }];
+  assert.deepEqual(Object.fromEntries(collectCxTransfers(requests, deductions)), {
     CI1: { DW: 10 },
+  });
+});
+
+check('④ 完全由库存满足（remaining 0）仍生成转移组，供只含 MTRA 的包', () => {
+  const needs = [{ ticker: 'DW', amount: 10 }];
+  const deductions = deductCxInventory(needs, { AI1: { DW: 10 } });
+  const requests = [{ ticker: 'DW', remaining: 0 }];
+  assert.deepEqual(Object.fromEntries(collectCxTransfers(requests, deductions)), {
+    AI1: { DW: 10 },
   });
 });
 
