@@ -294,6 +294,7 @@ export function predictFormulaFlight(
   const route = selectFormulaRoute(q, bp, input);
   const hasNatural = route.some(x => x.gate === undefined);
   let mixedNeedsBlindTest = false;
+  let mixedUnsampled = false;
   const power = bp.selections
     .find(x => x.type === 'FTL_REACTOR' && x.amount > 0)
     ?.modifiers.find(x => x.type === 'FTL_POWER')?.value;
@@ -386,15 +387,12 @@ export function predictFormulaFlight(
     const mixed = blocks.length > 1;
     const fuelSaving = engine?.option === 'STL_ENGINE_FUEL_SAVING';
     if (mixed) {
-      const supportedBlocks =
-        blocks.length === 2 || (blocks.length === 3 && !gatewayFirst && !gatewayLast);
-      requireInput(
-        supportedBlocks &&
-          (gatewayFirst || takesOff) &&
-          (gatewayLast || lands) &&
-          (engine?.option === 'STL_ENGINE_STANDARD' || (fuelSaving && blocks.length === 2)),
-        '此混合航线组合尚未验收',
-      );
+      // 有原生试飞样本的形状只有两种两段（自然—网关、网关—自然）和一段三段（自然—网关—自然）。
+      // 其余交替形状沿用同一套「按长段数均分预算」的算法，但标为外推值让玩家核对。
+      const sampled =
+        (blocks.length === 2 && (gatewayFirst ? lands : takesOff)) ||
+        (blocks.length === 3 && !gatewayFirst && !gatewayLast && takesOff && lands);
+      mixedUnsampled = !sampled || (fuelSaving && blocks.length > 2);
       mixedNeedsBlindTest = !gatewayFirst;
     }
     let fixedFuel = 0;
@@ -568,6 +566,9 @@ export function predictFormulaFlight(
   if (mixedNeedsBlindTest) {
     warnings.push('此混合路径已通过现有数据回放，独立盲测尚未完成，请按原生计划确认。');
   }
+  if (mixedUnsampled) {
+    warnings.push('此混合航线形状没有原生试飞样本：燃料与时长按同类航段外推，请按原生计划确认。');
+  }
   if (
     hasNatural &&
     engine?.option === 'STL_ENGINE_HYPERTHRUST' &&
@@ -582,6 +583,7 @@ export function predictFormulaFlight(
     route,
     reactorRelevant: hasNatural,
     estimatedLanding,
+    extrapolatedRoute: mixedUnsampled,
     warnings,
     stlShortage,
     ftlShortage,

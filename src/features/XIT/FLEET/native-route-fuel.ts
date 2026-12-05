@@ -102,6 +102,11 @@ export async function computeNativeRouteFuel(
     });
     if (result.ok && result.best !== undefined) {
       legs[index] = nativeFormulaLeg(result.best);
+      if (result.best.extrapolatedRoute) {
+        warnings.push(
+          `${from} → ${to}：混合航线形状没有原生试飞样本，档位按同类航段外推，请按原生计划核对。`,
+        );
+      }
       consume(result.best);
       continue;
     }
