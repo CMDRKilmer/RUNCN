@@ -36,7 +36,9 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div :class="[C.Overlay.overlay, rootClass]">
+  <!-- 根节点自身也要接住点击：卡片比外壳窄时，卡片左右两侧落在根节点上，
+       只有上下两条 Overlay__close 接手会导致「点外面没反应」。 -->
+  <div :class="[C.Overlay.overlay, rootClass]" @click.self="requestClose">
     <div :class="C.Overlay.close" @click="requestClose" />
     <div :class="C.Overlay.children">
       <Component :is="child" v-bind="props" @close="onClose" />
