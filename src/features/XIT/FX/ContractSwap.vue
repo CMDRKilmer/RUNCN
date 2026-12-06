@@ -6,7 +6,7 @@
 // 'contgen-output' workspace key，让 contd-auto-fill 在新打开的 CONTD 面板里
 // 自动填表并保存。这样走的是与 CONTGEN 完全相同的稳定路径。
 
-import { computed, ref } from 'vue';
+import { computed, ref, onMounted, onUnmounted } from 'vue';
 import Active from '@src/components/forms/Active.vue';
 import Commands from '@src/components/forms/Commands.vue';
 import SelectInput from '@src/components/forms/SelectInput.vue';
@@ -143,8 +143,28 @@ const phase = ref<Phase>('idle');
 const error = ref<string | null>(null);
 const isWorking = computed(() => phase.value === 'first' || phase.value === 'second');
 
+// ── 跨实例的「换汇进行中」锁 ─────────────────────────────────────────
+// Tabs 不保留非活动页签的实例：切到「交易所换汇」会销毁本组件，但 handleSwap
+// 的异步流程仍在跑（它会关掉所有 CONTD 窗口、写同一个 contgen-output key、创建
+// 合同）。切回来时是新实例、phase 回到 idle，玩家能再点一次提交——两套流程就会
+// 互相踩：一方关掉另一方的 CONTD 面板、合同数据互相覆盖、重复建单。
+//
+// 所以锁必须放在模块作用域（比实例活得久），实例销毁不释放；新实例只「接管」
+// 这把锁来恢复按钮态并继续禁止提交。锁只在流程真正结束（成功或失败）时清除。
+type SwapOwner = {
+  phase: Exclude<Phase, 'idle'>;
+  update: (phase: Phase, err: string | null) => void;
+};
+let activeSwap: SwapOwner | null = null;
+
+const setPhase = (next: Phase, err: string | null = null) => {
+  phase.value = next;
+  error.value = err;
+};
+
 const canSubmit = computed(() => {
-  if (isWorking.value) {
+  // 有别的实例（或已切走的旧流程）正在换汇时不接受新提交。
+  if (activeSwap !== null || isWorking.value) {
     return false;
   }
   if (fromCurrency.value === toCurrency.value) {
@@ -184,6 +204,22 @@ async function handleSwap() {
   if (!canSubmit.value) {
     return;
   }
+  // 抢占跨实例锁：抢到之前再检查一次，避免两次点击同时通过 canSubmit。
+  if (activeSwap !== null) {
+    return;
+  }
+  const owner: SwapOwner = {
+    phase: 'first',
+    // 本实例可能已被销毁（切了页签），写它的 ref 不会报错也无意义；
+    // 真正需要的是让当前活着的实例看到进度。
+    update: (next, err) => {
+      if (!disposed) {
+        setPhase(next, err);
+      }
+    },
+  };
+  activeSwap = owner;
+  setPhase('first');
   error.value = null;
   // 走两轮独立的"重建 list 面板 → 创建填表"流程：
   //   1. 关闭所有 CONTD 面板 → 新开一块 list → 走 helper（BUY RAT currency=源币）
@@ -202,12 +238,12 @@ async function handleSwap() {
   // 等于每次都是"第一次"——helper 看到全 activeTiles 里只有一块干净的 list，
   // 自然能完整跑完。
   await reopenContdListView();
-  phase.value = 'first';
+  owner.phase = 'first';
+  owner.update('first', null);
   try {
     await newContractDraftAndFill(buildSwapJson('BUY', fromCurrency.value));
   } catch (e) {
-    phase.value = 'idle';
-    error.value = `第一笔合同创建失败：${e instanceof Error ? e.message : String(e)}`;
+    releaseSwap(owner, `第一笔合同创建失败：${e instanceof Error ? e.message : String(e)}`);
     return;
   }
   // 等 contd-auto-fill 的 onTileReady 真的把第一笔的 detail 视图填好。
@@ -217,21 +253,51 @@ async function handleSwap() {
   // 数据（甚至因为时序撞上根本不填）。实测给 1.2 秒足够。
   await sleep(1200);
   await reopenContdListView();
-  phase.value = 'second';
+  owner.phase = 'second';
+  owner.update('second', null);
   try {
     await newContractDraftAndFill(buildSwapJson('SELL', toCurrency.value));
   } catch (e) {
-    phase.value = 'idle';
-    error.value = `第二笔合同创建失败：${e instanceof Error ? e.message : String(e)}`;
+    releaseSwap(owner, `第二笔合同创建失败：${e instanceof Error ? e.message : String(e)}`);
     return;
   }
-  phase.value = 'done';
+  // 两笔都成功：先显示「完成」，随后释放锁——释放后按钮才会重新可用。
+  activeSwap = null;
+  owner.update('done', null);
   setTimeout(() => {
     if (phase.value === 'done') {
       phase.value = 'idle';
     }
   }, 2000);
 }
+
+/** 流程失败/收尾：释放锁并（若实例还在）显示错误。 */
+function releaseSwap(owner: SwapOwner, err: string | null) {
+  if (activeSwap === owner) {
+    activeSwap = null;
+  }
+  owner.update('idle', err);
+}
+
+// 实例的生命周期标记。切页签会销毁本实例，但进行中的流程仍在跑——
+// 它只更新锁，不再直接写本实例的 ref。
+let disposed = false;
+onMounted(() => {
+  disposed = false;
+  // 从别的页签切回来（或重开窗口）：如果还有流程在跑，接管它的进度，
+  // 让按钮保持在「进行中」并继续禁止提交。
+  if (activeSwap !== null) {
+    activeSwap.update = (next, err) => {
+      if (!disposed) {
+        setPhase(next, err);
+      }
+    };
+    setPhase(activeSwap.phase, null);
+  }
+});
+onUnmounted(() => {
+  disposed = true;
+});
 </script>
 
 <template>

@@ -11,12 +11,27 @@
 //   3) showBuffer 必须 force，避免复用玩家固定的 FXPO 窗口并把它搬走。
 import { ref, onMounted, onUnmounted } from 'vue';
 import { showBuffer } from '@src/infrastructure/prun-ui/buffers';
+import { closePrunWindow } from '@src/infrastructure/prun-ui/utils/close-prun-window';
+import { useXitParameters } from '@src/hooks/use-xit-parameters';
+import { PAIRS } from '@src/features/basic/fxpo-order-book/pairs';
 import css from '@src/utils/css-utils.module.css';
 
 const host = ref<HTMLElement | null>(null);
 const error = ref<string | null>(null);
 let disposed = false;
 let observer: MutationObserver | undefined;
+/** 承载内嵌磁贴的空壳窗口。卸载时要关掉，否则每开关一次标签就多一个残留窗口。 */
+let shellWindow: HTMLElement | null = null;
+
+/**
+ * 入口参数里的货币对（`XIT FX AIC/CIS`）：只有 6 个受支持的对子才采用，
+ * 否则回退默认对。参数是激活时的快照，只用于决定初始打开哪一对。
+ */
+function initialPair(): string {
+  const parameters = useXitParameters();
+  const candidate = parameters.join('/').toUpperCase().trim();
+  return (PAIRS as readonly string[]).includes(candidate) ? candidate : 'ICA/NCC';
+}
 
 /**
  * 剥掉内嵌 FXPO 的「窗框」，只留表单与盘口。节点一律保留（不是删 DOM），
@@ -36,16 +51,30 @@ function stripFrame(tileEl: HTMLElement) {
   }
 }
 
+/**
+ * 关掉空壳窗口。磁贴已被搬走，关窗不会影响已搬出的 DOM；
+ * 走游戏自己的 x 按钮（closePrunWindow），让它的窗口状态一并回收。
+ */
+function closeQuietly(windowEl: HTMLElement | null) {
+  if (windowEl?.isConnected) {
+    closePrunWindow(windowEl);
+  }
+}
+
 async function mountFxpo() {
   if (disposed || host.value === null) {
     return;
   }
   try {
     // force：开全新窗口，绝不复用玩家固定的 FXPO 窗口；priority：插队减少等待。
-    const windowEl = await showBuffer('FXPO ICA/NCC', { force: true, priority: true });
+    // 用入口参数带上货币对（`XIT FX AIC/CIS`），内容与窗口标题中的方向保持一致。
+    const windowEl = await showBuffer(`FXPO ${initialPair()}`, { force: true, priority: true });
     if (disposed || host.value === null) {
+      // 组件在等窗期间被卸载：磁贴没法用了，把刚开出来的窗口关掉，别留空壳。
+      closeQuietly(windowEl);
       return;
     }
+    shellWindow = windowEl;
     const body = windowEl.querySelector<HTMLElement>(`.${C.Window.body}`);
     const tileEl = body?.querySelector<HTMLElement>(`.${C.Tile.tile}`);
     if (!body || !tileEl) {
@@ -76,6 +105,9 @@ onMounted(() => void mountFxpo());
 onUnmounted(() => {
   disposed = true;
   observer?.disconnect();
+  // 切页签 / 关窗都会销毁本组件：空壳窗口要一起关掉，否则每开一次就残留一个。
+  closeQuietly(shellWindow);
+  shellWindow = null;
 });
 </script>
 
