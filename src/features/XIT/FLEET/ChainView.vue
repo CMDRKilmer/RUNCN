@@ -2481,6 +2481,7 @@ function flightTotalText(shipId: string): string {
                 >
                 <PrunButton
                   v-if="item.entry.isLoop"
+                  :class="$style.actionTip"
                   dark
                   :disabled="!item.entry.replenish"
                   :data-tooltip="
@@ -2493,6 +2494,7 @@ function flightTotalText(shipId: string): string {
                 >
                 <PrunButton
                   v-else-if="!item.entry.running"
+                  :class="$style.actionTip"
                   dark
                   :disabled="!item.entry.purchase"
                   :data-tooltip="
@@ -2998,6 +3000,14 @@ function flightTotalText(shipId: string): string {
   flex-wrap: wrap;
   gap: 6px;
   margin-left: auto;
+}
+
+/* 卡片按钮行贴在磁贴右缘，说明气泡比按钮宽得多，会横跨右侧相邻按钮。
+   原生气泡是按钮自己的 ::before 伪元素，命中测试归到按钮上：点气泡等于点
+   这个按钮，后面的「查看原生 RT」等按钮点不到。气泡不接收指针事件后，
+   指针离开按钮气泡即收起，下层按钮恢复可点；禁用态仍靠 :hover 触发提示。 */
+.actionTip::before {
+  pointer-events: none;
 }
 
 .routeError {
