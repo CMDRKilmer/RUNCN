@@ -1,5 +1,6 @@
 import Overlay from '@src/components/Overlay.vue';
 import ActionConfirmationOverlay from '@src/components/ActionConfirmationOverlay.vue';
+import $style from './confirmation-overlay.module.css';
 
 export function showTileOverlay<T extends Component>(
   baseElementOrEvent: Element | Event,
@@ -42,19 +43,26 @@ export function showConfirmationOverlay(
     confirmLabel?: string;
   },
 ) {
+  // 走 Overlay 外壳，不挂原生 ActionFeedback__overlay / ActionConfirmationOverlay__container：
+  // ACT 与快速补油的反馈等待按这两个类识别「原生确认浮层」并自动点第二个按钮，
+  // 扩展自己的确认弹窗带上它们会被当成原生反馈误点。
   const message = options?.message ?? 'Are you sure?';
   const confirmLabel = options?.confirmLabel ?? 'Confirm';
   const container = findMountContainer(baseElementOrEvent);
   if (!container) {
     return;
   }
-  const fragmentApp = createFragmentApp(ActionConfirmationOverlay, {
-    message,
-    confirmLabel,
-    onConfirm: () => {
-      fragmentApp.unmount();
-      onConfirm();
+  const fragmentApp = createFragmentApp(Overlay, {
+    child: ActionConfirmationOverlay,
+    props: {
+      message,
+      confirmLabel,
+      onConfirm: () => {
+        fragmentApp.unmount();
+        onConfirm();
+      },
     },
+    rootClass: $style.confirmation,
     onClose: () => fragmentApp.unmount(),
   });
   fragmentApp.appendTo(container);

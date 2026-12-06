@@ -5,6 +5,7 @@ const {
   props = {},
   dismissible = true,
   onClose,
+  rootClass,
 } = defineProps<{
   child: Component;
   onClose: () => void;
@@ -12,6 +13,8 @@ const {
   // 误操作会让组件卸载、正在跑的后台任务被中断。
   dismissible?: boolean;
   props?: object | null;
+  // 追加到外壳根节点的类，用于外壳级布局（定位、滚动）。
+  rootClass?: string;
 }>();
 
 function requestClose() {
@@ -33,7 +36,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div :class="C.Overlay.overlay">
+  <div :class="[C.Overlay.overlay, rootClass]">
     <div :class="C.Overlay.close" @click="requestClose" />
     <div :class="C.Overlay.children">
       <Component :is="child" v-bind="props" @close="onClose" />
