@@ -93,19 +93,35 @@ async function switchDirection(anchor: Element, side: Side) {
   await waitFor(() => findInput(anchor, LIMIT_INPUT[side]));
 }
 
-/** 把挂单行的价格（可选手数）写进原生表单，游戏会自己算出数量 / 总价 / 费用。 */
-async function fillNative(anchor: Element, side: Side, price: string, lots?: number) {
+/**
+ * 把挂单行的价格（可选手数）写进原生表单，游戏会自己算出数量 / 总价 / 费用。
+ * `ticker` 是这一行盘口所属的货币对：等待期间玩家可能切了货币对，游戏把表单换成
+ * 新货币对的内容，旧盘口的价量若写进去就等于「照 A 对的盘口挂 B 对的单」。
+ * 每次异步等待之后、真正写入之前都要确认货币对没变。
+ */
+async function fillNative(
+  anchor: Element,
+  side: Side,
+  price: string,
+  lots: number | undefined,
+  ticker: string,
+  readTicker: () => string | undefined,
+) {
+  const unchanged = () => readTicker() === ticker;
+  if (!unchanged()) {
+    return;
+  }
   // 切方向会让 React 重建表单，玩家已经填好的手数会跟着没掉；点价格列时先记下来，切完再写回。
   const keptLots = lots ?? Number(findInput(anchor, LOTS_INPUT)?.value.trim() ?? '');
   await switchDirection(anchor, side);
   const limitInput = await waitFor(() => findInput(anchor, LIMIT_INPUT[side]), 400);
-  if (!limitInput) {
+  if (!limitInput || !unchanged()) {
     return;
   }
   // 点价格列只写价格（手数保持原样），点手数列才连手数一起改。
   if (Number.isFinite(keptLots) && keptLots > 0) {
     const lotsInput = await waitFor(() => findInput(anchor, LOTS_INPUT), 400);
-    if (!lotsInput) {
+    if (!lotsInput || !unchanged()) {
       return;
     }
     changeInputValue(lotsInput, String(keptLots));
@@ -113,6 +129,10 @@ async function fillNative(anchor: Element, side: Side, price: string, lots?: num
     if (form) {
       setAmountFromLots(form, keptLots);
     }
+  }
+  // 最后一次确认：切货币对可能就发生在上面几次写入之间。
+  if (!unchanged()) {
+    return;
   }
   changeInputValue(limitInput, price);
 }
@@ -613,7 +633,9 @@ function onTileReady(tile: PrunTile) {
         parent.appendChild(bookContainer);
         bookApp = createFragmentApp(FxOrderBook, {
           ticker,
-          onPick: (side, price, lots) => void enqueue(() => fillNative(anchor, side, price, lots)),
+          // 带上这一行盘口所属的 ticker：回填期间货币对被切走就放弃，别把旧盘口的价量写进新表单。
+          onPick: (side, price, lots) =>
+            void enqueue(() => fillNative(anchor, side, price, lots, ticker, readTicker)),
         });
         bookApp.appendTo(bookContainer);
         mountedTicker = ticker;

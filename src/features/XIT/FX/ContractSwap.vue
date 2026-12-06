@@ -1,3 +1,24 @@
+<script lang="ts">
+// ── 跨实例的「换汇进行中」锁 ─────────────────────────────────────────
+// Tabs 不保留非活动页签的实例：切到「交易所换汇」会销毁本组件，但 handleSwap
+// 的异步流程仍在跑（它会关掉所有 CONTD 窗口、写同一个 contgen-output key、创建
+// 合同）。切回来时是新实例、phase 回到 idle，玩家能再点一次提交——两套流程就会
+// 互相踩：一方关掉另一方的 CONTD 面板、合同数据互相覆盖、重复建单。
+//
+// 关键：这段必须放在普通 <script> 里。<script setup> 的顶层声明会被编译进
+// **每个组件实例**的作用域（setup 函数体内），两个实例各有各的 let，锁形同虚设；
+// 只有普通 <script> 的顶层才是真正的模块作用域，跨实例共享。
+export type SwapPhase = 'idle' | 'first' | 'second' | 'done';
+
+export type SwapOwner = {
+  phase: Exclude<SwapPhase, 'idle'>;
+  update: (phase: SwapPhase, err: string | null) => void;
+};
+
+/** 正在进行的换汇流程；null 表示空闲。实例销毁不释放，只由流程自己结束清除。 */
+export const activeSwap: { current: SwapOwner | null } = { current: null };
+</script>
+
 <script setup lang="ts">
 // 换汇页：选定 (源货币 -> 目标货币) 与金额，按钮触发两笔 RAT 合同的顺序创建：
 //   1. BUY  RAT @ HRT, currency = 源货币   （玩家付源币买 RAT → 源币出账）
@@ -138,33 +159,19 @@ function buildSwapJson(template: 'BUY' | 'SELL', currency: Currency): string {
 }
 
 // 按钮态机：idle → 创建第一笔 → 创建第二笔 → 完成（或中途失败）。
-type Phase = 'idle' | 'first' | 'second' | 'done';
-const phase = ref<Phase>('idle');
+// Phase 与锁的类型定义在普通 <script> 里（真正的模块作用域），见文件顶部。
+const phase = ref<SwapPhase>('idle');
 const error = ref<string | null>(null);
 const isWorking = computed(() => phase.value === 'first' || phase.value === 'second');
 
-// ── 跨实例的「换汇进行中」锁 ─────────────────────────────────────────
-// Tabs 不保留非活动页签的实例：切到「交易所换汇」会销毁本组件，但 handleSwap
-// 的异步流程仍在跑（它会关掉所有 CONTD 窗口、写同一个 contgen-output key、创建
-// 合同）。切回来时是新实例、phase 回到 idle，玩家能再点一次提交——两套流程就会
-// 互相踩：一方关掉另一方的 CONTD 面板、合同数据互相覆盖、重复建单。
-//
-// 所以锁必须放在模块作用域（比实例活得久），实例销毁不释放；新实例只「接管」
-// 这把锁来恢复按钮态并继续禁止提交。锁只在流程真正结束（成功或失败）时清除。
-type SwapOwner = {
-  phase: Exclude<Phase, 'idle'>;
-  update: (phase: Phase, err: string | null) => void;
-};
-let activeSwap: SwapOwner | null = null;
-
-const setPhase = (next: Phase, err: string | null = null) => {
+const setPhase = (next: SwapPhase, err: string | null = null) => {
   phase.value = next;
   error.value = err;
 };
 
 const canSubmit = computed(() => {
   // 有别的实例（或已切走的旧流程）正在换汇时不接受新提交。
-  if (activeSwap !== null || isWorking.value) {
+  if (activeSwap.current !== null || isWorking.value) {
     return false;
   }
   if (fromCurrency.value === toCurrency.value) {
@@ -205,7 +212,7 @@ async function handleSwap() {
     return;
   }
   // 抢占跨实例锁：抢到之前再检查一次，避免两次点击同时通过 canSubmit。
-  if (activeSwap !== null) {
+  if (activeSwap.current !== null) {
     return;
   }
   const owner: SwapOwner = {
@@ -218,7 +225,7 @@ async function handleSwap() {
       }
     },
   };
-  activeSwap = owner;
+  activeSwap.current = owner;
   setPhase('first');
   error.value = null;
   // 走两轮独立的"重建 list 面板 → 创建填表"流程：
@@ -262,7 +269,7 @@ async function handleSwap() {
     return;
   }
   // 两笔都成功：先显示「完成」，随后释放锁——释放后按钮才会重新可用。
-  activeSwap = null;
+  activeSwap.current = null;
   owner.update('done', null);
   setTimeout(() => {
     if (phase.value === 'done') {
@@ -273,8 +280,8 @@ async function handleSwap() {
 
 /** 流程失败/收尾：释放锁并（若实例还在）显示错误。 */
 function releaseSwap(owner: SwapOwner, err: string | null) {
-  if (activeSwap === owner) {
-    activeSwap = null;
+  if (activeSwap.current === owner) {
+    activeSwap.current = null;
   }
   owner.update('idle', err);
 }
@@ -286,13 +293,13 @@ onMounted(() => {
   disposed = false;
   // 从别的页签切回来（或重开窗口）：如果还有流程在跑，接管它的进度，
   // 让按钮保持在「进行中」并继续禁止提交。
-  if (activeSwap !== null) {
-    activeSwap.update = (next, err) => {
+  if (activeSwap.current !== null) {
+    activeSwap.current.update = (next, err) => {
       if (!disposed) {
         setPhase(next, err);
       }
     };
-    setPhase(activeSwap.phase, null);
+    setPhase(activeSwap.current.phase, null);
   }
 });
 onUnmounted(() => {
