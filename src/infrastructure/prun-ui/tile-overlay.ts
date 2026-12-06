@@ -41,6 +41,8 @@ export function showConfirmationOverlay(
   options?: {
     message?: string;
     confirmLabel?: string;
+    // 取消按钮 / Esc / 点外部都会走这里；确认走 onConfirm，两者互斥。
+    onCancel?: () => void;
   },
 ) {
   // 走 Overlay 外壳，不挂原生 ActionFeedback__overlay / ActionConfirmationOverlay__container：
@@ -63,7 +65,10 @@ export function showConfirmationOverlay(
       },
     },
     rootClass: $style.confirmation,
-    onClose: () => fragmentApp.unmount(),
+    onClose: () => {
+      fragmentApp.unmount();
+      options?.onCancel?.();
+    },
   });
   fragmentApp.appendTo(container);
 }
