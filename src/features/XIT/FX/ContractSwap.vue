@@ -1,4 +1,6 @@
 <script lang="ts">
+import { shallowRef } from 'vue';
+
 // ── 跨实例的「换汇进行中」锁 ─────────────────────────────────────────
 // Tabs 不保留非活动页签的实例：切到「交易所换汇」会销毁本组件，但 handleSwap
 // 的异步流程仍在跑（它会关掉所有 CONTD 窗口、写同一个 contgen-output key、创建
@@ -8,15 +10,32 @@
 // 关键：这段必须放在普通 <script> 里。<script setup> 的顶层声明会被编译进
 // **每个组件实例**的作用域（setup 函数体内），两个实例各有各的 let，锁形同虚设；
 // 只有普通 <script> 的顶层才是真正的模块作用域，跨实例共享。
+//
+// 另一点：锁必须是响应式的。`canSubmit` 的第一条就是「锁被占则 false」，
+// 若锁是普通对象，computed 在这里短路返回、不收集任何依赖，Vue 3.5 下会把这个
+// 无依赖的 computed 永久缓存成 false——锁释放后按钮再也不亮。用 shallowRef
+// 存 owner，读写都走 .value，`canSubmit` 才能跟着锁的释放重新计算。
 export type SwapPhase = 'idle' | 'first' | 'second' | 'done';
 
 export type SwapOwner = {
   phase: Exclude<SwapPhase, 'idle'>;
-  update: (phase: SwapPhase, err: string | null) => void;
+  /**
+   * 进度回调集合。同一份锁可能同时被多个活着的实例关注（例如玩家另外开了一个
+   * 合同换汇窗口，它挂载时也要显示「进行中」）。用集合而不是单个回调，避免后
+   * 挂载的实例把先前的回调顶掉，导致先那个实例永远停在 first/second。
+   */
+  listeners: Set<(phase: SwapPhase, err: string | null) => void>;
 };
 
 /** 正在进行的换汇流程；null 表示空闲。实例销毁不释放，只由流程自己结束清除。 */
-export const activeSwap: { current: SwapOwner | null } = { current: null };
+export const activeSwap = shallowRef<SwapOwner | null>(null);
+
+/** 向所有关注者广播进度。 */
+export function notifySwap(phase: SwapPhase, err: string | null) {
+  for (const listener of activeSwap.value?.listeners ?? []) {
+    listener(phase, err);
+  }
+}
 </script>
 
 <script setup lang="ts">
@@ -171,7 +190,9 @@ const setPhase = (next: SwapPhase, err: string | null = null) => {
 
 const canSubmit = computed(() => {
   // 有别的实例（或已切走的旧流程）正在换汇时不接受新提交。
-  if (activeSwap.current !== null || isWorking.value) {
+  // 注意 activeSwap 是 shallowRef，这里读 .value 会被收集为依赖——锁释放后
+  // 这个 computed 才会重新计算；若用普通对象，短路返回会让它被永久缓存成 false。
+  if (activeSwap.value !== null || isWorking.value) {
     return false;
   }
   if (fromCurrency.value === toCurrency.value) {
@@ -212,22 +233,30 @@ async function handleSwap() {
     return;
   }
   // 抢占跨实例锁：抢到之前再检查一次，避免两次点击同时通过 canSubmit。
-  if (activeSwap.current !== null) {
+  if (activeSwap.value !== null) {
     return;
   }
-  const owner: SwapOwner = {
-    phase: 'first',
-    // 本实例可能已被销毁（切了页签），写它的 ref 不会报错也无意义；
-    // 真正需要的是让当前活着的实例看到进度。
-    update: (next, err) => {
-      if (!disposed) {
-        setPhase(next, err);
-      }
-    },
-  };
-  activeSwap.current = owner;
+  const owner: SwapOwner = { phase: 'first', listeners: new Set() };
+  // 本实例可能已被销毁（切了页签），写它的 ref 无意义，但要确认它还在才写。
+  owner.listeners.add((next, err) => {
+    if (!disposed) {
+      setPhase(next, err);
+    }
+  });
+  activeSwap.value = owner;
   setPhase('first');
   error.value = null;
+  try {
+    await runSwap(owner);
+  } catch (e) {
+    // 兜底：任何位置抛出（含 reopenContdListView 的同步异常）都必须释放锁，
+    // 否则锁永远留在模块作用域里，之后所有提交都会被拒绝，直到刷新页面。
+    releaseSwap(owner, `换汇失败：${e instanceof Error ? e.message : String(e)}`);
+  }
+}
+
+/** 真正的两笔流程。任何异常都向上抛给 handleSwap 统一释放锁。 */
+async function runSwap(owner: SwapOwner) {
   // 走两轮独立的"重建 list 面板 → 创建填表"流程：
   //   1. 关闭所有 CONTD 面板 → 新开一块 list → 走 helper（BUY RAT currency=源币）
   //   2. 关掉第一笔的 detail 面板 → 再开一块 list → 再走 helper（SELL RAT currency=目标币）
@@ -246,12 +275,11 @@ async function handleSwap() {
   // 自然能完整跑完。
   await reopenContdListView();
   owner.phase = 'first';
-  owner.update('first', null);
+  notifySwap('first', null);
   try {
     await newContractDraftAndFill(buildSwapJson('BUY', fromCurrency.value));
   } catch (e) {
-    releaseSwap(owner, `第一笔合同创建失败：${e instanceof Error ? e.message : String(e)}`);
-    return;
+    throw new Error(`第一笔合同创建失败：${e instanceof Error ? e.message : String(e)}`);
   }
   // 等 contd-auto-fill 的 onTileReady 真的把第一笔的 detail 视图填好。
   // 它是异步的：读到 contgen-output 的 json 后删除 key、注入 textarea、
@@ -261,16 +289,17 @@ async function handleSwap() {
   await sleep(1200);
   await reopenContdListView();
   owner.phase = 'second';
-  owner.update('second', null);
+  notifySwap('second', null);
   try {
     await newContractDraftAndFill(buildSwapJson('SELL', toCurrency.value));
   } catch (e) {
-    releaseSwap(owner, `第二笔合同创建失败：${e instanceof Error ? e.message : String(e)}`);
-    return;
+    throw new Error(`第二笔合同创建失败：${e instanceof Error ? e.message : String(e)}`);
   }
-  // 两笔都成功：先显示「完成」，随后释放锁——释放后按钮才会重新可用。
-  activeSwap.current = null;
-  owner.update('done', null);
+  // 两笔都成功：先广播「完成」，再释放锁——释放后按钮才会重新可用。
+  notifySwap('done', null);
+  if (activeSwap.value === owner) {
+    activeSwap.value = null;
+  }
   setTimeout(() => {
     if (phase.value === 'done') {
       phase.value = 'idle';
@@ -278,32 +307,43 @@ async function handleSwap() {
   }, 2000);
 }
 
-/** 流程失败/收尾：释放锁并（若实例还在）显示错误。 */
+/** 流程失败/收尾：释放锁并广播错误。 */
 function releaseSwap(owner: SwapOwner, err: string | null) {
-  if (activeSwap.current === owner) {
-    activeSwap.current = null;
+  if (activeSwap.value === owner) {
+    activeSwap.value = null;
   }
-  owner.update('idle', err);
+  notifySwap('idle', err);
 }
 
 // 实例的生命周期标记。切页签会销毁本实例，但进行中的流程仍在跑——
-// 它只更新锁，不再直接写本实例的 ref。
+// 它只广播给还挂着的实例，不直接写已销毁实例的 ref。
 let disposed = false;
+/** 本实例挂在当前锁上的回调；卸载时要摘掉，避免集合里堆已销毁实例的回调。 */
+let swapListener: ((phase: SwapPhase, err: string | null) => void) | undefined;
+
 onMounted(() => {
   disposed = false;
-  // 从别的页签切回来（或重开窗口）：如果还有流程在跑，接管它的进度，
-  // 让按钮保持在「进行中」并继续禁止提交。
-  if (activeSwap.current !== null) {
-    activeSwap.current.update = (next, err) => {
+  // 从别的页签切回来、或另外开了一个合同换汇窗口：把本实例加入关注集合，
+  // 恢复「进行中」按钮态并继续禁止提交。用集合而不是覆盖回调，先挂载的实例
+  // 不会被后来的顶掉。
+  const owner = activeSwap.value;
+  if (owner !== null) {
+    swapListener = (next: SwapPhase, err: string | null) => {
       if (!disposed) {
         setPhase(next, err);
       }
     };
-    setPhase(activeSwap.current.phase, null);
+    owner.listeners.add(swapListener);
+    setPhase(owner.phase, null);
   }
 });
+
 onUnmounted(() => {
   disposed = true;
+  if (swapListener !== undefined) {
+    activeSwap.value?.listeners.delete(swapListener);
+    swapListener = undefined;
+  }
 });
 </script>
 

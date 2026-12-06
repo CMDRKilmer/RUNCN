@@ -172,10 +172,15 @@ async function submitOrder(anchor: Element, side: Side, readTicker: () => string
     if (!lotsInput || !limitInput) {
       return;
     }
+    // 货币对在等待期间被切走：表单已经是另一对的，这时候再写入只会在人家表单里
+    // 留下一份「A 对的价量」。写之前就放弃，连写都不写。
+    if (readTicker() !== startTicker) {
+      return;
+    }
     changeInputValue(lotsInput, lots);
     changeInputValue(limitInput, price);
     await delay(80);
-    // 货币对变了就整笔放弃：表单已经不是开始下单时那一对，写进去的价量没有意义。
+    // 写完之后再确认一次：切换可能就发生在这 80ms 里。
     // 用 readTicker 从标题栏实时读，不用开始时缓存的节点引用。
     if (readTicker() !== startTicker) {
       return;
