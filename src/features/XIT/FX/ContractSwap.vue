@@ -30,9 +30,10 @@ export type SwapOwner = {
 /** 正在进行的换汇流程；null 表示空闲。实例销毁不释放，只由流程自己结束清除。 */
 export const activeSwap = shallowRef<SwapOwner | null>(null);
 
-/** 向所有关注者广播进度。 */
-export function notifySwap(phase: SwapPhase, err: string | null) {
-  for (const listener of activeSwap.value?.listeners ?? []) {
+/** 广播到指定 owner 的关注者。
+ *  收尾时锁可能已经清空，所以广播必须针对 owner 自己的集合，不能读 activeSwap。 */
+export function notifyOwner(owner: SwapOwner, phase: SwapPhase, err: string | null) {
+  for (const listener of owner.listeners) {
     listener(phase, err);
   }
 }
@@ -275,7 +276,7 @@ async function runSwap(owner: SwapOwner) {
   // 自然能完整跑完。
   await reopenContdListView();
   owner.phase = 'first';
-  notifySwap('first', null);
+  notifyOwner(owner, 'first', null);
   try {
     await newContractDraftAndFill(buildSwapJson('BUY', fromCurrency.value));
   } catch (e) {
@@ -289,14 +290,14 @@ async function runSwap(owner: SwapOwner) {
   await sleep(1200);
   await reopenContdListView();
   owner.phase = 'second';
-  notifySwap('second', null);
+  notifyOwner(owner, 'second', null);
   try {
     await newContractDraftAndFill(buildSwapJson('SELL', toCurrency.value));
   } catch (e) {
     throw new Error(`第二笔合同创建失败：${e instanceof Error ? e.message : String(e)}`);
   }
   // 两笔都成功：先广播「完成」，再释放锁——释放后按钮才会重新可用。
-  notifySwap('done', null);
+  notifyOwner(owner, 'done', null);
   if (activeSwap.value === owner) {
     activeSwap.value = null;
   }
@@ -307,12 +308,15 @@ async function runSwap(owner: SwapOwner) {
   }, 2000);
 }
 
-/** 流程失败/收尾：释放锁并广播错误。 */
+/** 流程失败/收尾：先广播错误，再释放锁。
+ *  顺序不能反：先清锁的话 notifySwap 只能拿到空的 listeners 集合，
+ *  所有正在显示进度的实例都收不到错误，phase 卡在 first/second、
+ *  isWorking 恒为 true，按钮再也点不了。所以这里直接用 owner 自己的集合广播。 */
 function releaseSwap(owner: SwapOwner, err: string | null) {
+  notifyOwner(owner, 'idle', err);
   if (activeSwap.value === owner) {
     activeSwap.value = null;
   }
-  notifySwap('idle', err);
 }
 
 // 实例的生命周期标记。切页签会销毁本实例，但进行中的流程仍在跑——

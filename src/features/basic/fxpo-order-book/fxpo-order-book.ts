@@ -5,6 +5,7 @@ import { increaseDefaultBufferSize } from '@src/infrastructure/prun-ui/buffer-si
 import { initFxMatrixOpenOrder } from '../fx-matrix-open-order';
 import { UI_TILES_CHANGE_COMMAND } from '@src/infrastructure/prun-api/client-messages';
 import { dispatchClientPrunMessage } from '@src/infrastructure/prun-api/prun-api-listener';
+import { getPrunId } from '@src/infrastructure/prun-ui/attributes';
 import type { FragmentApp } from '@src/utils/vue-fragment-app';
 
 type Side = 'buy' | 'sell';
@@ -150,7 +151,18 @@ function amountLots(anchor: Element): number | undefined {
   return lotsOfAmount(proxy.value, lotSizeOf(form));
 }
 
-async function submitOrder(anchor: Element, side: Side, readTicker: () => string | undefined) {
+async function submitOrder(
+  anchor: Element,
+  side: Side,
+  readTicker: () => string | undefined,
+  clickedTicker: string | undefined,
+) {
+  // 货币对必须是「点击下单那一刻」的那一对。队列可能正忙（上一次填充还在跑），
+  // 任务真正启动时玩家早已切到别的货币对、甚至填好了另一对的表单；
+  // 那时再读 ticker 会把「B 对的单」当成这次点击的结果提交。启动时就核对一次。
+  if (clickedTicker === undefined || readTicker() !== clickedTicker) {
+    return;
+  }
   // 读左侧已填的值：手数是两个方向共用的，限价取当前方向那个框。
   const current = currentSide(anchor);
   const lots = findInput(anchor, LOTS_INPUT)?.value.trim() ?? '';
@@ -161,7 +173,7 @@ async function submitOrder(anchor: Element, side: Side, readTicker: () => string
   // 记下开始下单时的货币对。等待期间玩家可能点另一组货币对按钮，游戏会把整个表单
   // 换成新货币对的表单；旧价量若写进去并被提交，就是「按 A 对的价格下了 B 对的单」，
   // 且下出去的订单无法撤回。因此每次提交前都要确认货币对没变。
-  const startTicker = readTicker();
+  const startTicker = clickedTicker;
   await switchDirection(anchor, side);
   // 切方向会重建表单，新表单的手数/限价是空的，得按读到的值重写一遍。
   // 写入后回读校验：表单可能在写入与 React 重渲染之间被替换，最多重试 4 次；
@@ -554,7 +566,9 @@ function mountTradeButtons(anchor: Element, form: Element, readTicker: () => str
     button.style.alignSelf = 'center';
     button.style.marginLeft = '4px';
     button.addEventListener('click', () => {
-      void enqueue(() => submitOrder(anchor, side, readTicker));
+      // 点击这一刻就把货币对定下来：队列可能正忙，任务启动时玩家可能已经切到别的对。
+      const clickedTicker = readTicker();
+      void enqueue(() => submitOrder(anchor, side, readTicker, clickedTicker));
     });
     command.appendChild(button);
   }
@@ -585,7 +599,14 @@ function onTileReady(tile: PrunTile) {
     if (pair === readTicker()) {
       return;
     }
-    dispatchClientPrunMessage(UI_TILES_CHANGE_COMMAND(tile.id, `FXPO ${pair}`));
+    // 窗口 ID 从磁贴元素实时读：`tile.id` 是激活时的快照（activateFrame 用 `!`
+    // 掩盖了可能为 null 的情况），磁贴激活时若还没挂 id，拿到的就是 null；
+    // 把 null 当窗口键发出去会让游戏生成标题异常的底栏按钮。读不到就不发。
+    const id = getPrunId(tile.frame.closest<HTMLElement>(`.${C.Tile.tile}`) ?? tile.frame);
+    if (!id) {
+      return;
+    }
+    dispatchClientPrunMessage(UI_TILES_CHANGE_COMMAND(id, `FXPO ${pair}`));
   };
 
   let mountedTicker: string | undefined;
