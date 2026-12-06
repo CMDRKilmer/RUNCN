@@ -1,0 +1,22 @@
+/* 确认弹窗挂在 TileFrame 锚点上、不隐藏窗口内容，所以外壳要自己定位。
+   包含块是最近的定位祖先：锚点自身带定位时就是锚点，否则落到
+   TileFrame__body（position: relative，见 inv-compact-layout.module.css），
+   两者都是 tile 的内容区，inset: 0 不会跑到窗口或画布上。
+   原生 Overlay__overlay 是 space-around：内容高于容器时两侧同时溢出，
+   起始侧在滚动容器里够不到，改成从起始边排起、溢出留在末端。 */
+.confirmation {
+  position: absolute;
+  inset: 0;
+  z-index: 99;
+  justify-content: flex-start !important;
+  overflow: auto;
+}
+
+/* 外壳的 children 盒子就是卡片本体：背景、描边、圆角、阴影由外壳提供，这里只定尺寸与内边距。 */
+.confirmation > [class*='Overlay__children'] {
+  align-self: center;
+  width: min(340px, calc(100% - 24px));
+  min-width: 240px;
+  padding: 12px 14px;
+  box-sizing: border-box;
+}
