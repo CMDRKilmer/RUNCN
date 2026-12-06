@@ -7,6 +7,7 @@ import type { BurnReportSection } from '@src/features/XIT/BURN/utils';
 const { burn, canMinimize } = defineProps<{
   burn: BurnReportSection;
   canMinimize?: boolean;
+  showAct?: boolean;
 }>();
 
 const expand = useTileState('expand');
@@ -32,6 +33,7 @@ const onHeaderClick = () => {
       :has-minimize="canMinimize"
       :burn="burn"
       :minimized="isMinimized"
+      :show-act="showAct"
       :on-click="onHeaderClick" />
   </tbody>
   <tbody v-if="!isMinimized">

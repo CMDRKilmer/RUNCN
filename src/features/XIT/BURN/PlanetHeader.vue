@@ -1,13 +1,16 @@
 <script setup lang="ts">
+import PrunButton from '@src/components/PrunButton.vue';
 import DaysCell from '@src/features/XIT/BURN/DaysCell.vue';
 import { getBaseAlias } from '@src/core/base-aliases';
+import { showBuffer } from '@src/infrastructure/prun-ui/buffers';
 import { useTileState } from '@src/features/XIT/BURN/tile-state';
 import { countDays, type BurnReportSection } from '@src/features/XIT/BURN/utils';
 
-const { burn } = defineProps<{
+const { burn, showAct } = defineProps<{
   burn: BurnReportSection;
   hasMinimize?: boolean;
   minimized?: boolean;
+  showAct?: boolean;
   onClick: () => void;
 }>();
 
@@ -29,6 +32,10 @@ const alias = computed(() => (burn.siteId ? getBaseAlias(burn.siteId) : undefine
 //   I/O 开启：图标 / 库存 / 输入 / 输出 / 净变化 / 需要 / 天数 → colspan=6
 const io = useTileState('io');
 const nameColSpan = computed(() => (io.value ? 6 : 4));
+
+function onActClick() {
+  showBuffer(`XIT BURNGEN ${burn.planetName}`);
+}
 </script>
 
 <template>
@@ -39,6 +46,14 @@ const nameColSpan = computed(() => (io.value ? 6 : 4));
       </span>
       <span>{{ burn.planetName }}</span>
       <span v-if="alias" :class="$style.alias">（{{ alias }}）</span>
+      <PrunButton
+        v-if="showAct && burn.naturalId"
+        dark
+        inline
+        :class="$style.actButton"
+        @click.stop="onActClick"
+        >ACT</PrunButton
+      >
     </td>
     <DaysCell v-if="days !== undefined" :days="days" />
     <td v-else>—</td>
@@ -65,5 +80,9 @@ const nameColSpan = computed(() => (io.value ? 6 : 4));
   display: inline-block;
   width: 26px;
   text-align: center;
+}
+
+.actButton {
+  margin-left: 8px;
 }
 </style>
