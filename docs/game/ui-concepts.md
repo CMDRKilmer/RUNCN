@@ -81,6 +81,8 @@ Core principle: Everything is a **command** (all-caps 2–6 letter codes). Comma
 - Overlay confirmation dialogs (e.g., "Confirm production order") are opened inside tiles
 - Modal dialogs pause interaction with background
 - Require user to confirm or cancel before proceeding
+- Native `Overlay` shell: `Overlay__overlay` is `display: flex; flex-direction: column; justify-content: space-around; min-height: 100%`, `Overlay__close` is `flex-grow: 1`, `Overlay__children` is a column flex box. Content taller than the container overflows on both sides and the start edge becomes unreachable in a scroll container, so shells that must keep long text scrollable override `justify-content` to `flex-start`.
+- Native confirmation classes carry their own colors: `ActionConfirmationOverlay__text` and `ActionConfirmationOverlay__message` set `color: rgb(39, 39, 39)` + `background-color: rgb(240, 173, 78)`, `ActionConfirmationOverlay__container` paints orange stripes through `background-image`, and `ActionFeedback__text` sets `display: block; text-align: center; color: rgb(255, 255, 255)`.
 
 ## Panel DOM Reference
 

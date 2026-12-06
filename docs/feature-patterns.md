@@ -775,6 +775,8 @@ import $style from './my-feature.module.css';
 
 Use `css.hidden` from `@src/utils/css-utils.module.css` instead of creating your own hidden class.
 
+Don't hang game classes on extension markup to borrow their look. The native confirmation/feedback classes carry their own `color`, `background-color` and `text-align` (see `docs/game/ui-concepts.md` → Modal Dialogs), so each one has to be reset; worse, ACT (`src/features/XIT/ACT/runner/step-machine.ts`) and 快速补油 (`src/features/basic/shpf-quick-refuel/QuickRefuelDialog.vue`) recognise a *native* confirmation by `ActionFeedback__overlay` + `ActionConfirmationOverlay__container` and auto-click its second button, so an extension dialog carrying them gets confirmed by itself. Style extension dialogs with the `--rp-pop-*` tokens instead.
+
 ### `:has` Selector
 
 Use `:has` to implement conditional styling in pure CSS, avoiding unnecessary JS.

@@ -34,7 +34,12 @@ export async function deleteExchangeOrderFromClick(
         );
         resolve(success);
       },
-      { message: 'Delete this order?', confirmLabel: 'Delete' },
+      {
+        message: 'Delete this order?',
+        confirmLabel: 'Delete',
+        // 取消同样结束等待，否则调用方的 await 会永远挂在这里。
+        onCancel: () => resolve(false),
+      },
     );
   });
 }
