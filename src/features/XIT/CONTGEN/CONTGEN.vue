@@ -86,12 +86,11 @@ const importStatus = ref<ImportStatus | null>(null);
 // 拿到即清空），但走显式 key 避免与 cart-utils 的 parseCartImport
 // 工作区混淆。
 onMounted(() => {
-  // 嵌入模式下不消费跨面板的 workspace 导入：那是给独立 CONTGEN 页面用的，
-  // 且 workspace key 是「拿到即清空」的一次性语义，嵌入实例抢走会破坏独立页面。
-  if (props.fillCurrent !== undefined) {
-    return;
-  }
-  const pending = getTileState<{ json?: string }>('contgen-import');
+  // 嵌入模式（CONTD 详情里的生成器）只认专用的 `contgen-import-embed` key：
+  // INV 右键这类从外部把物料送进来的入口，目标就是内嵌在草案里的这个生成器，
+  // 不能走独立页面的 `contgen-import`（那是一次性语义，嵌入实例抢走会破坏独立页面）。
+  const key = props.fillCurrent !== undefined ? 'contgen-import-embed' : 'contgen-import';
+  const pending = getTileState<{ json?: string }>(key);
   if (typeof pending.json === 'string' && pending.json.length > 0) {
     applyImportedRaw(pending.json);
     delete pending.json;
@@ -385,8 +384,9 @@ function applyImportedRaw(rawJson: string) {
 }
 
 // 粘贴 / 上传两条入口共用一条 apply 路径：把任意 JSON 形态解析成 ImportedRow[]
-// 然后覆盖 items。这里故意不去推断 template/currency/location —— 那些由
-// 用户在表单里继续维护，避免脚本写错时静默改了模板。
+// 然后覆盖 items。template / currency 故意不去推断 —— 由用户在表单里继续维护，
+// 避免脚本写错时静默改了模板。location / destination 只在源 JSON 明确带上、
+// 且表单为空时才回填（INV 右键「发送到合同草案」会带这两个字段）。
 function applyImported(rawJson: unknown) {
   try {
     const result = parseActJson(rawJson);
@@ -400,6 +400,16 @@ function applyImported(rawJson: unknown) {
     // 已有手动填写的 contractName 不覆盖，保留玩家工作。
     if (result.name !== undefined) {
       contractName.value = result.name;
+    }
+    // 来源携带 location 时回填「地点」——INV 右键发来的 JSON 用它带同星球的
+    // 自然 ID（与 destination 一致）。同样只填空值，不覆盖玩家已选的。
+    if (result.location !== undefined && location.value.trim().length === 0) {
+      location.value = result.location;
+    }
+    // 来源携带 destination 时回填「目的地」（INV 右键发送的物料所在星球）。
+    // 只在目的地为空时填，避免覆盖玩家已经选好的地点。
+    if (result.destination !== undefined && destination.value.trim().length === 0) {
+      destination.value = result.destination;
     }
     previewMode.value = 'output';
     const priceNote =

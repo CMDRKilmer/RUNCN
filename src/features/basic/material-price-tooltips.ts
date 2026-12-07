@@ -9,6 +9,23 @@ import dayjs from 'dayjs';
 // 只展示常用的四个交易所。CI2 / NC2 / UNIVERSE 不显示、不读取、也不参与计算。
 const exchangeOrder = ['AI1', 'CI1', 'IC1', 'NC1'];
 
+/**
+ * 当前是否处于「多选意图」：按住 Ctrl / Cmd / Shift。
+ * 按住的瞬间就是多选，此时不该再弹价格浮窗。
+ */
+function isMultiSelectInProgress() {
+  return ctrlHeld || shiftHeld;
+}
+
+/**
+ * 是否正在拖拽（框选）。
+ * pointerdown 后置真、pointerup / pointercancel 后置假；拖拽时鼠标会一路划过
+ * 每个图标，每次 mouseenter 都弹一张价格卡既挡视线又拖慢手感，所以整段抑制。
+ */
+let dragging = false;
+let ctrlHeld = false;
+let shiftHeld = false;
+
 interface PriceRow {
   label: string;
   value: (info: TickerPriceInfo) => number | null | undefined;
@@ -249,9 +266,69 @@ function init() {
       return;
     }
     container.setAttribute('data-rp-price-tooltip', '');
-    container.addEventListener('mouseenter', () => showTooltip(container));
+    container.addEventListener('mouseenter', () => {
+      // 框选 / Ctrl 多选进行中不弹价格浮窗：拖动时鼠标会一路划过每个图标，
+      // 每过一个就弹一次，满屏价格卡片既挡视线又拖慢手感。
+      if (dragging || isMultiSelectInProgress()) {
+        return;
+      }
+      showTooltip(container);
+    });
     container.addEventListener('mouseleave', hideTooltip);
     container.addEventListener('mousedown', hideTooltip);
+  });
+
+  // 拖拽期间抑制浮窗；同时记录修饰键状态供 mouseenter 判断。
+  document.addEventListener(
+    'pointerdown',
+    () => {
+      dragging = true;
+      hideTooltip();
+    },
+    true,
+  );
+  document.addEventListener(
+    'pointerup',
+    () => {
+      dragging = false;
+    },
+    true,
+  );
+  document.addEventListener(
+    'pointercancel',
+    () => {
+      dragging = false;
+    },
+    true,
+  );
+  document.addEventListener(
+    'keydown',
+    event => {
+      if (event.key === 'Control' || event.key === 'Meta') {
+        ctrlHeld = true;
+        hideTooltip();
+      } else if (event.key === 'Shift') {
+        shiftHeld = true;
+        hideTooltip();
+      }
+    },
+    true,
+  );
+  document.addEventListener(
+    'keyup',
+    event => {
+      if (event.key === 'Control' || event.key === 'Meta') {
+        ctrlHeld = false;
+      } else if (event.key === 'Shift') {
+        shiftHeld = false;
+      }
+    },
+    true,
+  );
+  // 失焦时修饰键状态可能卡住（按键按着切窗口），重置一次。
+  window.addEventListener('blur', () => {
+    ctrlHeld = false;
+    shiftHeld = false;
   });
   watch(
     () => userData.settings.pricing.materialPriceTooltips,

@@ -5,6 +5,55 @@
 
 let draggedTickers: string[] = [];
 
+/**
+ * 外部带进来的库存数量（ticker → 数量）。
+ * 拖拽路径只给 ticker，数量由面板自己按当前交易所仓库查；但 INV 右键发过来的
+ * 数量是玩家眼前那份库存的真实数字，必须原样带过去——否则 INV 开的是基地仓库
+ * 或别的交易所仓库时，面板按 IC1 去查会得到 0，玩家以为没传过来。
+ */
+let draggedAmounts: Record<string, number> = {};
+
+/**
+ * 外部带进来的交易所代码（IC1 / NC1 / AI1 / CI1）。
+ * INV 打开的是某个交易所的仓库时，右键发送过去必须把那个交易所一起带上，
+ * 否则面板会用它当前选中的交易所（默认 IC1）去卖，货根本不在那儿。
+ */
+let draggedExchange: string | undefined;
+
+/** 外部塞入待处理物料后广播的事件名，SELL 面板监听它做即时刷新。 */
+export const SELL_IMPORT_EVENT = 'rp-sell-import';
+
+/**
+ * 非拖拽的编程式入口：INV 右键「发送到 XIT SELL」把选中物料塞进来。
+ * 与 dragstart 共用同一份缓存，SELL 面板挂载时 consumeDraggedTickers() 照常读取。
+ * 同时广播事件：面板可能已经开着（showBuffer 会复用它、不重新挂载），
+ * 那种情况下只能靠事件通知它重新读一次。
+ */
+export function queueTickersForSell(
+  tickers: string[],
+  amounts?: Record<string, number>,
+  exchange?: string,
+) {
+  draggedTickers = [...new Set(tickers.map(x => x.trim().toUpperCase()).filter(Boolean))];
+  draggedAmounts = amounts ?? {};
+  draggedExchange = exchange?.trim().toUpperCase() || undefined;
+  window.dispatchEvent(new CustomEvent(SELL_IMPORT_EVENT));
+}
+
+/** 取走上一次 queueTickersForSell 带进来的数量。 */
+export function consumeDraggedAmounts() {
+  const amounts = draggedAmounts;
+  draggedAmounts = {};
+  return amounts;
+}
+
+/** 取走上一次 queueTickersForSell 带进来的交易所代码。 */
+export function consumeDraggedExchange() {
+  const exchange = draggedExchange;
+  draggedExchange = undefined;
+  return exchange;
+}
+
 function onDragStart(event: DragEvent) {
   const target = event.target as Element | null;
   if (!target?.closest(`.${C.GridItemView.container}`)) {

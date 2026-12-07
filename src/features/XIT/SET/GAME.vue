@@ -65,6 +65,12 @@ const showRareExchanges = computed({
   set: value => (userData.settings.showRareExchanges = value),
 });
 
+// INV 右键增强开关。默认关闭（老数据没有该字段时同样按 false 处理）。
+const invContextMenu = computed({
+  get: () => userData.settings.invContextMenu ?? false,
+  set: value => (userData.settings.invContextMenu = value),
+});
+
 const exchangeChartTypes: { label: string; value: UserData.ExchangeChartType }[] = [
   {
     label: '平滑',
@@ -193,6 +199,14 @@ function openDesktopNotifications() {
     </Active>
     <Active label="默认 CX 图表类型">
       <SelectInput v-model="userData.settings.defaultChartType" :options="exchangeChartTypes" />
+    </Active>
+  </form>
+  <SectionHeader>右键增强</SectionHeader>
+  <form>
+    <Active
+      label="物料右键菜单"
+      tooltip="在 INV 里右键物料弹出菜单，可把选中的物料与数量发送到合同草案的内嵌生成器，或发送到 CX 批量售卖面板。支持单个物料、Ctrl 多选与框选。">
+      <RadioItem v-model="invContextMenu">启用</RadioItem>
     </Active>
   </form>
   <SectionHeader>交易所</SectionHeader>

@@ -5,7 +5,8 @@ import TextInput from '@src/components/forms/TextInput.vue';
 import NumberInput from '@src/components/forms/NumberInput.vue';
 import RadioItem from '@src/components/forms/RadioItem.vue';
 import PrunButton from '@src/components/PrunButton.vue';
-import { showBuffer } from '@src/infrastructure/prun-ui/buffers';
+import { showBuffer, setBufferSize } from '@src/infrastructure/prun-ui/buffers';
+import { useTile } from '@src/hooks/use-tile';
 import { userData } from '@src/store/user-data';
 import { exchangesStore } from '@src/infrastructure/prun-api/data/exchanges';
 import { warehousesStore } from '@src/infrastructure/prun-api/data/warehouses';
@@ -16,7 +17,12 @@ import { fixed0, fixed02 } from '@src/utils/format';
 import { getSellLimitPrice } from '@src/core/orders';
 import { companyStore } from '@src/infrastructure/prun-api/data/company';
 import { getMaterialNameByTicker } from '@src/core/game-lookups';
-import { consumeDraggedTickers } from '@src/features/XIT/SELL/drag-import';
+import {
+  consumeDraggedTickers,
+  consumeDraggedAmounts,
+  consumeDraggedExchange,
+  SELL_IMPORT_EVENT,
+} from '@src/features/XIT/SELL/drag-import';
 
 // 四大交易所的 CX 仓库。
 const exchanges = ['IC1', 'NC1', 'AI1', 'CI1'];
@@ -26,6 +32,71 @@ const tickersInput = ref('');
 const jsonInput = ref('');
 const jsonError = ref('');
 const mode = ref<'LIMIT' | 'FILL'>('LIMIT');
+
+/** 表格里 8 列都按原宽度排开所需的最小窗口宽；低于它 4 字表头会折成两行。 */
+const SELL_MIN_WIDTH = 480;
+/** 首次打开且拿不到高度时的兜底值，与尺寸表默认一致。 */
+const SELL_MIN_HEIGHT = 550;
+
+const tile = useTile();
+
+// INV 右键「发送到 XIT SELL」会先把物料塞进 drag-import 的缓存，这里在面板
+// 挂载时消费一次：把 ticker 填进输入框并立刻按当前交易所读库存数量。
+// 「先开面板、后右键」的顺序由 onDropTickers 之外的这条路径补上——右键那边
+// 每次都会重新 showBuffer，如果面板已存在则不会重新挂载，所以那边同时也会
+// 直接触发一次同步（见 inv-contract-context-menu 的 sendToSellPane）。
+onMounted(() => {
+  // 宽度兜底：xit 的 bufferSize 只在窗口「首次」打开时生效，玩家手动调整过的
+  // 尺寸会被记住，之后再改 bufferSize 也不会应用。450 宽会让「仓库数量 /
+  // 自动价格 / 预计入账」这些 4 字表头折成两行，所以此处再校正一次宽度。
+  // 只加宽不改窄；高度取「当前值」与默认值中的较大者——onMounted 时游戏可能
+  // 还没把尺寸表里的高度写进 body（那一瞬是 300），直接用会把玩家调高的窗口压矮。
+  requestAnimationFrame(() => {
+    const id = tile?.id;
+    const windowEl = tile?.frame.closest<HTMLElement>(`.${C.Window.window}`);
+    const body = windowEl?.querySelector<HTMLElement>(`.${C.Window.body}`);
+    if (!id || !body) {
+      return;
+    }
+    const currentWidth = parseInt(body.style.width, 10);
+    const currentHeight = parseInt(body.style.height, 10);
+    if (!Number.isFinite(currentWidth) || currentWidth >= SELL_MIN_WIDTH) {
+      return;
+    }
+    const height = Number.isFinite(currentHeight)
+      ? Math.max(currentHeight, SELL_MIN_HEIGHT)
+      : SELL_MIN_HEIGHT;
+    setBufferSize(id, SELL_MIN_WIDTH, height);
+  });
+
+  const tickers = consumeDraggedTickers();
+  const amounts = consumeDraggedAmounts();
+  const importedExchange = consumeDraggedExchange();
+  if (importedExchange !== undefined && exchanges.includes(importedExchange)) {
+    exchange.value = importedExchange;
+  }
+  if (tickers.length > 0) {
+    tickersInput.value = tickers.join(', ');
+    loadInventory(amounts);
+  }
+  // 面板已开着时无法靠 onMounted 收到外部数据：右键那边会广播事件，
+  // 这里同步刷新一次（消费同一份缓存）。
+  const onImport = () => {
+    const pending = consumeDraggedTickers();
+    const pendingAmounts = consumeDraggedAmounts();
+    const pendingExchange = consumeDraggedExchange();
+    if (pendingExchange !== undefined && exchanges.includes(pendingExchange)) {
+      exchange.value = pendingExchange;
+    }
+    if (pending.length === 0) {
+      return;
+    }
+    tickersInput.value = pending.join(', ');
+    loadInventory(pendingAmounts);
+  };
+  window.addEventListener(SELL_IMPORT_EVENT, onImport);
+  onUnmounted(() => window.removeEventListener(SELL_IMPORT_EVENT, onImport));
+});
 
 interface SellRow {
   ticker: string;
@@ -115,7 +186,7 @@ function warehouseAmountOf(storage: PrunApi.Store | undefined, ticker: string) {
   );
 }
 
-function loadInventory() {
+function loadInventory(importedAmounts?: Record<string, number>) {
   const tickers = [
     ...new Set(
       tickersInput.value
@@ -127,7 +198,11 @@ function loadInventory() {
   const storage = warehouseOf(exchange.value);
   rows.value = tickers.map(ticker => {
     const found = materialsStore.getByTicker(ticker) !== undefined;
-    const held = found ? warehouseAmountOf(storage, ticker) : 0;
+    // 外部（INV 右键）带来的数量优先：那是玩家眼前那份库存的真实数字。
+    // 面板自己查的是「当前选中交易所的仓库」，INV 开在基地或别的交易所时会对不上，
+    // 直接查会得到 0，看起来像「数量没传过来」。
+    const imported = importedAmounts?.[ticker];
+    const held = imported !== undefined ? imported : found ? warehouseAmountOf(storage, ticker) : 0;
     return {
       ticker,
       exchange: exchange.value,
@@ -328,7 +403,7 @@ function generate() {
     </RadioItem>
   </Active>
   <Commands>
-    <PrunButton primary :disabled="!tickersInput.trim()" @click="loadInventory">
+    <PrunButton primary :disabled="!tickersInput.trim()" @click="loadInventory()">
       读取库存
     </PrunButton>
     <PrunButton primary :disabled="!jsonInput.trim()" @click="loadFromJson"> 识别 JSON </PrunButton>
@@ -340,8 +415,8 @@ function generate() {
         <th>交易所</th>
         <th>名称</th>
         <th>仓库数量</th>
-        <th>售卖数量</th>
-        <th>挂单排名</th>
+        <th :class="$style.narrowHeader">售卖数量</th>
+        <th :class="$style.narrowHeader">挂单排名</th>
         <th>自动价格</th>
         <th>预计入账</th>
       </tr>
@@ -350,16 +425,16 @@ function generate() {
       <tr v-for="row in rows" :key="rowKey(row)">
         <td>{{ row.ticker }}</td>
         <td>{{ row.exchange }}</td>
-        <td :class="$style.muted">
+        <td :class="[$style.muted, $style.nameCell]">
           {{ row.found ? getMaterialNameByTicker(row.ticker) : '未知物品' }}
         </td>
         <td>{{ fixed0(row.warehouseAmount) }}</td>
-        <td>
+        <td :class="$style.narrowCell">
           <div :class="[C.forms.input, $style.tableInput]">
             <NumberInput v-model="row.amount" :min="0" />
           </div>
         </td>
-        <td>
+        <td :class="$style.narrowCell">
           <div :class="[C.forms.input, $style.tableInput]">
             <NumberInput v-model="row.rank" :min="1" />
           </div>
@@ -449,13 +524,44 @@ function generate() {
   font-size: 11px;
 }
 
+/* 售卖数量 / 挂单排名 两列的输入框：数字很短（几百、个位数），
+   原来占掉半列宽，右侧留一大片空白。收到约三分之一，够放下四位数。 */
 .tableInput {
-  width: 50%;
-  min-width: 45px;
+  width: 3.4em;
+  min-width: 0;
+  max-width: 3.6em;
 }
 
 .tableInput input {
   width: 100%;
+  padding-left: 2px;
+  padding-right: 2px;
+  text-align: right;
+}
+
+/* 名称列：至少留 6 个汉字宽，长名字（如「弱人工智能」「聚变反应堆」）不再被截。 */
+.nameCell {
+  min-width: 6em;
+  white-space: nowrap;
+}
+
+/* 售卖数量 / 挂单排名 两列。
+   列宽要能放下 4 个汉字的表头（「售卖数量」约 4.4em @11px），否则表头会折成
+   两行；同时单元格内不能有剩余空白，所以用 min-width + nowrap 精确卡住：
+   列被撑到表头宽度，输入框仍只占 3.4em，多余空间由 padding 吃掉而不是摊开。
+   两列再各留 10px 余量，避免滚动条出现时表头又被挤到换行。 */
+.narrowCell {
+  min-width: calc(4.6em + 10px);
+  width: 1%;
+  max-width: calc(4.8em + 10px);
+  white-space: nowrap;
+  padding-right: 2px;
+}
+
+/* 这两列的表头同样不换行，且与单元格同宽。 */
+.narrowHeader {
+  min-width: calc(4.6em + 10px);
+  white-space: nowrap;
 }
 
 .table {

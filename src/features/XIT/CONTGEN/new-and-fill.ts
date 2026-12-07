@@ -109,6 +109,27 @@ export interface NewContractDraftResult {
 // second call without re-mounting the panel leaves the previous
 // draft untouched.
 export async function newContractDraftAndFill(json: string): Promise<NewContractDraftResult> {
+  return createDraftAndOpen(json, 'contgen-output');
+}
+
+/**
+ * 新建一张草案、切到详情视图，把 JSON 交给「内嵌的合同生成器」而不是自动填表。
+ *
+ * 与 newContractDraftAndFill 的区别只在最后一步：
+ *   - 那个写 `contgen-output`，由 contd-auto-fill 直接填进草案字段；
+ *   - 这个写 `contgen-import-embed`，由 CONTD 详情里内嵌的 CONTGEN 读走，
+ *     把物料与数量摆进生成器表单，玩家可以自己再改数量 / 价格后点填充。
+ *
+ * INV 右键「发送到合同生成器」走的就是这条路径：先有草案，才有生成器可接收。
+ */
+export async function newContractDraftToGenerator(json: string): Promise<NewContractDraftResult> {
+  return createDraftAndOpen(json, 'contgen-import-embed');
+}
+
+async function createDraftAndOpen(
+  json: string,
+  workspaceKey: 'contgen-output' | 'contgen-import-embed',
+): Promise<NewContractDraftResult> {
   // Snapshot the naturalIds we already know about so we can detect
   // the freshly-created one when the server pushes the
   // CONTRACT_DRAFTS_DRAFT message.
@@ -151,9 +172,7 @@ export async function newContractDraftAndFill(json: string): Promise<NewContract
   // 挂载就会把这个 key 抢过去、填到别人草案上；带上 draftId 后只有目标磁贴
   // （命令为 `CONTD <naturalId>`）才会消费。写入必须早于 switch，因为消费端
   // 是同步读 key 的。
-  const workspace = getTileState<{ json?: string; draftId?: string; at?: number }>(
-    'contgen-output',
-  );
+  const workspace = getTileState<{ json?: string; draftId?: string; at?: number }>(workspaceKey);
   workspace.json = json;
   workspace.draftId = newNaturalId;
   workspace.at = Date.now();
