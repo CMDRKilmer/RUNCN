@@ -365,9 +365,17 @@ const barAlarmReason = computed(() =>
 
 <style module>
 .row {
-  height: 24px;
-  border-bottom: 1px solid #2b485a;
+  height: 26px;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.14);
   box-sizing: border-box;
+}
+
+.row:last-child {
+  border-bottom: 0;
+}
+
+.row:hover td {
+  background: rgba(148, 163, 184, 0.06);
 }
 
 .planetCell {

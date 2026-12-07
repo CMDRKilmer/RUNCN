@@ -33,7 +33,6 @@ const categoryMap: Record<string, string> = {
   REP: '生产与基地',
   GOVH: '生产与基地',
   BINV: '生产与基地',
-  BSN: '生产与基地',
   FLEET: '生产与基地',
   FLT: '生产与基地',
   IND: '生产与基地',
