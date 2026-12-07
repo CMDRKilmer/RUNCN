@@ -195,9 +195,16 @@ function sendToSellPane(items: PickedItem[], exchangeCode: string | undefined) {
     // 浮窗都拿到 null 时按 id 比较会互相匹配），也不依赖磁贴登记顺序。
     const windowEl = await showBuffer('XIT SELL');
     const frame = windowEl.querySelector<HTMLElement>(`.${C.TileFrame.frame}`);
+    if (!frame) {
+      // 窗口没渲染出磁贴（processWindow 的 selector 等待超时，或窗口已被关闭）。
+      // 此时无法确定目标：`isSellImportFor(undefined)` 会放行所有非停靠实例，
+      // 已经挂载的另一个 SELL 浮窗就会把这份数据抢走、顶掉它原有的行。
+      // 宁可这次投递失败，也不要静默把它送到错的窗口。
+      throw new Error('XIT SELL 窗口未就绪，已取消投递');
+    }
     // 先注册等待者再写缓存：面板可能在广播当下就取走数据。
     const consumed = whenSellImportConsumed();
-    queueTickersForSell(tickers, amounts, exchangeCode, frame ?? undefined);
+    queueTickersForSell(tickers, amounts, exchangeCode, frame);
     await Promise.race([
       consumed,
       new Promise<void>(resolve => setTimeout(resolve, SELL_DELIVERY_TIMEOUT)),

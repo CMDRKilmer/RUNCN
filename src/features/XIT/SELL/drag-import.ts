@@ -117,6 +117,9 @@ function onDragStart(event: DragEvent) {
   // 和交易所一起带进面板（触发窗口很窄：右键之后、面板挂载之前拖动物料）。
   draggedAmounts = {};
   draggedExchange = undefined;
+  // 定向目标同样要清：拖拽没有指定接收方，残留的 frame 会让本该收数据的
+  // 面板被判成「不是给我的」，拖进去反而什么都不显示。
+  draggedTargetFrame = undefined;
   try {
     event.dataTransfer?.setData('text/xit-sell', draggedTickers.join(','));
   } catch {
