@@ -80,7 +80,7 @@ export function isNewerVersion(candidate: string, current: string): boolean {
 
 function parseRawReleases(data: unknown): ReleaseNote[] {
   if (!Array.isArray(data)) {
-    throw new Error('GitHub Releases 响应格式异常');
+    throw new Error('发布记录响应格式异常');
   }
   const releases: ReleaseNote[] = [];
   for (const item of data as RawGitHubRelease[]) {

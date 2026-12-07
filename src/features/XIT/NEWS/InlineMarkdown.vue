@@ -27,6 +27,7 @@ defineProps<{
 <style module>
 .bold {
   font-weight: 700;
+  color: var(--rp-skin-ink, #f5f7fa);
 }
 
 .code {
@@ -34,6 +35,8 @@ defineProps<{
   font-size: 0.92em;
   padding: 1px 4px;
   border-radius: 2px;
-  background-color: rgba(255, 255, 255, 0.08);
+  color: var(--rp-skin-ink, #f0f4f8);
+  background-color: var(--rp-skin-input-bg, rgba(255, 255, 255, 0.14));
+  border: 1px solid var(--rp-skin-border, rgba(255, 255, 255, 0.14));
 }
 </style>

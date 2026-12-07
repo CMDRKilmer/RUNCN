@@ -10,7 +10,6 @@ import {
   isSameVersion,
   normalizeTag,
   ReleaseNote,
-  REPO_RELEASES_PAGE_URL,
 } from './news-service';
 import { MarkdownBlock, parseReleaseMarkdown } from './parse-release-markdown';
 import { ddmmyyyy } from '@src/utils/format';
@@ -83,10 +82,6 @@ function toggleRelease(id: number) {
   expandedIds.value = next;
 }
 
-function openExternal(url: string) {
-  window.open(url, '_blank', 'noopener,noreferrer');
-}
-
 async function load(force = false) {
   loading.value = true;
   errorMessage.value = undefined;
@@ -123,7 +118,6 @@ onMounted(() => {
       <PrunButton primary :disabled="loading" @click="load(true)">
         {{ loading ? '刷新中…' : '刷新' }}
       </PrunButton>
-      <PrunButton neutral @click="openExternal(REPO_RELEASES_PAGE_URL)"> GitHub 发布页 </PrunButton>
     </ActionBar>
 
     <div v-if="errorMessage !== undefined" :class="$style.errorBanner">
@@ -161,13 +155,6 @@ onMounted(() => {
               {{ release.dateLabel }}
             </span>
           </button>
-          <a
-            :href="release.url"
-            target="_blank"
-            rel="noopener noreferrer"
-            :class="[C.Link.link, $style.releaseLink]">
-            详情
-          </a>
         </div>
 
         <div v-if="expandedIds.has(release.id)" :class="$style.cardBody">
@@ -202,6 +189,8 @@ onMounted(() => {
   flex-direction: column;
   gap: 8px;
   padding-bottom: 12px;
+  color: var(--rp-skin-ink, #e2e6ea);
+  font-size: calc(11px + 1px * var(--rp-font-enlargement));
 }
 
 .versionInfo {
@@ -213,15 +202,15 @@ onMounted(() => {
 }
 
 .updateHint {
-  color: #f0ad4e;
+  color: var(--rp-skin-warning, #f0ad4e);
   font-size: 0.92em;
 }
 
 .errorBanner {
   padding: 6px 10px;
-  border-left: 3px solid #f0ad4e;
-  background-color: rgba(240, 173, 78, 0.12);
-  color: #f0ad4e;
+  border-left: 3px solid var(--rp-skin-warning, #f0ad4e);
+  background-color: rgba(240, 173, 78, 0.14);
+  color: var(--rp-skin-warning, #f5c06f);
   font-size: 0.95em;
 }
 
@@ -233,7 +222,7 @@ onMounted(() => {
   justify-content: center;
   gap: 8px;
   padding: 28px 12px;
-  opacity: 0.85;
+  color: var(--rp-skin-muted, #b8c2cc);
 }
 
 .loadingText {
@@ -248,8 +237,8 @@ onMounted(() => {
 }
 
 .card {
-  border: 1px solid rgba(128, 128, 128, 0.28);
-  background-color: rgba(255, 255, 255, 0.02);
+  border: 1px solid var(--rp-skin-border, rgba(255, 255, 255, 0.16));
+  background-color: var(--rp-skin-panel, rgba(255, 255, 255, 0.04));
 }
 
 .cardHeader {
@@ -257,12 +246,11 @@ onMounted(() => {
   align-items: center;
   justify-content: space-between;
   gap: 6px;
-  padding-right: 10px;
-  background-color: rgba(255, 255, 255, 0.04);
+  background-color: var(--rp-skin-panel-strong, rgba(255, 255, 255, 0.08));
 }
 
 .cardHeader:hover {
-  background-color: rgba(255, 255, 255, 0.08);
+  background-color: var(--rp-skin-hover, rgba(255, 255, 255, 0.13));
 }
 
 .headerToggle {
@@ -271,10 +259,10 @@ onMounted(() => {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 6px 6px 6px 10px;
+  padding: 7px 10px;
   border: 0;
   background: transparent;
-  color: inherit;
+  color: var(--rp-skin-ink, #eef2f6);
   font: inherit;
   text-align: left;
   cursor: pointer;
@@ -294,7 +282,7 @@ onMounted(() => {
 
 .arrow {
   font-size: 0.78em;
-  opacity: 0.75;
+  color: var(--rp-skin-muted, #aeb8c2);
   width: 12px;
   text-align: center;
 }
@@ -311,45 +299,43 @@ onMounted(() => {
 }
 
 .badgeCurrent {
-  background-color: rgba(92, 184, 92, 0.2);
-  color: #5cb85c;
+  background-color: rgba(92, 184, 92, 0.22);
+  color: #6cd46c;
 }
 
 .badgeLatest {
-  background-color: rgba(63, 162, 222, 0.2);
-  color: #3fa2de;
+  background-color: rgba(63, 162, 222, 0.22);
+  color: #5cbcf5;
 }
 
 .badgePre {
-  background-color: rgba(240, 173, 78, 0.2);
-  color: #f0ad4e;
+  background-color: rgba(240, 173, 78, 0.22);
+  color: #f5be6b;
 }
 
 .date {
   font-size: 0.9em;
-  opacity: 0.7;
-}
-
-.releaseLink {
-  font-size: 0.9em;
+  color: var(--rp-skin-muted, #aeb8c2);
 }
 
 .cardBody {
   padding: 8px 12px 10px;
-  border-top: 1px solid rgba(128, 128, 128, 0.2);
-  line-height: 1.5;
+  border-top: 1px solid var(--rp-skin-border, rgba(255, 255, 255, 0.12));
+  color: var(--rp-skin-ink, #dfe5eb);
+  line-height: 1.6;
 }
 
 .emptyBody {
-  opacity: 0.65;
+  color: var(--rp-skin-muted, #aeb8c2);
   font-style: italic;
 }
 
 .mdHeading {
   font-weight: 700;
+  color: var(--rp-skin-ink, #f2f5f8);
   margin: 8px 0 4px;
   padding-bottom: 2px;
-  border-bottom: 1px solid rgba(128, 128, 128, 0.2);
+  border-bottom: 1px solid var(--rp-skin-border, rgba(255, 255, 255, 0.16));
 }
 
 .mdHeading:first-child {
@@ -369,8 +355,8 @@ onMounted(() => {
 .mdQuote {
   margin: 4px 0 6px;
   padding: 4px 8px;
-  border-left: 2px solid rgba(128, 128, 128, 0.45);
-  opacity: 0.85;
+  border-left: 2px solid var(--rp-skin-border-strong, rgba(255, 255, 255, 0.35));
+  color: var(--rp-skin-muted, #c4cdd6);
 }
 
 .mdParagraph {
