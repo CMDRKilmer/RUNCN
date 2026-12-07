@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useId } from 'vue';
 import LoadingSpinner from '@src/components/LoadingSpinner.vue';
 import BaseAlias from '@src/components/BaseAlias.vue';
 import Tooltip from '@src/components/Tooltip.vue';
@@ -1465,13 +1466,18 @@ function toggleAllRunningExpanded() {
   expandedRoutes.value = anyCollapsed ? new Set(keys) : new Set();
 }
 
+const subTabIdPrefix = useId();
+let explicitGroupJump = false;
+
 watch(
   () => requestedGroup,
   group => {
     if (!group) {
       return;
     }
-    chainGroup.value = group;
+    explicitGroupJump = true;
+    const key = group.toLowerCase();
+    chainGroup.value = allGroups.value.find(g => g.toLowerCase() === key) ?? group;
     selectChainTab('plan');
     emit('consumeRequestedGroup');
   },
@@ -1555,12 +1561,15 @@ watch(
 // 打开面板/切回环线视图时自动校准一次：游戏里新建的航线不必先点页签。
 onMounted(() => {
   const done = routeGeneration.takeUnhandledCompleted();
-  if (done !== undefined) {
-    void focusNativeRoute(done.naturalId, done.routeId);
-  } else if (pendingGeneration.value !== undefined) {
-    focusedRoute.value = pendingGeneration.value.key;
-    expandedRoutes.value = new Set([pendingGeneration.value.key]);
+  if (!explicitGroupJump) {
+    if (done !== undefined) {
+      void focusNativeRoute(done.naturalId, done.routeId);
+    } else if (pendingGeneration.value !== undefined) {
+      focusedRoute.value = pendingGeneration.value.key;
+      expandedRoutes.value = new Set([pendingGeneration.value.key]);
+    }
   }
+  explicitGroupJump = false;
   if (chainTab.value === 'running') {
     void refreshGameRoutes();
   }
@@ -1742,10 +1751,12 @@ function flightTotalText(shipId: string): string {
         <div :class="$style.subSeg" role="tablist" aria-label="产业链环线视图">
           <button
             v-for="t in chainTabs"
+            :id="`${subTabIdPrefix}-tab-${t.id}`"
             :key="t.id"
             type="button"
             role="tab"
             :aria-selected="chainTab === t.id"
+            :aria-controls="`${subTabIdPrefix}-panel`"
             :class="[$style.subSegBtn, chainTab === t.id && $style.subSegBtnActive]"
             @click="selectChainTab(t.id)">
             {{ t.label }}
@@ -1813,7 +1824,12 @@ function flightTotalText(shipId: string): string {
       </div>
     </Teleport>
 
-    <div ref="content" :class="$style.content">
+    <div
+      :id="`${subTabIdPrefix}-panel`"
+      ref="content"
+      role="tabpanel"
+      :aria-labelledby="`${subTabIdPrefix}-tab-${chainTab}`"
+      :class="$style.content">
       <!-- 规划配置卡片（仅「规划中」且展开时显示；切到「运行中」自动收起，释放纵向空间） -->
       <div v-if="chainTab === 'plan' && configOpen" :class="$style.configCard">
         <div :class="$style.configRow">

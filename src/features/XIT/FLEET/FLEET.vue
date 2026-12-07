@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useId } from 'vue';
 import LoadingSpinner from '@src/components/LoadingSpinner.vue';
 import PrunButton from '@src/components/PrunButton.vue';
 import SearchInput from '@src/components/forms/SearchInput.vue';
@@ -43,14 +44,21 @@ interface BaseEntry {
 
 const tile = useTile();
 const xitCommand = useXitCommand().toUpperCase();
+const tabIdPrefix = useId();
 const panesEl = ref<HTMLElement | null>(null);
 const toolbarEl = ref<HTMLElement | null>(null);
 
-// Mode：XIT BSN / BASEALIAS 打开时默认落在「基地配置」页签。
+// Mode：XIT BSN / BASEALIAS 打开时默认落在「基地配置」页签；
+// 同一磁贴切换命令（如从 XIT BSN 改为 XIT FLEET）时重置为新命令的默认页签。
 type ViewMode = 'plan' | 'chain' | 'inventory' | 'bsn';
 const defaultViewMode: ViewMode =
   xitCommand === 'BSN' || xitCommand === 'BASEALIAS' ? 'bsn' : 'plan';
 const viewMode = useTileState<ViewMode>('viewMode', defaultViewMode);
+const lastXitCommand = useTileState<string>('lastXitCommand', xitCommand);
+if (lastXitCommand.value !== xitCommand) {
+  lastXitCommand.value = xitCommand;
+  viewMode.value = defaultViewMode;
+}
 const routeGeneration = useNativeRouteGeneration();
 const requestedChainGroup = ref<string | undefined>(undefined);
 
@@ -316,34 +324,42 @@ const cxShips = computed(() => getShipsAtCX() ?? []);
     <div :class="$style.topBar">
       <div :class="$style.segGroup" role="tablist" aria-label="基地管理视图">
         <button
+          :id="`${tabIdPrefix}-tab-plan`"
           type="button"
           role="tab"
           :aria-selected="viewMode === 'plan'"
+          :aria-controls="`${tabIdPrefix}-panel-plan`"
           :class="[$style.segBtn, viewMode === 'plan' && $style.segBtnActive]"
           @click="viewMode = 'plan'">
           基地规划
         </button>
         <button
+          :id="`${tabIdPrefix}-tab-chain`"
           type="button"
           role="tab"
           :aria-selected="viewMode === 'chain'"
+          :aria-controls="`${tabIdPrefix}-panel-chain`"
           :class="[$style.segBtn, viewMode === 'chain' && $style.segBtnActive]"
           @click="viewMode = 'chain'">
           产业链环线
           <span v-if="runningRouteCount > 0" :class="$style.tabBadge">{{ runningRouteCount }}</span>
         </button>
         <button
+          :id="`${tabIdPrefix}-tab-inventory`"
           type="button"
           role="tab"
           :aria-selected="viewMode === 'inventory'"
+          :aria-controls="`${tabIdPrefix}-panel-inventory`"
           :class="[$style.segBtn, viewMode === 'inventory' && $style.segBtnActive]"
           @click="viewMode = 'inventory'">
           库存总览
         </button>
         <button
+          :id="`${tabIdPrefix}-tab-bsn`"
           type="button"
           role="tab"
           :aria-selected="viewMode === 'bsn'"
+          :aria-controls="`${tabIdPrefix}-panel-bsn`"
           :class="[$style.segBtn, viewMode === 'bsn' && $style.segBtnActive]"
           @click="viewMode = 'bsn'">
           基地配置
@@ -401,27 +417,49 @@ const cxShips = computed(() => getShipsAtCX() ?? []);
     </div>
 
     <!-- Inventory mode -->
-    <InventoryView v-if="viewMode === 'inventory'" :toolbar-target="toolbarEl" />
+    <div
+      v-if="viewMode === 'inventory'"
+      :id="`${tabIdPrefix}-panel-inventory`"
+      role="tabpanel"
+      :aria-labelledby="`${tabIdPrefix}-tab-inventory`"
+      :class="$style.tabPanel">
+      <InventoryView :toolbar-target="toolbarEl" />
+    </div>
 
     <!-- Chain loop mode -->
-    <ChainView
+    <div
       v-else-if="viewMode === 'chain'"
-      :ships="cxShips"
-      :bases="chainBases"
-      :route-generation="routeGeneration"
-      :toolbar-target="toolbarEl"
-      :requested-group="requestedChainGroup"
-      @consume-requested-group="requestedChainGroup = undefined"
-      @open-bsn="viewMode = 'bsn'" />
+      :id="`${tabIdPrefix}-panel-chain`"
+      role="tabpanel"
+      :aria-labelledby="`${tabIdPrefix}-tab-chain`"
+      :class="$style.tabPanel">
+      <ChainView
+        :ships="cxShips"
+        :bases="chainBases"
+        :route-generation="routeGeneration"
+        :toolbar-target="toolbarEl"
+        :requested-group="requestedChainGroup"
+        @consume-requested-group="requestedChainGroup = undefined"
+        @open-bsn="viewMode = 'bsn'" />
+    </div>
 
     <!-- Base config (BSN) mode -->
-    <BSN
+    <div
       v-else-if="viewMode === 'bsn'"
-      :toolbar-target="toolbarEl"
-      @open-chain="openChainForGroup" />
+      :id="`${tabIdPrefix}-panel-bsn`"
+      role="tabpanel"
+      :aria-labelledby="`${tabIdPrefix}-tab-bsn`"
+      :class="$style.tabPanel">
+      <BSN :toolbar-target="toolbarEl" @open-chain="openChainForGroup" />
+    </div>
 
     <!-- Plan mode -->
-    <template v-else>
+    <div
+      v-else
+      :id="`${tabIdPrefix}-panel-plan`"
+      role="tabpanel"
+      :aria-labelledby="`${tabIdPrefix}-tab-plan`"
+      :class="$style.tabPanel">
       <LoadingSpinner v-if="bases === undefined" />
       <div v-else ref="panesEl" :class="$style.panes">
         <div :class="$style.left">
@@ -470,7 +508,7 @@ const cxShips = computed(() => getShipsAtCX() ?? []);
           </div>
         </div>
       </div>
-    </template>
+    </div>
   </div>
 </template>
 
@@ -484,6 +522,14 @@ const cxShips = computed(() => getShipsAtCX() ?? []);
   /* 窗口高度固定：不随内容变高，也不在根上产生内层滚动条；
      各模式（基地规划/环线/库存/配置）的列表区自行在剩余高度内滚动。 */
   overflow: hidden;
+}
+
+.tabPanel {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
 }
 
 .topBar {
