@@ -66,6 +66,11 @@ function onDragStart(event: DragEvent) {
     return;
   }
   draggedTickers = [...new Set(tickers)];
+  // 拖拽路径只提供 ticker，数量和交易所由面板按当前选择决定。
+  // 这里必须清掉上一次「右键发送」留下的值，否则拖动时会把那一次的数量
+  // 和交易所一起带进面板（触发窗口很窄：右键之后、面板挂载之前拖动物料）。
+  draggedAmounts = {};
+  draggedExchange = undefined;
   try {
     event.dataTransfer?.setData('text/xit-sell', draggedTickers.join(','));
   } catch {

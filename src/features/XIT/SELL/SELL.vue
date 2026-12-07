@@ -69,6 +69,16 @@ onMounted(() => {
     setBufferSize(id, SELL_MIN_WIDTH, height);
   });
 
+  // 停靠（dock）在布局里的面板不参与外部投递。
+  //
+  // 右键「发送到CX批量售卖」的目标永远是浮窗：showBuffer 会排除停靠实例、
+  // 另开一个浮窗。如果停靠实例也去抢这份一次性缓存，结果就是它原有的行被
+  // 换掉、而真正新开出来的浮窗却是空的（缓存已被抢走）。
+  // 停靠面板照常按自己的输入框读取库存即可。
+  if (tile?.docked === true) {
+    return;
+  }
+
   const tickers = consumeDraggedTickers();
   const amounts = consumeDraggedAmounts();
   const importedExchange = consumeDraggedExchange();
@@ -79,8 +89,7 @@ onMounted(() => {
     tickersInput.value = tickers.join(', ');
     loadInventory(amounts);
   }
-  // 面板已开着时无法靠 onMounted 收到外部数据：右键那边会广播事件，
-  // 这里同步刷新一次（消费同一份缓存）。
+  // 浮窗已开、又收到一次投递时不会重新挂载，只能靠事件通知它再读一次。
   const onImport = () => {
     const pending = consumeDraggedTickers();
     const pendingAmounts = consumeDraggedAmounts();
@@ -198,17 +207,19 @@ function loadInventory(importedAmounts?: Record<string, number>) {
   const storage = warehouseOf(exchange.value);
   rows.value = tickers.map(ticker => {
     const found = materialsStore.getByTicker(ticker) !== undefined;
-    // 外部（INV 右键）带来的数量优先：那是玩家眼前那份库存的真实数字。
-    // 面板自己查的是「当前选中交易所的仓库」，INV 开在基地或别的交易所时会对不上，
-    // 直接查会得到 0，看起来像「数量没传过来」。
+    // 「仓库数量」永远是这个交易所仓库里的真实存量，不参与导入——
+    // 否则基地 INV 带来的数量会被显示成「IC1 仓库有这些货」，玩家会误判。
+    const warehouseAmount = found ? warehouseAmountOf(storage, ticker) : 0;
+    // 「售卖数量」才优先用外部（INV 右键）带来的数字：那是玩家眼前那份库存的
+    // 真实值，面板按当前交易所查会对不上（基地 / 别的交易所），查出 0。
     const imported = importedAmounts?.[ticker];
-    const held = imported !== undefined ? imported : found ? warehouseAmountOf(storage, ticker) : 0;
+    const amount = imported !== undefined ? imported : warehouseAmount;
     return {
       ticker,
       exchange: exchange.value,
       found,
-      warehouseAmount: held,
-      amount: held,
+      warehouseAmount,
+      amount,
       rank: 1,
     };
   });

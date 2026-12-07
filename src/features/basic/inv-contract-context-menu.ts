@@ -146,6 +146,25 @@ async function sendToContractGenerator(items: PickedItem[], location: string) {
 }
 
 /**
+ * 内嵌合同生成器是否可用。
+ *
+ * `contd-embed-contgen` 是 advanced 功能：BASIC 模式下不加载，玩家也能在功能
+ * 列表里禁掉。这两种情况下「发送到合同草案」写进去的数据没人消费，玩家只会
+ * 看到一张空草案——所以这种情况下要禁用菜单项并说清原因，不能装作能发。
+ */
+function isEmbeddedGeneratorAvailable() {
+  const id = 'contd-embed-contgen';
+  const feature = features.registry.find(x => x.id === id);
+  if (!feature) {
+    return false;
+  }
+  if (userData.settings.mode !== 'FULL' && feature.advanced) {
+    return false;
+  }
+  return feature.hidden || !userData.settings.disabled.includes(id);
+}
+
+/**
  * 发送到 XIT SELL（批量交易所销售）。
  * 一起带过去三样东西：
  *   - 物料与数量：SELL 面板自己查的是「当前选中交易所」的仓库，INV 开在基地或
@@ -168,27 +187,47 @@ function sendToSellPane(items: PickedItem[], exchangeCode: string | undefined) {
   void showBuffer('XIT SELL');
 }
 
+/**
+ * 弹出菜单。
+ *
+ * `location` 可能取不到：船舱 INV 的 addressableId 是船只 ID，既不是基地
+ * siteId 也不是仓库 ID，这种情况下拿不到星球。合同必须有地点，所以那时
+ * 「发送到合同草案」禁用；「发送到 CX 批量售卖」不依赖地点，照常可用。
+ */
 function openMenu(
   x: number,
   y: number,
   items: PickedItem[],
-  location: string,
+  location: string | undefined,
   exchangeCode: string | undefined,
 ) {
   const totalKinds = items.length;
   const hint = totalKinds > 1 ? `${totalKinds} 种物料` : (items[0]?.ticker ?? '');
 
+  const generatorAvailable = isEmbeddedGeneratorAvailable();
+  const contractDisabled = location === undefined || !generatorAvailable;
+  const contractHint = !generatorAvailable
+    ? '需在 FULL 模式并启用内嵌合同生成器'
+    : location === undefined
+      ? '该库存不在基地或仓库，取不到星球'
+      : hint;
+
   const menuItems: ContextMenuItem[] = [
     {
       id: 'contgen',
       label: '发送到合同草案',
-      hint,
-      onSelect: () => void sendToContractGenerator(items, location),
+      hint: contractHint,
+      disabled: contractDisabled,
+      onSelect: () => {
+        if (location !== undefined) {
+          void sendToContractGenerator(items, location);
+        }
+      },
     },
     {
       id: 'sell',
       label: '发送到CX批量售卖',
-      // 只有交易所仓库的 INV 才有确定交易所；基地库存发送后由面板自己按 IC1 处理。
+      // 只有交易所仓库的 INV 才有确定交易所；基地 / 船舱库存发送后由面板自己处理。
       hint: exchangeCode ? `${hint} · ${exchangeCode}` : hint,
       onSelect: () => sendToSellPane(items, exchangeCode),
     },
@@ -211,10 +250,10 @@ function openMenu(
 }
 
 function onTileReady(tile: PrunTile) {
+  // 地点只用于合同草案，取不到（船舱 INV：addressableId 是船只 ID）时不能
+  // 连监听器都不挂——「发送到 CX 批量售卖」不依赖地点。缺地点的情况在菜单里
+  // 单独禁用那一项。
   const location = getLocation(tile.parameter);
-  if (!location) {
-    return;
-  }
   const exchangeCode = getExchangeCode(tile.parameter);
   mountOnce(tile.frame, 'inv-contract-context-menu', () => {
     // 挂在稳定的 frame 上做事件委托：React 重渲染会替换图标节点。

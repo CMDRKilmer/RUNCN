@@ -44,13 +44,15 @@ onMounted(() => {
       emit('close');
     }
   };
+  const onScroll = () => emit('close');
   // 捕获阶段：游戏里的滚动容器很多，冒泡阶段收不全。
   document.addEventListener('pointerdown', onPointerDown, true);
   document.addEventListener('keydown', onKey, true);
-  window.addEventListener('scroll', () => emit('close'), true);
+  window.addEventListener('scroll', onScroll, true);
   onUnmounted(() => {
     document.removeEventListener('pointerdown', onPointerDown, true);
     document.removeEventListener('keydown', onKey, true);
+    window.removeEventListener('scroll', onScroll, true);
   });
 });
 

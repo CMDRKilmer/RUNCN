@@ -13,6 +13,7 @@ import PrunButton from '@src/components/PrunButton.vue';
 import MaterialPicker from '@src/features/XIT/CONTGEN/MaterialPicker.vue';
 import AddressPicker from '@src/features/XIT/CONTGEN/AddressPicker.vue';
 import { useTileState } from '@src/store/user-data-tiles';
+import { useTile } from '@src/hooks/use-tile';
 import { newContractDraftAndFill } from '@src/features/XIT/CONTGEN/new-and-fill';
 import { useClipboard } from '@src/hooks/use-clipboard';
 import { uploadJson } from '@src/utils/json-file';
@@ -56,6 +57,7 @@ interface ContractJson {
   initialRepaymentRate?: number;
 }
 
+const tile = useTile();
 const template = useTileState<Template>('template', 'BUY');
 const currency = useTileState<string>('currency', 'ICA');
 const contractName = useTileState<string>('contractName', '');
@@ -90,11 +92,20 @@ onMounted(() => {
   // INV 右键这类从外部把物料送进来的入口，目标就是内嵌在草案里的这个生成器，
   // 不能走独立页面的 `contgen-import`（那是一次性语义，嵌入实例抢走会破坏独立页面）。
   const key = props.fillCurrent !== undefined ? 'contgen-import-embed' : 'contgen-import';
-  const pending = getTileState<{ json?: string }>(key);
-  if (typeof pending.json === 'string' && pending.json.length > 0) {
-    applyImportedRaw(pending.json);
-    delete pending.json;
+  const pending = getTileState<{ json?: string; draftId?: string }>(key);
+  if (typeof pending.json !== 'string' || pending.json.length === 0) {
+    return;
   }
+  // 多张 CONTD 详情可以同时开着生成器，谁先挂载谁就会把这份一次性数据吃掉，
+  // 真正目标那张反而空白。new-and-fill 写入时带了目标 draftId，这里只让
+  // 对应草案的实例消费（没有 draftId 的来源按旧行为放行）。
+  const currentDraftId = tile?.parameter;
+  if (pending.draftId !== undefined && pending.draftId !== currentDraftId) {
+    return;
+  }
+  applyImportedRaw(pending.json);
+  delete pending.json;
+  delete pending.draftId;
 });
 
 // 预览窗口里的"合同 / 导入"标签页。默认合同 JSON 预览；点切换按钮或
