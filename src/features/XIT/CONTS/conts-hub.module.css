@@ -1,0 +1,329 @@
+/*
+ * XIT CONTS 统一合同中心共享样式。
+ * 响应式基于容器查询（tile 宽度由玩家拖拽决定）；
+ * 底色统一使用 background-image + 低透明中性色，避免被主题引擎改写。
+ */
+
+.root {
+  --conts-line: var(--rp-cc-border-subtle, rgba(128, 128, 128, 0.35));
+  --conts-surface: linear-gradient(rgba(128, 128, 128, 0.08), rgba(128, 128, 128, 0.08));
+  --conts-surface-strong: linear-gradient(rgba(128, 128, 128, 0.14), rgba(128, 128, 128, 0.14));
+  --conts-hover: linear-gradient(rgba(128, 128, 128, 0.12), rgba(128, 128, 128, 0.12));
+  --conts-accent-tint: linear-gradient(
+    rgba(var(--rp-accent-rgb, 255, 176, 0), 0.16),
+    rgba(var(--rp-accent-rgb, 255, 176, 0), 0.16)
+  );
+  --conts-good: var(--rp-color-green, #5cb85c);
+  --conts-warn: var(--rp-cc-status-warning-text, var(--rp-color-orange, #f0ad4e));
+  --conts-bad: var(--rp-cc-status-danger-text, var(--rp-color-red, #d9534f));
+
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  container: conts / inline-size;
+}
+
+.content {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+
+.draftPane {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.page {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px;
+  min-width: 0;
+}
+
+/* KPI 概览卡片网格 */
+.kpiGrid {
+  display: grid;
+  gap: 6px;
+  grid-template-columns: repeat(auto-fit, minmax(128px, 1fr));
+}
+
+.kpiCard {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px 8px;
+  border: 1px solid var(--conts-line);
+  border-radius: 4px;
+  background-image: var(--conts-surface);
+  min-width: 0;
+}
+
+.kpiLabel {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  font-size: 0.85em;
+  color: var(--rp-color-text, #999);
+}
+
+.kpiValueRow {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.kpiValue {
+  font-size: 1.15em;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.kpiMeta {
+  font-size: 0.85em;
+  font-variant-numeric: tabular-nums;
+}
+
+.good {
+  color: var(--conts-good);
+}
+
+.warn {
+  color: var(--conts-warn);
+}
+
+.bad {
+  color: var(--conts-bad);
+}
+
+.muted {
+  color: var(--rp-color-text, #999);
+}
+
+/* 工具栏卡片 */
+.toolbarCard {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 6px 8px;
+  border: 1px solid var(--conts-line);
+  border-radius: 4px;
+  background-image: var(--conts-surface);
+}
+
+.toolbarRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 8px;
+}
+
+.toolbarLeft {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  flex: 1;
+  min-width: 0;
+}
+
+.toolbarRight {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.searchWrap {
+  flex: 1 1 160px;
+  max-width: 240px;
+}
+
+.searchInput {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 3px 6px;
+  border: 1px solid var(--conts-line);
+  border-radius: 3px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+}
+
+.searchInput:focus {
+  outline: none;
+  border-color: rgba(var(--rp-accent-rgb, 255, 176, 0), 0.8);
+}
+
+.pillGroup {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 3px;
+}
+
+.pill {
+  padding: 2px 7px;
+  border: 1px solid var(--conts-line);
+  border-radius: 3px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.pill:hover {
+  background-image: var(--conts-hover);
+}
+
+.pillActive {
+  border-color: rgba(var(--rp-accent-rgb, 255, 176, 0), 0.75);
+  background-image: var(--conts-accent-tint);
+  font-weight: 600;
+}
+
+.segmentGroup {
+  display: inline-flex;
+  border: 1px solid var(--conts-line);
+  border-radius: 3px;
+  overflow: hidden;
+}
+
+.segmentBtn {
+  padding: 2px 7px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.segmentBtn + .segmentBtn {
+  border-left: 1px solid var(--conts-line);
+}
+
+.segmentBtnActive {
+  background-image: var(--conts-accent-tint);
+  font-weight: 600;
+}
+
+.filterCollapse {
+  padding-top: 6px;
+  border-top: 1px solid var(--conts-line);
+}
+
+/* 数据区块卡片与表格 */
+.card {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--conts-line);
+  border-radius: 4px;
+  overflow: hidden;
+  min-width: 0;
+}
+
+.cardHeader {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 10px;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--conts-line);
+  background-image: var(--conts-surface-strong);
+}
+
+.cardTitleGroup {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 600;
+}
+
+.countBadge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 5px;
+  min-width: 18px;
+  border: 1px solid var(--conts-line);
+  border-radius: 999px;
+  font-size: 0.85em;
+  font-variant-numeric: tabular-nums;
+}
+
+.cardMeta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.9em;
+  font-variant-numeric: tabular-nums;
+}
+
+.tableWrap {
+  width: 100%;
+  overflow-x: auto;
+}
+
+.tableWrap table {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+}
+
+.tableWrap thead th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background-image: var(--conts-surface);
+  border-bottom: 1px solid var(--conts-line);
+  white-space: nowrap;
+}
+
+.tableWrap tbody tr:hover td {
+  background-image: var(--conts-hover);
+}
+
+.emptyCell {
+  text-align: center;
+  padding: 16px 8px;
+  color: var(--rp-color-text, #999);
+}
+
+/* 双列卡片（合作方往来等） */
+.twoColGrid {
+  display: grid;
+  gap: 8px;
+  grid-template-columns: 1fr;
+}
+
+@container conts (min-width: 680px) {
+  .twoColGrid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.partnerBar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border: 1px solid var(--conts-line);
+  border-radius: 4px;
+  background-image: var(--conts-surface);
+}
