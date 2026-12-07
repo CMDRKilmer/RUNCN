@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import type { ContsTabId } from '@src/features/XIT/CONTS/conts-tabs';
+import { contsPanelId, contsTabId } from '@src/features/XIT/CONTS/conts-tabs';
 
 export interface ContsTabItem {
   id: ContsTabId;
@@ -9,7 +10,7 @@ export interface ContsTabItem {
   separated?: boolean;
 }
 
-const { tabs } = defineProps<{ tabs: ContsTabItem[] }>();
+const { tabs, domIdPrefix } = defineProps<{ tabs: ContsTabItem[]; domIdPrefix: string }>();
 const model = defineModel<ContsTabId>({ required: true });
 
 const strip = useTemplateRef<HTMLDivElement>('strip');
@@ -30,6 +31,7 @@ function selectAt(index: number) {
     return;
   }
   model.value = tab.id;
+  void nextTick(() => document.getElementById(contsTabId(domIdPrefix, tab.id))?.focus());
 }
 
 function onKeyDown(e: KeyboardEvent) {
@@ -61,10 +63,12 @@ function onKeyDown(e: KeyboardEvent) {
       <template v-for="tab in tabs" :key="tab.id">
         <span v-if="tab.separated" :class="$style.separator" aria-hidden="true" />
         <div
+          :id="contsTabId(domIdPrefix, tab.id)"
           :class="C.Tabs.header"
           role="tab"
           :tabindex="model === tab.id ? 0 : -1"
           :aria-selected="model === tab.id"
+          :aria-controls="model === tab.id ? contsPanelId(domIdPrefix, tab.id) : undefined"
           :data-active="model === tab.id"
           @click="model = tab.id">
           <a

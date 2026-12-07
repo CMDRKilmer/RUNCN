@@ -69,7 +69,7 @@ function getDeadline(contract: PrunApi.Contract) {
         <div :class="hub.cardMeta">
           <span>派系合同 {{ filtered.length }} 单</span>
           <span v-if="totals.hasMixedCurrency" :class="hub.warn">多币种未换汇</span>
-          <span v-if="totals.receivable > 0" :class="hub.good">
+          <span v-if="totals.receivable > 0 && !totals.hasMixedCurrency" :class="hub.good">
             待收 {{ formatAmount(totals.receivable, totals.currency) }}
           </span>
         </div>

@@ -44,14 +44,21 @@ function getLoanSummary(contracts: PrunApi.Contract[]) {
   let totalInstallments = 0;
   let fulfilledInstallments = 0;
   let currency = '';
+  let hasMixedCurrency = false;
+
+  function trackCurrency(next: string) {
+    if (!currency) {
+      currency = next;
+    } else if (currency !== next) {
+      hasMixedCurrency = true;
+    }
+  }
 
   for (const contract of contracts) {
     for (const cond of contract.conditions) {
       if (cond.type === 'LOAN_PAYOUT' && cond.amount) {
         totalPrincipal += cond.amount.amount;
-        if (!currency) {
-          currency = cond.amount.currency;
-        }
+        trackCurrency(cond.amount.currency);
       }
       if (cond.type === 'LOAN_INSTALLMENT') {
         totalInstallments++;
@@ -59,9 +66,11 @@ function getLoanSummary(contracts: PrunApi.Contract[]) {
           fulfilledInstallments++;
           if (cond.repayment) {
             totalPaid += cond.repayment.amount;
+            trackCurrency(cond.repayment.currency);
           }
         } else if (cond.interest) {
           remainingInterest += cond.interest.amount;
+          trackCurrency(cond.interest.currency);
         }
       }
     }
@@ -73,6 +82,7 @@ function getLoanSummary(contracts: PrunApi.Contract[]) {
     remainingInstallments: totalInstallments - fulfilledInstallments,
     fulfilledInstallments,
     currency,
+    hasMixedCurrency,
   };
 }
 
@@ -110,10 +120,11 @@ const lentSummary = computed(() => getLoanSummary(lent.value));
           <span :class="hub.countBadge">{{ borrowed.length }}</span>
         </div>
         <div v-if="!isEmpty(borrowed)" :class="[hub.cardMeta, hub.muted]">
-          <span :class="hub.warn">
+          <span v-if="borrowedSummary.hasMixedCurrency" :class="hub.warn">多币种未换汇</span>
+          <span v-else :class="hub.warn">
             未还本金 {{ formatAmount(borrowedSummary.totalPrincipal, borrowedSummary.currency) }}
           </span>
-          <span>
+          <span v-if="!borrowedSummary.hasMixedCurrency">
             未还利息 {{ formatAmount(borrowedSummary.totalInterest, borrowedSummary.currency) }}
           </span>
           <span>
@@ -158,10 +169,11 @@ const lentSummary = computed(() => getLoanSummary(lent.value));
           <span :class="hub.countBadge">{{ lent.length }}</span>
         </div>
         <div v-if="!isEmpty(lent)" :class="[hub.cardMeta, hub.muted]">
-          <span :class="hub.good">
+          <span v-if="lentSummary.hasMixedCurrency" :class="hub.warn">多币种未换汇</span>
+          <span v-else :class="hub.good">
             未收本金 {{ formatAmount(lentSummary.totalPrincipal, lentSummary.currency) }}
           </span>
-          <span>
+          <span v-if="!lentSummary.hasMixedCurrency">
             未收利息 {{ formatAmount(lentSummary.totalInterest, lentSummary.currency) }}
           </span>
           <span>

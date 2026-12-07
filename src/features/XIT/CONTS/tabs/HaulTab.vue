@@ -44,6 +44,7 @@ const shipping = computed(() =>
 function getTransportSummary(contracts: PrunApi.Contract[]) {
   let totalPayment = 0;
   let currency = '';
+  let hasMixedCurrency = false;
   let completedContracts = 0;
   let totalWeight = 0;
   let totalVolume = 0;
@@ -58,6 +59,8 @@ function getTransportSummary(contracts: PrunApi.Contract[]) {
         totalPayment += cond.amount.amount;
         if (!currency) {
           currency = cond.amount.currency;
+        } else if (currency !== cond.amount.currency) {
+          hasMixedCurrency = true;
         }
       }
     }
@@ -79,6 +82,7 @@ function getTransportSummary(contracts: PrunApi.Contract[]) {
   return {
     totalPayment,
     currency,
+    hasMixedCurrency,
     totalContracts: contracts.length,
     completedContracts,
     totalWeight,
@@ -122,14 +126,17 @@ const shippingSummary = computed(() => getTransportSummary(shipping.value));
         </div>
         <div v-if="!isEmpty(carrying)" :class="[hub.cardMeta, hub.muted]">
           <span>已完成 {{ carryingSummary.completedContracts }}</span>
-          <span :class="hub.good">
+          <span v-if="carryingSummary.hasMixedCurrency" :class="hub.warn">多币种未换汇</span>
+          <span v-else-if="carryingSummary.totalPayment > 0" :class="hub.good">
             运费 {{ formatAmount(carryingSummary.totalPayment, carryingSummary.currency) }}
           </span>
           <span>
             {{ carryingSummary.totalWeight.toFixed(2) }}t /
             {{ carryingSummary.totalVolume.toFixed(2) }}m³
           </span>
-          <span>均 {{ carryingSummary.avgRatePerT.toFixed(0) }}/t</span>
+          <span v-if="!carryingSummary.hasMixedCurrency">
+            均 {{ carryingSummary.avgRatePerT.toFixed(0) }}/t
+          </span>
         </div>
       </div>
       <div :class="hub.tableWrap">
@@ -171,14 +178,17 @@ const shippingSummary = computed(() => getTransportSummary(shipping.value));
         </div>
         <div v-if="!isEmpty(shipping)" :class="[hub.cardMeta, hub.muted]">
           <span>已完成 {{ shippingSummary.completedContracts }}</span>
-          <span :class="hub.warn">
+          <span v-if="shippingSummary.hasMixedCurrency" :class="hub.warn">多币种未换汇</span>
+          <span v-else-if="shippingSummary.totalPayment > 0" :class="hub.warn">
             运费 {{ formatAmount(shippingSummary.totalPayment, shippingSummary.currency) }}
           </span>
           <span>
             {{ shippingSummary.totalWeight.toFixed(2) }}t /
             {{ shippingSummary.totalVolume.toFixed(2) }}m³
           </span>
-          <span>均 {{ shippingSummary.avgRatePerT.toFixed(0) }}/t</span>
+          <span v-if="!shippingSummary.hasMixedCurrency">
+            均 {{ shippingSummary.avgRatePerT.toFixed(0) }}/t
+          </span>
         </div>
       </div>
       <div :class="hub.tableWrap">

@@ -14,11 +14,8 @@ const current = computed(() =>
   ),
 );
 
-const nonCurrent = computed(() =>
-  (selfNonCurrentConditions.value ?? []).filter(x =>
-    x.dependencies.every(dep => dep.status === 'FULFILLED'),
-  ),
-);
+// 非当前列表本来就是依赖尚未满足的后续条件，不能再按依赖过滤，否则会恒为空。
+const nonCurrent = computed(() => selfNonCurrentConditions.value ?? []);
 
 const overdueCount = computed(
   () =>

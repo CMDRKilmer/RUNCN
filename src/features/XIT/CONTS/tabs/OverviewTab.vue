@@ -68,7 +68,7 @@ function matchesSearch(contract: PrunApi.Contract, query: string) {
   for (const icon of getContractIcons(contract)) {
     if (icon.type === 'MATERIAL') {
       fields.push(icon.ticker);
-    } else {
+    } else if (icon.shipmentId !== undefined) {
       fields.push(icon.shipmentId);
     }
   }
@@ -178,8 +178,9 @@ function formatNetAmount(amount: number, currency: string) {
       <div :class="hub.kpiCard">
         <div :class="hub.kpiLabel">待收款合计</div>
         <div :class="hub.kpiValueRow">
-          <span :class="[hub.kpiValue, totals.receivable > 0 && hub.good]">
-            {{ formatAmount(totals.receivable, totals.currency) }}
+          <span
+            :class="[hub.kpiValue, totals.receivable > 0 && !totals.hasMixedCurrency && hub.good]">
+            {{ totals.hasMixedCurrency ? '-' : formatAmount(totals.receivable, totals.currency) }}
           </span>
         </div>
       </div>
@@ -187,8 +188,8 @@ function formatNetAmount(amount: number, currency: string) {
       <div :class="hub.kpiCard">
         <div :class="hub.kpiLabel">应付款合计</div>
         <div :class="hub.kpiValueRow">
-          <span :class="[hub.kpiValue, totals.payable > 0 && hub.warn]">
-            {{ formatAmount(totals.payable, totals.currency) }}
+          <span :class="[hub.kpiValue, totals.payable > 0 && !totals.hasMixedCurrency && hub.warn]">
+            {{ totals.hasMixedCurrency ? '-' : formatAmount(totals.payable, totals.currency) }}
           </span>
         </div>
       </div>
@@ -199,8 +200,13 @@ function formatNetAmount(amount: number, currency: string) {
           <span v-if="totals.hasMixedCurrency" :class="hub.warn">多币种未换汇</span>
         </div>
         <div :class="hub.kpiValueRow">
-          <span :class="[hub.kpiValue, netCashflow > 0 && hub.good, netCashflow < 0 && hub.bad]">
-            {{ formatNetAmount(netCashflow, totals.currency) }}
+          <span
+            :class="[
+              hub.kpiValue,
+              !totals.hasMixedCurrency && netCashflow > 0 && hub.good,
+              !totals.hasMixedCurrency && netCashflow < 0 && hub.bad,
+            ]">
+            {{ totals.hasMixedCurrency ? '-' : formatNetAmount(netCashflow, totals.currency) }}
           </span>
         </div>
       </div>

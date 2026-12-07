@@ -348,10 +348,11 @@ export function getContractIcons(contract: PrunApi.Contract): ContractIconItem[]
   for (const condition of contract.conditions) {
     switch (condition.type) {
       case 'DELIVERY_SHIPMENT': {
-        if (isSelfCondition(contract, condition)) {
+        const shipmentId = condition.shipmentItemId;
+        if (isSelfCondition(contract, condition) && shipmentId !== undefined) {
           result.push({
             type: 'SHIPMENT',
-            shipmentId: condition.shipmentItemId!,
+            shipmentId,
             fulfilled: condition.status === 'FULFILLED',
           });
           continue;

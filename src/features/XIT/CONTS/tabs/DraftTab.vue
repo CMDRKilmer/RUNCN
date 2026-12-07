@@ -84,8 +84,9 @@ const loanDuration = useTileState<number | undefined>('loanDuration', 10);
 const loanRepaymentPct = useTileState<number | undefined>('loanRepaymentPct', 12);
 const loanInitialRepaymentPct = useTileState<number | undefined>('loanInitialRepaymentPct', 12);
 
-const items = ref<Item[]>([{ ticker: '', amount: 0, price: 0 }]);
-const importText = ref('');
+// 物品清单与导入文本由父组件持有，切换标签卸载本组件时不会丢失。
+const items = defineModel<Item[]>('items', { required: true });
+const importText = defineModel<string>('importText', { required: true });
 type ImportStatus = { kind: 'ok' | 'warn' | 'err'; message: string };
 const importStatus = ref<ImportStatus | null>(null);
 const previewMode = ref<PreviewMode>('output');
@@ -112,8 +113,9 @@ function selectGroup(group: TemplateGroup) {
   template.value = group;
 }
 
-watch(template, (next, prev) => {
-  if ((next === 'BUY' || next === 'SELL') && prev === 'SHIP') {
+// 运费只属于运输模板；离开 SHIP 后必须清空，否则会经贷款模板泄漏到采购合同顶层 price。
+watch(template, next => {
+  if (next !== 'SHIP') {
     price.value = undefined;
   }
 });
@@ -256,12 +258,14 @@ const output = computed<ContractJson>(() => {
 
   const allRowsHaveExplicitPrice =
     cleanedItems.length > 0 && cleanedItems.every(x => typeof x.price === 'number');
+  const rawPrice = price.value;
   if (
-    price.value !== undefined &&
-    price.value >= 0 &&
+    typeof rawPrice === 'number' &&
+    Number.isFinite(rawPrice) &&
+    rawPrice >= 0 &&
     (isShip.value || !allRowsHaveExplicitPrice)
   ) {
-    result.price = Number(price.value);
+    result.price = rawPrice;
   }
   if (!isLoan.value && deadline.value !== undefined && deadline.value > 0) {
     result.deadline = Number(deadline.value);
@@ -362,7 +366,11 @@ async function handleNewDraftAndFill() {
 
 const { copy } = useClipboard();
 async function copyJson() {
-  await copy(outputJson.value);
+  const copied = await copy(outputJson.value);
+  if (!copied) {
+    importStatus.value = { kind: 'err', message: '复制失败，请检查剪贴板权限。' };
+    return;
+  }
   copiedNotice.value = true;
   setTimeout(() => {
     copiedNotice.value = false;
@@ -433,6 +441,8 @@ watch(
       importStatus.value = null;
     }
   },
+  // 同步清理：applyImported 先清空文本再写结果，异步回调会误清掉刚写入的提示。
+  { flush: 'sync' },
 );
 
 const canApplyTotal = computed(
@@ -458,13 +468,30 @@ function applyTotalPrice() {
     importStatus.value = { kind: 'err', message: '请先添加至少一个有效物品。' };
     return;
   }
-  const amount = Math.max(1, Math.ceil(first.amount));
-  const unit = computeUnit(total, amount);
-  first.price = unit;
+  // 先扣除其余行按单价 1 计算的金额，首行只承担剩余部分，合同合计才等于输入总价。
+  let otherTotal = 0;
   for (let i = 1; i < items.value.length; i++) {
-    items.value[i].price = 1;
+    const item = items.value[i];
+    const amount = Number(item.amount ?? 0);
+    item.price = 1;
+    if (Number.isFinite(amount) && amount > 0) {
+      otherTotal += amount;
+    }
   }
+  const remainder = total - otherTotal;
+  if (remainder < 0) {
+    importStatus.value = {
+      kind: 'err',
+      message: `总价不足以覆盖其余行（至少需要 ${fixed02(otherTotal)}）。`,
+    };
+    return;
+  }
+  const amount = Math.max(1, Math.ceil(first.amount));
+  const unit = computeUnit(remainder, amount);
+  first.price = unit;
   const sum = items.value.reduce((s, it) => s + (it.amount ?? 0) * (it.price ?? 0), 0);
+  const difference = sum - total;
+  const roundingNote = Math.abs(difference) >= 0.01 ? `；单价精度差额 ${fixed02(difference)}` : '';
   if (items.value.length === 1) {
     importStatus.value = {
       kind: 'ok',
@@ -473,7 +500,7 @@ function applyTotalPrice() {
   } else {
     importStatus.value = {
       kind: 'warn',
-      message: `已应用总价 ${fixed02(total)}；首行单价 ${fixed02(unit)}，其余单价 1；合计 ${fixed02(sum)}`,
+      message: `已应用总价 ${fixed02(total)}；首行单价 ${fixed02(unit)}，其余单价 1；合计 ${fixed02(sum)}${roundingNote}`,
     };
   }
 }

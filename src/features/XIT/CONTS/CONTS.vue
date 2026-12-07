@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useId } from 'vue';
 import LoadingSpinner from '@src/components/LoadingSpinner.vue';
 import ContsTabs, { type ContsTabItem } from '@src/features/XIT/CONTS/ContsTabs.vue';
 import OverviewTab from '@src/features/XIT/CONTS/tabs/OverviewTab.vue';
@@ -8,7 +9,12 @@ import LoanTab from '@src/features/XIT/CONTS/tabs/LoanTab.vue';
 import FactionTab from '@src/features/XIT/CONTS/tabs/FactionTab.vue';
 import LedgerTab from '@src/features/XIT/CONTS/tabs/LedgerTab.vue';
 import DraftTab from '@src/features/XIT/CONTS/tabs/DraftTab.vue';
-import { CONTS_TAB_ALIASES, type ContsTabId } from '@src/features/XIT/CONTS/conts-tabs';
+import {
+  CONTS_TAB_ALIASES,
+  contsPanelId,
+  contsTabId,
+  type ContsTabId,
+} from '@src/features/XIT/CONTS/conts-tabs';
 import { isLoanContract, isTransportContract } from '@src/features/XIT/CONTS/utils';
 import { selfCurrentConditions } from '@src/core/balance/contract-conditions';
 import { contractsStore, isFactionContract } from '@src/infrastructure/prun-api/data/contracts';
@@ -32,6 +38,8 @@ const VALID_TABS = new Set<ContsTabId>([
 
 const parameters = useXitParameters();
 const storedTab = useTileState<ContsTabId>('tab', props.initialTab ?? 'overview');
+// 同一屏幕可同时打开多个合同中心，标签与内容面板的 DOM id 需要各自独立。
+const domIdPrefix = useId();
 
 const paramTab = CONTS_TAB_ALIASES[(parameters.at(0) ?? '').toUpperCase()];
 if (paramTab !== undefined) {
@@ -46,6 +54,12 @@ const activeTab = computed<ContsTabId>({
     storedTab.value = value;
   },
 });
+
+// 起草标签在切换时会被卸载，物品清单与导入文本提升到这里才能保留。
+const draftItems = ref<{ ticker: string; amount: number; price?: number }[]>([
+  { ticker: '', amount: 0, price: 0 },
+]);
+const draftImportText = ref('');
 
 const ACTIVE_STATUSES = new Set(['OPEN', 'CLOSED', 'PARTIALLY_FULFILLED', 'DEADLINE_EXCEEDED']);
 
@@ -85,9 +99,16 @@ const tabs = computed<ContsTabItem[]>(() => [
 
 <template>
   <div :class="[hub.root, C.type.typeRegular, C.fonts.fontRegular]">
-    <ContsTabs v-model="activeTab" :tabs="tabs" />
-    <div :class="hub.content">
-      <DraftTab v-if="activeTab === 'draft'" />
+    <ContsTabs v-model="activeTab" :tabs="tabs" :dom-id-prefix="domIdPrefix" />
+    <div
+      :id="contsPanelId(domIdPrefix, activeTab)"
+      :class="hub.content"
+      role="tabpanel"
+      :aria-labelledby="contsTabId(domIdPrefix, activeTab)">
+      <DraftTab
+        v-if="activeTab === 'draft'"
+        v-model:items="draftItems"
+        v-model:import-text="draftImportText" />
       <LoadingSpinner v-else-if="!contractsStore.fetched" />
       <template v-else>
         <OverviewTab v-if="activeTab === 'overview'" />
