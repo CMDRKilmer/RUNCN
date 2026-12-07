@@ -307,6 +307,12 @@ function onTileReady(tile: PrunTile) {
         if (!grid || !grid.contains(hitItem)) {
           return;
         }
+        // 落点本身必须是物料。格子里还有占位 / 空位这类非物料节点，它们也命中
+        // GridItemView；只校验「属于网格」的话，点了它 `readItem` 返回 undefined，
+        // 而 collectItems 会退回去返回已选中的物料 —— 玩家点的是 A，发出去的却是 B。
+        if (readItem(hitItem) === undefined) {
+          return;
+        }
         const items = collectItems(grid, hitItem).slice(0, MAX_ITEMS);
         if (items.length === 0) {
           return;

@@ -17,6 +17,17 @@ import { onNodeTreeMutation } from '@src/utils/on-node-tree-mutation';
 let isBusy = false;
 const pendingResolvers: (() => void)[] = [];
 
+/**
+ * 点「新建」后等新窗口出现的上限。
+ *
+ * 等新窗口的 Promise 只有 resolve 一条出口：如果点完 `create` 之后游戏没有创建
+ * 窗口（命令非法、UI 卡住、被别的扩展拦住），这个等待就永不结束 —— 而它在
+ * `try` 里，`releaseSlot()` 位于 `finally`，于是全局创建槽位被永久占住，之后
+ * 所有 `showBuffer` 调用都在 `acquireSlot` 排队直到刷新页面。
+ * 给它一条有限的出口，超时抛错交给调用方处理，`finally` 照常释放槽位。
+ */
+const WINDOW_CREATE_TIMEOUT = 10000;
+
 interface ShowBufferOptions {
   force?: boolean;
   // 插到等待队列最前面。仍是同一时间只创建一个窗口（seenWindows 检测不能并发），
@@ -51,11 +62,18 @@ export async function showBuffer(command: string, options?: ShowBufferOptions) {
   try {
     const windows = document.getElementsByClassName(C.Window.window);
     const seenWindows = new Set(Array.from(windows));
-    const newWindow = await new Promise<HTMLDivElement>(resolve => {
+    const newWindow = await new Promise<HTMLDivElement>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        reject(new Error(`showBuffer: 等待新窗口超时（${command}）`));
+      }, WINDOW_CREATE_TIMEOUT);
+      const found = (window: HTMLDivElement) => {
+        clearTimeout(timer);
+        resolve(window);
+      };
       onNodeTreeMutation(document, () => {
         for (let i = 0; i < windows.length; i++) {
           if (!seenWindows.has(windows[i])) {
-            resolve(windows[i] as HTMLDivElement);
+            found(windows[i] as HTMLDivElement);
             return true;
           }
         }
