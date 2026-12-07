@@ -2,11 +2,11 @@
 // XIT NEWS 真实模块回归（news-popup.ts / parse-release-markdown.ts / news-service.ts）。
 // 退出码：0 = 全通过（末行 PASS n/n）；1 = 有失败（FAIL <场景> expected=… actual=…）。
 //
-// 覆盖（7 个场景）：① 首次安装（mode 未选）不弹 NEWS 且记下当前版本；
+// 覆盖（8 个场景）：① 首次安装（mode 未选）不弹 NEWS 且记下当前版本；
 //      ② 已有用户版本变更弹一次、同版本不再弹；③ 空版本号不弹；
-//      ④ Markdown 标题/列表/粗体嵌套行内代码/引用/安全链接解析，拒绝 javascript: 链接；
+//      ④ Markdown 标题/列表/粗体嵌套行内代码/引用/安全链接解析，拒绝非 http(s) 协议链接；
 //      ⑤ Releases 过滤 draft 并归一化字段；⑥ 15 分钟 TTL 缓存与并发去重、force 强制刷新；
-//      ⑦ 刷新失败时回退缓存并附带错误信息，无缓存时抛错。
+//      ⑦ 刷新失败时回退缓存并附带错误信息，无缓存时抛错；⑧ 损坏的 localStorage 缓存被忽略并回退网络拉取。
 // 局限：fetch 与 localStorage 由用例注入，不触发真实 GitHub API 请求，也不覆盖 Vue 渲染。
 
 import { decideNewsPopup } from '../src/features/XIT/NEWS/news-popup.ts';
@@ -82,7 +82,7 @@ await check('Markdown 解析：标题、列表、嵌套粗体代码、引用与�
   const md = [
     '### ✨ Features',
     '',
-    '- **`XIT/BURN`** 新增 [说明](https://example.com/doc) 与 [恶意](javascript:alert(1))',
+    '- **`XIT/BURN`** 新增 [说明](https://example.com/doc)、[恶意1](javascript:alert(1))、[恶意2](data:text/html,hi) 与 [恶意3](vbscript:msgbox(1))',
     '- 普通条目',
     '',
     '> 提示内容',
@@ -101,14 +101,9 @@ await check('Markdown 解析：标题、列表、嵌套粗体代码、引用与�
     { type: 'bold', children: [{ type: 'code', text: 'XIT/BURN' }] },
     blocks[1].items[0][0],
   );
-  const hasSafeLink = blocks[1].items[0].some(
-    x => x.type === 'link' && x.href === 'https://example.com/doc',
-  );
-  const hasUnsafeLink = blocks[1].items[0].some(
-    x => x.type === 'link' && x.href.startsWith('javascript:'),
-  );
-  expectEqual(failures, 'hasSafeLink', true, hasSafeLink);
-  expectEqual(failures, 'hasUnsafeLink', false, hasUnsafeLink);
+  const links = blocks[1].items[0].filter(x => x.type === 'link');
+  expectEqual(failures, 'linkCount', 1, links.length);
+  expectEqual(failures, 'safeLinkHref', 'https://example.com/doc', links.at(0)?.href);
   expectEqual(failures, 'block2.type', 'quote', blocks[2].type);
   expectEqual(failures, 'block3.type', 'paragraph', blocks[3].type);
 });
@@ -245,6 +240,36 @@ await check('Releases 失败回退：有缓存时保留缓存并报错，无缓�
     true,
     typeof fallback.error === 'string' && fallback.error.includes('403'),
   );
+});
+
+await check('Releases 缓存校验：损坏的 localStorage 记录视为未命中并重拉网络', async failures => {
+  clearReleasesCache();
+  storageMap.set('rprun.news.releases.v1', JSON.stringify({ fetchedAt: 1000, releases: [null] }));
+  let calls = 0;
+  const mockFetch = async () => {
+    calls++;
+    return {
+      ok: true,
+      status: 200,
+      statusText: 'OK',
+      json: async () => [
+        {
+          id: 55,
+          tag_name: '26.12.7',
+          name: '26.12.7',
+          body: 'fresh',
+          published_at: '2026-12-07T00:00:00Z',
+          html_url: 'https://github.com/CMDRKilmer/RUNCN/releases/tag/26.12.7',
+          draft: false,
+          prerelease: false,
+        },
+      ],
+    };
+  };
+  const result = await fetchReleases({ now: 1500, fetchImpl: mockFetch });
+  expectEqual(failures, 'calls', 1, calls);
+  expectEqual(failures, 'fromCache', false, result.fromCache);
+  expectEqual(failures, 'tag', '26.12.7', result.releases.at(0)?.tag);
 });
 
 const total = summary.pass + summary.fail;

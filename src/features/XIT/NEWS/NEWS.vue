@@ -49,8 +49,10 @@ const releases = computed<RenderedRelease[]>(() =>
   })),
 );
 
+const latestRelease = computed(() => releases.value.at(0));
+
 const hasNewerRelease = computed(() => {
-  const latest = releases.value.at(0);
+  const latest = latestRelease.value;
   if (latest === undefined) {
     return false;
   }
@@ -58,13 +60,15 @@ const hasNewerRelease = computed(() => {
 });
 
 function initExpandedState(list: ReleaseNote[]) {
-  if (hasInitializedExpand.value || list.length === 0) {
+  if (hasInitializedExpand.value) {
     return;
   }
   const current = list.find(x => isSameVersion(x.tag, currentVersion));
-  const target = current ?? list[0];
-  expandedIds.value = new Set([target.id]);
-  hasInitializedExpand.value = true;
+  const target = current ?? list.at(0);
+  if (target !== undefined) {
+    expandedIds.value = new Set([target.id]);
+    hasInitializedExpand.value = true;
+  }
 }
 
 function toggleRelease(id: number) {
@@ -94,14 +98,15 @@ async function load(force = false) {
   } catch (err) {
     const detail = err instanceof Error ? err.message : String(err);
     errorMessage.value = `无法获取仓库发布内容：${detail}`;
+    initExpandedState(rawReleases.value);
   } finally {
     loading.value = false;
   }
 }
 
 onMounted(() => {
-  initExpandedState(rawReleases.value);
-  void load(false);
+  const cacheHasCurrent = rawReleases.value.some(x => isSameVersion(x.tag, currentVersion));
+  void load(!cacheHasCurrent);
 });
 </script>
 
@@ -110,8 +115,8 @@ onMounted(() => {
     <ActionBar>
       <div :class="$style.versionInfo">
         <span>当前版本：v{{ normalizeTag(currentVersion) }}</span>
-        <span v-if="hasNewerRelease && releases.length > 0" :class="$style.updateHint">
-          最新 v{{ normalizeTag(releases[0].tag) }}
+        <span v-if="hasNewerRelease && latestRelease !== undefined" :class="$style.updateHint">
+          最新 v{{ normalizeTag(latestRelease.tag) }}
         </span>
       </div>
       <PrunButton primary :disabled="loading" @click="load(true)">
@@ -136,27 +141,32 @@ onMounted(() => {
 
     <div v-else :class="$style.list">
       <section v-for="release in releases" :key="release.id" :class="$style.card">
-        <div :class="$style.cardHeader" @click="toggleRelease(release.id)">
-          <div :class="$style.headerLeft">
-            <span :class="$style.arrow">{{ expandedIds.has(release.id) ? '▼' : '▶' }}</span>
-            <span :class="$style.tag">v{{ normalizeTag(release.tag) }}</span>
-            <span v-if="release.isCurrent" :class="[$style.badge, $style.badgeCurrent]">当前</span>
-            <span v-if="release.isLatest" :class="[$style.badge, $style.badgeLatest]">最新</span>
-            <span v-if="release.prerelease" :class="[$style.badge, $style.badgePre]">预发布</span>
-          </div>
-          <div :class="$style.headerRight">
+        <div :class="$style.cardHeader">
+          <button
+            type="button"
+            :class="$style.headerToggle"
+            :aria-expanded="expandedIds.has(release.id)"
+            @click="toggleRelease(release.id)">
+            <span :class="$style.headerLeft">
+              <span :class="$style.arrow">{{ expandedIds.has(release.id) ? '▼' : '▶' }}</span>
+              <span :class="$style.tag">v{{ normalizeTag(release.tag) }}</span>
+              <span v-if="release.isCurrent" :class="[$style.badge, $style.badgeCurrent]">
+                当前
+              </span>
+              <span v-if="release.isLatest" :class="[$style.badge, $style.badgeLatest]">最新</span>
+              <span v-if="release.prerelease" :class="[$style.badge, $style.badgePre]">预发布</span>
+            </span>
             <span v-if="release.dateLabel.length > 0" :class="$style.date">
               {{ release.dateLabel }}
             </span>
-            <a
-              :href="release.url"
-              target="_blank"
-              rel="noopener noreferrer"
-              :class="[C.Link.link, $style.releaseLink]"
-              @click.stop>
-              详情
-            </a>
-          </div>
+          </button>
+          <a
+            :href="release.url"
+            target="_blank"
+            rel="noopener noreferrer"
+            :class="[C.Link.link, $style.releaseLink]">
+            详情
+          </a>
         </div>
 
         <div v-if="expandedIds.has(release.id)" :class="$style.cardBody">
@@ -245,10 +255,8 @@ onMounted(() => {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
-  padding: 6px 10px;
-  cursor: pointer;
-  user-select: none;
+  gap: 6px;
+  padding-right: 10px;
   background-color: rgba(255, 255, 255, 0.04);
 }
 
@@ -256,8 +264,28 @@ onMounted(() => {
   background-color: rgba(255, 255, 255, 0.08);
 }
 
-.headerLeft,
-.headerRight {
+.headerToggle {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 6px 6px 10px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  user-select: none;
+}
+
+.headerToggle:focus-visible {
+  outline: 1px solid #3fa2de;
+  outline-offset: -1px;
+}
+
+.headerLeft {
   display: inline-flex;
   align-items: center;
   gap: 6px;

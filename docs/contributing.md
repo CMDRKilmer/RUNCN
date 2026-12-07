@@ -268,6 +268,8 @@ Project exception for `XIT FTC`: the panel preloads the gateway snapshot when it
 
 Project exception for `pli-cogc-label`: on `PLI` tile render, it fetches read-only FIO `/planet/{planetId}` (10-minute in-memory cache, in-flight deduplication, no polling, no game-server requests) to display the planet's active CoGC program status.
 
+Project exception for `XIT NEWS`: on panel mount (including the one-shot auto-popup after an extension version update), it fetches read-only GitHub Releases (`api.github.com/repos/CMDRKilmer/RUNCN/releases`, 15-minute cache, in-flight deduplication, no polling, no game-server requests) to display extension release notes.
+
 Developer-approved exceptions (known ToS violations — do not extend this list without discussion):
 
 

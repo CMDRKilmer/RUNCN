@@ -93,6 +93,25 @@ function parseRawReleases(data: unknown): ReleaseNote[] {
   return releases;
 }
 
+function isValidReleaseNote(item: unknown): item is ReleaseNote {
+  if (item === null || typeof item !== 'object') {
+    return false;
+  }
+  const candidate = item as Record<string, unknown>;
+  return (
+    typeof candidate.id === 'number' &&
+    Number.isFinite(candidate.id) &&
+    typeof candidate.tag === 'string' &&
+    candidate.tag.length > 0 &&
+    typeof candidate.title === 'string' &&
+    typeof candidate.body === 'string' &&
+    typeof candidate.publishedAt === 'string' &&
+    typeof candidate.url === 'string' &&
+    /^https?:\/\//i.test(candidate.url) &&
+    typeof candidate.prerelease === 'boolean'
+  );
+}
+
 function readStorageCache(): CachedReleases | undefined {
   try {
     if (typeof localStorage === 'undefined') {
@@ -103,7 +122,12 @@ function readStorageCache(): CachedReleases | undefined {
       return undefined;
     }
     const parsed = JSON.parse(raw) as Partial<CachedReleases>;
-    if (typeof parsed.fetchedAt !== 'number' || !Array.isArray(parsed.releases)) {
+    if (
+      typeof parsed.fetchedAt !== 'number' ||
+      !Number.isFinite(parsed.fetchedAt) ||
+      !Array.isArray(parsed.releases) ||
+      !parsed.releases.every(isValidReleaseNote)
+    ) {
       return undefined;
     }
     return {
