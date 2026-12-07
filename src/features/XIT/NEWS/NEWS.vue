@@ -6,6 +6,7 @@ import InlineMarkdown from './InlineMarkdown.vue';
 import {
   fetchReleases,
   getCachedReleases,
+  isNewerVersion,
   isSameVersion,
   normalizeTag,
   ReleaseNote,
@@ -56,7 +57,7 @@ const hasNewerRelease = computed(() => {
   if (latest === undefined) {
     return false;
   }
-  return !latest.isCurrent;
+  return isNewerVersion(latest.tag, currentVersion);
 });
 
 function initExpandedState(list: ReleaseNote[]) {

@@ -51,6 +51,33 @@ export function isSameVersion(a: string, b: string) {
   return normalizeTag(a) === normalizeTag(b);
 }
 
+function parseVersionParts(version: string): number[] | undefined {
+  const normalized = normalizeTag(version);
+  if (!/^\d+(?:\.\d+)*$/.test(normalized)) {
+    return undefined;
+  }
+  return normalized.split('.').map(x => Number(x));
+}
+
+// 仅当两个版本号均为纯数字点分格式且 candidate 严格大于 current 时返回 true。
+// 避免本地开发版或非标准格式版本号把更旧的 GitHub Release 误判为“最新”。
+export function isNewerVersion(candidate: string, current: string): boolean {
+  const candParts = parseVersionParts(candidate);
+  const currParts = parseVersionParts(current);
+  if (candParts === undefined || currParts === undefined) {
+    return false;
+  }
+  const len = Math.max(candParts.length, currParts.length);
+  for (let i = 0; i < len; i++) {
+    const a = candParts.at(i) ?? 0;
+    const b = currParts.at(i) ?? 0;
+    if (a !== b) {
+      return a > b;
+    }
+  }
+  return false;
+}
+
 function parseRawReleases(data: unknown): ReleaseNote[] {
   if (!Array.isArray(data)) {
     throw new Error('GitHub Releases 响应格式异常');

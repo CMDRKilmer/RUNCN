@@ -2,12 +2,13 @@
 // XIT NEWS 真实模块回归（news-popup.ts / parse-release-markdown.ts / news-service.ts）。
 // 退出码：0 = 全通过（末行 PASS n/n）；1 = 有失败（FAIL <场景> expected=… actual=…）。
 //
-// 覆盖（9 个场景）：① 首次安装（mode 未选）不弹 NEWS 且记下当前版本；
+// 覆盖（10 个场景）：① 首次安装（mode 未选）不弹 NEWS 且记下当前版本；
 //      ② 已有用户版本变更弹一次、同版本不再弹；③ 空版本号不弹；
 //      ④ Markdown 标题/列表/粗体嵌套行内代码/引用/安全链接解析，拒绝非 http(s) 协议链接；
 //      ⑤ Releases 过滤 draft 并归一化字段；⑥ 15 分钟 TTL 缓存与并发去重、force 强制刷新；
 //      ⑦ 刷新失败时回退缓存并附带错误信息，无缓存时抛错；⑧ 损坏的 localStorage 缓存被忽略并回退网络拉取；
-//      ⑨ 版本升级后首次穿透旧版本缓存，且未命中当前版本（已被裁剪/未发版）时后续挂载仍命中 15 分钟 TTL。
+//      ⑨ 版本升级后首次穿透旧版本缓存，且未命中当前版本（已被裁剪/未发版）时后续挂载仍命中 15 分钟 TTL；
+//      ⑩ 版本新旧数值比较（支持 3/4 段版本与 v 前缀，拒绝更旧版本与非标准格式误报）。
 // 局限：fetch 与 localStorage 由用例注入，不触发真实 GitHub API 请求，也不覆盖 Vue 渲染。
 
 import { decideNewsPopup } from '../src/features/XIT/NEWS/news-popup.ts';
@@ -15,6 +16,7 @@ import { parseReleaseMarkdown } from '../src/features/XIT/NEWS/parse-release-mar
 import {
   clearReleasesCache,
   fetchReleases,
+  isNewerVersion,
   isSameVersion,
 } from '../src/features/XIT/NEWS/news-service.ts';
 
@@ -319,6 +321,15 @@ await check('Releases 版本缓存：升级后刷新一次，未在列表中的�
   });
   expectEqual(failures, 'secondMountCalls', 2, calls);
   expectEqual(failures, 'secondMountFromCache', true, secondMount.fromCache);
+});
+
+await check('版本新旧比较：正确区分新旧与非标准格式，避免误报更新', failures => {
+  expectEqual(failures, 'newerDay', true, isNewerVersion('26.12.7', '26.12.6'));
+  expectEqual(failures, 'newerSuffix', true, isNewerVersion('v26.12.6.1', '26.12.6'));
+  expectEqual(failures, 'olderPrunedUser', true, isNewerVersion('26.12.6', '26.9.23'));
+  expectEqual(failures, 'sameVersion', false, isNewerVersion('26.12.6', '26.12.6'));
+  expectEqual(failures, 'olderCandidate', false, isNewerVersion('26.12.6', '26.12.7'));
+  expectEqual(failures, 'nonNumericCurrent', false, isNewerVersion('26.12.6', '26.12.6-dev'));
 });
 
 const total = summary.pass + summary.fail;
