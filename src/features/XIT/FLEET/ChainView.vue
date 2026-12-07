@@ -1455,9 +1455,12 @@ function toggleRouteExpanded(key: string) {
 
 function toggleAllRunningExpanded() {
   pendingFocusRoute.value = undefined;
-  const keys = runningTabItems.value.map(item =>
-    item.kind === 'pending' ? pendingGeneration.value!.key : nativeRouteCardKey(item.entry),
-  );
+  const keys = runningTabItems.value.flatMap(item => {
+    if (item.kind !== 'pending') {
+      return [nativeRouteCardKey(item.entry)];
+    }
+    return pendingGeneration.value !== undefined ? [pendingGeneration.value.key] : [];
+  });
   const anyCollapsed = keys.some(k => !expandedRoutes.value.has(k));
   expandedRoutes.value = anyCollapsed ? new Set(keys) : new Set();
 }

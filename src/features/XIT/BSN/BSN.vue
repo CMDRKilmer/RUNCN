@@ -15,6 +15,7 @@ import { getPlanetBurn } from '@src/core/burn';
 import PrunLink from '@src/components/PrunLink.vue';
 import SearchInput from '@src/components/forms/SearchInput.vue';
 import Tooltip from '@src/components/Tooltip.vue';
+import { vFloatingTip } from '@src/utils/floating-tooltip';
 import {
   CX_CODES,
   bestCxJump,
@@ -632,7 +633,6 @@ function resetFilters() {
                     spellcheck="false"
                     :placeholder="productsPlaceholder(row.base.siteId)"
                     :aria-label="`${row.base.planetName} 的产物 ticker`"
-                    title="逗号或空格分隔的 ticker 列表；环线提取最终产物时优先读取此处"
                     @input="
                       onProductsInput(row.base.siteId, ($event.target as HTMLInputElement).value)
                     "
@@ -649,7 +649,6 @@ function resetFilters() {
                     spellcheck="false"
                     placeholder="+ 分组"
                     :aria-label="`${row.base.planetName} 的供应链分组`"
-                    title="逗号或空格分隔的分组名；产业链环线按分组载入基地"
                     @input="
                       onGroupsInput(row.base.siteId, ($event.target as HTMLInputElement).value)
                     "
@@ -660,7 +659,7 @@ function resetFilters() {
                 <!-- 「基地」与「星球标识符」并成一列：主行星球名，次行自然ID（BS 入口）。
                      自然ID 不参与收缩，窄窗先截星球名。 -->
                 <td :class="$style.placeCell">
-                  <span :class="$style.planetName" :title="row.base.planetName">{{
+                  <span v-floating-tip="row.base.planetName" :class="$style.planetName">{{
                     row.base.planetName
                   }}</span>
                   <span :class="$style.naturalId"
@@ -692,9 +691,11 @@ function resetFilters() {
                 <td :class="$style.actionCell">
                   <button
                     v-if="hasContent(row.base)"
+                    v-floating-tip="
+                      `清除 ${row.base.alias || row.base.planetName} 的别名 / 产物 / 分组`
+                    "
                     type="button"
                     :class="$style.clear"
-                    :title="`清除 ${row.base.alias || row.base.planetName} 的别名 / 产物 / 分组`"
                     :aria-label="`清除 ${row.base.planetName} 的别名、产物与分组`"
                     @mousedown.prevent
                     @click="onClear(row.base.siteId)">
