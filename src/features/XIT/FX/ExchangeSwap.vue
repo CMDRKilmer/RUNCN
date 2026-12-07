@@ -65,22 +65,35 @@ async function mountFxpo() {
   if (disposed || host.value === null) {
     return;
   }
+  const expectedCommand = `FXPO ${initialPair()}`;
   try {
     // force：开全新窗口，绝不复用玩家固定的 FXPO 窗口；priority：插队减少等待。
     // 用入口参数带上货币对（`XIT FX AIC/CIS`），内容与窗口标题中的方向保持一致。
-    const windowEl = await showBuffer(`FXPO ${initialPair()}`, { force: true, priority: true });
-    if (disposed || host.value === null) {
-      // 组件在等窗期间被卸载：磁贴没法用了，把刚开出来的窗口关掉，别留空壳。
-      closeQuietly(windowEl);
-      return;
-    }
-    shellWindow = windowEl;
+    const windowEl = await showBuffer(expectedCommand, { force: true, priority: true });
     const body = windowEl.querySelector<HTMLElement>(`.${C.Window.body}`);
     const tileEl = body?.querySelector<HTMLElement>(`.${C.Tile.tile}`);
-    if (!body || !tileEl) {
+    const actualCommand = tileEl
+      ?.querySelector<HTMLElement>(`.${C.TileFrame.cmd}`)
+      ?.textContent?.trim()
+      .toUpperCase();
+    const isOwnedFxpo = actualCommand === expectedCommand;
+    if (disposed || host.value === null) {
+      // 组件在等窗期间被卸载：只关属于我们的窗口，绝不误关分配器抢到的无关窗口。
+      if (isOwnedFxpo) {
+        closeQuietly(windowEl);
+      }
+      return;
+    }
+    if (!body || !tileEl || !isOwnedFxpo) {
       error.value = 'FXPO 磁贴未就绪，请稍后重试';
       return;
     }
+    if (tileEl.querySelector(`.${C.Tile.warning}`) !== null) {
+      closeQuietly(windowEl);
+      error.value = 'FXPO 磁贴未就绪，请稍后重试';
+      return;
+    }
+    shellWindow = windowEl;
     // 整个磁贴（frame + anchor）搬进标签容器；尺寸交给容器决定。
     host.value.appendChild(tileEl);
     tileEl.style.width = '';

@@ -256,6 +256,82 @@ async function handleSwap() {
   }
 }
 
+/** 等待 CONTD 详情磁贴完成自动填表（Done 或 Error）。 */
+async function waitForContdFill(naturalId: string): Promise<void> {
+  const command = `CONTD ${naturalId}`;
+  let detailTile: PrunTile | undefined;
+  const tileDeadline = Date.now() + 10_000;
+  while (Date.now() < tileDeadline) {
+    detailTile = tiles.find(command).find(t => !t.docked);
+    if (detailTile !== undefined) {
+      break;
+    }
+    await sleep(50);
+  }
+  if (detailTile === undefined) {
+    throw new Error(`等待 ${command} 面板超时`);
+  }
+
+  return new Promise<void>((resolve, reject) => {
+    let settled = false;
+    let observer: MutationObserver | undefined;
+    let timer: ReturnType<typeof setInterval> | undefined;
+    const deadline = Date.now() + 30_000;
+
+    const cleanup = () => {
+      observer?.disconnect();
+      if (timer !== undefined) {
+        clearInterval(timer);
+      }
+    };
+
+    const finish = (err?: Error) => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      cleanup();
+      if (err !== undefined) {
+        reject(err);
+      } else {
+        resolve();
+      }
+    };
+
+    const check = () => {
+      const row = detailTile.anchor.querySelector<HTMLElement>('[data-rprun-auto-fill]');
+      if (row !== null) {
+        if (row.hasAttribute('data-rprun-status-done')) {
+          finish();
+          return;
+        }
+        if (row.hasAttribute('data-rprun-status-error')) {
+          const msg = row.textContent?.trim() ?? '';
+          finish(new Error(msg !== '' ? msg : 'CONTD 自动填写失败'));
+          return;
+        }
+      }
+      if (!detailTile.anchor.isConnected) {
+        finish(new Error(`${command} 面板已关闭，自动填写未完成`));
+        return;
+      }
+      if (Date.now() >= deadline) {
+        finish(new Error(`等待 ${command} 自动填写超时`));
+      }
+    };
+
+    observer = new MutationObserver(check);
+    observer.observe(detailTile.anchor, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ['data-rprun-status-done', 'data-rprun-status-error'],
+    });
+    timer = setInterval(check, 100);
+    check();
+  });
+}
+
 /** 真正的两笔流程。任何异常都向上抛给 handleSwap 统一释放锁。 */
 async function runSwap(owner: SwapOwner) {
   // 走两轮独立的"重建 list 面板 → 创建填表"流程：
@@ -278,21 +354,17 @@ async function runSwap(owner: SwapOwner) {
   owner.phase = 'first';
   notifyOwner(owner, 'first', null);
   try {
-    await newContractDraftAndFill(buildSwapJson('BUY', fromCurrency.value));
+    const firstDraft = await newContractDraftAndFill(buildSwapJson('BUY', fromCurrency.value));
+    await waitForContdFill(firstDraft.newNaturalId);
   } catch (e) {
     throw new Error(`第一笔合同创建失败：${e instanceof Error ? e.message : String(e)}`);
   }
-  // 等 contd-auto-fill 的 onTileReady 真的把第一笔的 detail 视图填好。
-  // 它是异步的：读到 contgen-output 的 json 后删除 key、注入 textarea、
-  // click「填写」/「保存」。在它读完 key 之前不能立刻写第二笔——否则
-  // 第二笔的 json 会覆盖第一笔 workspace key，导致第一笔填的是第二笔的
-  // 数据（甚至因为时序撞上根本不填）。实测给 1.2 秒足够。
-  await sleep(1200);
   await reopenContdListView();
   owner.phase = 'second';
   notifyOwner(owner, 'second', null);
   try {
-    await newContractDraftAndFill(buildSwapJson('SELL', toCurrency.value));
+    const secondDraft = await newContractDraftAndFill(buildSwapJson('SELL', toCurrency.value));
+    await waitForContdFill(secondDraft.newNaturalId);
   } catch (e) {
     throw new Error(`第二笔合同创建失败：${e instanceof Error ? e.message : String(e)}`);
   }
