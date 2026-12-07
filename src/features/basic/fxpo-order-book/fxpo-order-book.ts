@@ -1,7 +1,12 @@
 import FxOrderBook from './FxOrderBook.vue';
+import FxPairButtons from './FxPairButtons.vue';
 import { changeInputValue } from '@src/utils/dom';
 import { increaseDefaultBufferSize } from '@src/infrastructure/prun-ui/buffer-sizes';
 import { initFxMatrixOpenOrder } from '../fx-matrix-open-order';
+import { UI_TILES_CHANGE_COMMAND } from '@src/infrastructure/prun-api/client-messages';
+import { dispatchClientPrunMessage } from '@src/infrastructure/prun-api/prun-api-listener';
+import { getPrunId } from '@src/infrastructure/prun-ui/attributes';
+import type { FragmentApp } from '@src/utils/vue-fragment-app';
 
 type Side = 'buy' | 'sell';
 
@@ -89,19 +94,35 @@ async function switchDirection(anchor: Element, side: Side) {
   await waitFor(() => findInput(anchor, LIMIT_INPUT[side]));
 }
 
-/** 把挂单行的价格（可选手数）写进原生表单，游戏会自己算出数量 / 总价 / 费用。 */
-async function fillNative(anchor: Element, side: Side, price: string, lots?: number) {
+/**
+ * 把挂单行的价格（可选手数）写进原生表单，游戏会自己算出数量 / 总价 / 费用。
+ * `ticker` 是这一行盘口所属的货币对：等待期间玩家可能切了货币对，游戏把表单换成
+ * 新货币对的内容，旧盘口的价量若写进去就等于「照 A 对的盘口挂 B 对的单」。
+ * 每次异步等待之后、真正写入之前都要确认货币对没变。
+ */
+async function fillNative(
+  anchor: Element,
+  side: Side,
+  price: string,
+  lots: number | undefined,
+  ticker: string,
+  readTicker: () => string | undefined,
+) {
+  const unchanged = () => readTicker() === ticker;
+  if (!unchanged()) {
+    return;
+  }
   // 切方向会让 React 重建表单，玩家已经填好的手数会跟着没掉；点价格列时先记下来，切完再写回。
   const keptLots = lots ?? Number(findInput(anchor, LOTS_INPUT)?.value.trim() ?? '');
   await switchDirection(anchor, side);
   const limitInput = await waitFor(() => findInput(anchor, LIMIT_INPUT[side]), 400);
-  if (!limitInput) {
+  if (!limitInput || !unchanged()) {
     return;
   }
   // 点价格列只写价格（手数保持原样），点手数列才连手数一起改。
   if (Number.isFinite(keptLots) && keptLots > 0) {
     const lotsInput = await waitFor(() => findInput(anchor, LOTS_INPUT), 400);
-    if (!lotsInput) {
+    if (!lotsInput || !unchanged()) {
       return;
     }
     changeInputValue(lotsInput, String(keptLots));
@@ -109,6 +130,10 @@ async function fillNative(anchor: Element, side: Side, price: string, lots?: num
     if (form) {
       setAmountFromLots(form, keptLots);
     }
+  }
+  // 最后一次确认：切货币对可能就发生在上面几次写入之间。
+  if (!unchanged()) {
+    return;
   }
   changeInputValue(limitInput, price);
 }
@@ -126,7 +151,18 @@ function amountLots(anchor: Element): number | undefined {
   return lotsOfAmount(proxy.value, lotSizeOf(form));
 }
 
-async function submitOrder(anchor: Element, side: Side) {
+async function submitOrder(
+  anchor: Element,
+  side: Side,
+  readTicker: () => string | undefined,
+  clickedTicker: string | undefined,
+) {
+  // 货币对必须是「点击下单那一刻」的那一对。队列可能正忙（上一次填充还在跑），
+  // 任务真正启动时玩家早已切到别的货币对、甚至填好了另一对的表单；
+  // 那时再读 ticker 会把「B 对的单」当成这次点击的结果提交。启动时就核对一次。
+  if (clickedTicker === undefined || readTicker() !== clickedTicker) {
+    return;
+  }
   // 读左侧已填的值：手数是两个方向共用的，限价取当前方向那个框。
   const current = currentSide(anchor);
   const lots = findInput(anchor, LOTS_INPUT)?.value.trim() ?? '';
@@ -134,6 +170,10 @@ async function submitOrder(anchor: Element, side: Side) {
   if (lots === '' || price === '') {
     return;
   }
+  // 记下开始下单时的货币对。等待期间玩家可能点另一组货币对按钮，游戏会把整个表单
+  // 换成新货币对的表单；旧价量若写进去并被提交，就是「按 A 对的价格下了 B 对的单」，
+  // 且下出去的订单无法撤回。因此每次提交前都要确认货币对没变。
+  const startTicker = clickedTicker;
   await switchDirection(anchor, side);
   // 切方向会重建表单，新表单的手数/限价是空的，得按读到的值重写一遍。
   // 写入后回读校验：表单可能在写入与 React 重渲染之间被替换，最多重试 4 次；
@@ -144,9 +184,19 @@ async function submitOrder(anchor: Element, side: Side) {
     if (!lotsInput || !limitInput) {
       return;
     }
+    // 货币对在等待期间被切走：表单已经是另一对的，这时候再写入只会在人家表单里
+    // 留下一份「A 对的价量」。写之前就放弃，连写都不写。
+    if (readTicker() !== startTicker) {
+      return;
+    }
     changeInputValue(lotsInput, lots);
     changeInputValue(limitInput, price);
     await delay(80);
+    // 写完之后再确认一次：切换可能就发生在这 80ms 里。
+    // 用 readTicker 从标题栏实时读，不用开始时缓存的节点引用。
+    if (readTicker() !== startTicker) {
+      return;
+    }
     // 这 80ms 里 React 可能已经把表单换掉：旧节点仍留着刚写进去的值，拿它比较会「校验通过」
     // 却点了新表单的提交按钮（新表单的价量还是空的）。所以校验必须重新取当前节点。
     const freshLots = findInput(anchor, LOTS_INPUT);
@@ -486,7 +536,7 @@ function overrideSetPrice(anchor: Element, form: Element) {
  * 在「发布订单」那一行挂上买入 / 卖出两枚按钮，并隐藏原生那枚只会按当前页签下单的按钮。
  * React 重建表单时会被一起清掉，由 mutationObserver 重新挂。
  */
-function mountTradeButtons(anchor: Element, form: Element) {
+function mountTradeButtons(anchor: Element, form: Element, readTicker: () => string | undefined) {
   const command = form.querySelector<HTMLElement>('[class*="forms__cmd"]');
   const native = findSubmit(anchor);
   if (!command || !native) {
@@ -516,7 +566,9 @@ function mountTradeButtons(anchor: Element, form: Element) {
     button.style.alignSelf = 'center';
     button.style.marginLeft = '4px';
     button.addEventListener('click', () => {
-      void enqueue(() => submitOrder(anchor, side));
+      // 点击这一刻就把货币对定下来：队列可能正忙，任务启动时玩家可能已经切到别的对。
+      const clickedTicker = readTicker();
+      void enqueue(() => submitOrder(anchor, side, readTicker, clickedTicker));
     });
     command.appendChild(button);
   }
@@ -530,22 +582,90 @@ function onTileReady(tile: PrunTile) {
   const anchor = tile.anchor;
   let scheduled = false;
 
+  // 从 DOM 实时读命令：tile.parameter 是激活时的快照，切命令后游戏可能复用 frame 而不重建
+  // tile，此时 parameter 不会更新。命令文本在标题栏 cmd 节点上，始终是最新的。
+  const readTicker = () => {
+    const cmd = (tile.frame.querySelector<HTMLElement>(`.${C.TileFrame.cmd}`)?.textContent ?? '')
+      .trim()
+      .toUpperCase();
+    const space = cmd.indexOf(' ');
+    return space > 0 ? cmd.slice(space + 1) : undefined;
+  };
+
+  // 顶部货币对按钮：点选走游戏原生命令切 ticker，不搬移任何 DOM。
+  // 只发一条命令：先发 null 清空表单、setTimeout 再发新命令会让游戏经历「清空→重建」
+  // 两次渲染，窗口明显闪动。游戏收到 FXPO <pair> 会自行替换表单内容，单条即可干净切换。
+  const pickPair = (pair: string) => {
+    if (pair === readTicker()) {
+      return;
+    }
+    // 窗口 ID 从磁贴元素实时读：`tile.id` 是激活时的快照（activateFrame 用 `!`
+    // 掩盖了可能为 null 的情况），磁贴激活时若还没挂 id，拿到的就是 null；
+    // 把 null 当窗口键发出去会让游戏生成标题异常的底栏按钮。读不到就不发。
+    const id = getPrunId(tile.frame.closest<HTMLElement>(`.${C.Tile.tile}`) ?? tile.frame);
+    if (!id) {
+      return;
+    }
+    dispatchClientPrunMessage(UI_TILES_CHANGE_COMMAND(id, `FXPO ${pair}`));
+  };
+
+  let mountedTicker: string | undefined;
+
+  // 当前挂着的盘口 FragmentApp。盘中切 ticker 时要显式 unmount：
+  // FragmentApp.appendTo(parent) 的卸载监听绑在 parent 上，而切 ticker 时
+  // 原生往往只替换表单、parent 本身还在，光删 DOM 不会触发卸载，
+  // 旧盘口应用会一直订阅着数据，切几次就积几个。
+  let bookApp: FragmentApp | undefined;
+
   const ensure = () => {
     const form = anchor.querySelector<HTMLElement>(`.${C.ForExPlaceOrderForm.form}`);
     const parent = form?.parentElement;
     if (!form || !parent) {
       return;
     }
-    if (parent.querySelector('[data-rp-fxpo-book]') === null) {
-      parent.style.display = 'flex';
-      parent.style.alignItems = 'flex-start';
-      // 左栏回到原生行为：占据窗口剩余宽度（与右侧盘口按比例分），过窄时允许收缩。
-      form.style.flex = '1 1 auto';
-      form.style.minWidth = '0';
-      createFragmentApp(FxOrderBook, {
-        ticker: tile.parameter,
-        onPick: (side, price, lots) => void enqueue(() => fillNative(anchor, side, price, lots)),
-      }).appendTo(parent);
+    const ticker = readTicker();
+    if (!ticker) {
+      return;
+    }
+
+    // 按钮挂在 form 与盘口那一行的外层容器（Tabs__content）里，独占一行、不被 flex 拉伸。
+    // ticker 变化、或节点被 React 重建时（切方向会重建表单与命令行），
+    // 都要把按钮与盘口补回来——不能只看 ticker 有没有变。
+    const buttonHost = parent.parentElement;
+    if (buttonHost) {
+      const pairsHost = buttonHost.querySelector('[data-rp-fxpo-pairs]');
+      const bookHost = parent.querySelector('[data-rp-fxpo-book-host]');
+      if (mountedTicker !== ticker || pairsHost === null || bookHost === null) {
+        pairsHost?.remove();
+        bookHost?.remove();
+        bookApp?.unmount();
+        bookApp = undefined;
+
+        const host = document.createElement('div');
+        host.setAttribute('data-rp-fxpo-pairs', '');
+        buttonHost.insertBefore(host, parent);
+        createFragmentApp(FxPairButtons, { current: ticker, onPick: pickPair }).appendTo(host);
+
+        parent.style.display = 'flex';
+        parent.style.alignItems = 'flex-start';
+        form.style.flex = '1 1 auto';
+        form.style.minWidth = '0';
+        // 盘口挂在自己的容器上（而不是直接挂 parent）：容器随盘口一起删除，
+        // FragmentApp 的 disconnected 监听随之失效，不会残留。
+        // 容器接替盘口原来的 flex 位置（盘口根节点自己是 flex:1 1 0）。
+        const bookContainer = document.createElement('div');
+        bookContainer.setAttribute('data-rp-fxpo-book-host', '');
+        bookContainer.style.cssText = 'display:flex;flex:1 1 0;min-width:190px;min-height:0';
+        parent.appendChild(bookContainer);
+        bookApp = createFragmentApp(FxOrderBook, {
+          ticker,
+          // 带上这一行盘口所属的 ticker：回填期间货币对被切走就放弃，别把旧盘口的价量写进新表单。
+          onPick: (side, price, lots) =>
+            void enqueue(() => fillNative(anchor, side, price, lots, ticker, readTicker)),
+        });
+        bookApp.appendTo(bookContainer);
+        mountedTicker = ticker;
+      }
     }
     // 原生页签条隐藏：方向只由买入/卖出两枚按钮决定（节点保留，程序化点击仍有效）。
     const tabBar = anchor.querySelector<HTMLElement>('[class*="Tabs__tabs"]');
@@ -554,7 +674,7 @@ function onTileReady(tile: PrunTile) {
     }
     tidyForm(anchor, form);
     overrideSetPrice(anchor, form);
-    mountTradeButtons(anchor, form);
+    mountTradeButtons(anchor, form, readTicker);
   };
 
   const scheduleEnsure = () => {
