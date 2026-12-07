@@ -9,9 +9,7 @@ import {
   isStationLine,
   getLocationLineFromAddress,
 } from '@src/infrastructure/prun-api/data/addresses';
-import RadioItem from '@src/components/forms/RadioItem.vue';
 import SearchInput from '@src/components/forms/SearchInput.vue';
-import filterToolbarStyle from '@src/components/filter-toolbar.module.css';
 import InvBar from '@src/features/XIT/FLEET/InvBar.vue';
 import PrunButton from '@src/components/PrunButton.vue';
 import BaseAlias from '@src/components/BaseAlias.vue';
@@ -19,6 +17,10 @@ import { showBuffer } from '@src/infrastructure/prun-ui/buffers';
 import { useTileState } from '@src/store/user-data-tiles';
 import { fixed0 } from '@src/utils/format';
 import fa from '@src/utils/font-awesome.module.css';
+
+const props = defineProps<{
+  toolbarTarget?: HTMLElement | null;
+}>();
 
 type InvType = 'BASE' | 'SHIP' | 'WAREHOUSE' | 'CX';
 
@@ -35,7 +37,6 @@ interface InvRow {
   type: InvType;
   label: string;
   naturalId?: string;
-  warehousePlanetId?: string;
   shipLocation?: string;
   onClickCmd: string;
 }
@@ -44,7 +45,6 @@ const showBase = useTileState('invShowBase', true);
 const showShip = useTileState('invShowShip', true);
 const showWarehouse = useTileState('invShowWarehouse', true);
 const showCx = useTileState('invShowCx', true);
-const showBaseWar = useTileState('invShowBaseWar', true);
 const locationFilter = ref('');
 const materialFilter = ref('');
 const ticker = computed(() => materialFilter.value.trim().toUpperCase());
@@ -66,18 +66,6 @@ const stock = computed(() => {
     }
   }
   return quantities;
-});
-
-const basePlanetIds = computed(() => {
-  const sites = sitesStore.all.value;
-  if (!sites) {
-    return new Set<string>();
-  }
-  return new Set(
-    sites
-      .map(site => getEntityNaturalIdFromAddress(site.address))
-      .filter((id): id is string => !!id),
-  );
 });
 
 const allRows = computed<InvRow[] | undefined>(() => {
@@ -134,7 +122,6 @@ const allRows = computed<InvRow[] | undefined>(() => {
         storeId: store.id,
         type: isCx ? 'CX' : 'WAREHOUSE',
         label,
-        warehousePlanetId: isCx ? undefined : naturalId,
         onClickCmd: `INV ${store.id.substring(0, 8)}`,
       });
     }
@@ -177,11 +164,6 @@ const filteredRows = computed(() => {
     if (row.type === 'CX' && !showCx.value) {
       return false;
     }
-    if (!showBaseWar.value && row.type === 'WAREHOUSE' && row.warehousePlanetId) {
-      if (basePlanetIds.value.has(row.warehousePlanetId)) {
-        return false;
-      }
-    }
     if (
       query &&
       !row.label.toUpperCase().includes(query) &&
@@ -201,15 +183,36 @@ const matchingTotal = computed(
 
 <template>
   <div :class="$style.layout">
-    <LoadingSpinner v-if="!filteredRows" />
-    <template v-else>
-      <div :class="[C.ComExOrdersPanel.filter, filterToolbarStyle.toolbar]">
-        <RadioItem v-model="showCx" horizontal>CX</RadioItem>
-        <RadioItem v-model="showBase" horizontal>BS</RadioItem>
-        <RadioItem v-model="showShip" horizontal>SHP</RadioItem>
-        <RadioItem v-model="showWarehouse" horizontal>WAR</RadioItem>
-        <div :class="$style.separator" />
-        <RadioItem v-model="showBaseWar" horizontal>基地仓储</RadioItem>
+    <Teleport v-if="props.toolbarTarget" :to="props.toolbarTarget">
+      <div :class="$style.fusedControls">
+        <button
+          type="button"
+          :class="[$style.chip, showCx && $style.chipOn]"
+          :aria-pressed="showCx"
+          @click="showCx = !showCx">
+          CX
+        </button>
+        <button
+          type="button"
+          :class="[$style.chip, showBase && $style.chipOn]"
+          :aria-pressed="showBase"
+          @click="showBase = !showBase">
+          BS
+        </button>
+        <button
+          type="button"
+          :class="[$style.chip, showShip && $style.chipOn]"
+          :aria-pressed="showShip"
+          @click="showShip = !showShip">
+          SHP
+        </button>
+        <button
+          type="button"
+          :class="[$style.chip, showWarehouse && $style.chipOn]"
+          :aria-pressed="showWarehouse"
+          @click="showWarehouse = !showWarehouse">
+          WAR
+        </button>
         <div :class="$style.spacer" />
         <div :class="$style.searchContainer">
           <SearchInput
@@ -227,11 +230,15 @@ const matchingTotal = computed(
             dark
             :class="[fa.solid, $style.clearButton]"
             @click="locationFilter = ''">
-            {{ '' }}
+            {{ '\uf00d' }}
           </PrunButton>
         </div>
       </div>
-      <div :class="$style.scroll">
+    </Teleport>
+
+    <LoadingSpinner v-if="!filteredRows" />
+    <div v-else :class="$style.scroll">
+      <div :class="$style.card">
         <table :class="$style.table">
           <thead>
             <tr>
@@ -243,7 +250,7 @@ const matchingTotal = computed(
           </thead>
           <tbody>
             <tr v-if="ticker && filteredRows.length === 0">
-              <td colspan="4">当前筛选范围内没有该物料。</td>
+              <td colspan="4" :class="$style.empty">当前筛选范围内没有该物料。</td>
             </tr>
             <tr v-for="row in filteredRows" :key="row.storeId" :class="$style.row">
               <td :class="$style.nameCell">
@@ -254,10 +261,14 @@ const matchingTotal = computed(
                   <template v-else>{{ row.label }}</template>
                 </span>
               </td>
-              <td :class="$style.typeCell">{{ TYPE_LABELS[row.type] }}</td>
-              <td v-if="ticker">
+              <td :class="$style.typeCell">
+                <span :class="$style.typeBadge">{{ TYPE_LABELS[row.type] }}</span>
+              </td>
+              <td v-if="ticker" :class="$style.qtyCell">
                 {{ fixed0(stock.get(row.storeId) ?? 0) }}
-                <span v-if="row.shipLocation"> · {{ row.shipLocation }}</span>
+                <span v-if="row.shipLocation" :class="$style.shipLoc">
+                  · {{ row.shipLocation }}</span
+                >
               </td>
               <td :class="$style.barCell">
                 <InvBar
@@ -269,7 +280,7 @@ const matchingTotal = computed(
           </tbody>
         </table>
       </div>
-    </template>
+    </div>
   </div>
 </template>
 
@@ -283,42 +294,63 @@ const matchingTotal = computed(
   min-height: 0;
 }
 
+.fusedControls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(148, 163, 184, 0.24);
+  background: transparent;
+  color: inherit;
+  opacity: 0.72;
+  font: inherit;
+  font-size: 11px;
+  line-height: 16px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition:
+    background 0.14s ease,
+    border-color 0.14s ease,
+    opacity 0.14s ease;
+}
+
+.chip:hover {
+  opacity: 1;
+  background: rgba(148, 163, 184, 0.1);
+}
+
+.chipOn {
+  opacity: 1;
+  font-weight: 600;
+  background: rgba(56, 189, 248, 0.14);
+  border-color: rgba(56, 189, 248, 0.42);
+  color: var(--rp-color-accent-primary, inherit);
+}
+
 .scroll {
   flex: 1 1 auto;
   min-width: 0;
   min-height: 0;
   overflow: auto;
-}
-
-/* 细窄深色滚动条（游戏/项目风格） */
-.scroll {
+  padding: 8px;
+  box-sizing: border-box;
   scrollbar-width: thin;
-  scrollbar-color: rgb(61, 74, 84) rgb(26, 33, 38);
+  scrollbar-color: rgba(148, 163, 184, 0.32) transparent;
 }
 
-.scroll::-webkit-scrollbar {
-  width: 8px;
-  height: 8px;
-}
-
-.scroll::-webkit-scrollbar-track {
-  background: rgb(26, 33, 38);
-}
-
-.scroll::-webkit-scrollbar-thumb {
-  background: rgb(61, 74, 84);
-  border-radius: 4px;
-}
-
-.scroll::-webkit-scrollbar-thumb:hover {
-  background: rgb(90, 105, 118);
-}
-
-.separator {
-  width: 1px;
-  align-self: stretch;
-  background-color: #2b485a;
-  margin: 0 0.25rem;
+.card {
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  border-radius: 7px;
+  background: rgba(128, 128, 128, 0.04);
 }
 
 .spacer {
@@ -332,22 +364,20 @@ const matchingTotal = computed(
 }
 
 .searchInput {
-  /* 与同排 RadioItem（11px）一致：原生 input 不继承字体，默认 13.3px Arial。 */
   font: inherit;
+  font-size: 11.5px;
   min-width: 0;
-  background-color: #42361d;
-  border-width: 0 0 1px;
-  border-bottom: 1px solid #8d6411;
-  color: #cccccc;
-  padding: 0 5px;
+  width: 96px;
+  background: rgba(128, 128, 128, 0.08);
+  border: 1px solid rgba(148, 163, 184, 0.26);
+  border-radius: 5px;
+  color: inherit;
+  padding: 2px 6px;
+}
 
-  &::placeholder {
-    color: #666;
-  }
-
-  &:focus {
-    outline: none;
-  }
+.searchInput:focus {
+  outline: none;
+  border-color: rgba(56, 189, 248, 0.8);
 }
 
 .clearButton {
@@ -355,7 +385,7 @@ const matchingTotal = computed(
   flex: 0 0 auto;
   justify-content: center;
   align-items: center;
-  margin-left: 2px;
+  margin-left: 3px;
   width: 18px;
   height: 18px;
   font-size: 11px;
@@ -366,13 +396,25 @@ const matchingTotal = computed(
   border-collapse: collapse;
 }
 
+.table thead tr {
+  border-bottom: 1px solid rgba(148, 163, 184, 0.24);
+  background: rgba(148, 163, 184, 0.08);
+}
+
+.table th {
+  padding: 6px 8px;
+  font-size: 11px;
+  font-weight: 600;
+}
+
 .nameCol {
-  padding: 4px 6px;
+  text-align: left;
 }
 
 .typeCol {
   width: 0;
   white-space: nowrap;
+  text-align: center;
 }
 
 .barCol {
@@ -380,18 +422,26 @@ const matchingTotal = computed(
 }
 
 .row {
-  border-bottom: 1px solid #2b485a;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.14);
+}
+
+.row:last-child {
+  border-bottom: 0;
+}
+
+.row:hover td {
+  background: rgba(148, 163, 184, 0.06);
 }
 
 .nameCell {
   width: 1px;
-  padding: 4px 6px;
+  padding: 5px 8px;
 }
 
 .nameText {
   display: block;
-  max-width: 200px;
-  font-weight: bold;
+  max-width: 210px;
+  font-weight: 600;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -399,14 +449,39 @@ const matchingTotal = computed(
 }
 
 .typeCell {
-  padding: 4px 6px;
+  padding: 5px 8px;
   text-align: center;
-  font-size: 11px;
-  font-weight: bold;
+}
+
+.typeBadge {
+  display: inline-block;
+  padding: 0 6px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 16px;
+  background: rgba(148, 163, 184, 0.14);
+  border: 1px solid rgba(148, 163, 184, 0.22);
+}
+
+.qtyCell {
+  padding: 5px 8px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.shipLoc {
+  opacity: 0.72;
 }
 
 .barCell {
-  padding: 4px 6px;
+  padding: 5px 8px;
   width: 100%;
+}
+
+.empty {
+  padding: 14px;
+  text-align: center;
+  opacity: 0.72;
 }
 </style>
