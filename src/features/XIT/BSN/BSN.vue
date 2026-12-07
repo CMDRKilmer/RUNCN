@@ -139,6 +139,58 @@ function rowKey(row: TableRow): string {
 
 const namedGroups = computed(() => describeNamedGroups(baseRows.value, limit.value));
 
+// 8 组低刺眼语义色（RGB 三元组），深浅主题均保持文字对比度。
+const GROUP_PALETTE = [
+  '56, 189, 248',
+  '52, 211, 153',
+  '251, 191, 36',
+  '167, 139, 250',
+  '244, 114, 182',
+  '45, 212, 191',
+  '251, 146, 60',
+  '129, 140, 248',
+] as const;
+
+function groupRgbFor(groupName: string): string {
+  const key = groupName.trim().toLowerCase();
+  let hash = 2166136261;
+  for (let i = 0; i < key.length; i++) {
+    hash ^= key.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return GROUP_PALETTE[(hash >>> 0) % GROUP_PALETTE.length];
+}
+
+function sectionCellStyle(section: SectionRow) {
+  if (section.sectionKind === 'group') {
+    const rgb = groupRgbFor(section.groupName);
+    return {
+      borderLeft: `3px solid rgb(${rgb})`,
+      background: `rgba(${rgb}, 0.14)`,
+    };
+  }
+  if (section.sectionKind === 'suggest') {
+    return {
+      borderLeft: '3px solid rgba(148, 163, 184, 0.5)',
+    };
+  }
+  return {
+    borderLeft: '3px solid transparent',
+  };
+}
+
+function memberAccentStyle(sectionKey: string) {
+  if (sectionKey.startsWith('g:')) {
+    const rgb = groupRgbFor(sectionKey.slice(2));
+    return {
+      borderLeft: `3px solid rgba(${rgb}, 0.55)`,
+    };
+  }
+  return {
+    borderLeft: '3px solid transparent',
+  };
+}
+
 /**
  * 拼表格行：已有分组 → 建议组合 → 未分组的落单基地，每节后面跟它的成员行。
  * 节的结构（成员、最远跳数）一律用全量算，只对「显示哪些成员」过一遍搜索过滤，
@@ -552,8 +604,13 @@ function resetFilters() {
           <tbody>
             <template v-for="row in tableRows" :key="rowKey(row)">
               <tr v-if="row.kind === 'section'">
-                <td colspan="9" :class="$style.sectionCell">
+                <td colspan="9" :class="$style.sectionCell" :style="sectionCellStyle(row.section)">
                   <div :class="$style.sectionInner">
+                    <span
+                      v-if="row.section.sectionKind === 'group'"
+                      :class="$style.groupDot"
+                      :style="{ backgroundColor: `rgb(${groupRgbFor(row.section.groupName)})` }"
+                      aria-hidden="true" />
                     <span :class="[$style.sectionTitle, row.section.over && $style.sectionOver]">
                       {{ row.section.title }}{{ row.section.over ? '（超出阈值）' : '' }}
                     </span>
@@ -608,7 +665,7 @@ function resetFilters() {
                 </td>
               </tr>
               <tr v-else>
-                <td :class="$style.nameCell">
+                <td :class="$style.nameCell" :style="memberAccentStyle(row.sectionKey)">
                   <input
                     :value="draftFor(row.base.siteId)"
                     :class="$style.ghost"
@@ -1005,6 +1062,13 @@ function resetFilters() {
   display: flex;
   align-items: center;
   gap: 6px;
+}
+
+.groupDot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex: 0 0 auto;
 }
 
 .sectionTitle {
