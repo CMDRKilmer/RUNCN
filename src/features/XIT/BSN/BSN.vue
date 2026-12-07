@@ -1,3 +1,21 @@
+<script lang="ts">
+// 模块级会话缓存：切换 FLEET 页签卸载/重建组件或多磁贴同时打开时，同一分组保持同色。
+const GOLDEN_ANGLE = 137.508;
+const groupHueBase = Math.random() * 360;
+const groupHueCache = new Map<string, number>();
+
+function groupHueFor(groupName: string): number {
+  const key = groupName.trim().toLowerCase();
+  const cached = groupHueCache.get(key);
+  if (cached !== undefined) {
+    return cached;
+  }
+  const hue = (groupHueBase + groupHueCache.size * GOLDEN_ANGLE) % 360;
+  groupHueCache.set(key, hue);
+  return hue;
+}
+</script>
+
 <script setup lang="ts">
 // 基地管理面板：一张表把所有基地摊开，按分组分节。
 //
@@ -147,21 +165,6 @@ const isDarkTheme = computed(() => {
   const def = themeById(userData.settings.theme);
   return def === undefined || def.mode === 'native' || def.dark === true;
 });
-
-const GOLDEN_ANGLE = 137.508;
-const groupHueBase = Math.random() * 360;
-const groupHueCache = new Map<string, number>();
-
-function groupHueFor(groupName: string): number {
-  const key = groupName.trim().toLowerCase();
-  const cached = groupHueCache.get(key);
-  if (cached !== undefined) {
-    return cached;
-  }
-  const hue = (groupHueBase + groupHueCache.size * GOLDEN_ANGLE) % 360;
-  groupHueCache.set(key, hue);
-  return hue;
-}
 
 function groupColorFor(groupName: string, alpha = 1): string {
   const h = groupHueFor(groupName);

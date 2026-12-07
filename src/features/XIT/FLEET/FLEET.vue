@@ -54,7 +54,7 @@ type ViewMode = 'plan' | 'chain' | 'inventory' | 'bsn';
 const defaultViewMode: ViewMode =
   xitCommand === 'BSN' || xitCommand === 'BASEALIAS' ? 'bsn' : 'plan';
 const viewMode = useTileState<ViewMode>('viewMode', defaultViewMode);
-const lastXitCommand = useTileState<string>('lastXitCommand', xitCommand);
+const lastXitCommand = useTileState<string | undefined>('lastXitCommand', undefined);
 if (lastXitCommand.value !== xitCommand) {
   lastXitCommand.value = xitCommand;
   viewMode.value = defaultViewMode;

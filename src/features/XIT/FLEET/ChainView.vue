@@ -1560,8 +1560,8 @@ watch(
 );
 // 打开面板/切回环线视图时自动校准一次：游戏里新建的航线不必先点页签。
 onMounted(() => {
-  const done = routeGeneration.takeUnhandledCompleted();
   if (!explicitGroupJump) {
+    const done = routeGeneration.takeUnhandledCompleted();
     if (done !== undefined) {
       void focusNativeRoute(done.naturalId, done.routeId);
     } else if (pendingGeneration.value !== undefined) {
@@ -2966,7 +2966,7 @@ function flightTotalText(shipId: string): string {
   color: var(--rp-skin-muted, #8a9aa8);
 }
 
-.layout .groupSelect {
+.groupSelect {
   max-width: 100%;
   margin: 0;
 }
