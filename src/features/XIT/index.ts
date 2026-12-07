@@ -45,6 +45,7 @@ import './HELP';
 import './HQUC';
 import './IND/IND';
 import './MATS';
+import './NEWS/NEWS';
 import './NOTE/NOTE';
 import './NX/NX';
 import './ORG/ORG';

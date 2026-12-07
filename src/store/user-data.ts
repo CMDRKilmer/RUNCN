@@ -129,6 +129,8 @@ export const initialUserData = deepFreeze({
     // 「是否显示隐藏蓝图」开关。显隐固定持久化，只有手动点按钮才改变。
     hiddenBlueprints: [] as string[],
     showHiddenBlueprints: false,
+    // XIT NEWS 上次已自动弹出或已确认的扩展版本号，确保同一版本只主动弹出一次。
+    lastSeenNewsVersion: undefined as string | undefined,
   },
   sorting: {} as Record<string, UserData.StoreSortingData>,
   balanceHistory: {
