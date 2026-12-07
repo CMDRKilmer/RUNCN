@@ -139,34 +139,29 @@ function rowKey(row: TableRow): string {
 
 const namedGroups = computed(() => describeNamedGroups(baseRows.value, limit.value));
 
-// 8 组低刺眼语义色（RGB 三元组），深浅主题均保持文字对比度。
-const GROUP_PALETTE = [
-  '56, 189, 248',
-  '52, 211, 153',
-  '251, 191, 36',
-  '167, 139, 250',
-  '244, 114, 182',
-  '45, 212, 191',
-  '251, 146, 60',
-  '129, 140, 248',
-] as const;
+// 黄金角（137.508°）全色相环分配 + 随机起始色相：分组再多也不易撞色，
+// 相邻分组色相差大；按组名缓存在当前会话内，编辑输入时不会闪烁跳色。
+const GOLDEN_ANGLE = 137.508;
+const groupHueBase = Math.random() * 360;
+const groupHueCache = new Map<string, number>();
 
-function groupRgbFor(groupName: string): string {
+function groupHueFor(groupName: string): number {
   const key = groupName.trim().toLowerCase();
-  let hash = 2166136261;
-  for (let i = 0; i < key.length; i++) {
-    hash ^= key.charCodeAt(i);
-    hash = Math.imul(hash, 16777619);
+  const cached = groupHueCache.get(key);
+  if (cached !== undefined) {
+    return cached;
   }
-  return GROUP_PALETTE[(hash >>> 0) % GROUP_PALETTE.length];
+  const hue = (groupHueBase + groupHueCache.size * GOLDEN_ANGLE) % 360;
+  groupHueCache.set(key, hue);
+  return hue;
 }
 
 function sectionCellStyle(section: SectionRow) {
   if (section.sectionKind === 'group') {
-    const rgb = groupRgbFor(section.groupName);
+    const h = groupHueFor(section.groupName);
     return {
-      borderLeft: `3px solid rgb(${rgb})`,
-      background: `rgba(${rgb}, 0.14)`,
+      borderLeft: `3px solid hsl(${h} 72% 58%)`,
+      background: `hsl(${h} 72% 58% / 0.14)`,
     };
   }
   if (section.sectionKind === 'suggest') {
@@ -181,9 +176,9 @@ function sectionCellStyle(section: SectionRow) {
 
 function memberAccentStyle(sectionKey: string) {
   if (sectionKey.startsWith('g:')) {
-    const rgb = groupRgbFor(sectionKey.slice(2));
+    const h = groupHueFor(sectionKey.slice(2));
     return {
-      borderLeft: `3px solid rgba(${rgb}, 0.55)`,
+      borderLeft: `3px solid hsl(${h} 72% 58% / 0.55)`,
     };
   }
   return {
@@ -609,7 +604,9 @@ function resetFilters() {
                     <span
                       v-if="row.section.sectionKind === 'group'"
                       :class="$style.groupDot"
-                      :style="{ backgroundColor: `rgb(${groupRgbFor(row.section.groupName)})` }"
+                      :style="{
+                        backgroundColor: `hsl(${groupHueFor(row.section.groupName)} 72% 58%)`,
+                      }"
                       aria-hidden="true" />
                     <span :class="[$style.sectionTitle, row.section.over && $style.sectionOver]">
                       {{ row.section.title }}{{ row.section.over ? '（超出阈值）' : '' }}
