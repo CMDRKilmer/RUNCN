@@ -14,6 +14,27 @@ function isSafeHttpUrl(url: string) {
   return /^https?:\/\/\S+$/i.test(url);
 }
 
+// 查找 Markdown 链接目标 `(... )` 对应的结束右括号，保留 URL 内的成对括号并忽略转义字符。
+function findClosingLinkParen(input: string, openParenIndex: number): number {
+  let depth = 1;
+  for (let i = openParenIndex + 1; i < input.length; i++) {
+    const ch = input[i];
+    if (ch === '\\') {
+      i += 1;
+      continue;
+    }
+    if (ch === '(') {
+      depth += 1;
+    } else if (ch === ')') {
+      depth -= 1;
+      if (depth === 0) {
+        return i;
+      }
+    }
+  }
+  return -1;
+}
+
 // 解析行内语法：行内代码、粗体、安全 http/https 链接。
 export function parseInlineMarkdown(input: string): MarkdownInline[] {
   const result: MarkdownInline[] = [];
@@ -55,7 +76,7 @@ export function parseInlineMarkdown(input: string): MarkdownInline[] {
     if (input[i] === '[') {
       const closeBracket = input.indexOf(']', i + 1);
       if (closeBracket !== -1 && input[closeBracket + 1] === '(') {
-        const closeParen = input.indexOf(')', closeBracket + 2);
+        const closeParen = findClosingLinkParen(input, closeBracket + 1);
         if (closeParen !== -1) {
           const label = input.slice(i + 1, closeBracket);
           const href = input.slice(closeBracket + 2, closeParen).trim();

@@ -245,45 +245,50 @@ export async function fetchReleases(options?: {
   }
 
   const doFetch = options?.fetchImpl ?? fetch;
-  const task = (async (): Promise<ReleasesFetchResult> => {
-    try {
-      const response = await doFetch(REPO_RELEASES_API_URL, {
-        headers: {
-          Accept: 'application/vnd.github+json',
-        },
-      });
-      if (!response.ok) {
-        throw new Error(`HTTP ${response.status} ${response.statusText}`.trim());
-      }
-      const data: unknown = await response.json();
-      const releases = parseRawReleases(data);
-      const nextCache: CachedReleases = {
-        fetchedAt: now,
-        fetchedForVersion: currentVersion,
-        releases,
-      };
-      memoryCache = nextCache;
-      writeStorageCache(nextCache);
-      return {
-        releases,
-        fetchedAt: now,
-        fromCache: false,
-      };
-    } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
-      if (cached !== undefined) {
-        return {
-          releases: cached.releases,
-          fetchedAt: cached.fetchedAt,
-          fromCache: true,
-          error: message,
+  // 先登记 inflight，再在微任务中调用 doFetch，避免同步抛错先触发 finally 导致失败任务滞留。
+  const task: Promise<ReleasesFetchResult> = Promise.resolve()
+    .then(async (): Promise<ReleasesFetchResult> => {
+      try {
+        const response = await doFetch(REPO_RELEASES_API_URL, {
+          headers: {
+            Accept: 'application/vnd.github+json',
+          },
+        });
+        if (!response.ok) {
+          throw new Error(`HTTP ${response.status} ${response.statusText}`.trim());
+        }
+        const data: unknown = await response.json();
+        const releases = parseRawReleases(data);
+        const nextCache: CachedReleases = {
+          fetchedAt: now,
+          fetchedForVersion: currentVersion,
+          releases,
         };
+        memoryCache = nextCache;
+        writeStorageCache(nextCache);
+        return {
+          releases,
+          fetchedAt: now,
+          fromCache: false,
+        };
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        if (cached !== undefined) {
+          return {
+            releases: cached.releases,
+            fetchedAt: cached.fetchedAt,
+            fromCache: true,
+            error: message,
+          };
+        }
+        throw err instanceof Error ? err : new Error(message);
       }
-      throw err instanceof Error ? err : new Error(message);
-    } finally {
-      inflight = undefined;
-    }
-  })();
+    })
+    .finally(() => {
+      if (inflight === task) {
+        inflight = undefined;
+      }
+    });
 
   inflight = task;
   return task;
