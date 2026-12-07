@@ -37,7 +37,6 @@ interface InvRow {
   type: InvType;
   label: string;
   naturalId?: string;
-  warehousePlanetId?: string;
   shipLocation?: string;
   onClickCmd: string;
 }
@@ -46,7 +45,6 @@ const showBase = useTileState('invShowBase', true);
 const showShip = useTileState('invShowShip', true);
 const showWarehouse = useTileState('invShowWarehouse', true);
 const showCx = useTileState('invShowCx', true);
-const showBaseWar = useTileState('invShowBaseWar', true);
 const locationFilter = ref('');
 const materialFilter = ref('');
 const ticker = computed(() => materialFilter.value.trim().toUpperCase());
@@ -68,18 +66,6 @@ const stock = computed(() => {
     }
   }
   return quantities;
-});
-
-const basePlanetIds = computed(() => {
-  const sites = sitesStore.all.value;
-  if (!sites) {
-    return new Set<string>();
-  }
-  return new Set(
-    sites
-      .map(site => getEntityNaturalIdFromAddress(site.address))
-      .filter((id): id is string => !!id),
-  );
 });
 
 const allRows = computed<InvRow[] | undefined>(() => {
@@ -136,7 +122,6 @@ const allRows = computed<InvRow[] | undefined>(() => {
         storeId: store.id,
         type: isCx ? 'CX' : 'WAREHOUSE',
         label,
-        warehousePlanetId: isCx ? undefined : naturalId,
         onClickCmd: `INV ${store.id.substring(0, 8)}`,
       });
     }
@@ -178,11 +163,6 @@ const filteredRows = computed(() => {
     }
     if (row.type === 'CX' && !showCx.value) {
       return false;
-    }
-    if (!showBaseWar.value && row.type === 'WAREHOUSE' && row.warehousePlanetId) {
-      if (basePlanetIds.value.has(row.warehousePlanetId)) {
-        return false;
-      }
     }
     if (
       query &&
@@ -232,14 +212,6 @@ const matchingTotal = computed(
           :aria-pressed="showWarehouse"
           @click="showWarehouse = !showWarehouse">
           WAR
-        </button>
-        <div :class="$style.separator" />
-        <button
-          type="button"
-          :class="[$style.chip, showBaseWar && $style.chipOn]"
-          :aria-pressed="showBaseWar"
-          @click="showBaseWar = !showBaseWar">
-          基地仓储
         </button>
         <div :class="$style.spacer" />
         <div :class="$style.searchContainer">
@@ -379,13 +351,6 @@ const matchingTotal = computed(
   border: 1px solid rgba(148, 163, 184, 0.22);
   border-radius: 7px;
   background: rgba(128, 128, 128, 0.04);
-}
-
-.separator {
-  width: 1px;
-  height: 16px;
-  background: rgba(148, 163, 184, 0.26);
-  margin: 0 2px;
 }
 
 .spacer {
