@@ -75,6 +75,7 @@ const categoryMap: Record<string, string> = {
   SET: '系统与设置',
   START: '系统与设置',
   HELP: '系统与设置',
+  NEWS: '系统与设置',
   DNOT: '系统与设置',
   SORT: '系统与设置',
   // WEB 快捷方式

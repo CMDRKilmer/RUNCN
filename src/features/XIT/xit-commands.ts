@@ -5,8 +5,10 @@ import { isEmpty } from 'ts-extras';
 import { xitParametersKey } from '@src/hooks/use-xit-parameters';
 import { xitCommandKey } from '@src/hooks/use-xit-command';
 import { userData } from '@src/store/user-data';
+import { saveUserData } from '@src/infrastructure/storage/user-data-serializer';
 import { showBuffer } from '@src/infrastructure/prun-ui/buffers';
 import { tileKey } from '@src/hooks/use-tile';
+import { decideNewsPopup } from '@src/features/XIT/NEWS/news-popup';
 
 function onTileReady(tile: PrunTile) {
   let rawParameter = tile.parameter;
@@ -82,7 +84,23 @@ function onTileReady(tile: PrunTile) {
 
 export function initializeXitCommands() {
   tiles.observe('XIT', onTileReady);
+  const newsDecision = decideNewsPopup(
+    config.version,
+    userData.settings.lastSeenNewsVersion,
+    userData.settings.mode,
+  );
+  if (
+    newsDecision.nextSeenVersion.length > 0 &&
+    userData.settings.lastSeenNewsVersion !== newsDecision.nextSeenVersion
+  ) {
+    userData.settings.lastSeenNewsVersion = newsDecision.nextSeenVersion;
+    void saveUserData();
+  }
   if (userData.settings.mode === undefined) {
     setTimeout(() => showBuffer('XIT START'), 1000);
+    return;
+  }
+  if (newsDecision.shouldPopup) {
+    setTimeout(() => showBuffer('XIT NEWS'), 1000);
   }
 }

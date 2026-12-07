@@ -1,0 +1,254 @@
+// 用法：node --experimental-strip-types scripts/verify-news.mjs
+// XIT NEWS 真实模块回归（news-popup.ts / parse-release-markdown.ts / news-service.ts）。
+// 退出码：0 = 全通过（末行 PASS n/n）；1 = 有失败（FAIL <场景> expected=… actual=…）。
+//
+// 覆盖（7 个场景）：① 首次安装（mode 未选）不弹 NEWS 且记下当前版本；
+//      ② 已有用户版本变更弹一次、同版本不再弹；③ 空版本号不弹；
+//      ④ Markdown 标题/列表/粗体嵌套行内代码/引用/安全链接解析，拒绝 javascript: 链接；
+//      ⑤ Releases 过滤 draft 并归一化字段；⑥ 15 分钟 TTL 缓存与并发去重、force 强制刷新；
+//      ⑦ 刷新失败时回退缓存并附带错误信息，无缓存时抛错。
+// 局限：fetch 与 localStorage 由用例注入，不触发真实 GitHub API 请求，也不覆盖 Vue 渲染。
+
+import { decideNewsPopup } from '../src/features/XIT/NEWS/news-popup.ts';
+import { parseReleaseMarkdown } from '../src/features/XIT/NEWS/parse-release-markdown.ts';
+import {
+  clearReleasesCache,
+  fetchReleases,
+  isSameVersion,
+} from '../src/features/XIT/NEWS/news-service.ts';
+
+const summary = { pass: 0, fail: 0 };
+
+async function check(name, fn) {
+  const failures = [];
+  try {
+    await fn(failures);
+  } catch (e) {
+    failures.push(`抛出异常 ${String(e)}`);
+  }
+  if (failures.length === 0) {
+    summary.pass++;
+    console.log(`PASS ${name}`);
+  } else {
+    summary.fail++;
+    console.log(`FAIL ${name} ${failures.join(' | ')}`);
+  }
+}
+
+function expectEqual(failures, label, expected, actual) {
+  const e = JSON.stringify(expected);
+  const a = JSON.stringify(actual);
+  if (e !== a) {
+    failures.push(`${label} expected=${e} actual=${a}`);
+  }
+}
+
+const storageMap = new Map();
+globalThis.localStorage = {
+  getItem: key => (storageMap.has(key) ? storageMap.get(key) : null),
+  setItem: (key, value) => {
+    storageMap.set(key, String(value));
+  },
+  removeItem: key => {
+    storageMap.delete(key);
+  },
+};
+
+await check('弹出判定：首次安装不弹 NEWS 且记下当前版本', failures => {
+  const res = decideNewsPopup('26.12.7', undefined, undefined);
+  expectEqual(failures, 'shouldPopup', false, res.shouldPopup);
+  expectEqual(failures, 'nextSeenVersion', '26.12.7', res.nextSeenVersion);
+});
+
+await check('弹出判定：版本更新弹一次，同版本不再弹', failures => {
+  const first = decideNewsPopup('26.12.7', '26.12.6', 'FULL');
+  expectEqual(failures, 'upgraded.shouldPopup', true, first.shouldPopup);
+  expectEqual(failures, 'upgraded.nextSeenVersion', '26.12.7', first.nextSeenVersion);
+
+  const second = decideNewsPopup('26.12.7', first.nextSeenVersion, 'FULL');
+  expectEqual(failures, 'same.shouldPopup', false, second.shouldPopup);
+
+  const legacyUpgrade = decideNewsPopup('26.12.7', undefined, 'BASIC');
+  expectEqual(failures, 'legacyUpgrade.shouldPopup', true, legacyUpgrade.shouldPopup);
+});
+
+await check('弹出判定：空版本号不弹', failures => {
+  const res = decideNewsPopup('', '26.12.6', 'FULL');
+  expectEqual(failures, 'shouldPopup', false, res.shouldPopup);
+  expectEqual(failures, 'nextSeenVersion', '26.12.6', res.nextSeenVersion);
+});
+
+await check('Markdown 解析：标题、列表、嵌套粗体代码、引用与链接安全过滤', failures => {
+  const md = [
+    '### ✨ Features',
+    '',
+    '- **`XIT/BURN`** 新增 [说明](https://example.com/doc) 与 [恶意](javascript:alert(1))',
+    '- 普通条目',
+    '',
+    '> 提示内容',
+    '',
+    '---',
+    '段落正文',
+  ].join('\n');
+  const blocks = parseReleaseMarkdown(md);
+  expectEqual(failures, 'blockCount', 4, blocks.length);
+  expectEqual(failures, 'block0.type', 'heading', blocks[0].type);
+  expectEqual(failures, 'block1.type', 'list', blocks[1].type);
+  expectEqual(failures, 'block1.items.length', 2, blocks[1].items.length);
+  expectEqual(
+    failures,
+    'boldNestedCode',
+    { type: 'bold', children: [{ type: 'code', text: 'XIT/BURN' }] },
+    blocks[1].items[0][0],
+  );
+  const hasSafeLink = blocks[1].items[0].some(
+    x => x.type === 'link' && x.href === 'https://example.com/doc',
+  );
+  const hasUnsafeLink = blocks[1].items[0].some(
+    x => x.type === 'link' && x.href.startsWith('javascript:'),
+  );
+  expectEqual(failures, 'hasSafeLink', true, hasSafeLink);
+  expectEqual(failures, 'hasUnsafeLink', false, hasUnsafeLink);
+  expectEqual(failures, 'block2.type', 'quote', blocks[2].type);
+  expectEqual(failures, 'block3.type', 'paragraph', blocks[3].type);
+});
+
+await check('Releases 拉取：过滤 draft 并规范版本号对比', async failures => {
+  clearReleasesCache();
+  storageMap.clear();
+  let calls = 0;
+  const mockFetch = async () => {
+    calls++;
+    return {
+      ok: true,
+      status: 200,
+      statusText: 'OK',
+      json: async () => [
+        {
+          id: 1,
+          tag_name: '26.12.7',
+          name: '琉璃小工具 26.12.7',
+          body: '### Features\n- 新增 NEWS',
+          published_at: '2026-12-07T03:00:00Z',
+          html_url: 'https://github.com/CMDRKilmer/RUNCN/releases/tag/26.12.7',
+          draft: false,
+          prerelease: false,
+        },
+        {
+          id: 2,
+          tag_name: '26.12.8-draft',
+          name: '草稿',
+          body: '草稿内容',
+          published_at: '2026-12-08T00:00:00Z',
+          html_url: 'https://github.com/CMDRKilmer/RUNCN/releases/tag/26.12.8-draft',
+          draft: true,
+          prerelease: false,
+        },
+      ],
+    };
+  };
+  const result = await fetchReleases({ now: 1000, fetchImpl: mockFetch });
+  expectEqual(failures, 'calls', 1, calls);
+  expectEqual(failures, 'fromCache', false, result.fromCache);
+  expectEqual(failures, 'length', 1, result.releases.length);
+  expectEqual(failures, 'tag', '26.12.7', result.releases[0].tag);
+  expectEqual(failures, 'isSameVersion', true, isSameVersion('v26.12.7', '26.12.7'));
+});
+
+await check('Releases 缓存：TTL 内命中缓存、并发去重、force 强刷', async failures => {
+  clearReleasesCache();
+  storageMap.clear();
+  let calls = 0;
+  const mockFetch = async () => {
+    calls++;
+    await new Promise(resolve => setTimeout(resolve, 10));
+    return {
+      ok: true,
+      status: 200,
+      statusText: 'OK',
+      json: async () => [
+        {
+          id: 10 + calls,
+          tag_name: `26.12.${calls}`,
+          name: `Release ${calls}`,
+          body: 'ok',
+          published_at: '2026-12-07T00:00:00Z',
+          html_url: 'https://github.com/CMDRKilmer/RUNCN/releases/tag/26.12.1',
+          draft: false,
+          prerelease: false,
+        },
+      ],
+    };
+  };
+
+  const [r1, r2] = await Promise.all([
+    fetchReleases({ now: 1000, fetchImpl: mockFetch }),
+    fetchReleases({ now: 1000, fetchImpl: mockFetch }),
+  ]);
+  expectEqual(failures, 'concurrentCalls', 1, calls);
+  expectEqual(failures, 'r1.tag', '26.12.1', r1.releases[0].tag);
+  expectEqual(failures, 'r2.tag', '26.12.1', r2.releases[0].tag);
+
+  const cached = await fetchReleases({ now: 1000 + 60_000, fetchImpl: mockFetch });
+  expectEqual(failures, 'cachedCalls', 1, calls);
+  expectEqual(failures, 'cached.fromCache', true, cached.fromCache);
+
+  const forced = await fetchReleases({ force: true, now: 1000 + 120_000, fetchImpl: mockFetch });
+  expectEqual(failures, 'forcedCalls', 2, calls);
+  expectEqual(failures, 'forced.fromCache', false, forced.fromCache);
+  expectEqual(failures, 'forced.tag', '26.12.2', forced.releases[0].tag);
+});
+
+await check('Releases 失败回退：有缓存时保留缓存并报错，无缓存时抛错', async failures => {
+  clearReleasesCache();
+  storageMap.clear();
+  const failFetch = async () => ({
+    ok: false,
+    status: 403,
+    statusText: 'Forbidden',
+    json: async () => ({}),
+  });
+
+  let threw = false;
+  try {
+    await fetchReleases({ now: 1000, fetchImpl: failFetch });
+  } catch {
+    threw = true;
+  }
+  expectEqual(failures, 'noCacheThrows', true, threw);
+
+  const okFetch = async () => ({
+    ok: true,
+    status: 200,
+    statusText: 'OK',
+    json: async () => [
+      {
+        id: 99,
+        tag_name: '26.12.6',
+        name: '26.12.6',
+        body: 'cached body',
+        published_at: '2026-12-06T00:00:00Z',
+        html_url: 'https://github.com/CMDRKilmer/RUNCN/releases/tag/26.12.6',
+        draft: false,
+        prerelease: false,
+      },
+    ],
+  });
+  await fetchReleases({ now: 1000, fetchImpl: okFetch });
+
+  const fallback = await fetchReleases({ force: true, now: 2000, fetchImpl: failFetch });
+  expectEqual(failures, 'fallback.fromCache', true, fallback.fromCache);
+  expectEqual(failures, 'fallback.tag', '26.12.6', fallback.releases[0].tag);
+  expectEqual(
+    failures,
+    'fallback.hasError',
+    true,
+    typeof fallback.error === 'string' && fallback.error.includes('403'),
+  );
+});
+
+const total = summary.pass + summary.fail;
+console.log(`PASS ${summary.pass}/${total}`);
+if (summary.fail > 0) {
+  process.exit(1);
+}

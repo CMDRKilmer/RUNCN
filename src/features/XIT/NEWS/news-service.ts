@@ -1,0 +1,215 @@
+export const REPO_RELEASES_API_URL =
+  'https://api.github.com/repos/CMDRKilmer/RUNCN/releases?per_page=20';
+export const REPO_RELEASES_PAGE_URL = 'https://github.com/CMDRKilmer/RUNCN/releases';
+
+const CACHE_KEY = 'rprun.news.releases.v1';
+const CACHE_TTL_MS = 15 * 60 * 1000;
+
+export interface ReleaseNote {
+  id: number;
+  tag: string;
+  title: string;
+  body: string;
+  publishedAt: string;
+  url: string;
+  prerelease: boolean;
+}
+
+export interface ReleasesFetchResult {
+  releases: ReleaseNote[];
+  fetchedAt: number;
+  fromCache: boolean;
+  error?: string;
+}
+
+interface RawGitHubRelease {
+  id?: unknown;
+  tag_name?: unknown;
+  name?: unknown;
+  body?: unknown;
+  published_at?: unknown;
+  created_at?: unknown;
+  html_url?: unknown;
+  draft?: unknown;
+  prerelease?: unknown;
+}
+
+interface CachedReleases {
+  fetchedAt: number;
+  releases: ReleaseNote[];
+}
+
+let memoryCache: CachedReleases | undefined;
+let inflight: Promise<ReleasesFetchResult> | undefined;
+
+export function normalizeTag(tag: string) {
+  return tag.trim().replace(/^v/i, '');
+}
+
+export function isSameVersion(a: string, b: string) {
+  return normalizeTag(a) === normalizeTag(b);
+}
+
+function parseRawReleases(data: unknown): ReleaseNote[] {
+  if (!Array.isArray(data)) {
+    throw new Error('GitHub Releases 响应格式异常');
+  }
+  const releases: ReleaseNote[] = [];
+  for (const item of data as RawGitHubRelease[]) {
+    if (item === null || typeof item !== 'object') {
+      continue;
+    }
+    if (item.draft === true) {
+      continue;
+    }
+    const tag = typeof item.tag_name === 'string' ? item.tag_name.trim() : '';
+    if (tag.length === 0) {
+      continue;
+    }
+    const id = typeof item.id === 'number' ? item.id : releases.length + 1;
+    const rawName = typeof item.name === 'string' ? item.name.trim() : '';
+    const title = rawName.length > 0 ? rawName : tag;
+    const body = typeof item.body === 'string' ? item.body : '';
+    const publishedAt =
+      typeof item.published_at === 'string' && item.published_at.length > 0
+        ? item.published_at
+        : typeof item.created_at === 'string'
+          ? item.created_at
+          : '';
+    const url =
+      typeof item.html_url === 'string' && /^https?:\/\//i.test(item.html_url)
+        ? item.html_url
+        : REPO_RELEASES_PAGE_URL;
+    releases.push({
+      id,
+      tag,
+      title,
+      body,
+      publishedAt,
+      url,
+      prerelease: item.prerelease === true,
+    });
+  }
+  return releases;
+}
+
+function readStorageCache(): CachedReleases | undefined {
+  try {
+    if (typeof localStorage === 'undefined') {
+      return undefined;
+    }
+    const raw = localStorage.getItem(CACHE_KEY);
+    if (raw === null) {
+      return undefined;
+    }
+    const parsed = JSON.parse(raw) as Partial<CachedReleases>;
+    if (typeof parsed.fetchedAt !== 'number' || !Array.isArray(parsed.releases)) {
+      return undefined;
+    }
+    return {
+      fetchedAt: parsed.fetchedAt,
+      releases: parsed.releases,
+    };
+  } catch {
+    return undefined;
+  }
+}
+
+function writeStorageCache(cache: CachedReleases) {
+  try {
+    if (typeof localStorage === 'undefined') {
+      return;
+    }
+    localStorage.setItem(CACHE_KEY, JSON.stringify(cache));
+  } catch {
+    // 忽略配额或隐私模式存储错误。
+  }
+}
+
+export function getCachedReleases(): CachedReleases | undefined {
+  if (memoryCache !== undefined) {
+    return memoryCache;
+  }
+  const stored = readStorageCache();
+  if (stored !== undefined) {
+    memoryCache = stored;
+  }
+  return memoryCache;
+}
+
+export function clearReleasesCache() {
+  memoryCache = undefined;
+  inflight = undefined;
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.removeItem(CACHE_KEY);
+    }
+  } catch {
+    // 忽略清理异常。
+  }
+}
+
+export async function fetchReleases(options?: {
+  force?: boolean;
+  now?: number;
+  fetchImpl?: typeof fetch;
+}): Promise<ReleasesFetchResult> {
+  const force = options?.force === true;
+  const now = options?.now ?? Date.now();
+  const cached = getCachedReleases();
+
+  if (!force && cached !== undefined && now - cached.fetchedAt < CACHE_TTL_MS) {
+    return {
+      releases: cached.releases,
+      fetchedAt: cached.fetchedAt,
+      fromCache: true,
+    };
+  }
+
+  if (inflight !== undefined) {
+    return inflight;
+  }
+
+  const doFetch = options?.fetchImpl ?? fetch;
+  const task = (async (): Promise<ReleasesFetchResult> => {
+    try {
+      const response = await doFetch(REPO_RELEASES_API_URL, {
+        headers: {
+          Accept: 'application/vnd.github+json',
+        },
+      });
+      if (!response.ok) {
+        throw new Error(`HTTP ${response.status} ${response.statusText}`.trim());
+      }
+      const data: unknown = await response.json();
+      const releases = parseRawReleases(data);
+      const nextCache: CachedReleases = {
+        fetchedAt: now,
+        releases,
+      };
+      memoryCache = nextCache;
+      writeStorageCache(nextCache);
+      return {
+        releases,
+        fetchedAt: now,
+        fromCache: false,
+      };
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      if (cached !== undefined) {
+        return {
+          releases: cached.releases,
+          fetchedAt: cached.fetchedAt,
+          fromCache: true,
+          error: message,
+        };
+      }
+      throw err instanceof Error ? err : new Error(message);
+    } finally {
+      inflight = undefined;
+    }
+  })();
+
+  inflight = task;
+  return task;
+}
