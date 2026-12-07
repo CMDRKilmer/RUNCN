@@ -5,7 +5,7 @@ import { exchangesStore } from '@src/infrastructure/prun-api/data/exchanges';
 import { materialsStore } from '@src/infrastructure/prun-api/data/materials';
 import { getEntityNaturalIdFromAddress } from '@src/infrastructure/prun-api/data/addresses';
 import { newContractDraftToGenerator } from '@src/features/XIT/CONTGEN/new-and-fill';
-import { queueTickersForSell } from '@src/features/XIT/SELL/drag-import';
+import { queueTickersForSell, whenSellImportConsumed } from '@src/features/XIT/SELL/drag-import';
 import { showBuffer } from '@src/infrastructure/prun-ui/buffers';
 import { mountOnce } from '@src/utils/mount-ui-once';
 import { userData } from '@src/store/user-data';
@@ -148,21 +148,30 @@ async function sendToContractGenerator(items: PickedItem[], location: string) {
 /**
  * 内嵌合同生成器是否可用。
  *
- * `contd-embed-contgen` 是 advanced 功能：BASIC 模式下不加载，玩家也能在功能
- * 列表里禁掉。这两种情况下「发送到合同草案」写进去的数据没人消费，玩家只会
- * 看到一张空草案——所以这种情况下要禁用菜单项并说清原因，不能装作能发。
+ * 查的是**本次会话实际加载了没有**（`features.loaded`），不是配置里是否启用。
+ * 两者的差别在「改完设置还没重启」那段窗口期真实存在：玩家启动时禁用了
+ * `contd-embed-contgen`，随后在设置里打开，`userData.settings.disabled` 立刻
+ * 变了，但功能要重启才会真的加载。这段期间如果按配置判断，菜单会放行发送，
+ * 数据却没人消费，玩家只看到一张空草案。
  */
 function isEmbeddedGeneratorAvailable() {
-  const id = 'contd-embed-contgen';
-  const feature = features.registry.find(x => x.id === id);
-  if (!feature) {
-    return false;
-  }
-  if (userData.settings.mode !== 'FULL' && feature.advanced) {
-    return false;
-  }
-  return feature.hidden || !userData.settings.disabled.includes(id);
+  return features.loaded.has('contd-embed-contgen');
 }
+
+/**
+ * 投递队列。
+ *
+ * `showBuffer` 在拿创建锁**之前**检查已有窗口，拿锁之后不再复查。两次投递挤在
+ * 一起时（第一次的浮窗还没注册），两次都会走到「点新建」这一步，于是开出两个
+ * 浮窗，后一次还会覆盖共享缓存。
+ *
+ * 把「写缓存 → 开窗 → 等目标面板接走」串成一串就不会：第二次必然在第一个浮窗
+ * 已经消费完之后才开始，那时 `showBuffer` 能正常找到并复用该浮窗。
+ */
+let sellDeliveryQueue: Promise<unknown> = Promise.resolve();
+
+/** 等消费的上限。目标面板异常时不能把队列永久卡死。 */
+const SELL_DELIVERY_TIMEOUT = 3000;
 
 /**
  * 发送到 XIT SELL（批量交易所销售）。
@@ -179,12 +188,27 @@ function sendToSellPane(items: PickedItem[], exchangeCode: string | undefined) {
       amounts[item.ticker] = item.amount;
     }
   }
-  queueTickersForSell(
-    items.map(x => x.ticker),
-    amounts,
-    exchangeCode,
+  const tickers = items.map(x => x.ticker);
+
+  const run = sellDeliveryQueue.then(async () => {
+    // 先注册等待者再写缓存：面板可能在 showBuffer 之前就响应事件并取走数据，
+    // 反过来的话就等不到这次通知了。
+    const consumed = whenSellImportConsumed();
+    queueTickersForSell(tickers, amounts, exchangeCode);
+    await showBuffer('XIT SELL');
+    await Promise.race([
+      consumed,
+      new Promise<void>(resolve => setTimeout(resolve, SELL_DELIVERY_TIMEOUT)),
+    ]);
+  });
+  // 前一次失败不能卡住后面的投递。
+  sellDeliveryQueue = run.then(
+    () => undefined,
+    () => undefined,
   );
-  void showBuffer('XIT SELL');
+  void run.catch(error => {
+    console.error('[INV 右键 → XIT SELL] 失败：', error);
+  });
 }
 
 /**
@@ -202,15 +226,18 @@ function openMenu(
   exchangeCode: string | undefined,
 ) {
   const totalKinds = items.length;
-  const hint = totalKinds > 1 ? `${totalKinds} 种物料` : (items[0]?.ticker ?? '');
+  // 只在多选时提示数量。单选时那个物料就在网格里亮着，再写一遍 ticker 是噪音；
+  // 来源交易所也能从 INV 标题看出来，同样不占菜单位置。
+  const countHint = totalKinds > 1 ? `${totalKinds} 种物料` : '';
 
   const generatorAvailable = isEmbeddedGeneratorAvailable();
   const contractDisabled = location === undefined || !generatorAvailable;
+  // 禁用时原因必须写清楚（那是玩家做决定需要的信息），正常时只挂数量。
   const contractHint = !generatorAvailable
     ? '需在 FULL 模式并启用内嵌合同生成器'
     : location === undefined
       ? '该库存不在基地或仓库，取不到星球'
-      : hint;
+      : countHint;
 
   const menuItems: ContextMenuItem[] = [
     {
@@ -226,9 +253,9 @@ function openMenu(
     },
     {
       id: 'sell',
+      // 交易所不显示，但必须继续传给面板 —— 它决定卖在哪个交易所。
       label: '发送到CX批量售卖',
-      // 只有交易所仓库的 INV 才有确定交易所；基地 / 船舱库存发送后由面板自己处理。
-      hint: exchangeCode ? `${hint} · ${exchangeCode}` : hint,
+      hint: countHint,
       onSelect: () => sendToSellPane(items, exchangeCode),
     },
   ];
@@ -269,15 +296,17 @@ function onTileReady(tile: PrunTile) {
         if (!(target instanceof Element)) {
           return;
         }
-        const icon = target.closest(`.${C.ColoredIcon.container}`);
-        if (!icon) {
+        // 命中范围取整个物品格子，不是图标。数量角标、物品名、格子内边距都是
+        // 图标容器的兄弟节点，只认图标的话在那些位置右键会漏给浏览器原生菜单。
+        const hitItem = target.closest(`[class*="${C.GridItemView.container}"]`);
+        if (!hitItem) {
           return;
         }
         const grid = tile.frame.querySelector<HTMLElement>(`[class*="${C.InventoryView.grid}"]`);
-        if (!grid || readTicker(icon) === undefined) {
+        // 必须是本磁贴网格里的物品；readItem 会自己校验库不库里认不认得这个 ticker。
+        if (!grid || !grid.contains(hitItem)) {
           return;
         }
-        const hitItem = icon.closest(`[class*="${C.GridItemView.container}"]`);
         const items = collectItems(grid, hitItem).slice(0, MAX_ITEMS);
         if (items.length === 0) {
           return;

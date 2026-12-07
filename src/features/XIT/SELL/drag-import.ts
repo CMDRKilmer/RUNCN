@@ -24,6 +24,31 @@ let draggedExchange: string | undefined;
 export const SELL_IMPORT_EVENT = 'rp-sell-import';
 
 /**
+ * 「缓存被取走」的等待者。
+ *
+ * 投递方需要知道这一份数据什么时候真被接走了：`showBuffer` 在拿创建锁**之前**
+ * 检查已有窗口，拿锁之后不再复查，所以两次投递挤在一起会各开一个浮窗，后一次
+ * 还会覆盖共享缓存。投递方靠这个信号把「写入缓存 → 开窗 → 等消费」串成一串，
+ * 第二次必然发生在第一个浮窗已经就绪之后，就不会重复开窗。
+ */
+let consumeWaiters: Array<() => void> = [];
+
+/** 注册一次「下一份缓存被消费」的通知。 */
+export function whenSellImportConsumed(): Promise<void> {
+  return new Promise(resolve => {
+    consumeWaiters.push(resolve);
+  });
+}
+
+function notifySellImportConsumed() {
+  const waiters = consumeWaiters;
+  consumeWaiters = [];
+  for (const resolve of waiters) {
+    resolve();
+  }
+}
+
+/**
  * 非拖拽的编程式入口：INV 右键「发送到 XIT SELL」把选中物料塞进来。
  * 与 dragstart 共用同一份缓存，SELL 面板挂载时 consumeDraggedTickers() 照常读取。
  * 同时广播事件：面板可能已经开着（showBuffer 会复用它、不重新挂载），
@@ -81,6 +106,10 @@ function onDragStart(event: DragEvent) {
 export function consumeDraggedTickers() {
   const tickers = draggedTickers;
   draggedTickers = [];
+  if (tickers.length > 0) {
+    // 真取到了才算「消费」，空取不该唤醒投递方。
+    notifySellImportConsumed();
+  }
   return tickers;
 }
 
