@@ -144,6 +144,9 @@ async function processWindow(window: HTMLDivElement, command: string, options?: 
   window.classList.add(css.hidden);
   const tile = _$(window, C.Tile.tile);
   const id = getPrunId(tile!);
+  // 记住被临时隐藏的底栏标签：提前退出时要把窗口和标签一起恢复，
+  // 只恢复窗口会让那个标签一直空着。
+  let hiddenDockTab: Element | undefined;
   if (options?.autoClose) {
     const dockLabel = id?.padStart(2, '0');
     const dockTab = _$$(document, C.Dock.buffer).find(
@@ -151,8 +154,15 @@ async function processWindow(window: HTMLDivElement, command: string, options?: 
     );
     if (dockTab) {
       dockTab.classList.add(css.hidden);
+      hiddenDockTab = dockTab;
     }
   }
+  const restoreVisibility = () => {
+    if (window.isConnected) {
+      window.classList.remove(css.hidden);
+    }
+    hiddenDockTab?.classList.remove(css.hidden);
+  };
   // 新建窗口的磁贴偶尔还没拿到 id。此时注入 UI_TILES_CHANGE_COMMAND 会让游戏
   // 用 undefined 作为窗口键，底栏多出一个标题为 NaN 的坏按钮（点开是空白窗口）。
   // 没有 id 就退回游戏原生的表单提交，不要发这条消息。
@@ -174,16 +184,19 @@ async function processWindow(window: HTMLDivElement, command: string, options?: 
     }),
   ]);
   if (!selector) {
-    // selector 没出现（窗口已关，或等超时）：不再等 warning。
-    // 窗口还活着的话要显示回来，否则它会一直停留在 hidden 状态。
-    if (window.isConnected) {
-      window.classList.remove(css.hidden);
-    }
+    // selector 没出现（窗口已关，或等超时）：不再等 warning，把可见性恢复回去。
+    restoreVisibility();
     return;
   }
-  await Promise.any([
-    new Promise<void>(resolve => onNodeDisconnected(input, resolve)),
-    $(selector, C.Tile.warning),
+  await Promise.race([
+    Promise.any([
+      new Promise<void>(resolve => onNodeDisconnected(input, resolve)),
+      $(selector, C.Tile.warning),
+    ]),
+    // selector 已出现但 input 一直不断开、也没有 warning 时，这里同样不能无限等。
+    new Promise<void>(resolve => {
+      setTimeout(resolve, WINDOW_SELECTOR_TIMEOUT);
+    }),
   ]);
   if (!options?.autoClose) {
     window.classList.remove(css.hidden);

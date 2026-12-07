@@ -21,23 +21,22 @@ let draggedAmounts: Record<string, number> = {};
 let draggedExchange: string | undefined;
 
 /**
- * 这份导入数据定向给哪个磁贴。
+ * 这份导入数据定向给哪个面板（用磁贴 frame 元素标识）。
  *
- * 同时开着多个 SELL 浮窗时（磁贴复制按钮可以造出第二个），每个非停靠实例都会
- * 监听广播，谁先注册监听谁就先把数据取走 —— 而 `showBuffer` 是按键侧栏的登记
- * 顺序挑浮窗去聚焦的，两者可能不是同一个。指定目标后只有那个实例会消费，
- * 不会出现「聚焦的窗是空的、数据跑到另一个窗里」。
+ * 用 DOM 元素而不是磁贴 id：`tiles.ts` 里 `getPrunId(tileElement)!` 是断言而非
+ * 保证，新建磁贴的 id 在运行时可能还是 null。两个浮窗都拿到 null 时按 id 比较
+ * 就会互相匹配，定向失效。frame 元素每个实例各不相同，不存在这个问题。
  *
- * `undefined` 表示不指定：新建浮窗的场景下它是唯一的非停靠实例，谁取都对。
+ * `undefined` 表示不指定。
  */
-let draggedTargetTileId: string | undefined;
+let draggedTargetFrame: Element | undefined;
 
-/** 判断这份待处理数据是否该由 `tileId` 这个实例取走。 */
-export function isSellImportFor(tileId: string | undefined) {
-  if (draggedTargetTileId === undefined) {
+/** 判断这份待处理数据是否该由 `frame` 这个实例取走。 */
+export function isSellImportFor(frame: Element | undefined) {
+  if (draggedTargetFrame === undefined) {
     return true;
   }
-  return draggedTargetTileId === tileId;
+  return draggedTargetFrame === frame;
 }
 
 /** 外部塞入待处理物料后广播的事件名，SELL 面板监听它做即时刷新。 */
@@ -78,12 +77,12 @@ export function queueTickersForSell(
   tickers: string[],
   amounts?: Record<string, number>,
   exchange?: string,
-  targetTileId?: string,
+  targetFrame?: Element,
 ) {
   draggedTickers = [...new Set(tickers.map(x => x.trim().toUpperCase()).filter(Boolean))];
   draggedAmounts = amounts ?? {};
   draggedExchange = exchange?.trim().toUpperCase() || undefined;
-  draggedTargetTileId = targetTileId;
+  draggedTargetFrame = targetFrame;
   window.dispatchEvent(new CustomEvent(SELL_IMPORT_EVENT));
 }
 

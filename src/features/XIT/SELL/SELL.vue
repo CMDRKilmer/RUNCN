@@ -83,7 +83,7 @@ onMounted(() => {
 
   // 首次消费也要校验目标。注意监听器必须照常注册 —— 这一份不是给我的，
   // 不代表下一份也不是，提前 return 会让这个实例从此收不到投递。
-  if (isSellImportFor(tile?.id)) {
+  if (isSellImportFor(tile?.frame)) {
     const tickers = consumeDraggedTickers();
     const amounts = consumeDraggedAmounts();
     const importedExchange = consumeDraggedExchange();
@@ -97,7 +97,7 @@ onMounted(() => {
   }
   // 浮窗已开、又收到一次投递时不会重新挂载，只能靠事件通知它再读一次。
   const onImport = () => {
-    if (!isSellImportFor(tile?.id)) {
+    if (!isSellImportFor(tile?.frame)) {
       return;
     }
     const pending = consumeDraggedTickers();

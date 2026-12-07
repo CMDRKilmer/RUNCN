@@ -159,26 +159,13 @@ function isEmbeddedGeneratorAvailable() {
 }
 
 /**
- * 找出 `showBuffer` 会选中的那个 SELL 浮窗。
- *
- * 选择条件与 `buffers.ts` 里的一致（非停靠、容器仍持有 frame、取第一个），
- * 这样「数据投给谁」和「最终聚焦谁」就是同一个窗。
- * 没有浮窗时返回 undefined —— 新建的那个是唯一的非停靠实例，谁取都对。
- */
-function findFloatingSellTileId() {
-  const tile = tiles.find('XIT SELL').find(x => !x.docked && x.container.contains(x.frame));
-  return tile?.id;
-}
-
-/**
  * 投递队列。
  *
  * `showBuffer` 在拿创建锁**之前**检查已有窗口，拿锁之后不再复查。两次投递挤在
  * 一起时（第一次的浮窗还没注册），两次都会走到「点新建」这一步，于是开出两个
  * 浮窗，后一次还会覆盖共享缓存。
  *
- * 把「写缓存 → 开窗 → 等目标面板接走」串成一串就不会：第二次必然在第一个浮窗
- * 已经消费完之后才开始，那时 `showBuffer` 能正常找到并复用该浮窗。
+ * 把「开窗 → 写缓存 → 等目标面板接走」串成一串就不会。
  */
 let sellDeliveryQueue: Promise<unknown> = Promise.resolve();
 
@@ -203,12 +190,14 @@ function sendToSellPane(items: PickedItem[], exchangeCode: string | undefined) {
   const tickers = items.map(x => x.ticker);
 
   const run = sellDeliveryQueue.then(async () => {
-    // 先注册等待者再写缓存：面板可能在 showBuffer 之前就响应事件并取走数据，
-    // 反过来的话就等不到这次通知了。
+    // 先开窗、再投递：showBuffer 返回的就是它聚焦的那个窗口，顺着它取 TileFrame
+    // 就是唯一确定的目标。这样不依赖磁贴 id（新建磁贴的 id 可能是 null，两个
+    // 浮窗都拿到 null 时按 id 比较会互相匹配），也不依赖磁贴登记顺序。
+    const windowEl = await showBuffer('XIT SELL');
+    const frame = windowEl.querySelector<HTMLElement>(`.${C.TileFrame.frame}`);
+    // 先注册等待者再写缓存：面板可能在广播当下就取走数据。
     const consumed = whenSellImportConsumed();
-    // 同时开着多个浮窗时指定目标，避免数据被非聚焦的那个实例抢走。
-    queueTickersForSell(tickers, amounts, exchangeCode, findFloatingSellTileId());
-    await showBuffer('XIT SELL');
+    queueTickersForSell(tickers, amounts, exchangeCode, frame ?? undefined);
     await Promise.race([
       consumed,
       new Promise<void>(resolve => setTimeout(resolve, SELL_DELIVERY_TIMEOUT)),
