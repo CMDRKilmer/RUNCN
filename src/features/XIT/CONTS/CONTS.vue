@@ -55,11 +55,13 @@ const activeTab = computed<ContsTabId>({
   },
 });
 
-// 起草标签在切换时会被卸载，物品清单与导入文本提升到这里才能保留。
+// 起草标签在切换时会被卸载，物品清单、导入文本与提交状态提升到这里才能保留。
 const draftItems = ref<{ ticker: string; amount: number; price?: number }[]>([
   { ticker: '', amount: 0, price: 0 },
 ]);
 const draftImportText = ref('');
+const newDraftStatus = ref<string | null>(null);
+const newDraftError = ref<string | null>(null);
 
 const ACTIVE_STATUSES = new Set(['OPEN', 'CLOSED', 'PARTIALLY_FULFILLED', 'DEADLINE_EXCEEDED']);
 
@@ -108,7 +110,9 @@ const tabs = computed<ContsTabItem[]>(() => [
       <DraftTab
         v-if="activeTab === 'draft'"
         v-model:items="draftItems"
-        v-model:import-text="draftImportText" />
+        v-model:import-text="draftImportText"
+        v-model:new-draft-status="newDraftStatus"
+        v-model:new-draft-error="newDraftError" />
       <LoadingSpinner v-else-if="!contractsStore.fetched" />
       <template v-else>
         <OverviewTab v-if="activeTab === 'overview'" />

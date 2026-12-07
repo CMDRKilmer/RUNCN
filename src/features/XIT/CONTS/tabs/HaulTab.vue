@@ -3,6 +3,7 @@ import { isEmpty } from 'ts-extras';
 import StatusFilter from '@src/components/StatusFilter.vue';
 import HaulRow from '@src/features/XIT/HAUL/HaulRow.vue';
 import { formatAmount, isTransportContract } from '@src/features/XIT/CONTS/utils';
+import { fixed0, fixed2 } from '@src/utils/format';
 import { contractsStore } from '@src/infrastructure/prun-api/data/contracts';
 import hub from '@src/features/XIT/CONTS/conts-hub.module.css';
 
@@ -131,11 +132,10 @@ const shippingSummary = computed(() => getTransportSummary(shipping.value));
             运费 {{ formatAmount(carryingSummary.totalPayment, carryingSummary.currency) }}
           </span>
           <span>
-            {{ carryingSummary.totalWeight.toFixed(2) }}t /
-            {{ carryingSummary.totalVolume.toFixed(2) }}m³
+            {{ fixed2(carryingSummary.totalWeight) }}t / {{ fixed2(carryingSummary.totalVolume) }}m³
           </span>
           <span v-if="!carryingSummary.hasMixedCurrency">
-            均 {{ carryingSummary.avgRatePerT.toFixed(0) }}/t
+            均 {{ fixed0(carryingSummary.avgRatePerT) }}/t
           </span>
         </div>
       </div>
@@ -183,11 +183,10 @@ const shippingSummary = computed(() => getTransportSummary(shipping.value));
             运费 {{ formatAmount(shippingSummary.totalPayment, shippingSummary.currency) }}
           </span>
           <span>
-            {{ shippingSummary.totalWeight.toFixed(2) }}t /
-            {{ shippingSummary.totalVolume.toFixed(2) }}m³
+            {{ fixed2(shippingSummary.totalWeight) }}t / {{ fixed2(shippingSummary.totalVolume) }}m³
           </span>
           <span v-if="!shippingSummary.hasMixedCurrency">
-            均 {{ shippingSummary.avgRatePerT.toFixed(0) }}/t
+            均 {{ fixed0(shippingSummary.avgRatePerT) }}/t
           </span>
         </div>
       </div>

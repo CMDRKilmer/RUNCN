@@ -340,8 +340,8 @@ const validationErrors = computed<string[]>(() => {
 
 const canSubmit = computed(() => validationErrors.value.length === 0);
 
-const newDraftStatus = ref<string | null>(null);
-const newDraftError = ref<string | null>(null);
+const newDraftStatus = defineModel<string | null>('newDraftStatus', { required: true });
+const newDraftError = defineModel<string | null>('newDraftError', { required: true });
 const isNewing = computed(() => newDraftStatus.value !== null);
 
 async function handleNewDraftAndFill() {
@@ -468,26 +468,27 @@ function applyTotalPrice() {
     importStatus.value = { kind: 'err', message: '请先添加至少一个有效物品。' };
     return;
   }
-  // 先扣除其余行按单价 1 计算的金额，首行只承担剩余部分，合同合计才等于输入总价。
+  // 先计算其余行按单价 1 扣除后的余价，校验通过后再写入各行单价，避免失败时污染表单。
   let otherTotal = 0;
   for (let i = 1; i < items.value.length; i++) {
-    const item = items.value[i];
-    const amount = Number(item.amount ?? 0);
-    item.price = 1;
+    const amount = Number(items.value[i].amount ?? 0);
     if (Number.isFinite(amount) && amount > 0) {
       otherTotal += amount;
     }
   }
   const remainder = total - otherTotal;
-  if (remainder < 0) {
+  const amount = Math.max(1, Math.ceil(first.amount));
+  const unit = computeUnit(remainder, amount);
+  if (remainder <= 0 || unit <= 0) {
     importStatus.value = {
       kind: 'err',
-      message: `总价不足以覆盖其余行（至少需要 ${fixed02(otherTotal)}）。`,
+      message: `总价不足以拆分（需大于 ${fixed02(otherTotal)}，使首行单价大于 0）。`,
     };
     return;
   }
-  const amount = Math.max(1, Math.ceil(first.amount));
-  const unit = computeUnit(remainder, amount);
+  for (let i = 1; i < items.value.length; i++) {
+    items.value[i].price = 1;
+  }
   first.price = unit;
   const sum = items.value.reduce((s, it) => s + (it.amount ?? 0) * (it.price ?? 0), 0);
   const difference = sum - total;

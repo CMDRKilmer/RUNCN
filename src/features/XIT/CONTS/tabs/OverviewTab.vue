@@ -17,7 +17,7 @@ import { contractsStore, isFactionContract } from '@src/infrastructure/prun-api/
 import { buildShipmentIndex } from '@src/core/contract-shipment';
 import { calculateDeadline } from '@src/core/balance/contract-conditions';
 import { timestampEachSecond } from '@src/utils/dayjs';
-import { formatCountdown } from '@src/utils/format';
+import { fixed0, formatCountdown } from '@src/utils/format';
 import { useTileState } from '@src/store/user-data-tiles';
 import hub from '@src/features/XIT/CONTS/conts-hub.module.css';
 
@@ -154,7 +154,7 @@ function formatNetAmount(amount: number, currency: string) {
     return `0 ${currency}`;
   }
   const sign = amount > 0 ? '+' : '-';
-  return `${sign}${Math.abs(amount).toLocaleString()} ${currency}`;
+  return `${sign}${fixed0(Math.abs(amount))} ${currency}`;
 }
 </script>
 
