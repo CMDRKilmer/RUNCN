@@ -37,5 +37,6 @@ Regression scripts should start with a short current contract, usage, exit statu
 4. Keep changes focused; do not mix unrelated cleanup.
 5. Update every current documentation or comment that asserts changed behavior.
 6. Run targeted checks, then `compile` and `lint` as appropriate.
+7. Never resolve PR review threads yourself (do not call `resolveReviewThread`); only reply with the fix commit or explanation and leave resolution to the reviewer or maintainer.
 
 Never edit `MEMORY.md` or `PROJECT_MEMORY.md` as part of normal work.
