@@ -13,8 +13,8 @@ import { setBaseProducts, clearBaseProducts, formatBaseProducts } from '@src/cor
 import { setBaseGroups, clearBaseGroups, formatBaseGroups } from '@src/core/base-groups';
 import { getPlanetBurn } from '@src/core/burn';
 import PrunLink from '@src/components/PrunLink.vue';
+import SearchInput from '@src/components/forms/SearchInput.vue';
 import Tooltip from '@src/components/Tooltip.vue';
-import SectionHeader from '@src/components/SectionHeader.vue';
 import {
   CX_CODES,
   bestCxJump,
@@ -28,6 +28,14 @@ import {
   writeClusterTag,
   type BaseEntry,
 } from './jump-cluster';
+
+const props = defineProps<{
+  toolbarTarget?: HTMLElement | null;
+}>();
+
+const emit = defineEmits<{
+  openChain: [groupName: string];
+}>();
 
 type BaseRow = BaseEntry;
 
@@ -463,229 +471,299 @@ function resetFilters() {
 </script>
 
 <template>
-  <SectionHeader>基地别名</SectionHeader>
+  <div :class="$style.layout">
+    <Teleport v-if="props.toolbarTarget" :to="props.toolbarTarget">
+      <div :class="$style.fusedControls">
+        <span :class="$style.badge">别名 {{ aliasedCount }}/{{ baseRows.length }}</span>
+        <span :class="$style.badge">产物 {{ productsCount }}</span>
+        <span :class="$style.badge">分组 {{ groupsCount }}</span>
+        <button
+          type="button"
+          :class="[$style.chip, onlyUnset && $style.chipOn]"
+          :style="onlyUnset ? onlyUnsetOnStyle : undefined"
+          :aria-pressed="onlyUnset"
+          @click="onlyUnset = !onlyUnset">
+          <span :class="$style.chipMark" aria-hidden="true">{{ onlyUnset ? '✓' : '' }}</span>
+          只看未设 {{ unsetCount }}
+        </button>
+        <label :class="$style.limit">
+          ≤
+          <input
+            v-model.number="limit"
+            type="number"
+            min="1"
+            max="8"
+            step="1"
+            :class="$style.limitInput" />
+          跳
+          <Tooltip position="bottom" :max-width="300" :tooltip="limitHint" />
+        </label>
+        <SearchInput
+          v-model="query"
+          :container-class="$style.search"
+          :class="$style.searchField"
+          placeholder="搜索基地 / 别名 / 产物 / 分组"
+          aria-label="搜索基地" />
+      </div>
+    </Teleport>
 
-  <div :class="$style.toolbar">
-    <span :class="$style.badge">别名 {{ aliasedCount }}/{{ baseRows.length }}</span>
-    <span :class="$style.badge">产物 {{ productsCount }}</span>
-    <span :class="$style.badge">分组 {{ groupsCount }}</span>
-    <span :class="$style.badge">未分组 {{ baseRows.length - groupsCount }}</span>
-    <button
-      type="button"
-      :class="[$style.chip, onlyUnset && $style.chipOn]"
-      :style="onlyUnset ? onlyUnsetOnStyle : undefined"
-      :aria-pressed="onlyUnset"
-      @click="onlyUnset = !onlyUnset">
-      <span :class="$style.chipMark" aria-hidden="true">{{ onlyUnset ? '✓' : '' }}</span>
-      只看未设 {{ unsetCount }}
-    </button>
-    <label :class="$style.limit">
-      ≤
-      <input
-        v-model.number="limit"
-        type="number"
-        min="1"
-        max="8"
-        step="1"
-        :class="$style.limitInput" />
-      跳
-      <Tooltip position="bottom" :max-width="300" :tooltip="limitHint" />
-    </label>
-    <span :class="$style.search">
-      <input
-        v-model="query"
-        type="text"
-        autocomplete="off"
-        spellcheck="false"
-        placeholder="搜索基地 / 别名 / 产物"
-        aria-label="搜索基地" />
-    </span>
-    <span v-if="groupNameError" :class="$style.nameError" role="alert">
+    <div v-if="groupNameError" :class="$style.errorBar" role="alert">
       {{ groupNameError }}
-    </span>
-  </div>
+    </div>
 
-  <table v-if="tableRows.length > 0" :class="$style.table">
-    <!-- 九列：前四列逐基地编辑，中间四列是到各交易所的跳数，最后一列是操作。
-         列宽写死百分比，节头行与数据行共用一个 colgroup，边界天生对齐。 -->
-    <colgroup>
-      <col style="width: 17.5%" />
-      <col style="width: 20.8%" />
-      <col style="width: 17.5%" />
-      <col style="width: 20.8%" />
-      <col style="width: 4.375%" />
-      <col style="width: 4.375%" />
-      <col style="width: 4.375%" />
-      <col style="width: 4.375%" />
-      <col style="width: 6%" />
-    </colgroup>
-    <thead>
-      <tr>
-        <th>别名</th>
-        <th>
-          <span>产物</span>
-          <Tooltip position="bottom" :max-width="280" :tooltip="productsHint" />
-        </th>
-        <th>
-          <span>分组</span>
-          <Tooltip position="bottom" :max-width="280" :tooltip="groupsHint" />
-        </th>
-        <th>基地</th>
-        <th v-for="code in CX_CODES" :key="code" :class="$style.jumpHead">
-          <span v-if="code === CX_CODES[0]" :class="$style.hintLeft">
-            <Tooltip position="bottom" :max-width="300" :tooltip="jumpHint" />
-          </span>
-          <span>{{ code }}</span>
-        </th>
-        <th />
-      </tr>
-    </thead>
-    <tbody>
-      <template v-for="row in tableRows" :key="rowKey(row)">
-        <tr v-if="row.kind === 'section'">
-          <td colspan="9" :class="$style.sectionCell">
-            <div :class="$style.sectionInner">
-              <span :class="[$style.sectionTitle, row.section.over && $style.sectionOver]">
-                {{ row.section.title }}{{ row.section.over ? '（超出阈值）' : '' }}
-              </span>
-              <template v-if="row.section.sectionKind === 'group'">
-                <input
-                  :value="renameDraftFor(row.section.groupName)"
-                  :class="$style.sectionInput"
-                  type="text"
-                  autocomplete="off"
-                  spellcheck="false"
-                  :placeholder="row.section.groupName"
-                  :aria-label="`把 ${row.section.groupName} 重命名为`"
-                  @input="
-                    setRenameDraft(row.section.groupName, ($event.target as HTMLInputElement).value)
-                  "
-                  @keyup.enter="commitRename(row.section.groupName)" />
-                <button
-                  type="button"
-                  :class="$style.sectionButton"
-                  @click="commitRename(row.section.groupName)">
-                  重命名
-                </button>
-              </template>
-              <template v-else-if="row.section.sectionKind === 'suggest'">
-                <input
-                  :value="suggestNameFor(row.section)"
-                  :class="$style.sectionInput"
-                  type="text"
-                  autocomplete="off"
-                  spellcheck="false"
-                  :aria-label="`建议分组的名字`"
-                  @input="
-                    setSuggestDraft(row.section, ($event.target as HTMLInputElement).value)
-                  " />
-                <button
-                  type="button"
-                  :class="$style.sectionButton"
-                  @click="onWriteSuggestion(row.section)">
-                  写入分组
-                </button>
-              </template>
-            </div>
-          </td>
-        </tr>
-        <tr v-else>
-          <td :class="$style.nameCell">
-            <input
-              :value="draftFor(row.base.siteId)"
-              :class="$style.ghost"
-              type="text"
-              autocomplete="off"
-              spellcheck="false"
-              placeholder="+ 设别名"
-              :aria-label="`${row.base.planetName} 的别名`"
-              @input="onAliasInput(row.base.siteId, ($event.target as HTMLInputElement).value)"
-              @blur="onAliasBlur(row.base.siteId)"
-              @keydown.enter.prevent="onAliasEnter(row.base.siteId, $event)"
-              @keydown.esc="onAliasEscape(row.base.siteId, $event)" />
-          </td>
-          <td>
-            <input
-              :value="productDraftFor(row.base.siteId)"
-              :class="$style.ghost"
-              type="text"
-              autocomplete="off"
-              spellcheck="false"
-              :placeholder="productsPlaceholder(row.base.siteId)"
-              :aria-label="`${row.base.planetName} 的产物 ticker`"
-              title="逗号或空格分隔的 ticker 列表；环线提取最终产物时优先读取此处"
-              @input="onProductsInput(row.base.siteId, ($event.target as HTMLInputElement).value)"
-              @blur="onProductsBlur(row.base.siteId)"
-              @keydown.enter.prevent="onProductsEnter(row.base.siteId, $event)"
-              @keydown.esc="onProductsEscape(row.base.siteId, $event)" />
-          </td>
-          <td>
-            <input
-              :value="groupDraftFor(row.base.siteId)"
-              :class="$style.ghost"
-              type="text"
-              autocomplete="off"
-              spellcheck="false"
-              placeholder="+ 分组"
-              :aria-label="`${row.base.planetName} 的供应链分组`"
-              title="逗号或空格分隔的分组名；产业链环线按分组载入基地"
-              @input="onGroupsInput(row.base.siteId, ($event.target as HTMLInputElement).value)"
-              @blur="onGroupsBlur(row.base.siteId)"
-              @keydown.enter.prevent="onGroupsEnter(row.base.siteId, $event)"
-              @keydown.esc="onGroupsEscape(row.base.siteId, $event)" />
-          </td>
-          <!-- 「基地」与「星球标识符」并成一列：主行星球名，次行自然ID（BS 入口）。
-               自然ID 不参与收缩，窄窗先截星球名。 -->
-          <td :class="$style.placeCell">
-            <span :class="$style.planetName" :title="row.base.planetName">{{
-              row.base.planetName
-            }}</span>
-            <span :class="$style.naturalId"
-              ><PrunLink :command="`BS ${row.base.naturalId}`">{{
-                row.base.naturalId
-              }}</PrunLink></span
-            >
-          </td>
-          <td
-            v-for="code in CX_CODES"
-            :key="code"
-            :class="[
-              $style.jump,
-              cxJumpOf(row.base, code) !== undefined &&
-              cxJumpOf(row.base, code) === bestCxJump(row.base)
-                ? $style.jumpBest
-                : undefined,
-            ]">
-            {{ cxJumpOf(row.base, code) ?? '–' }}
-          </td>
-          <td :class="$style.actionCell">
-            <button
-              v-if="hasContent(row.base)"
-              type="button"
-              :class="$style.clear"
-              :title="`清除 ${row.base.alias || row.base.planetName} 的别名 / 产物 / 分组`"
-              :aria-label="`清除 ${row.base.planetName} 的别名、产物与分组`"
-              @mousedown.prevent
-              @click="onClear(row.base.siteId)">
-              清除
-            </button>
-          </td>
-        </tr>
-      </template>
-    </tbody>
-  </table>
-  <div v-else-if="baseRows.length === 0" :class="$style.empty">
-    还没有任何基地。先建一个基地再来设置别名。
+    <div :class="$style.scroll">
+      <div v-if="tableRows.length > 0" :class="$style.card">
+        <table :class="$style.table">
+          <!-- 九列：前四列逐基地编辑，中间四列是到各交易所的跳数，最后一列是操作。
+               列宽写死百分比，节头行与数据行共用一个 colgroup，边界天生对齐。 -->
+          <colgroup>
+            <col style="width: 17.5%" />
+            <col style="width: 20.8%" />
+            <col style="width: 17.5%" />
+            <col style="width: 20.8%" />
+            <col style="width: 4.375%" />
+            <col style="width: 4.375%" />
+            <col style="width: 4.375%" />
+            <col style="width: 4.375%" />
+            <col style="width: 6%" />
+          </colgroup>
+          <thead>
+            <tr>
+              <th>别名</th>
+              <th>
+                <span>产物</span>
+                <Tooltip position="bottom" :max-width="280" :tooltip="productsHint" />
+              </th>
+              <th>
+                <span>分组</span>
+                <Tooltip position="bottom" :max-width="280" :tooltip="groupsHint" />
+              </th>
+              <th>基地</th>
+              <th v-for="code in CX_CODES" :key="code" :class="$style.jumpHead">
+                <span v-if="code === CX_CODES[0]" :class="$style.hintLeft">
+                  <Tooltip position="bottom" :max-width="300" :tooltip="jumpHint" />
+                </span>
+                <span>{{ code }}</span>
+              </th>
+              <th />
+            </tr>
+          </thead>
+          <tbody>
+            <template v-for="row in tableRows" :key="rowKey(row)">
+              <tr v-if="row.kind === 'section'">
+                <td colspan="9" :class="$style.sectionCell">
+                  <div :class="$style.sectionInner">
+                    <span :class="[$style.sectionTitle, row.section.over && $style.sectionOver]">
+                      {{ row.section.title }}{{ row.section.over ? '（超出阈值）' : '' }}
+                    </span>
+                    <template v-if="row.section.sectionKind === 'group'">
+                      <input
+                        :value="renameDraftFor(row.section.groupName)"
+                        :class="$style.sectionInput"
+                        type="text"
+                        autocomplete="off"
+                        spellcheck="false"
+                        :placeholder="row.section.groupName"
+                        :aria-label="`把 ${row.section.groupName} 重命名为`"
+                        @input="
+                          setRenameDraft(
+                            row.section.groupName,
+                            ($event.target as HTMLInputElement).value,
+                          )
+                        "
+                        @keyup.enter="commitRename(row.section.groupName)" />
+                      <button
+                        type="button"
+                        :class="$style.sectionBtn"
+                        @click="commitRename(row.section.groupName)">
+                        重命名
+                      </button>
+                      <button
+                        type="button"
+                        :class="[$style.sectionBtn, $style.sectionBtnPrimary]"
+                        @click="emit('openChain', row.section.groupName)">
+                        前往环线 →
+                      </button>
+                    </template>
+                    <template v-else-if="row.section.sectionKind === 'suggest'">
+                      <input
+                        :value="suggestNameFor(row.section)"
+                        :class="$style.sectionInput"
+                        type="text"
+                        autocomplete="off"
+                        spellcheck="false"
+                        :aria-label="`建议分组的名字`"
+                        @input="
+                          setSuggestDraft(row.section, ($event.target as HTMLInputElement).value)
+                        " />
+                      <button
+                        type="button"
+                        :class="$style.sectionBtn"
+                        @click="onWriteSuggestion(row.section)">
+                        写入分组
+                      </button>
+                    </template>
+                  </div>
+                </td>
+              </tr>
+              <tr v-else>
+                <td :class="$style.nameCell">
+                  <input
+                    :value="draftFor(row.base.siteId)"
+                    :class="$style.ghost"
+                    type="text"
+                    autocomplete="off"
+                    spellcheck="false"
+                    placeholder="+ 设别名"
+                    :aria-label="`${row.base.planetName} 的别名`"
+                    @input="
+                      onAliasInput(row.base.siteId, ($event.target as HTMLInputElement).value)
+                    "
+                    @blur="onAliasBlur(row.base.siteId)"
+                    @keydown.enter.prevent="onAliasEnter(row.base.siteId, $event)"
+                    @keydown.esc="onAliasEscape(row.base.siteId, $event)" />
+                </td>
+                <td>
+                  <input
+                    :value="productDraftFor(row.base.siteId)"
+                    :class="$style.ghost"
+                    type="text"
+                    autocomplete="off"
+                    spellcheck="false"
+                    :placeholder="productsPlaceholder(row.base.siteId)"
+                    :aria-label="`${row.base.planetName} 的产物 ticker`"
+                    title="逗号或空格分隔的 ticker 列表；环线提取最终产物时优先读取此处"
+                    @input="
+                      onProductsInput(row.base.siteId, ($event.target as HTMLInputElement).value)
+                    "
+                    @blur="onProductsBlur(row.base.siteId)"
+                    @keydown.enter.prevent="onProductsEnter(row.base.siteId, $event)"
+                    @keydown.esc="onProductsEscape(row.base.siteId, $event)" />
+                </td>
+                <td>
+                  <input
+                    :value="groupDraftFor(row.base.siteId)"
+                    :class="$style.ghost"
+                    type="text"
+                    autocomplete="off"
+                    spellcheck="false"
+                    placeholder="+ 分组"
+                    :aria-label="`${row.base.planetName} 的供应链分组`"
+                    title="逗号或空格分隔的分组名；产业链环线按分组载入基地"
+                    @input="
+                      onGroupsInput(row.base.siteId, ($event.target as HTMLInputElement).value)
+                    "
+                    @blur="onGroupsBlur(row.base.siteId)"
+                    @keydown.enter.prevent="onGroupsEnter(row.base.siteId, $event)"
+                    @keydown.esc="onGroupsEscape(row.base.siteId, $event)" />
+                </td>
+                <!-- 「基地」与「星球标识符」并成一列：主行星球名，次行自然ID（BS 入口）。
+                     自然ID 不参与收缩，窄窗先截星球名。 -->
+                <td :class="$style.placeCell">
+                  <span :class="$style.planetName" :title="row.base.planetName">{{
+                    row.base.planetName
+                  }}</span>
+                  <span :class="$style.naturalId"
+                    ><PrunLink :command="`BS ${row.base.naturalId}`">{{
+                      row.base.naturalId
+                    }}</PrunLink></span
+                  >
+                </td>
+                <td
+                  v-for="code in CX_CODES"
+                  :key="code"
+                  :class="[
+                    $style.jump,
+                    cxJumpOf(row.base, code) !== undefined &&
+                    cxJumpOf(row.base, code) === bestCxJump(row.base)
+                      ? $style.jumpBest
+                      : undefined,
+                  ]">
+                  <span
+                    v-if="
+                      cxJumpOf(row.base, code) !== undefined &&
+                      cxJumpOf(row.base, code) === bestCxJump(row.base)
+                    "
+                    :class="$style.jumpBestPill">
+                    {{ cxJumpOf(row.base, code) }}
+                  </span>
+                  <template v-else>{{ cxJumpOf(row.base, code) ?? '–' }}</template>
+                </td>
+                <td :class="$style.actionCell">
+                  <button
+                    v-if="hasContent(row.base)"
+                    type="button"
+                    :class="$style.clear"
+                    :title="`清除 ${row.base.alias || row.base.planetName} 的别名 / 产物 / 分组`"
+                    :aria-label="`清除 ${row.base.planetName} 的别名、产物与分组`"
+                    @mousedown.prevent
+                    @click="onClear(row.base.siteId)">
+                    清除
+                  </button>
+                </td>
+              </tr>
+            </template>
+          </tbody>
+        </table>
+      </div>
+      <div v-else-if="baseRows.length === 0" :class="$style.empty">
+        还没有任何基地。先建一个基地再来设置别名。
+      </div>
+      <div v-else :class="$style.empty">
+        没有匹配的基地（<button type="button" :class="$style.linkBtn" @click="resetFilters"
+          >清除筛选</button
+        >）
+      </div>
+    </div>
   </div>
-  <div v-else :class="$style.empty"
-    >没有匹配的基地（<button :class="$style.linkBtn" @click="resetFilters">清除筛选</button>）</div
-  >
 </template>
 
 <style module>
+.layout {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+}
+
+.scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+  overflow: auto;
+  padding: 8px;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(148, 163, 184, 0.32) transparent;
+}
+
+.card {
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  border-radius: 7px;
+  background: rgba(128, 128, 128, 0.04);
+}
+
+.errorBar {
+  padding: 5px 10px;
+  font-size: 11.5px;
+  color: var(--rp-skin-warning, #e5a50a);
+  background: rgba(240, 173, 78, 0.12);
+  border-bottom: 1px solid rgba(240, 173, 78, 0.28);
+}
+
+.fusedControls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
 .empty {
-  padding: 10px;
-  color: #888;
+  padding: 16px;
+  color: var(--rp-skin-muted, #8a9aa8);
+  text-align: center;
 }
 
 .linkBtn {
@@ -698,63 +776,51 @@ function resetFilters() {
   font: inherit;
 }
 
-/* ── 头部：三段计数 + 「只看未设」+ 搜索 ── */
-.toolbar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-  padding: 2px 0 6px;
-}
-
-.nameError {
-  font-size: 11.5px;
-  line-height: 16px;
-  color: var(--rp-skin-warning, #e5a50a);
-}
-
 /* 中性灰底/灰边：主题引擎不会把中性色当「彩色背景」重写，深/浅主题都稳。 */
 .badge {
   display: inline-flex;
   align-items: baseline;
   gap: 3px;
-  font-size: 11.5px;
+  font-size: 11px;
   line-height: 16px;
-  padding: 0 6px;
-  border-radius: 8px;
-  border: 1px solid rgba(128, 128, 128, 0.3);
-  background: rgba(128, 128, 128, 0.1);
+  padding: 1px 7px;
+  border-radius: 999px;
+  border: 1px solid rgba(148, 163, 184, 0.24);
+  background: rgba(148, 163, 184, 0.1);
   color: inherit;
-  opacity: 0.9;
   white-space: nowrap;
+  font-variant-numeric: tabular-nums;
 }
 
 .chip {
   display: inline-flex;
-  align-items: baseline;
+  align-items: center;
   gap: 3px;
   font: inherit;
-  font-size: 11.5px;
+  font-size: 11px;
   line-height: 16px;
-  padding: 0 6px;
-  border-radius: 8px;
-  border: 1px solid rgba(128, 128, 128, 0.3);
+  padding: 1px 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(148, 163, 184, 0.26);
   background: transparent;
   color: inherit;
-  opacity: 0.7;
+  opacity: 0.78;
   cursor: pointer;
   white-space: nowrap;
+  transition:
+    background 0.14s ease,
+    border-color 0.14s ease;
 }
 
 .chip:hover {
   opacity: 1;
-  background: rgba(128, 128, 128, 0.12);
+  background: rgba(148, 163, 184, 0.12);
 }
 
 .chipOn {
   opacity: 1;
-  background: rgba(128, 128, 128, 0.22);
-  border-color: rgba(128, 128, 128, 0.55);
+  background: rgba(148, 163, 184, 0.22);
+  border-color: rgba(148, 163, 184, 0.55);
 }
 
 /* 固定宽度的勾选位：开/关切换时按钮宽度不跳。 */
@@ -768,60 +834,57 @@ function resetFilters() {
 
 .search {
   margin-left: auto;
-  display: flex;
-  align-items: center;
-  min-width: 132px;
-  flex: 1 1 132px;
-  max-width: 260px;
-  border: 1px solid rgba(128, 128, 128, 0.3);
-  border-radius: 2px;
-  background: rgba(128, 128, 128, 0.06);
-  padding: 0 6px;
+  min-width: 140px;
+  flex: 1 1 160px;
+  max-width: 240px;
 }
 
-/* 键盘 Tab 到搜索框时要有可见焦点：input 自己的 outline / 边框都被清掉了，
-   焦点样式只能由外层容器给（与 .ghost:focus 同一套颜色）。 */
-.search:focus-within {
-  --rp-cc-control-bg: rgba(128, 128, 128, 0.14);
-  --rp-cc-border-default: rgba(112, 160, 214, 0.9);
-  border-color: rgba(112, 160, 214, 0.9);
-  outline: 1px solid rgba(112, 160, 214, 0.55);
-  outline-offset: 1px;
-}
-
-.search input {
+.searchField {
   width: 100%;
-  min-width: 0;
-  border: 0;
-  outline: none;
-  background: transparent;
+  box-sizing: border-box;
+  border: 1px solid rgba(148, 163, 184, 0.26);
+  border-radius: 5px;
+  background: rgba(128, 128, 128, 0.08);
   color: inherit;
-  padding: 2px 0;
+  padding: 2px 7px;
   font: inherit;
-  font-size: 12px;
+  font-size: 11.5px;
+  outline: none;
+}
+
+.searchField:focus {
+  border-color: rgba(56, 189, 248, 0.8);
 }
 
 /* ── 表格：列宽按比例，窄窗先压输入列 ── */
 .table {
   width: 100%;
+  border-collapse: collapse;
   /* 跟着窗口伸缩：列宽全是百分比，窗口多宽表格就多宽。 */
   table-layout: fixed;
 }
 
 .table th {
   white-space: nowrap;
-  font-weight: 400;
-  padding: 2px 4px;
-  font-size: 12px;
+  font-weight: 600;
+  padding: 6px 6px;
+  font-size: 11px;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.24);
+  background: rgba(148, 163, 184, 0.08);
 }
 
 .table td {
-  padding: 1px 4px;
+  padding: 4px 6px;
   vertical-align: middle;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.12);
+}
+
+.table tbody tr:last-child td {
+  border-bottom: 0;
 }
 
 .table tbody tr:hover td {
-  background: rgba(128, 128, 128, 0.07);
+  background: rgba(148, 163, 184, 0.07);
 }
 
 /* 幽灵输入框：平时就是文字，hover / 聚焦才出现细框和淡底。
@@ -831,36 +894,29 @@ function resetFilters() {
 .ghost {
   width: 100%;
   box-sizing: border-box;
-  padding: 1px 5px;
+  padding: 2px 6px;
   font: inherit;
-  font-size: 12.5px;
+  font-size: 12px;
   line-height: 1.35;
   color: inherit;
   --rp-cc-control-bg: transparent;
   --rp-cc-border-default: transparent;
   border: 1px solid transparent;
-  border-radius: 2px;
+  border-radius: 5px;
   text-overflow: ellipsis;
 }
 
 .ghost:hover {
-  --rp-cc-control-bg: rgba(128, 128, 128, 0.1);
-  --rp-cc-border-default: rgba(128, 128, 128, 0.4);
-  border-color: rgba(128, 128, 128, 0.4);
+  --rp-cc-control-bg: rgba(148, 163, 184, 0.1);
+  --rp-cc-border-default: rgba(148, 163, 184, 0.38);
+  border-color: rgba(148, 163, 184, 0.38);
 }
 
 .ghost:focus {
-  --rp-cc-control-bg: rgba(128, 128, 128, 0.14);
-  --rp-cc-border-default: rgba(112, 160, 214, 0.9);
-  border-color: rgba(112, 160, 214, 0.9);
+  --rp-cc-control-bg: rgba(148, 163, 184, 0.14);
+  --rp-cc-border-default: rgba(56, 189, 248, 0.85);
+  border-color: rgba(56, 189, 248, 0.85);
   outline: none;
-}
-
-/* 搜索框的边框由外层容器负责，里面的 input 不要再叠一层。 */
-.search input {
-  --rp-cc-control-bg: transparent;
-  --rp-cc-border-default: transparent;
-  border: 0;
 }
 
 .nameCell .ghost {
@@ -869,12 +925,12 @@ function resetFilters() {
 
 /* ── 基地 + 自然ID（原来分两列） ── */
 .placeCell {
-  padding: 1px 4px 1px 6px;
+  padding: 3px 6px;
 }
 
 .planetName {
   display: block;
-  font-size: 12.5px;
+  font-size: 12px;
   line-height: 1.25;
   white-space: nowrap;
   overflow: hidden;
@@ -886,18 +942,15 @@ function resetFilters() {
   display: block;
   font-size: 10.5px;
   line-height: 1.2;
-  opacity: 0.62;
+  opacity: 0.72;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
-/* ── 清除：写成「清除」两个字，而不是 ✕ ──
-   ✕ 读起来像「删掉这一行」，实际只清空这一行的别名 / 产物 / 分组；
-   颜色沿用游戏危险色（与原「清除」按钮一致），平时淡显、hover 才提亮。 */
 .actionCell {
   text-align: right;
-  padding-right: 2px;
+  padding-right: 6px;
 }
 
 .clear {
@@ -907,11 +960,11 @@ function resetFilters() {
   font: inherit;
   font-size: 11px;
   line-height: 1.2;
-  padding: 1px 3px;
-  border-radius: 2px;
+  padding: 2px 5px;
+  border-radius: 4px;
   white-space: nowrap;
-  color: var(--rp-skin-danger, #b03a3a);
-  opacity: 0.55;
+  color: var(--rp-skin-danger, #d9534f);
+  opacity: 0.6;
 }
 
 .table tr:hover .clear,
@@ -920,7 +973,7 @@ function resetFilters() {
 }
 
 .clear:hover {
-  background: rgba(192, 57, 43, 0.14);
+  background: rgba(217, 83, 79, 0.14);
 }
 
 /* ── 挨着搜索框的「≤ N 跳」 ── */
@@ -929,7 +982,7 @@ function resetFilters() {
   align-items: center;
   gap: 3px;
   font-size: 11px;
-  opacity: 0.85;
+  opacity: 0.88;
   flex: 0 0 auto;
 }
 
@@ -937,14 +990,14 @@ function resetFilters() {
   width: 38px;
   font-size: 11px;
   text-align: center;
+  border-radius: 4px;
 }
 
 /* ── 节头行（已有分组 / 建议组合 / 未分组） ──
    用中性灰底，主题引擎不会把它当「彩色背景」降饱和，深浅主题都稳。 */
 .table .sectionCell {
-  /* 右内边距和操作列一致（2px），节头那三个控件的右边缘才和「清除」落在同一条竖线上。 */
-  padding: 3px 2px 3px 6px;
-  background: rgba(128, 128, 128, 0.13);
+  padding: 5px 8px;
+  background: rgba(148, 163, 184, 0.12);
 }
 
 .sectionInner {
@@ -954,7 +1007,7 @@ function resetFilters() {
 }
 
 .sectionTitle {
-  /* 吃满整行，把输入框和「重命名」推到右端，与表格末列的「清除」右边缘对齐。 */
+  /* 吃满整行，把输入框和按钮推到右端。 */
   flex: 1 1 auto;
   min-width: 0;
   font-size: 12px;
@@ -965,26 +1018,50 @@ function resetFilters() {
 }
 
 .sectionOver {
-  color: #c08a2e;
+  color: var(--rp-skin-warning, #e5a50a);
 }
 
 .sectionInput {
   flex: 0 0 88px;
-  /* input 的 min-width 默认 auto，会被「20 个字符」的固有宽度顶到 149px，
-     必须显式归零，flex-basis 才真的生效。 */
   min-width: 0;
   font-size: 11px;
+  border-radius: 4px;
 }
 
-.sectionButton {
+.sectionBtn {
   flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 5px;
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  background: rgba(148, 163, 184, 0.1);
+  color: inherit;
+  font: inherit;
   font-size: 11px;
   line-height: 16px;
-  padding: 0 6px;
   cursor: pointer;
+  white-space: nowrap;
 }
 
-/* ── 跳数列：右对齐 + 等宽数字，最近交易所加粗 ── */
+.sectionBtn:hover {
+  background: rgba(148, 163, 184, 0.2);
+  border-color: rgba(148, 163, 184, 0.45);
+}
+
+.sectionBtnPrimary {
+  background: rgba(56, 189, 248, 0.18);
+  border-color: rgba(56, 189, 248, 0.5);
+  color: var(--rp-color-accent-primary, #38bdf8);
+  font-weight: 600;
+}
+
+.sectionBtnPrimary:hover {
+  background: rgba(56, 189, 248, 0.28);
+  border-color: rgba(56, 189, 248, 0.72);
+}
+
+/* ── 跳数列：右对齐 + 等宽数字，最近交易所胶囊高亮 ── */
 .table .jumpHead {
   position: relative;
   text-align: right;
@@ -994,18 +1071,26 @@ function resetFilters() {
 .hintLeft {
   position: absolute;
   right: 100%;
-  top: 1px;
+  top: 5px;
   line-height: 1;
 }
 
 .table .jump {
   text-align: right;
   font-variant-numeric: tabular-nums;
-  opacity: 0.62;
+  opacity: 0.65;
 }
 
 .jumpBest {
   opacity: 1;
+}
+
+.jumpBestPill {
+  display: inline-block;
+  padding: 0 5px;
+  border-radius: 999px;
   font-weight: 600;
+  background: rgba(56, 189, 248, 0.16);
+  color: var(--rp-color-accent-primary, #38bdf8);
 }
 </style>

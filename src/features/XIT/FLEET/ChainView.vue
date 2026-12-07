@@ -1,11 +1,8 @@
 <script setup lang="ts">
-import PrunButton from '@src/components/PrunButton.vue';
 import LoadingSpinner from '@src/components/LoadingSpinner.vue';
 import BaseAlias from '@src/components/BaseAlias.vue';
 import Tooltip from '@src/components/Tooltip.vue';
 import NumberInput from '@src/components/forms/NumberInput.vue';
-import RadioItem from '@src/components/forms/RadioItem.vue';
-import filterToolbarStyle from '@src/components/filter-toolbar.module.css';
 import SelectInput from '@src/components/forms/SelectInput.vue';
 import { getResupplyDays } from '@src/core/burn';
 import { useChainPlanning } from './use-chain-planning';
@@ -89,16 +86,25 @@ import { vDraggable } from 'vue-draggable-plus';
 import { grip } from '@src/components/grip';
 import GripChar from '@src/components/grip/GripChar.vue';
 
-const { ships, bases, routeGeneration } = defineProps<{
+const { ships, bases, routeGeneration, toolbarTarget, requestedGroup } = defineProps<{
   ships: DispatchShip[];
   bases: ChainPlannerBase[];
   routeGeneration: NativeRouteGenerationController;
+  toolbarTarget?: HTMLElement | null;
+  requestedGroup?: string;
 }>();
+
+const emit = defineEmits<{
+  consumeRequestedGroup: [];
+  openBsn: [];
+}>();
+
 const pendingGeneration = computed(() => routeGeneration.active.value);
 
 // ── 状态 ─────────────────────────────────────────────────────
-// 选中的产业链分组（BSN「供应链分组」列录入的自由文本名）。
+// 选中的产业链分组（「基地配置」页签录入的供应链分组名）。
 const chainGroup = useTileState<string | undefined>('chainGroup', undefined);
+const configOpen = useTileState<boolean>('chainConfigOpen', true);
 // 分配到本环线的船只（多选，数量不限）。
 const chainShipIds = useTileState<string[] | undefined>('chainShipIds', undefined);
 // 分组内勾选参与的基地：undefined = 默认全选。
@@ -1447,6 +1453,28 @@ function toggleRouteExpanded(key: string) {
   expandedRoutes.value = next;
 }
 
+function toggleAllRunningExpanded() {
+  pendingFocusRoute.value = undefined;
+  const keys = runningTabItems.value.map(item =>
+    item.kind === 'pending' ? pendingGeneration.value!.key : nativeRouteCardKey(item.entry),
+  );
+  const anyCollapsed = keys.some(k => !expandedRoutes.value.has(k));
+  expandedRoutes.value = anyCollapsed ? new Set(keys) : new Set();
+}
+
+watch(
+  () => requestedGroup,
+  group => {
+    if (!group) {
+      return;
+    }
+    chainGroup.value = group;
+    selectChainTab('plan');
+    emit('consumeRequestedGroup');
+  },
+  { immediate: true },
+);
+
 // 「运行中」页里原生 RT 也占一张卡：点页签时用游戏里的航线列表校准本地记录。
 // 面板打开时就停在这页也自动校准一次——contributing.md「Server Communication & ToS」
 // 里批准的例外（原先只有点击能发请求）。
@@ -1705,154 +1733,221 @@ function flightTotalText(shipId: string): string {
 
 <template>
   <div :class="$style.layout">
-    <div :class="[C.ComExOrdersPanel.filter, filterToolbarStyle.toolbar]">
-      <SelectInput
-        v-model="groupSelect"
-        :options="groupOptions"
-        :width="220"
-        :class="$style.groupSelect" />
-      <div :class="$style.separator" />
-      <RadioItem v-model="chainLoopMode" horizontal>循环模式</RadioItem>
-      <RadioItem
-        v-if="chainTab === 'plan'"
-        v-model="allowPartialCargo"
-        horizontal
-        data-tooltip="每条物料装卸最少 0、最多计划量，库存不足也可部分装卸。">
-        最小最大模式
-      </RadioItem>
-      <div v-if="chainTab === 'plan' && !chainLoopMode" :class="$style.supplyDaysControl">
-        <span :class="$style.barLabel">补给天数</span>
-        <Tooltip position="top" :tooltip="supplyDaysTooltip" no-icon>
-          <NumberInput
-            v-model="chainSupplyDays"
-            optional
-            :min="0"
-            placeholder="自动"
-            :class="$style.supplyDaysInput" />
-        </Tooltip>
-        <span v-if="cappedSupplyDaysText" :class="$style.supplyDaysActual">
-          {{ cappedSupplyDaysText }}
-        </span>
-      </div>
-      <div :class="$style.spacer" />
-      <PrunButton
-        v-if="chainTab === 'plan' && chainLoopMode"
-        dark
-        :disabled="
-          pendingGeneration !== undefined ||
-          assigningRouteId !== undefined ||
-          nativeRouteDraft?.waypoints === undefined ||
-          routeCheck !== undefined ||
-          cargoUpdating
-        "
-        @click="previewCargoUpdate">
-        预览更新配货
-      </PrunButton>
-      <PrunButton
-        v-if="chainTab === 'plan'"
-        primary
-        :disabled="
-          pendingGeneration !== undefined ||
-          nativeRouteCandidate === undefined ||
-          routeCheck !== undefined ||
-          cargoUpdating
-        "
-        :data-tooltip="pendingGeneration ? '正在生成原生 RT，请在「运行中」查看' : undefined"
-        @click="generateNativeRoute">
-        生成原生 RT
-      </PrunButton>
-    </div>
-
-    <!-- 分组内基地勾选 -->
-    <div
-      v-if="chainGroup && groupBases.length > 0"
-      :class="[C.ComExOrdersPanel.filter, filterToolbarStyle.toolbar]">
-      <span :class="$style.barLabel">基地</span>
-      <RadioItem
-        v-for="base in groupBases"
-        :key="base.naturalId"
-        :model-value="selectedBaseIds.includes(base.naturalId)"
-        horizontal
-        @update:model-value="selected => setBaseSelected(base.naturalId, selected)">
-        {{ base.naturalId }}<BaseAlias :site-id="base.siteId" />
-      </RadioItem>
-      <div :class="$style.separator" />
-      <PrunButton dark @click="selectAllBases">全选</PrunButton>
-      <PrunButton dark @click="clearAllBases">清空</PrunButton>
-    </div>
-
-    <!-- 分配船只（多选） -->
-    <div
-      v-if="selectedBases.length > 0 && eligibleShips.length > 0"
-      :class="[C.ComExOrdersPanel.filter, filterToolbarStyle.toolbar]">
-      <span :class="$style.barLabel">分配船只</span>
-      <RadioItem
-        v-for="ship in eligibleShips"
-        :key="ship.ship.id"
-        :model-value="chainShipIds?.includes(ship.ship.id) ?? false"
-        horizontal
-        @update:model-value="selected => setShipSelected(ship.ship.id, selected)">
-        {{ shipLabel(ship) }}（{{ ship.exchangeCode }}）
-      </RadioItem>
-      <div :class="$style.separator" />
-      <PrunButton dark @click="selectAllShips">全选</PrunButton>
-      <PrunButton dark @click="clearAllShips">清空</PrunButton>
-    </div>
-
-    <div v-if="routeNotice" :class="$style.notice">{{ routeNotice }}</div>
-    <div
-      v-if="chainTab === 'plan' && routeCheckIssues.length > 0"
-      :class="$style.notice"
-      role="alert">
-      <div v-for="issue in routeCheckIssues" :key="issue">{{ issue }}</div>
-    </div>
-
-    <!-- 规划中 / 运行中 分页：页签始终可见；运行中页列出所有创建过的原生 RT
-         （点页签时再向游戏校准航线定义与执行状态）。 -->
-    <div ref="content" :class="$style.content">
-      <div :class="[C.Tabs.component, $style.tabsHeader]">
-        <div :class="C.Tabs.tabs">
-          <div
+    <!-- 顶部融合栏右侧控件：子页签切换、分组选择、配置折展与主操作。 -->
+    <Teleport v-if="toolbarTarget" :to="toolbarTarget">
+      <div :class="$style.fusedControls">
+        <div :class="$style.subSeg" role="tablist" aria-label="产业链环线视图">
+          <button
             v-for="t in chainTabs"
             :key="t.id"
-            :class="C.Tabs.header"
+            type="button"
+            role="tab"
+            :aria-selected="chainTab === t.id"
+            :class="[$style.subSegBtn, chainTab === t.id && $style.subSegBtnActive]"
             @click="selectChainTab(t.id)">
-            <a
-              :class="[
-                chainTab === t.id ? C.Tabs.tabActive : '',
-                C.Tabs.tab,
-                C.fonts.fontRegular,
-                C.type.typeRegular,
-              ]"
-              >{{ t.label }}（{{ t.count }}）</a
-            >
-            <div
-              :class="[
-                C.Tabs.toggleIndicator,
-                chainTab === t.id ? C.Tabs.toggleIndicatorActive : '',
-                chainTab === t.id ? C.effects.shadowPrimary : '',
-              ]" />
+            {{ t.label }}
+            <span :class="$style.subSegCount">{{ t.count }}</span>
+          </button>
+        </div>
+
+        <template v-if="chainTab === 'plan'">
+          <SelectInput
+            v-model="groupSelect"
+            :options="groupOptions"
+            :width="190"
+            :class="$style.groupSelect" />
+          <button
+            type="button"
+            :class="[$style.chip, configOpen && $style.chipOn]"
+            :aria-expanded="configOpen"
+            @click="configOpen = !configOpen">
+            {{ configOpen ? '▾ 配置' : '▸ 配置' }}
+          </button>
+          <div :class="$style.spacer" />
+          <button
+            v-if="chainLoopMode"
+            type="button"
+            :class="$style.btn"
+            :disabled="
+              pendingGeneration !== undefined ||
+              assigningRouteId !== undefined ||
+              nativeRouteDraft?.waypoints === undefined ||
+              routeCheck !== undefined ||
+              cargoUpdating
+            "
+            @click="previewCargoUpdate">
+            预览更新配货
+          </button>
+          <span
+            v-floating-tip="pendingGeneration ? '正在生成原生 RT，请在「运行中」查看' : undefined"
+            :class="$style.tipWrap">
+            <button
+              type="button"
+              :class="[$style.btn, $style.btnPrimary]"
+              :disabled="
+                pendingGeneration !== undefined ||
+                nativeRouteCandidate === undefined ||
+                routeCheck !== undefined ||
+                cargoUpdating
+              "
+              @click="generateNativeRoute">
+              生成原生 RT
+            </button>
+          </span>
+        </template>
+
+        <template v-else>
+          <span :class="$style.runningTip">点击航线头部展开明细</span>
+          <div :class="$style.spacer" />
+          <button
+            v-if="runningTabItems.length > 0"
+            type="button"
+            :class="$style.btn"
+            @click="toggleAllRunningExpanded">
+            全部展开 / 折叠
+          </button>
+        </template>
+      </div>
+    </Teleport>
+
+    <div ref="content" :class="$style.content">
+      <!-- 规划配置卡片（仅「规划中」且展开时显示；切到「运行中」自动收起，释放纵向空间） -->
+      <div v-if="chainTab === 'plan' && configOpen" :class="$style.configCard">
+        <div :class="$style.configRow">
+          <span :class="$style.barLabel">参数</span>
+          <button
+            type="button"
+            :class="[$style.chip, chainLoopMode && $style.chipOn]"
+            :aria-pressed="chainLoopMode"
+            @click="chainLoopMode = !chainLoopMode">
+            <span v-if="chainLoopMode" :class="$style.chipDot" aria-hidden="true" />
+            ↺ 循环模式
+          </button>
+          <button
+            v-floating-tip="'每条物料装卸最少 0、最多计划量，库存不足也可部分装卸。'"
+            type="button"
+            :class="[$style.chip, allowPartialCargo && $style.chipOn]"
+            :aria-pressed="allowPartialCargo"
+            @click="allowPartialCargo = !allowPartialCargo">
+            <span v-if="allowPartialCargo" :class="$style.chipDot" aria-hidden="true" />
+            最小最大模式
+          </button>
+          <div v-if="!chainLoopMode" :class="$style.supplyDaysControl">
+            <span :class="$style.barLabel">补给天数</span>
+            <Tooltip position="top" :tooltip="supplyDaysTooltip" no-icon>
+              <NumberInput
+                v-model="chainSupplyDays"
+                optional
+                :min="0"
+                placeholder="自动"
+                :class="$style.supplyDaysInput" />
+            </Tooltip>
+            <span v-if="cappedSupplyDaysText" :class="$style.supplyDaysActual">
+              {{ cappedSupplyDaysText }}
+            </span>
           </div>
+          <div :class="$style.spacer" />
+          <button type="button" :class="$style.btn" @click="emit('openBsn')">
+            编辑分组 / 产物
+          </button>
+        </div>
+
+        <div
+          v-if="
+            (chainGroup && groupBases.length > 0) ||
+            (selectedBases.length > 0 && eligibleShips.length > 0)
+          "
+          :class="$style.pickerGrid">
+          <!-- 分组内基地勾选 -->
+          <div v-if="chainGroup && groupBases.length > 0" :class="$style.pickerGroup">
+            <span :class="$style.pickerLabel">基地</span>
+            <div :class="$style.pickerChips">
+              <button
+                v-for="base in groupBases"
+                :key="base.naturalId"
+                type="button"
+                :class="[$style.chip, selectedBaseIds.includes(base.naturalId) && $style.chipOn]"
+                :aria-pressed="selectedBaseIds.includes(base.naturalId)"
+                @click="setBaseSelected(base.naturalId, !selectedBaseIds.includes(base.naturalId))">
+                <span
+                  v-if="selectedBaseIds.includes(base.naturalId)"
+                  :class="$style.chipDot"
+                  aria-hidden="true" />
+                {{ base.naturalId }}<BaseAlias :site-id="base.siteId" />
+              </button>
+              <button type="button" :class="$style.microLink" @click="selectAllBases">全选</button>
+              <button type="button" :class="$style.microLink" @click="clearAllBases">清空</button>
+            </div>
+          </div>
+
+          <!-- 分配船只（多选） -->
+          <div
+            v-if="selectedBases.length > 0 && eligibleShips.length > 0"
+            :class="$style.pickerGroup">
+            <span :class="$style.pickerLabel">船只</span>
+            <div :class="$style.pickerChips">
+              <button
+                v-for="ship in eligibleShips"
+                :key="ship.ship.id"
+                type="button"
+                :class="[
+                  $style.chip,
+                  (chainShipIds?.includes(ship.ship.id) ?? false) && $style.chipOn,
+                ]"
+                :aria-pressed="chainShipIds?.includes(ship.ship.id) ?? false"
+                @click="
+                  setShipSelected(ship.ship.id, !(chainShipIds?.includes(ship.ship.id) ?? false))
+                ">
+                <span
+                  v-if="chainShipIds?.includes(ship.ship.id) ?? false"
+                  :class="$style.chipDot"
+                  aria-hidden="true" />
+                {{ shipLabel(ship) }}
+                <span :class="$style.chipSub">{{ ship.exchangeCode }}</span>
+              </button>
+              <button type="button" :class="$style.microLink" @click="selectAllShips">全选</button>
+              <button type="button" :class="$style.microLink" @click="clearAllShips">清空</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- 航点拖拽顺序 -->
+        <div v-if="waypointBases.length > 1" :class="$style.waypointOrder">
+          <span :class="$style.pickerLabel">航点</span>
+          <ol v-draggable="waypointDragBinding" :class="$style.waypointList">
+            <li
+              v-for="(base, idx) in waypointBases"
+              :key="base.naturalId"
+              :class="$style.waypointPill">
+              <span v-floating-tip="'拖动调整航点顺序'" :class="[grip.class, $style.waypointGrip]">
+                <GripChar aria-hidden="true" />
+              </span>
+              <span :class="$style.waypointIdx">{{ idx + 1 }}</span>
+              <span>{{ base.naturalId }}<BaseAlias :site-id="base.siteId" /></span>
+            </li>
+          </ol>
+          <button
+            v-if="manualWaypointIds"
+            type="button"
+            :class="$style.btn"
+            @click="manualWaypointIds = undefined">
+            恢复自动排序
+          </button>
         </div>
       </div>
 
-      <div v-if="chainTab === 'plan' && waypointBases.length > 1" :class="$style.waypointOrder">
-        <span :class="$style.barLabel">航点顺序</span>
-        <ol v-draggable="waypointDragBinding" :class="$style.waypointList">
-          <li v-for="base in waypointBases" :key="base.naturalId">
-            <span :class="[grip.class, $style.waypointGrip]" data-tooltip="拖动调整航点顺序">
-              <GripChar aria-hidden="true" />
-            </span>
-            {{ base.naturalId }}<BaseAlias :site-id="base.siteId" />
-          </li>
-        </ol>
-        <PrunButton v-if="manualWaypointIds" dark @click="manualWaypointIds = undefined">
-          恢复自动排序
-        </PrunButton>
+      <!-- 各类状态 / 校验横幅 -->
+      <div v-if="routeNotice" :class="$style.bannerWarn">{{ routeNotice }}</div>
+      <div
+        v-if="chainTab === 'plan' && routeCheckIssues.length > 0"
+        :class="$style.bannerWarn"
+        role="alert">
+        <div v-for="issue in routeCheckIssues" :key="issue">{{ issue }}</div>
       </div>
+
       <div
         v-if="chainTab === 'plan' && chainLoopMode"
-        :class="loopActive ? $style.allocOk : $style.notice">
+        :class="loopActive ? $style.bannerOk : $style.bannerWarn">
         <template v-if="loopShip === undefined">循环模式仅支持单船：请只分配一艘船。</template>
         <template v-else-if="loopComputing">循环周期估算中…</template>
         <template v-else-if="loopPlan && !loopPlan.ok">
@@ -1867,28 +1962,39 @@ function flightTotalText(shipId: string): string {
           </div>
         </template>
         <template v-else-if="loopActive">
-          循环模式 · 每轮按 {{ loopPlan?.supplyDays }} 天配货 · 预计飞行 {{ loopCycleText
-          }}<template v-if="loopSupplyText"> · 满载可用 {{ loopSupplyText }}</template>
+          <div :class="$style.bannerRow">
+            <span>
+              <span :class="$style.badgeOk">● 循环就绪</span>
+              每轮按 <strong>{{ loopPlan?.supplyDays }} 天</strong>配货 · 预计飞行
+              <strong>{{ loopCycleText }}</strong>
+              <template v-if="loopSupplyText">
+                · 满载可用 <strong>{{ loopSupplyText }}</strong>
+              </template>
+            </span>
+          </div>
           <template v-if="loopStartup">
-            <div>首轮备货缺口：{{ formatMaterials(loopStartup.shortfall) || '已备齐' }}</div>
-            <div v-if="formatMaterials(loopStartup.returned)">
-              首轮需备的周转货：{{ formatMaterials(loopStartup.returned) }}（归航补回）
+            <div :class="$style.bannerSub">
+              <span>首轮备货缺口：{{ formatMaterials(loopStartup.shortfall) || '已备齐' }}</span>
+              <span v-if="formatMaterials(loopStartup.returned)">
+                · 周转货：{{ formatMaterials(loopStartup.returned) }}（归航补回）
+              </span>
             </div>
             <div v-if="formatMaterials(loopStartup.marketLimits)" :class="$style.opsWarn">
               当前盘口不足：{{ formatMaterials(loopStartup.marketLimits) }}
             </div>
           </template>
         </template>
-        <template v-else
-          >循环周期未估算：{{ loopError ?? '请在计划里分配 1 艘船并勾选至少 1 个基地。' }}</template
-        >
+        <template v-else>
+          循环周期未估算：{{ loopError ?? '请在计划里分配 1 艘船并勾选至少 1 个基地。' }}
+        </template>
       </div>
+
       <div
         v-if="chainTab === 'plan' && allocBanner"
-        :class="allocBanner.kind === 'ok' ? $style.allocOk : $style.notice">
+        :class="allocBanner.kind === 'ok' ? $style.bannerOk : $style.bannerWarn">
         {{ allocBanner.text }}
       </div>
-      <div v-if="chainTab === 'plan' && filteredStopNotices.length > 0" :class="$style.notice">
+      <div v-if="chainTab === 'plan' && filteredStopNotices.length > 0" :class="$style.bannerWarn">
         <div v-for="stop in filteredStopNotices" :key="stop.naturalId">
           已过滤基地 {{ stop.naturalId }}<BaseAlias :natural-id="stop.naturalId" />：{{
             stop.reason
@@ -1903,39 +2009,89 @@ function flightTotalText(shipId: string): string {
         </div>
       </div>
 
+      <!-- 规划中船只卡片 -->
       <div
         v-for="sp in chainTab === 'plan' ? planTables : []"
         :key="sp.ship.ship.id"
         :class="$style.shipPlan">
         <div :class="$style.shipHeader">
-          <span>{{ shipLabel(sp.ship) }}（{{ sp.ship.exchangeCode }}）</span>
-          <div v-if="sp.plan.stops.length > 0" :class="$style.route">
-            <span :class="$style.routeLabel">航线：</span>
-            <span :class="$style.routeOrigin">{{ sp.plan.originNaturalId }}</span>
-            <template v-for="stop in sp.plan.stops" :key="stop.naturalId">
-              <span :class="$style.routeArrow">→</span>
-              <span :class="$style.routeNode">
-                {{ stop.naturalId || stop.planetName
-                }}<BaseAlias v-if="stop.naturalId" :natural-id="stop.naturalId" />
-              </span>
-            </template>
-            <span
-              v-if="isLoopPreview(sp.plan)"
-              :class="$style.routeArrow"
-              :data-tooltip="`归航至 ${sp.plan.originNaturalId}`"
-              >↺</span
-            >
-            <template v-else>
-              <span :class="$style.routeArrow">→</span>
+          <div :class="$style.shipTitleRow">
+            <span :class="$style.shipName">{{ shipLabel(sp.ship) }}</span>
+            <span :class="$style.badgeInfo">{{ sp.ship.exchangeCode }}</span>
+            <div v-if="sp.plan.stops.length > 0" :class="$style.route">
               <span :class="$style.routeOrigin">{{ sp.plan.originNaturalId }}</span>
-            </template>
+              <template v-for="stop in sp.plan.stops" :key="stop.naturalId">
+                <span :class="$style.routeArrow">→</span>
+                <span :class="$style.routeNode">
+                  {{ stop.naturalId || stop.planetName
+                  }}<BaseAlias v-if="stop.naturalId" :natural-id="stop.naturalId" />
+                </span>
+              </template>
+              <span
+                v-if="isLoopPreview(sp.plan)"
+                v-floating-tip="`归航至 ${sp.plan.originNaturalId}`"
+                :class="$style.routeArrow"
+                >↺</span
+              >
+              <template v-else>
+                <span :class="$style.routeArrow">→</span>
+                <span :class="$style.routeOrigin">{{ sp.plan.originNaturalId }}</span>
+              </template>
+            </div>
           </div>
         </div>
 
-        <div v-if="routeCheck?.shipId === sp.ship.ship.id" :class="$style.loadSub" role="status">
+        <!-- 4 格 KPI 指标条 -->
+        <div :class="$style.kpiGrid">
+          <div :class="$style.kpiCell">
+            <div :class="$style.kpiLabel">飞行时长</div>
+            <div :class="$style.kpiVal">
+              <template v-if="planFlightTimesLoading">计算中…</template>
+              <template v-else>{{
+                flightTotalText(sp.ship.ship.id) ||
+                (isLoopPreview(sp.plan) && sp.plan.overCapacity ? '未估时（超舱容）' : '--')
+              }}</template>
+            </div>
+          </div>
+          <div :class="$style.kpiCell">
+            <div :class="$style.kpiLabel">装船货量</div>
+            <div :class="$style.kpiVal">
+              {{ fixed0(billTotals(sp.plan.cxBill).weight) }}t /
+              {{ fixed0(billTotals(sp.plan.cxBill).volume) }}m³
+            </div>
+          </div>
+          <div :class="$style.kpiCell">
+            <div :class="$style.kpiLabel">
+              {{ isLoopPreview(sp.plan) ? '每轮采购估算' : '采购花费' }}
+            </div>
+            <div :class="$style.kpiVal">
+              {{
+                Object.keys(sp.plan.purchaseBill).length > 0
+                  ? formatCurrency(billCost(sp.plan.purchaseBill))
+                  : '无外购'
+              }}
+            </div>
+          </div>
+          <div :class="$style.kpiCell">
+            <div :class="$style.kpiLabel">舱容峰值</div>
+            <div :class="[$style.kpiVal, sp.plan.overCapacity && $style.kpiDanger]">
+              {{ formatPercent(sp.plan.peakLoad.weight, sp.plan.capacity.weight) }}重 ·
+              {{ formatPercent(sp.plan.peakLoad.volume, sp.plan.capacity.volume) }}容
+              <span :class="$style.kpiSub">
+                （余 {{ fixed0(sp.plan.freeCapacity.weight) }}t /
+                {{ fixed0(sp.plan.freeCapacity.volume) }}m³）
+              </span>
+            </div>
+          </div>
+        </div>
+
+        <div
+          v-if="routeCheck?.shipId === sp.ship.ship.id"
+          :class="$style.checkStatus"
+          role="status">
           正在检查航线…
         </div>
-        <div v-if="cargoUpdateChoice" :class="$style.shipPlan">
+        <div v-if="cargoUpdateChoice" :class="$style.cargoUpdateBox">
           <div :class="$style.shipHeader">
             <span>更新 {{ cargoUpdateChoice.record.naturalId }} 的配货</span>
             <SelectInput
@@ -1945,10 +2101,15 @@ function flightTotalText(shipId: string): string {
               :width="220"
               :class="$style.groupSelect" />
             <div :class="$style.shipActions">
-              <PrunButton dark @click="cargoUpdatePreview = undefined">取消</PrunButton>
-              <PrunButton primary @click="applyCargoUpdate">
+              <button type="button" :class="$style.btn" @click="cargoUpdatePreview = undefined">
+                取消
+              </button>
+              <button
+                type="button"
+                :class="[$style.btn, $style.btnPrimary]"
+                @click="applyCargoUpdate">
                 {{ cargoUpdateChoice.changes.length === 0 ? '同步配货快照' : '写入配货' }}
-              </PrunButton>
+              </button>
             </div>
           </div>
           <div v-if="cargoUpdateChoice.changes.length === 0" :class="$style.hint">
@@ -2014,28 +2175,31 @@ function flightTotalText(shipId: string): string {
                 <span :class="$style.routeOrigin">{{ sp.plan.originNaturalId }}</span>
               </td>
               <td v-if="isLoopPreview(sp.plan)" :class="$style.matCell">
-                <div v-if="formatMaterials(sp.plan.finalUnload)">
+                <div v-if="formatMaterials(sp.plan.finalUnload)" :class="$style.opLine">
                   <span
-                    :class="$style.opsLabel"
-                    :data-tooltip="plannedUnloadAll(sp.plan, 0) ? unloadAllTooltip : undefined"
+                    v-floating-tip="plannedUnloadAll(sp.plan, 0) ? unloadAllTooltip : undefined"
+                    :class="[$style.opTag, $style.opUnload]"
                     >{{ plannedUnloadAll(sp.plan, 0) ? '归航卸载全部' : '归航卸货' }}</span
                   >
-                  [{{ formatMaterials(sp.plan.finalUnload) }}]
+                  <span>{{ formatMaterials(sp.plan.finalUnload) }}</span>
                 </div>
-                <div><span :class="$style.opsLabel">补满</span> [STL、FTL]</div>
-                <div>
-                  <span :class="$style.opsLabel">每轮装船</span>
-                  [{{ formatMaterials(sp.plan.cxBill) || '无' }}]
+                <div :class="$style.opLine">
+                  <span :class="[$style.opTag, $style.opFuel]">补满</span>
+                  <span>STL、FTL</span>
+                </div>
+                <div :class="$style.opLine">
+                  <span :class="[$style.opTag, $style.opLoad]">每轮装船</span>
+                  <span>{{ formatMaterials(sp.plan.cxBill) || '无' }}</span>
                 </div>
               </td>
               <td v-else :class="$style.matCell">
-                <div>
-                  <span :class="$style.opsLabel">采购</span>
-                  [{{ formatMaterials(sp.plan.purchaseBill) || '无' }}]
+                <div :class="$style.opLine">
+                  <span :class="[$style.opTag, $style.opLoad]">采购</span>
+                  <span>{{ formatMaterials(sp.plan.purchaseBill) || '无' }}</span>
                 </div>
-                <div>
-                  <span :class="$style.opsLabel">取货</span>
-                  [{{ formatMaterials(spaceStationTake(sp.plan)) || '无' }}]
+                <div :class="$style.opLine">
+                  <span :class="[$style.opTag, $style.opUnload]">取货</span>
+                  <span>{{ formatMaterials(spaceStationTake(sp.plan)) || '无' }}</span>
                 </div>
               </td>
               <td
@@ -2059,17 +2223,17 @@ function flightTotalText(shipId: string): string {
                 }}<BaseAlias v-if="stop.naturalId" :natural-id="stop.naturalId" />
               </td>
               <td :class="$style.matCell">
-                <div>
+                <div :class="$style.opLine">
                   <span
-                    :class="$style.opsLabel"
-                    :data-tooltip="plannedUnloadAll(sp.plan, i + 1) ? unloadAllTooltip : undefined"
+                    v-floating-tip="plannedUnloadAll(sp.plan, i + 1) ? unloadAllTooltip : undefined"
+                    :class="[$style.opTag, $style.opUnload]"
                     >{{ plannedUnloadAll(sp.plan, i + 1) ? '卸载全部' : '卸货' }}</span
                   >
-                  [{{ formatUnloadAt(stop) || '无' }}]
+                  <span>{{ formatUnloadAt(stop) || '无' }}</span>
                 </div>
-                <div>
-                  <span :class="$style.opsLabel">取货</span>
-                  [{{ formatLoad(stop) || '无' }}]
+                <div :class="$style.opLine">
+                  <span :class="[$style.opTag, $style.opLoad]">取货</span>
+                  <span>{{ formatLoad(stop) || '无' }}</span>
                 </div>
                 <span v-if="stop.clipped" :class="$style.opsWarn">（限载缩减）</span>
               </td>
@@ -2088,18 +2252,20 @@ function flightTotalText(shipId: string): string {
                 <span :class="$style.routeOrigin">{{ sp.plan.originNaturalId }}</span>
               </td>
               <td :class="$style.matCell">
-                <span
-                  :class="$style.opsLabel"
-                  :data-tooltip="
-                    plannedUnloadAll(sp.plan, sp.plan.stops.length + 1)
-                      ? unloadAllTooltip
-                      : undefined
-                  "
-                  >{{
-                    plannedUnloadAll(sp.plan, sp.plan.stops.length + 1) ? '卸载全部' : '卸货'
-                  }}</span
-                >
-                [{{ formatMaterials(sp.plan.finalUnload) || '无' }}]
+                <div :class="$style.opLine">
+                  <span
+                    v-floating-tip="
+                      plannedUnloadAll(sp.plan, sp.plan.stops.length + 1)
+                        ? unloadAllTooltip
+                        : undefined
+                    "
+                    :class="[$style.opTag, $style.opUnload]"
+                    >{{
+                      plannedUnloadAll(sp.plan, sp.plan.stops.length + 1) ? '卸载全部' : '卸货'
+                    }}</span
+                  >
+                  <span>{{ formatMaterials(sp.plan.finalUnload) || '无' }}</span>
+                </div>
               </td>
               <td
                 v-floating-tip="flightCellTitle(sp.ship.ship.id, sp.plan.stops.length)"
@@ -2117,41 +2283,11 @@ function flightTotalText(shipId: string): string {
           </tbody>
         </table>
 
-        <div :class="$style.summary">
-          <div :class="$style.summaryRow">
-            <span :class="$style.summaryLabel">飞行时长：</span>
-            <span>
-              <template v-if="planFlightTimesLoading">计算中…</template>
-              <template v-else>{{
-                flightTotalText(sp.ship.ship.id) ||
-                (isLoopPreview(sp.plan) && sp.plan.overCapacity ? '未估时（超舱容）' : '--')
-              }}</template>
-            </span>
-          </div>
-          <div :class="$style.summaryRow">
-            <span :class="$style.summaryLabel">装船：</span>
-            <span>
-              {{ fixed0(billTotals(sp.plan.cxBill).weight) }}t /
-              {{ fixed0(billTotals(sp.plan.cxBill).volume) }}m³
-            </span>
-          </div>
-          <div v-if="Object.keys(sp.plan.purchaseBill).length > 0" :class="$style.summaryRow">
-            <span :class="$style.summaryLabel">{{
-              isLoopPreview(sp.plan) ? '每轮采购估算：' : '采购花费：'
-            }}</span>
-            <span>{{ formatCurrency(billCost(sp.plan.purchaseBill)) }}</span>
-          </div>
-          <div :class="$style.summaryRow">
-            <span :class="$style.summaryLabel">舱容峰值：</span>
-            <span>
-              {{ fixed0(sp.plan.peakLoad.weight) }}t / 剩余
-              {{ fixed0(sp.plan.freeCapacity.weight) }}t（
-              {{ formatPercent(sp.plan.peakLoad.weight, sp.plan.capacity.weight) }} 重量），
-              {{ fixed0(sp.plan.peakLoad.volume) }}m³ / 剩余
-              {{ fixed0(sp.plan.freeCapacity.volume) }}m³（
-              {{ formatPercent(sp.plan.peakLoad.volume, sp.plan.capacity.volume) }} 体积）
-            </span>
-          </div>
+        <div
+          v-if="
+            formatFinalUnloadNotes(sp.plan) || sp.plan.overCapacity || sp.plan.warnings.length > 0
+          "
+          :class="$style.cardFooter">
           <div v-if="formatFinalUnloadNotes(sp.plan)" :class="$style.summaryRow">
             <span :class="$style.summaryLabel">运回空间站：</span>
             <span>{{ formatFinalUnloadNotes(sp.plan) }}</span>
@@ -2165,13 +2301,13 @@ function flightTotalText(shipId: string): string {
         </div>
       </div>
 
-      <!-- 原生 RT（socket 写入）：与「运行中」同一套表格样式，含逐站进度；默认折叠，点击头部展开 -->
+      <!-- 原生 RT（运行中页签）：默认折叠，点击头部展开 -->
       <template v-if="chainTab === 'running'">
         <template v-for="item in runningTabItems" :key="item.key">
-          <!-- 正在创建中的航线卡（无进度条，完成后无缝交接给正式航线卡） -->
+          <!-- 正在创建中的航线卡 -->
           <div
             v-if="item.kind === 'pending' && pendingGeneration && pendingRouteView"
-            :class="$style.shipPlan"
+            :class="[$style.shipPlan, $style.cardPending]"
             :data-focused-route="focusedRoute === pendingGeneration.key || undefined">
             <div
               :class="[$style.shipHeader, $style.shipHeaderCollapsible]"
@@ -2181,74 +2317,81 @@ function flightTotalText(shipId: string): string {
               @click="toggleRouteExpanded(pendingGeneration.key)"
               @keydown.enter.prevent="toggleRouteExpanded(pendingGeneration.key)"
               @keydown.space.prevent="toggleRouteExpanded(pendingGeneration.key)">
-              <span :class="$style.collapseCaret" aria-hidden="true">{{
-                isRouteExpanded(pendingGeneration.key) ? '▾' : '▸'
-              }}</span>
-              <span>
-                {{ pendingGeneration.shipLabel }}
-                <span :class="$style.running"
-                  >（{{ pendingGeneration.name
-                  }}<template
-                    v-if="pendingGeneration.createdRoute || pendingGeneration.partialRoute">
-                    ·
+              <div :class="$style.headerMain">
+                <div :class="$style.shipTitleRow">
+                  <span :class="$style.collapseCaret" aria-hidden="true">{{
+                    isRouteExpanded(pendingGeneration.key) ? '▾' : '▸'
+                  }}</span>
+                  <span :class="$style.shipName">{{ pendingGeneration.shipLabel }}</span>
+                  <span :class="$style.routeTitle">{{ pendingGeneration.name }}</span>
+                  <span
+                    v-if="pendingGeneration.createdRoute || pendingGeneration.partialRoute"
+                    :class="$style.routeNatId">
                     {{
                       pendingGeneration.createdRoute?.naturalId ??
                       pendingGeneration.partialRoute?.naturalId
-                    }}</template
-                  >）</span
-                >
-                <span v-if="pendingGeneration.loop" :class="$style.running">（循环）</span>
-                <span :class="pendingGeneration.error ? $style.routeBlocked : $style.routeWaiting">
-                  {{ pendingGeneration.error ? '创建失败' : pendingGeneration.status }}
-                </span>
-              </span>
-              <div :class="$style.route">
-                <span :class="$style.routeLabel">航线：</span>
-                <template v-for="(stop, index) in pendingRouteView.record.waypoints" :key="index">
-                  <span v-if="index > 0" :class="$style.routeArrow">→</span>
-                  <span
-                    :class="
-                      isNativeRouteEnd(pendingRouteView, index)
-                        ? $style.routeOrigin
-                        : $style.routeNode
-                    "
-                    >{{ stop.location }}</span
-                  >
-                </template>
-                <span v-if="hasNativeReturnLeg(pendingRouteView)" :class="$style.routeArrow"
-                  >↺</span
-                >
+                    }}
+                  </span>
+                  <span v-if="pendingGeneration.loop" :class="$style.badgeInfo">↺ 循环</span>
+                  <span :class="pendingGeneration.error ? $style.badgeDanger : $style.badgeWarn">
+                    {{ pendingGeneration.error ? '创建失败' : pendingGeneration.status }}
+                  </span>
+                </div>
+                <div :class="$style.routeMetaRow">
+                  <div :class="$style.route">
+                    <template
+                      v-for="(stop, index) in pendingRouteView.record.waypoints"
+                      :key="index">
+                      <span v-if="index > 0" :class="$style.routeArrow">→</span>
+                      <span
+                        :class="
+                          isNativeRouteEnd(pendingRouteView, index)
+                            ? $style.routeOrigin
+                            : $style.routeNode
+                        "
+                        >{{ stop.location }}</span
+                      >
+                    </template>
+                    <span v-if="hasNativeReturnLeg(pendingRouteView)" :class="$style.routeArrow"
+                      >↺</span
+                    >
+                  </div>
+                </div>
               </div>
               <div :class="$style.shipActions" @click.stop @keydown.stop>
-                <PrunButton
+                <button
                   v-if="pendingGeneration.busy && pendingGeneration.phase !== 'enable-loop'"
-                  dark
-                  @click="routeGeneration.stop()"
-                  >停止</PrunButton
-                >
-                <PrunButton
+                  type="button"
+                  :class="$style.btn"
+                  @click="routeGeneration.stop()">
+                  停止
+                </button>
+                <button
                   v-if="!pendingGeneration.busy && !pendingGeneration.routeCreationUnconfirmed"
-                  primary
-                  @click="routeGeneration.retry()"
-                  >{{ pendingGeneration.error ? '重试' : '继续' }}</PrunButton
-                >
-                <PrunButton
+                  type="button"
+                  :class="[$style.btn, $style.btnPrimary]"
+                  @click="routeGeneration.retry()">
+                  {{ pendingGeneration.error ? '重试' : '继续' }}
+                </button>
+                <button
                   v-if="
                     pendingGeneration.createdRoute ||
                     pendingGeneration.partialRoute ||
                     pendingGeneration.error
                   "
-                  dark
+                  type="button"
+                  :class="$style.btn"
                   :disabled="pendingGeneration.busy"
-                  @click="openPendingNativeRoute"
-                  >查看原生 RT</PrunButton
-                >
-                <PrunButton
+                  @click="openPendingNativeRoute">
+                  查看原生 RT
+                </button>
+                <button
                   v-if="!pendingGeneration.busy"
-                  dark
-                  @click="void routeGeneration.close()"
-                  >关闭</PrunButton
-                >
+                  type="button"
+                  :class="$style.btn"
+                  @click="void routeGeneration.close()">
+                  关闭
+                </button>
               </div>
             </div>
             <template v-if="isRouteExpanded(pendingGeneration.key)">
@@ -2299,17 +2442,26 @@ function flightTotalText(shipId: string): string {
                     </td>
                     <td :class="$style.matCell">
                       <div
-                        v-if="nativeRouteStepMaterials(pendingRouteView.record, index, 'unload')">
-                        <span :class="$style.opsLabel">卸船</span>
-                        [{{ nativeRouteStepMaterials(pendingRouteView.record, index, 'unload') }}]
+                        v-if="nativeRouteStepMaterials(pendingRouteView.record, index, 'unload')"
+                        :class="$style.opLine">
+                        <span :class="[$style.opTag, $style.opUnload]">卸船</span>
+                        <span>{{
+                          nativeRouteStepMaterials(pendingRouteView.record, index, 'unload')
+                        }}</span>
                       </div>
-                      <div v-if="nativeRouteStepMaterials(pendingRouteView.record, index, 'load')">
-                        <span :class="$style.opsLabel">装载</span>
-                        [{{ nativeRouteStepMaterials(pendingRouteView.record, index, 'load') }}]
+                      <div
+                        v-if="nativeRouteStepMaterials(pendingRouteView.record, index, 'load')"
+                        :class="$style.opLine">
+                        <span :class="[$style.opTag, $style.opLoad]">装载</span>
+                        <span>{{
+                          nativeRouteStepMaterials(pendingRouteView.record, index, 'load')
+                        }}</span>
                       </div>
-                      <div v-if="nativeRouteRefuelText(pendingRouteView.record, index)">
-                        <span :class="$style.opsLabel">补满</span>
-                        [{{ nativeRouteRefuelText(pendingRouteView.record, index) }}]
+                      <div
+                        v-if="nativeRouteRefuelText(pendingRouteView.record, index)"
+                        :class="$style.opLine">
+                        <span :class="[$style.opTag, $style.opFuel]">补满</span>
+                        <span>{{ nativeRouteRefuelText(pendingRouteView.record, index) }}</span>
                       </div>
                       <span
                         v-if="
@@ -2362,7 +2514,7 @@ function flightTotalText(shipId: string): string {
                       <template v-if="pendingRouteView.loads[index]">
                         <div
                           v-if="pendingRouteView.loads[index]!.uncertain"
-                          data-tooltip="货量随实际装卸变化，无法精确计算载重"
+                          v-floating-tip="'货量随实际装卸变化，无法精确计算载重'"
                           >—</div
                         >
                         <template v-else>
@@ -2390,7 +2542,7 @@ function flightTotalText(shipId: string): string {
           <!-- 已创建的原生 RT 航线卡 -->
           <div
             v-else-if="item.kind === 'route'"
-            :class="$style.shipPlan"
+            :class="[$style.shipPlan, item.entry.running ? $style.cardRunning : $style.cardIdle]"
             :data-focused-route="
               sameNaturalId(item.entry.record.naturalId, focusedRoute) || undefined
             ">
@@ -2402,115 +2554,152 @@ function flightTotalText(shipId: string): string {
               @click="toggleRouteExpanded(nativeRouteCardKey(item.entry))"
               @keydown.enter.prevent="toggleRouteExpanded(nativeRouteCardKey(item.entry))"
               @keydown.space.prevent="toggleRouteExpanded(nativeRouteCardKey(item.entry))">
-              <span :class="$style.collapseCaret" aria-hidden="true">{{
-                isRouteExpanded(nativeRouteCardKey(item.entry)) ? '▾' : '▸'
-              }}</span>
-              <span>
-                {{
-                  item.entry.ship?.name ||
-                  item.entry.ship?.registration ||
-                  item.entry.record.shipLabel ||
-                  '未知船只'
-                }}
-                <span :class="$style.running"
-                  >（{{ item.entry.record.name || item.entry.record.naturalId }} ·
-                  {{ routeProgressText(item.entry.record, item.entry.ship) }}）</span
-                >
-                <span v-if="item.entry.repeats" :class="$style.running">（循环）</span>
-                <span v-if="item.entry.status === 'blocked'" :class="$style.routeBlocked"
-                  >阻塞</span
-                >
-                <span v-else-if="item.entry.status === 'waiting'" :class="$style.routeWaiting"
-                  >等待</span
-                >
-                <span
-                  v-if="
-                    !isRouteExpanded(nativeRouteCardKey(item.entry)) && item.entry.alerts.length > 0
-                  "
-                  v-floating-tip="item.entry.alerts.join('\n')"
-                  :class="$style.routeWaiting">
-                  {{ item.entry.alerts.length }} 条提醒
-                </span>
-              </span>
-              <div v-if="item.entry.isLoop" :class="$style.loopInfo">
-                周期 {{ item.entry.cycleText || '—' }}（预计） · 满载可用
-                {{ item.entry.supplyText || '—' }} · 出发地可支撑 {{ item.entry.sustainText }} 轮
-              </div>
-              <div :class="$style.route">
-                <span :class="$style.routeLabel">航线：</span>
-                <template v-for="(stop, index) in item.entry.record.waypoints" :key="index">
-                  <span v-if="index > 0" :class="$style.routeArrow">→</span>
-                  <span
-                    :class="[
-                      isNativeRouteEnd(item.entry, index) ? $style.routeOrigin : $style.routeNode,
-                      routeStopStates(item.entry.record, item.entry.ship)[index] === 'done'
-                        ? $style.routeDone
-                        : '',
-                    ]"
-                    >{{ stop.location }}</span
+              <div :class="$style.headerMain">
+                <div :class="$style.shipTitleRow">
+                  <span :class="$style.collapseCaret" aria-hidden="true">{{
+                    isRouteExpanded(nativeRouteCardKey(item.entry)) ? '▾' : '▸'
+                  }}</span>
+                  <span :class="$style.shipName">
+                    {{
+                      item.entry.ship?.name ||
+                      item.entry.ship?.registration ||
+                      item.entry.record.shipLabel ||
+                      '未知船只'
+                    }}
+                  </span>
+                  <span :class="$style.routeTitle">
+                    {{ item.entry.record.name || item.entry.record.naturalId }}
+                  </span>
+                  <span v-if="item.entry.record.name" :class="$style.routeNatId">
+                    {{ item.entry.record.naturalId }}
+                  </span>
+                  <span :class="item.entry.running ? $style.badgeOk : $style.badgeMuted">
+                    {{
+                      item.entry.running
+                        ? `● 运行中 ${routeProgressText(item.entry.record, item.entry.ship)}`
+                        : `待分配 · ${routeProgressText(item.entry.record, item.entry.ship)}`
+                    }}
+                  </span>
+                  <span v-if="item.entry.repeats" :class="$style.badgeInfo">↺ 循环</span>
+                  <span v-if="item.entry.status === 'blocked'" :class="$style.badgeDanger"
+                    >阻塞</span
                   >
-                </template>
-                <span v-if="hasNativeReturnLeg(item.entry)" :class="$style.routeArrow">↺</span>
+                  <span v-else-if="item.entry.status === 'waiting'" :class="$style.badgeWarn"
+                    >等待</span
+                  >
+                  <span
+                    v-if="
+                      !isRouteExpanded(nativeRouteCardKey(item.entry)) &&
+                      item.entry.alerts.length > 0
+                    "
+                    v-floating-tip="item.entry.alerts.join('\n')"
+                    :class="$style.badgeWarn">
+                    ⚠ {{ item.entry.alerts.length }} 条提醒
+                  </span>
+                </div>
+
+                <div :class="$style.routeMetaRow">
+                  <div :class="$style.route">
+                    <template v-for="(stop, index) in item.entry.record.waypoints" :key="index">
+                      <span v-if="index > 0" :class="$style.routeArrow">→</span>
+                      <span
+                        :class="[
+                          isNativeRouteEnd(item.entry, index)
+                            ? $style.routeOrigin
+                            : $style.routeNode,
+                          routeStopStates(item.entry.record, item.entry.ship)[index] === 'done'
+                            ? $style.routeDone
+                            : '',
+                        ]"
+                        >{{ stop.location }}</span
+                      >
+                    </template>
+                    <span v-if="hasNativeReturnLeg(item.entry)" :class="$style.routeArrow">↺</span>
+                  </div>
+                  <div v-if="item.entry.isLoop" :class="$style.loopInfo">
+                    · 周期 {{ item.entry.cycleText || '—' }} · 满载
+                    {{ item.entry.supplyText || '—' }} · 支撑 {{ item.entry.sustainText }} 轮
+                  </div>
+                </div>
               </div>
+
               <div :class="$style.shipActions" @click.stop @keydown.stop>
-                <PrunButton
+                <button
                   v-if="!item.entry.running && item.entry.record.loop && !item.entry.repeats"
-                  dark
+                  type="button"
+                  :class="$style.btn"
                   :disabled="enablingLoopRouteId === item.entry.record.routeId"
                   @click="retryRouteLoop(item.entry)">
                   {{
                     enablingLoopRouteId === item.entry.record.routeId ? '开启中…' : '重试开启循环'
                   }}
-                </PrunButton>
-                <PrunButton
+                </button>
+                <span
                   v-if="!item.entry.running && item.entry.ship"
                   v-floating-tip="
                     assignShipDisabledReason(item.entry) ??
                     `将 ${item.entry.ship.name || item.entry.ship.registration} 分配到此航线`
                   "
-                  primary
-                  :disabled="assignShipDisabledReason(item.entry) !== undefined"
-                  @click="onAssignRouteShipClick($event, item.entry)">
-                  {{ assigningRouteId === item.entry.record.routeId ? '分配中…' : '分配船只' }}
-                </PrunButton>
-                <PrunButton
+                  :class="$style.tipWrap">
+                  <button
+                    type="button"
+                    :class="[$style.btn, $style.btnPrimary]"
+                    :disabled="assignShipDisabledReason(item.entry) !== undefined"
+                    @click="onAssignRouteShipClick($event, item.entry)">
+                    {{ assigningRouteId === item.entry.record.routeId ? '分配中…' : '分配船只' }}
+                  </button>
+                </span>
+                <button
                   v-if="item.entry.cxBurnCode"
-                  dark
-                  @click="showBuffer(`XIT BURN CX ${item.entry.cxBurnCode}`)"
-                  >CX 消耗</PrunButton
-                >
-                <PrunButton
+                  type="button"
+                  :class="$style.btn"
+                  @click="showBuffer(`XIT BURN CX ${item.entry.cxBurnCode}`)">
+                  CX 消耗
+                </button>
+                <span
                   v-if="item.entry.isLoop"
-                  :class="$style.actionTip"
-                  dark
-                  :disabled="!item.entry.replenish"
-                  :data-tooltip="
+                  v-floating-tip="
                     item.entry.replenish
                       ? '按 1 轮出发地账单扣掉仓库库存生成 CX 采购包（含每轮 SF/FF）'
                       : '出发地已备齐（或不在交易所），无需补货'
                   "
-                  @click="openRouteReplenish(item.entry)"
-                  >补货（1 轮）</PrunButton
-                >
-                <PrunButton
+                  :class="$style.tipWrap">
+                  <button
+                    type="button"
+                    :class="$style.btn"
+                    :disabled="!item.entry.replenish"
+                    @click="openRouteReplenish(item.entry)">
+                    补货（1 轮）
+                  </button>
+                </span>
+                <span
                   v-else-if="!item.entry.running"
-                  :class="$style.actionTip"
-                  dark
-                  :disabled="!item.entry.purchase"
-                  :data-tooltip="
+                  v-floating-tip="
                     item.entry.purchase
                       ? '按出发地装载清单扣掉仓库现有库存，生成 CX 采购包'
                       : '出发地已备齐（或不在交易所），无需采购'
                   "
-                  @click="openRoutePurchase(item.entry)"
-                  >购买补给</PrunButton
-                >
-                <PrunButton dark @click="openNativeRoute(item.entry.record)"
-                  >查看原生 RT</PrunButton
-                >
-                <PrunButton dark @click="onDeleteNativeRouteClick($event, item.entry.record)"
-                  >删除</PrunButton
-                >
+                  :class="$style.tipWrap">
+                  <button
+                    type="button"
+                    :class="$style.btn"
+                    :disabled="!item.entry.purchase"
+                    @click="openRoutePurchase(item.entry)">
+                    购买补给
+                  </button>
+                </span>
+                <button
+                  type="button"
+                  :class="$style.btn"
+                  @click="openNativeRoute(item.entry.record)">
+                  查看原生 RT
+                </button>
+                <button
+                  type="button"
+                  :class="[$style.btn, $style.btnDanger]"
+                  @click="onDeleteNativeRouteClick($event, item.entry.record)">
+                  删除
+                </button>
               </div>
             </div>
             <template v-if="isRouteExpanded(nativeRouteCardKey(item.entry))">
@@ -2561,17 +2750,27 @@ function flightTotalText(shipId: string): string {
                       /></template>
                     </td>
                     <td :class="$style.matCell">
-                      <div v-if="nativeRouteStepMaterials(item.entry.record, index, 'unload')">
-                        <span :class="$style.opsLabel">卸船</span>
-                        [{{ nativeRouteStepMaterials(item.entry.record, index, 'unload') }}]
+                      <div
+                        v-if="nativeRouteStepMaterials(item.entry.record, index, 'unload')"
+                        :class="$style.opLine">
+                        <span :class="[$style.opTag, $style.opUnload]">卸船</span>
+                        <span>{{
+                          nativeRouteStepMaterials(item.entry.record, index, 'unload')
+                        }}</span>
                       </div>
-                      <div v-if="nativeRouteStepMaterials(item.entry.record, index, 'load')">
-                        <span :class="$style.opsLabel">装载</span>
-                        [{{ nativeRouteStepMaterials(item.entry.record, index, 'load') }}]
+                      <div
+                        v-if="nativeRouteStepMaterials(item.entry.record, index, 'load')"
+                        :class="$style.opLine">
+                        <span :class="[$style.opTag, $style.opLoad]">装载</span>
+                        <span>{{
+                          nativeRouteStepMaterials(item.entry.record, index, 'load')
+                        }}</span>
                       </div>
-                      <div v-if="nativeRouteRefuelText(item.entry.record, index)">
-                        <span :class="$style.opsLabel">补满</span>
-                        [{{ nativeRouteRefuelText(item.entry.record, index) }}]
+                      <div
+                        v-if="nativeRouteRefuelText(item.entry.record, index)"
+                        :class="$style.opLine">
+                        <span :class="[$style.opTag, $style.opFuel]">补满</span>
+                        <span>{{ nativeRouteRefuelText(item.entry.record, index) }}</span>
                       </div>
                       <span
                         v-if="
@@ -2617,7 +2816,7 @@ function flightTotalText(shipId: string): string {
                       <template v-if="item.entry.loads[index]">
                         <div
                           v-if="item.entry.loads[index]!.uncertain"
-                          data-tooltip="货量随实际装卸变化，无法精确计算载重"
+                          v-floating-tip="'货量随实际装卸变化，无法精确计算载重'"
                           >—</div
                         >
                         <template v-else>
@@ -2644,15 +2843,19 @@ function flightTotalText(shipId: string): string {
         </template>
       </template>
 
-      <div v-if="chainTab === 'plan' && unusedShipCount > 0" :class="$style.notice">
+      <div v-if="chainTab === 'plan' && unusedShipCount > 0" :class="$style.bannerWarn">
         已忽略 {{ unusedShipCount }} 艘未参与分配的船。
       </div>
       <template v-if="chainTab === 'plan'">
         <div v-if="!chainGroup" :class="$style.hint">
-          选择一个产业链分组（在 BSN 面板为基地标注分组），分组内的基地将作为环线站点。
+          选择一个产业链分组（可在
+          <button type="button" :class="$style.linkBtn" @click="emit('openBsn')">基地配置</button>
+          页签为基地标注分组），分组内的基地将作为环线站点。
         </div>
         <div v-else-if="groupBases.length === 0" :class="$style.hint">
-          该分组下没有基地。请在 BSN 面板的「供应链分组」列为基地录入此分组名。
+          该分组下没有基地。请在
+          <button type="button" :class="$style.linkBtn" @click="emit('openBsn')">基地配置</button>
+          页签的「分组」列为基地录入此分组名。
         </div>
         <div v-else-if="selectedBases.length === 0" :class="$style.hint">
           请勾选参与环线的基地。
@@ -2686,22 +2889,200 @@ function flightTotalText(shipId: string): string {
   min-height: 0;
 }
 
+.fusedControls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.subSeg {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 6px;
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  background: rgba(128, 128, 128, 0.1);
+}
+
+.subSegBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  opacity: 0.72;
+  font: inherit;
+  font-size: 11px;
+  line-height: 16px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.subSegBtn:hover {
+  opacity: 1;
+}
+
+.subSegBtnActive {
+  opacity: 1;
+  font-weight: 600;
+  background: rgba(56, 189, 248, 0.16);
+  border-color: rgba(56, 189, 248, 0.42);
+  color: var(--rp-color-accent-primary, inherit);
+}
+
+.subSegCount {
+  opacity: 0.8;
+  font-variant-numeric: tabular-nums;
+}
+
+.runningTip {
+  font-size: 11px;
+  color: var(--rp-skin-muted, #8a9aa8);
+}
+
 .layout .groupSelect {
   max-width: 100%;
   margin: 0;
 }
 
-.barLabel {
-  color: #8a9aa8;
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(148, 163, 184, 0.24);
+  background: transparent;
+  color: inherit;
+  opacity: 0.76;
+  font: inherit;
+  font-size: 11px;
+  line-height: 16px;
+  cursor: pointer;
   white-space: nowrap;
-  margin-right: 0.25rem;
+  transition:
+    background 0.14s ease,
+    border-color 0.14s ease,
+    opacity 0.14s ease;
+}
+
+.chip:hover {
+  opacity: 1;
+  background: rgba(148, 163, 184, 0.1);
+}
+
+.chipOn {
+  opacity: 1;
+  font-weight: 600;
+  background: rgba(56, 189, 248, 0.14);
+  border-color: rgba(56, 189, 248, 0.42);
+  color: var(--rp-color-accent-primary, inherit);
+}
+
+.chipDot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: currentColor;
+  flex: 0 0 auto;
+}
+
+.chipSub {
+  opacity: 0.72;
+  font-size: 10px;
+}
+
+.configCard {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  border-radius: 7px;
+  background: rgba(128, 128, 128, 0.05);
+}
+
+.configRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.pickerGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 8px;
+  padding-top: 6px;
+  border-top: 1px solid rgba(148, 163, 184, 0.14);
+}
+
+.pickerGroup {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+}
+
+.pickerLabel {
+  color: var(--rp-skin-muted, #8a9aa8);
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+  padding-top: 3px;
+}
+
+.pickerChips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.microLink {
+  border: 0;
+  background: transparent;
+  color: var(--rp-skin-muted, #8a9aa8);
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+  padding: 1px 4px;
+}
+
+.microLink:hover {
+  text-decoration: underline;
+  color: inherit;
+}
+
+.linkBtn {
+  border: 0;
+  background: transparent;
+  color: var(--rp-color-accent-primary, rgb(63, 162, 222));
+  text-decoration: underline;
+  cursor: pointer;
+  padding: 0;
+  font: inherit;
+}
+
+.barLabel {
+  color: var(--rp-skin-muted, #8a9aa8);
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
 }
 
 .supplyDaysControl {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  margin-left: 0.25rem;
   white-space: nowrap;
 }
 
@@ -2709,115 +3090,95 @@ function flightTotalText(shipId: string): string {
   width: 52px;
   box-sizing: border-box;
   padding: 2px 6px;
-  border: 1px solid rgb(61, 74, 84);
-  background: rgb(26, 33, 38);
-  color: rgb(226, 230, 233);
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  border-radius: 5px;
+  background: rgba(128, 128, 128, 0.08);
+  color: inherit;
   font: inherit;
   outline: none;
 }
 
 .supplyDaysInput :global(input:focus) {
-  border-color: rgb(var(--rp-accent-rgb));
-  box-shadow: inset 0 0 0 1px rgb(var(--rp-accent-rgb));
-  background: rgb(30, 38, 44);
+  border-color: rgba(56, 189, 248, 0.85);
 }
 
 .supplyDaysActual {
-  color: #e8a33d;
+  color: var(--rp-skin-warning, #e8a33d);
   font-size: 11px;
 }
-
-.separator {
-  width: 1px;
-  align-self: stretch;
-  background-color: #2b485a;
-  margin: 0 0.25rem;
-}
-
-/* 冲突状态：高亮 + 可点击打开「云端同步」对话框处理。 */
 
 .spacer {
   flex: 1;
 }
 
 .hint {
-  padding: 8px;
-  color: #8a9aa8;
+  padding: 16px;
+  color: var(--rp-skin-muted, #8a9aa8);
+  text-align: center;
 }
 
-.notice {
-  padding: 4px 8px;
-  color: #e8a33d;
-  font-size: 11px;
+.bannerOk {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 7px 10px;
+  border-radius: 6px;
+  border: 1px solid rgba(52, 211, 153, 0.32);
+  border-left: 3px solid var(--rp-color-green, #34d399);
+  background: rgba(52, 211, 153, 0.1);
+  font-size: 11.5px;
 }
 
-.allocOk {
-  padding: 4px 8px;
-  color: #7ec8a3;
+.bannerWarn {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 7px 10px;
+  border-radius: 6px;
+  border: 1px solid rgba(240, 173, 78, 0.34);
+  border-left: 3px solid var(--rp-skin-warning, #f0ad4e);
+  background: rgba(240, 173, 78, 0.1);
+  color: var(--rp-skin-warning, #e8a33d);
+  font-size: 11.5px;
+}
+
+.bannerRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.bannerSub {
   font-size: 11px;
+  opacity: 0.88;
 }
 
 .allocNotes {
-  padding: 0 8px;
+  padding: 0 4px;
   display: flex;
   flex-direction: column;
   gap: 2px;
 }
 
 .allocNote {
-  color: #8a9aa8;
+  color: var(--rp-skin-muted, #8a9aa8);
   font-size: 11px;
 }
 
 .content {
   padding: 8px;
-  /* 与父级 .layout 同为 border-box：width:100% 时 padding 计入宽度，
-     否则内容区会横向溢出（多算 padding 宽度），导致右侧留白。 */
   box-sizing: border-box;
   display: flex;
   flex-direction: column;
   gap: 8px;
-  /* 列表区在窗口剩余高度内内部滚动（窗口高度固定，见 FLEET .layout）：
-     顶部过滤/页签保持可见，表格行超高时此处滚动。
-     width:100% + min-width:0 保证列表横向占满窗口，避免固定列宽的表在右侧留白。 */
   flex: 1 1 auto;
   width: 100%;
   min-width: 0;
   min-height: 0;
   overflow: auto;
-}
-
-/* 细窄深色滚动条（游戏/项目风格） */
-.content {
   scrollbar-width: thin;
-  scrollbar-color: rgb(61, 74, 84) rgb(26, 33, 38);
-}
-
-.content::-webkit-scrollbar {
-  width: 8px;
-  height: 8px;
-}
-
-.content::-webkit-scrollbar-track {
-  background: rgb(26, 33, 38);
-}
-
-.content::-webkit-scrollbar-thumb {
-  background: rgb(61, 74, 84);
-  border-radius: 4px;
-}
-
-.content::-webkit-scrollbar-thumb:hover {
-  background: rgb(90, 105, 118);
-}
-
-.tabsHeader {
-  /* 游戏 .Tabs__component 自带固定高度（实测约 359px，为整套页签面板设计），
-     仅复用页签头时必须收拢。注意不能设 height:auto —— 该组件子元素脱离
-     常规流，auto 会塌缩为 0，页签文字溢出并与下方船卡重叠；实测页签行
-     高 29px，故显式给出一行高度。 */
-  height: 29px !important;
-  min-height: 29px !important;
+  scrollbar-color: rgba(148, 163, 184, 0.32) transparent;
 }
 
 .route {
@@ -2825,28 +3186,22 @@ function flightTotalText(shipId: string): string {
   flex-wrap: wrap;
   align-items: center;
   gap: 4px;
-}
-
-.routeLabel {
-  color: #8a9aa8;
+  font-size: 11px;
 }
 
 /* 航线节点默认蓝色；完成后由 .routeDone 覆盖为绿色。 */
-.routeNode {
-  color: rgb(63, 162, 222);
-}
-
+.routeNode,
 .routeOrigin {
-  color: rgb(63, 162, 222);
+  color: var(--rp-color-accent-primary, rgb(63, 162, 222));
 }
 
 .routeArrow {
-  color: #8a9aa8;
+  color: var(--rp-skin-muted, #8a9aa8);
 }
 
 /* 完成后（对应站 / 出发 / 归航）标绿；须声明在 .routeNode/.routeOrigin 之后以覆盖默认蓝。 */
 .routeDone {
-  color: rgb(171, 198, 128);
+  color: var(--rp-color-green, rgb(171, 198, 128));
 }
 
 .table {
@@ -2855,13 +3210,12 @@ function flightTotalText(shipId: string): string {
   /* 用 auto 布局：其余列固定 px 宽，多余宽度全部进入 auto 的「操作」列，
      所有船的表格同宽（同为容器 100%），列宽因此天然一致且能撑满容器。
      不要用 table-layout: fixed —— 实测 Chromium 下 fixed 布局不会把剩余
-     宽度分给 auto 列（Chrome 152 中最后一列右侧留白约 620px，且对列显式
-     设 calc 宽度也无效），auto 布局则能正确分配并铺满。 */
+     宽度分给 auto 列。 */
   table-layout: auto;
 }
 
 .colSeq {
-  width: 36px;
+  width: 40px;
 }
 
 .colStation {
@@ -2873,30 +3227,52 @@ function flightTotalText(shipId: string): string {
 }
 
 .colFlight {
-  width: 120px;
+  width: 135px;
 }
 
 .colLoad {
-  width: 180px;
+  width: 175px;
 }
 
 .table thead tr {
-  border-bottom: 1px solid #2b485a;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.22);
+  background: rgba(148, 163, 184, 0.08);
   box-sizing: border-box;
 }
 
-.waypointOrder,
+.waypointOrder {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding-top: 6px;
+  border-top: 1px solid rgba(148, 163, 184, 0.14);
+}
+
 .waypointList {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
-}
-
-.waypointList {
+  gap: 5px;
   margin: 0;
   padding: 0;
   list-style: none;
+}
+
+.waypointPill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 5px;
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  background: rgba(148, 163, 184, 0.08);
+  font-size: 11px;
+}
+
+.waypointIdx {
+  color: var(--rp-skin-muted, #8a9aa8);
+  font-variant-numeric: tabular-nums;
 }
 
 .waypointGrip {
@@ -2904,48 +3280,142 @@ function flightTotalText(shipId: string): string {
 }
 
 .table tbody tr {
-  border-bottom: 1px solid #1d3341;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.12);
   box-sizing: border-box;
+}
+
+.table tbody tr:last-child {
+  border-bottom: 0;
+}
+
+.table tbody tr:hover td {
+  background: rgba(148, 163, 184, 0.06);
 }
 
 .table td,
 .table th {
-  padding: 3px 6px;
+  padding: 5px 8px;
   text-align: left;
   vertical-align: top;
 }
 
+.table th {
+  font-size: 11px;
+  font-weight: 600;
+}
+
 .narrowCol {
-  /* 允许换行，避免超长星球名/载重文本把 auto 布局的列撑得过宽。 */
   white-space: normal;
   word-break: break-word;
+  font-variant-numeric: tabular-nums;
 }
 
 .matCell {
   font-size: 11px;
 }
 
-.opsLabel {
-  display: inline-block;
-  min-width: 2.5em;
-  color: #7ec8a3;
+.opLine {
+  display: flex;
+  align-items: baseline;
+  gap: 4px;
+  margin-bottom: 2px;
+}
+
+.opLine:last-child {
+  margin-bottom: 0;
+}
+
+.opTag {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 5px;
+  border-radius: 4px;
+  font-size: 10px;
   font-weight: 600;
+  line-height: 16px;
+  white-space: nowrap;
+  flex: 0 0 auto;
+}
+
+.opLoad {
+  background: rgba(52, 211, 153, 0.15);
+  color: var(--rp-color-green, #34d399);
+}
+
+.opUnload {
+  background: rgba(56, 189, 248, 0.15);
+  color: var(--rp-color-accent-primary, #38bdf8);
+}
+
+.opFuel {
+  background: rgba(148, 163, 184, 0.16);
+  color: var(--rp-skin-muted, #8a9aa8);
 }
 
 .opsWarn {
-  color: #e8a33d;
+  color: var(--rp-skin-warning, #e8a33d);
   font-size: calc(10px + 1px * var(--rp-font-enlargement));
 }
 
 .loadSub {
   font-size: calc(10px + 1px * var(--rp-font-enlargement));
-  color: #8a9aa8;
+  color: var(--rp-skin-muted, #8a9aa8);
 }
 
-.summary {
+.kpiGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  gap: 1px;
+  background: rgba(148, 163, 184, 0.18);
+  border-bottom: 1px solid rgba(148, 163, 184, 0.18);
+}
+
+.kpiCell {
+  padding: 6px 10px;
+  background: rgba(128, 128, 128, 0.05);
+}
+
+.kpiLabel {
+  font-size: 10.5px;
+  color: var(--rp-skin-muted, #8a9aa8);
+  margin-bottom: 1px;
+}
+
+.kpiVal {
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.kpiSub {
+  font-size: 10.5px;
+  font-weight: 400;
+  color: var(--rp-skin-muted, #8a9aa8);
+}
+
+.kpiDanger {
+  color: var(--rp-skin-danger, #d9534f);
+}
+
+.cardFooter {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 3px;
+  padding: 6px 10px;
+  border-top: 1px solid rgba(148, 163, 184, 0.16);
+  background: rgba(128, 128, 128, 0.04);
+}
+
+.checkStatus {
+  padding: 5px 10px;
+  font-size: 11px;
+  color: var(--rp-skin-muted, #8a9aa8);
+}
+
+.cargoUpdateBox {
+  margin: 6px 8px;
+  border: 1px solid rgba(56, 189, 248, 0.35);
+  border-radius: 6px;
 }
 
 .summaryRow {
@@ -2953,7 +3423,7 @@ function flightTotalText(shipId: string): string {
 }
 
 .summaryLabel {
-  color: #8a9aa8;
+  color: var(--rp-skin-muted, #8a9aa8);
 }
 
 .warning {
@@ -2964,86 +3434,219 @@ function flightTotalText(shipId: string): string {
 .shipPlan {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  border: 1px solid #2b485a;
-  border-radius: 4px;
-  padding: 8px;
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  border-radius: 7px;
+  background: rgba(128, 128, 128, 0.04);
 }
 
 .shipPlan[data-focused-route] {
-  border-color: rgb(63, 162, 222);
+  border-color: rgba(56, 189, 248, 0.75);
+}
+
+.cardRunning {
+  border-left: 3px solid var(--rp-color-green, #34d399);
+}
+
+.cardIdle {
+  border-left: 3px solid rgba(148, 163, 184, 0.45);
+}
+
+.cardPending {
+  border-left: 3px solid var(--rp-skin-warning, #f0ad4e);
 }
 
 .shipHeader {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 0.5rem;
-  font-weight: 600;
-  color: rgb(63, 162, 222);
+  gap: 8px;
+  padding: 7px 10px;
+  background: rgba(148, 163, 184, 0.07);
+  border-bottom: 1px solid rgba(148, 163, 184, 0.16);
 }
 
 .shipHeaderCollapsible {
   cursor: pointer;
   user-select: none;
+  border-bottom: 0;
+}
+
+.shipHeaderCollapsible[aria-expanded='true'] {
+  border-bottom: 1px solid rgba(148, 163, 184, 0.16);
+}
+
+.headerMain {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.shipTitleRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.shipName {
+  font-weight: 700;
+  color: var(--rp-color-accent-primary, rgb(63, 162, 222));
+}
+
+.routeTitle {
+  font-weight: 600;
+}
+
+.routeNatId {
+  font-size: 11px;
+  color: var(--rp-skin-muted, #8a9aa8);
+  font-variant-numeric: tabular-nums;
+}
+
+.routeMetaRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
 }
 
 .collapseCaret {
   display: inline-block;
   width: 1em;
   text-align: center;
-  color: #8a9aa8;
+  color: var(--rp-skin-muted, #8a9aa8);
 }
 
 .shipActions {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
+  gap: 5px;
   margin-left: auto;
 }
 
-/* 卡片按钮行贴在磁贴右缘，说明气泡比按钮宽得多，会横跨右侧相邻按钮。
-   原生气泡是按钮自己的 ::before 伪元素，命中测试归到按钮上：点气泡等于点
-   这个按钮，后面的「查看原生 RT」等按钮点不到。气泡不接收指针事件后，
-   指针离开按钮气泡即收起，下层按钮恢复可点；禁用态仍靠 :hover 触发提示。 */
-.actionTip::before {
-  pointer-events: none;
+.tipWrap {
+  display: inline-flex;
+}
+
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 3px 9px;
+  border-radius: 5px;
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  background: rgba(148, 163, 184, 0.1);
+  color: inherit;
+  font: inherit;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 16px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition:
+    background 0.14s ease,
+    border-color 0.14s ease,
+    opacity 0.14s ease;
+}
+
+.btn:hover:not(:disabled) {
+  background: rgba(148, 163, 184, 0.2);
+  border-color: rgba(148, 163, 184, 0.45);
+}
+
+.btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.btnPrimary {
+  background: rgba(56, 189, 248, 0.18);
+  border-color: rgba(56, 189, 248, 0.5);
+  color: var(--rp-color-accent-primary, #38bdf8);
+  font-weight: 600;
+}
+
+.btnPrimary:hover:not(:disabled) {
+  background: rgba(56, 189, 248, 0.28);
+  border-color: rgba(56, 189, 248, 0.72);
+}
+
+.btnDanger {
+  background: transparent;
+  border-color: transparent;
+  color: var(--rp-skin-danger, #d9534f);
+  opacity: 0.78;
+}
+
+.btnDanger:hover:not(:disabled) {
+  opacity: 1;
+  background: rgba(217, 83, 79, 0.14);
+  border-color: rgba(217, 83, 79, 0.32);
+}
+
+.badgeInfo,
+.badgeOk,
+.badgeWarn,
+.badgeDanger,
+.badgeMuted {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 6px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 16px;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.badgeInfo {
+  background: rgba(56, 189, 248, 0.16);
+  color: var(--rp-color-accent-primary, #38bdf8);
+}
+
+.badgeOk {
+  background: rgba(52, 211, 153, 0.16);
+  color: var(--rp-color-green, #34d399);
+}
+
+.badgeWarn {
+  background: rgba(240, 173, 78, 0.16);
+  color: var(--rp-skin-warning, #f0ad4e);
+}
+
+.badgeDanger {
+  background: rgba(217, 83, 79, 0.18);
+  color: var(--rp-skin-danger, #d9534f);
+}
+
+.badgeMuted {
+  background: rgba(148, 163, 184, 0.14);
+  color: var(--rp-skin-muted, #8a9aa8);
 }
 
 .routeError {
-  color: #d9534f;
+  padding: 6px 10px;
+  color: var(--rp-skin-danger, #d9534f);
+  background: rgba(217, 83, 79, 0.1);
   font-size: 11px;
   line-height: 1.5;
 }
 
-.running {
-  color: #f0ad4e;
-  font-size: 11px;
-  margin-left: 0.5rem;
-}
-
 .loopInfo {
-  color: #8a9aa8;
+  color: var(--rp-skin-muted, #8a9aa8);
   font-size: 11px;
-  margin: 2px 0;
-}
-
-.routeBlocked {
-  color: #d9534f;
-  font-size: 11px;
-  margin-left: 0.5rem;
-}
-
-.routeWaiting {
-  color: #f0ad4e;
-  font-size: 11px;
-  margin-left: 0.5rem;
+  font-variant-numeric: tabular-nums;
 }
 
 .routeAlerts {
-  margin: 4px 0;
-  padding-left: 20px;
-  color: #f0ad4e;
+  margin: 0;
+  padding: 6px 10px 6px 26px;
+  background: rgba(240, 173, 78, 0.1);
+  border-bottom: 1px solid rgba(240, 173, 78, 0.22);
+  color: var(--rp-skin-warning, #f0ad4e);
   font-size: 11px;
   line-height: 1.5;
 }
@@ -3055,18 +3658,18 @@ function flightTotalText(shipId: string): string {
 }
 
 .markDone {
-  color: rgb(171, 198, 128);
+  color: var(--rp-color-green, rgb(171, 198, 128));
 }
 
 .markArrived {
-  color: #f0ad4e;
+  color: var(--rp-skin-warning, #f0ad4e);
 }
 
 .markTransit {
-  color: rgb(63, 162, 222);
+  color: var(--rp-color-accent-primary, rgb(63, 162, 222));
 }
 
 .markPending {
-  color: #8a9aa8;
+  color: var(--rp-skin-muted, #8a9aa8);
 }
 </style>
