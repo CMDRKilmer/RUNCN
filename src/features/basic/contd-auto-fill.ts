@@ -88,6 +88,7 @@ const HIDDEN_BY_EMBED = 'data-rprun-legacy-hidden';
 // 标记这一行当前显示的是错误状态。嵌入动作（hideLegacyPanel）可能晚于提示发生，
 // 那时不能再把它藏起来，否则「草稿已过期 / 填写失败」的原因永远看不见。
 const STATUS_ERROR = 'data-rprun-status-error';
+const STATUS_DONE = 'data-rprun-status-done';
 
 // 标记「这一行显示的是草稿过期提示」。共享记录是 workspace 级单例，可能被另一份
 // 草案的提示覆盖，那时按文案匹配就认不出本磁贴那一行了；有独立标记才能做到
@@ -1512,8 +1513,10 @@ function buildPanel(tile: PrunTile) {
     // 记在行上：hideLegacyPanel 可能在这之后才执行，它据此判断能不能藏。
     if (isError) {
       row.setAttribute(STATUS_ERROR, 'true');
+      row.removeAttribute(STATUS_DONE);
     } else {
       row.removeAttribute(STATUS_ERROR);
+      row.removeAttribute(STATUS_DONE);
     }
     // 面板因被嵌入生成器取代而整行藏成 1×1 时，错误信息也会一起看不见。而
     // 「新建合同并填充 / 发送到 CONTD」的自动填充正是走这条链路（workspace 里
@@ -1566,6 +1569,7 @@ function buildPanel(tile: PrunTile) {
       // click. When the template modal is gone, the fill is done.
       await applyConfig(tile, config);
       setStatus('Done');
+      row.setAttribute(STATUS_DONE, 'true');
       // The fill consumed the config — a later rebuild of this draft's
       // panel should start fresh, not resurrect a stale JSON.
       panelJsonCache.delete(jsonCacheKey);
