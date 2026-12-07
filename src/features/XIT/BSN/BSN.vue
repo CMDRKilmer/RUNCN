@@ -8,6 +8,7 @@
 // 聚类、距离换算与分组读写在 ./jump-cluster，这里只管草稿、过滤与渲染。
 import { computed, reactive, ref, watch } from 'vue';
 import { userData } from '@src/store/user-data';
+import { themeById } from '@src/features/basic/theme-registry';
 import { setBaseAlias, clearBaseAlias } from '@src/core/base-aliases';
 import { setBaseProducts, clearBaseProducts, formatBaseProducts } from '@src/core/base-products';
 import { setBaseGroups, clearBaseGroups, formatBaseGroups } from '@src/core/base-groups';
@@ -139,8 +140,14 @@ function rowKey(row: TableRow): string {
 
 const namedGroups = computed(() => describeNamedGroups(baseRows.value, limit.value));
 
-// 黄金角（137.508°）全色相环分配 + 随机起始色相：分组再多也不易撞色，
-// 相邻分组色相差大；按组名缓存在当前会话内，编辑输入时不会闪烁跳色。
+// 跟随当前主题明暗实时调整饱和度与明度：深色主题提亮、浅色主题降明降饱和，
+// 并只用半透明 background-image 叠色与 inset box-shadow 竖条，不改文字色，
+// 避免被自定义主题的 background-color/border-color !important 覆盖或与底色冲突。
+const isDarkTheme = computed(() => {
+  const def = themeById(userData.settings.theme);
+  return def === undefined || def.mode === 'native' || def.dark === true;
+});
+
 const GOLDEN_ANGLE = 137.508;
 const groupHueBase = Math.random() * 360;
 const groupHueCache = new Map<string, number>();
@@ -156,34 +163,45 @@ function groupHueFor(groupName: string): number {
   return hue;
 }
 
+function groupColorFor(groupName: string, alpha = 1): string {
+  const h = groupHueFor(groupName);
+  const s = isDarkTheme.value ? 62 : 48;
+  const l = isDarkTheme.value ? 62 : 42;
+  return alpha < 1 ? `hsl(${h} ${s}% ${l}% / ${alpha})` : `hsl(${h} ${s}% ${l}%)`;
+}
+
+function groupDotStyle(groupName: string) {
+  const color = groupColorFor(groupName);
+  return {
+    backgroundImage: `linear-gradient(${color}, ${color})`,
+  };
+}
+
 function sectionCellStyle(section: SectionRow) {
   if (section.sectionKind === 'group') {
-    const h = groupHueFor(section.groupName);
+    const accent = groupColorFor(section.groupName);
+    const tint = groupColorFor(section.groupName, isDarkTheme.value ? 0.13 : 0.1);
     return {
-      borderLeft: `3px solid hsl(${h} 72% 58%)`,
-      background: `hsl(${h} 72% 58% / 0.14)`,
+      boxShadow: `inset 3px 0 0 ${accent}`,
+      backgroundImage: `linear-gradient(${tint}, ${tint})`,
     };
   }
   if (section.sectionKind === 'suggest') {
     return {
-      borderLeft: '3px solid rgba(148, 163, 184, 0.5)',
+      boxShadow: 'inset 3px 0 0 rgba(148, 163, 184, 0.5)',
     };
   }
-  return {
-    borderLeft: '3px solid transparent',
-  };
+  return undefined;
 }
 
 function memberAccentStyle(sectionKey: string) {
   if (sectionKey.startsWith('g:')) {
-    const h = groupHueFor(sectionKey.slice(2));
+    const bar = groupColorFor(sectionKey.slice(2), isDarkTheme.value ? 0.62 : 0.58);
     return {
-      borderLeft: `3px solid hsl(${h} 72% 58% / 0.55)`,
+      boxShadow: `inset 3px 0 0 ${bar}`,
     };
   }
-  return {
-    borderLeft: '3px solid transparent',
-  };
+  return undefined;
 }
 
 /**
@@ -604,9 +622,7 @@ function resetFilters() {
                     <span
                       v-if="row.section.sectionKind === 'group'"
                       :class="$style.groupDot"
-                      :style="{
-                        backgroundColor: `hsl(${groupHueFor(row.section.groupName)} 72% 58%)`,
-                      }"
+                      :style="groupDotStyle(row.section.groupName)"
                       aria-hidden="true" />
                     <span :class="[$style.sectionTitle, row.section.over && $style.sectionOver]">
                       {{ row.section.title }}{{ row.section.over ? '（超出阈值）' : '' }}
