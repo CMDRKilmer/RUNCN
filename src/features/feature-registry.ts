@@ -87,6 +87,8 @@ function init() {
     features.current = feature.id;
     try {
       feature.init();
+      // init 抛错说明这个功能实际没起来，不能算已加载。
+      features.loaded.add(feature.id);
       loaded++;
     } catch (error) {
       log.error(feature.id, error);
@@ -102,6 +104,15 @@ const features = {
   init,
   current: undefined as string | undefined,
   registry,
+  /**
+   * 本次会话真正执行过 init 的功能 id。
+   *
+   * 判断「某功能现在是否生效」必须看这个，不能只看 `userData.settings`：
+   * 玩家在设置里改完要重启才生效，中间这段时间配置已经变了、功能却没重新
+   * 加载（或卸载）。依赖某个功能的入口若按配置判断，就会出现「允许发送、
+   * 但数据没人消费」的空档。
+   */
+  loaded: new Set<string>(),
 };
 
 export default features;

@@ -31,6 +31,11 @@ export interface ImportedContractItems {
   // 可选：源 JSON 带 `name` 字段时一并透出。CONTGEN 用来回填合同名称
   // 表单（BPC/CART 等面板的"导入"会带上这个字段）。
   name?: string;
+  // 可选：源 JSON 带 `destination` 字段时一并透出。INV 右键「发送到合同草案」
+  // 用它把物料所在仓库的星球填进「目的地」框。
+  destination?: string;
+  // 可选：源 JSON 带 `location` 字段时一并透出（与 destination 通常是同一个星球）。
+  location?: string;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -206,6 +211,25 @@ export function parseActJson(source: unknown): ImportedContractItems {
     }
   }
 
+  // 目的地 / 地点字段：顶层 `destination` / `location`
+  // （INV 右键发来的合同草案 JSON 用它们带物料所在星球）。
+  let destination: string | undefined;
+  let location: string | undefined;
+  if (isRecord(source)) {
+    if (typeof source.destination === 'string') {
+      const trimmed = source.destination.trim();
+      if (trimmed.length > 0) {
+        destination = trimmed;
+      }
+    }
+    if (typeof source.location === 'string') {
+      const trimmed = source.location.trim();
+      if (trimmed.length > 0) {
+        location = trimmed;
+      }
+    }
+  }
+
   const result: ImportedContractItems = {
     rows,
     source: sourceTag,
@@ -217,6 +241,12 @@ export function parseActJson(source: unknown): ImportedContractItems {
   };
   if (name !== undefined) {
     result.name = name;
+  }
+  if (destination !== undefined) {
+    result.destination = destination;
+  }
+  if (location !== undefined) {
+    result.location = location;
   }
   return result;
 }

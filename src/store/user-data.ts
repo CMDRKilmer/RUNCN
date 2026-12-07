@@ -29,6 +29,10 @@ export const initialUserData = deepFreeze({
     // 生成操作包 / 定价等交易所列表里是否显示冷门交易所 CI2（Arclight）与 NC2（Hubur）。
     // 默认隐藏；老数据没有该字段时按 false 处理（见 core/exchange-options.ts）。
     showRareExchanges: false,
+    // INV 右键增强：右键物料弹出菜单（发送到合同草案 / XIT SELL）。
+    // 默认关闭——它会接管右键，属于明显改变操作习惯的功能，让玩家自己在
+    // XIT SET → 游戏设置里打开。
+    invContextMenu: false,
     burn: {
       red: 3,
       yellow: 7,

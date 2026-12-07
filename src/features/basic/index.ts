@@ -72,6 +72,7 @@ import './highlight-production-order-error';
 import './input-math';
 import './inv-compact-layout';
 import './inv-compress-inventory-info';
+import './inv-contract-context-menu';
 import './inv-custom-item-sorting/inv-custom-item-sorting';
 import './inv-item-markers/inv-item-markers';
 import './inv-nx-buy-fuel-button';
