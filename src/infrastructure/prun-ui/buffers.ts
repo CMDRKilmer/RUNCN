@@ -63,14 +63,24 @@ export async function showBuffer(command: string, options?: ShowBufferOptions) {
     const windows = document.getElementsByClassName(C.Window.window);
     const seenWindows = new Set(Array.from(windows));
     const newWindow = await new Promise<HTMLDivElement>((resolve, reject) => {
+      let settled = false;
       const timer = setTimeout(() => {
+        settled = true;
         reject(new Error(`showBuffer: 等待新窗口超时（${command}）`));
       }, WINDOW_CREATE_TIMEOUT);
       const found = (window: HTMLDivElement) => {
+        settled = true;
         clearTimeout(timer);
         resolve(window);
       };
       onNodeTreeMutation(document, () => {
+        // `onNodeTreeMutation` 没有取消 API，只认回调返回 true 或抛错来摘除自己。
+        // 超时后主动返回 true，让 observer 在下一轮变更里把这个已经没用的回调
+        // 摘掉 —— 否则每次重复的超时都会往回调集合里再塞一个，之后每个 DOM 变更
+        // 都要白扫一遍所有窗口。
+        if (settled) {
+          return true;
+        }
         for (let i = 0; i < windows.length; i++) {
           if (!seenWindows.has(windows[i])) {
             found(windows[i] as HTMLDivElement);
