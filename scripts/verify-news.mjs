@@ -2,11 +2,12 @@
 // XIT NEWS 真实模块回归（news-popup.ts / parse-release-markdown.ts / news-service.ts）。
 // 退出码：0 = 全通过（末行 PASS n/n）；1 = 有失败（FAIL <场景> expected=… actual=…）。
 //
-// 覆盖（8 个场景）：① 首次安装（mode 未选）不弹 NEWS 且记下当前版本；
+// 覆盖（9 个场景）：① 首次安装（mode 未选）不弹 NEWS 且记下当前版本；
 //      ② 已有用户版本变更弹一次、同版本不再弹；③ 空版本号不弹；
 //      ④ Markdown 标题/列表/粗体嵌套行内代码/引用/安全链接解析，拒绝非 http(s) 协议链接；
 //      ⑤ Releases 过滤 draft 并归一化字段；⑥ 15 分钟 TTL 缓存与并发去重、force 强制刷新；
-//      ⑦ 刷新失败时回退缓存并附带错误信息，无缓存时抛错；⑧ 损坏的 localStorage 缓存被忽略并回退网络拉取。
+//      ⑦ 刷新失败时回退缓存并附带错误信息，无缓存时抛错；⑧ 损坏的 localStorage 缓存被忽略并回退网络拉取；
+//      ⑨ 版本升级后首次穿透旧版本缓存，且未命中当前版本（已被裁剪/未发版）时后续挂载仍命中 15 分钟 TTL。
 // 局限：fetch 与 localStorage 由用例注入，不触发真实 GitHub API 请求，也不覆盖 Vue 渲染。
 
 import { decideNewsPopup } from '../src/features/XIT/NEWS/news-popup.ts';
@@ -270,6 +271,54 @@ await check('Releases 缓存校验：损坏的 localStorage 记录视为未命�
   expectEqual(failures, 'calls', 1, calls);
   expectEqual(failures, 'fromCache', false, result.fromCache);
   expectEqual(failures, 'tag', '26.12.7', result.releases.at(0)?.tag);
+});
+
+await check('Releases 版本缓存：升级后刷新一次，未在列表中的版本后续仍遵守 TTL', async failures => {
+  clearReleasesCache();
+  storageMap.clear();
+  let calls = 0;
+  const mockFetch = async () => {
+    calls++;
+    return {
+      ok: true,
+      status: 200,
+      statusText: 'OK',
+      json: async () => [
+        {
+          id: 70,
+          tag_name: '26.12.6',
+          name: '26.12.6',
+          body: 'only 26.12.6 exists',
+          published_at: '2026-12-06T00:00:00Z',
+          html_url: 'https://github.com/CMDRKilmer/RUNCN/releases/tag/26.12.6',
+          draft: false,
+          prerelease: false,
+        },
+      ],
+    };
+  };
+
+  // v26.12.6 拉取一次。
+  await fetchReleases({ currentVersion: '26.12.6', now: 1000, fetchImpl: mockFetch });
+  expectEqual(failures, 'initialCalls', 1, calls);
+
+  // 升级到 26.12.7（仓库尚未发布该 tag），TTL 内应穿透刷新一次。
+  const upgraded = await fetchReleases({
+    currentVersion: '26.12.7',
+    now: 2000,
+    fetchImpl: mockFetch,
+  });
+  expectEqual(failures, 'upgradeCalls', 2, calls);
+  expectEqual(failures, 'upgradeFromCache', false, upgraded.fromCache);
+
+  // 同一版本 26.12.7 再次挂载（TTL 内），即使返回列表仍不含 26.12.7，也必须命中缓存。
+  const secondMount = await fetchReleases({
+    currentVersion: '26.12.7',
+    now: 3000,
+    fetchImpl: mockFetch,
+  });
+  expectEqual(failures, 'secondMountCalls', 2, calls);
+  expectEqual(failures, 'secondMountFromCache', true, secondMount.fromCache);
 });
 
 const total = summary.pass + summary.fail;

@@ -1,5 +1,5 @@
 export const REPO_RELEASES_API_URL =
-  'https://api.github.com/repos/CMDRKilmer/RUNCN/releases?per_page=20';
+  'https://api.github.com/repos/CMDRKilmer/RUNCN/releases?per_page=100';
 export const REPO_RELEASES_PAGE_URL = 'https://github.com/CMDRKilmer/RUNCN/releases';
 
 const CACHE_KEY = 'rprun.news.releases.v1';
@@ -36,6 +36,7 @@ interface RawGitHubRelease {
 
 interface CachedReleases {
   fetchedAt: number;
+  fetchedForVersion?: string;
   releases: ReleaseNote[];
 }
 
@@ -125,6 +126,7 @@ function readStorageCache(): CachedReleases | undefined {
     if (
       typeof parsed.fetchedAt !== 'number' ||
       !Number.isFinite(parsed.fetchedAt) ||
+      (parsed.fetchedForVersion !== undefined && typeof parsed.fetchedForVersion !== 'string') ||
       !Array.isArray(parsed.releases) ||
       !parsed.releases.every(isValidReleaseNote)
     ) {
@@ -132,6 +134,7 @@ function readStorageCache(): CachedReleases | undefined {
     }
     return {
       fetchedAt: parsed.fetchedAt,
+      fetchedForVersion: parsed.fetchedForVersion,
       releases: parsed.releases,
     };
   } catch {
@@ -173,16 +176,36 @@ export function clearReleasesCache() {
   }
 }
 
+function cacheCoversVersion(cache: CachedReleases, currentVersion: string | undefined) {
+  if (currentVersion === undefined || currentVersion.length === 0) {
+    return true;
+  }
+  if (
+    cache.fetchedForVersion !== undefined &&
+    isSameVersion(cache.fetchedForVersion, currentVersion)
+  ) {
+    return true;
+  }
+  return cache.releases.some(x => isSameVersion(x.tag, currentVersion));
+}
+
 export async function fetchReleases(options?: {
   force?: boolean;
+  currentVersion?: string;
   now?: number;
   fetchImpl?: typeof fetch;
 }): Promise<ReleasesFetchResult> {
   const force = options?.force === true;
+  const currentVersion = options?.currentVersion;
   const now = options?.now ?? Date.now();
   const cached = getCachedReleases();
 
-  if (!force && cached !== undefined && now - cached.fetchedAt < CACHE_TTL_MS) {
+  if (
+    !force &&
+    cached !== undefined &&
+    now - cached.fetchedAt < CACHE_TTL_MS &&
+    cacheCoversVersion(cached, currentVersion)
+  ) {
     return {
       releases: cached.releases,
       fetchedAt: cached.fetchedAt,
@@ -209,6 +232,7 @@ export async function fetchReleases(options?: {
       const releases = parseRawReleases(data);
       const nextCache: CachedReleases = {
         fetchedAt: now,
+        fetchedForVersion: currentVersion,
         releases,
       };
       memoryCache = nextCache;

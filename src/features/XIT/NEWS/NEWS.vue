@@ -64,9 +64,10 @@ function initExpandedState(list: ReleaseNote[]) {
     return;
   }
   const current = list.find(x => isSameVersion(x.tag, currentVersion));
-  const target = current ?? list.at(0);
-  if (target !== undefined) {
-    expandedIds.value = new Set([target.id]);
+  const latest = list.at(0);
+  const targets = [current, latest].filter((x): x is ReleaseNote => x !== undefined);
+  if (targets.length > 0) {
+    expandedIds.value = new Set(targets.map(x => x.id));
     hasInitializedExpand.value = true;
   }
 }
@@ -89,7 +90,7 @@ async function load(force = false) {
   loading.value = true;
   errorMessage.value = undefined;
   try {
-    const result = await fetchReleases({ force });
+    const result = await fetchReleases({ force, currentVersion });
     rawReleases.value = result.releases;
     initExpandedState(result.releases);
     if (result.error !== undefined) {
@@ -105,8 +106,7 @@ async function load(force = false) {
 }
 
 onMounted(() => {
-  const cacheHasCurrent = rawReleases.value.some(x => isSameVersion(x.tag, currentVersion));
-  void load(!cacheHasCurrent);
+  void load(false);
 });
 </script>
 
