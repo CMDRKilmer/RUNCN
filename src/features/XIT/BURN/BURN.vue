@@ -100,6 +100,10 @@ const planetBurn = computed(() => {
   return sections;
 });
 
+const showPlanetActButtons = computed(
+  () => (planetBurn.value?.filter(x => x.naturalId).length ?? 0) > 1,
+);
+
 const sections = computed<BurnReportSection[] | undefined>(() => {
   if (!isExchange) {
     return planetBurn.value;
@@ -261,6 +265,7 @@ function onActClick() {
         v-for="burn in sections"
         :key="burn.planetName"
         :can-minimize="sections.length > 1"
+        :show-act="showPlanetActButtons"
         :burn="burn" />
     </table>
   </template>
