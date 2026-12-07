@@ -159,6 +159,18 @@ function isEmbeddedGeneratorAvailable() {
 }
 
 /**
+ * 找出 `showBuffer` 会选中的那个 SELL 浮窗。
+ *
+ * 选择条件与 `buffers.ts` 里的一致（非停靠、容器仍持有 frame、取第一个），
+ * 这样「数据投给谁」和「最终聚焦谁」就是同一个窗。
+ * 没有浮窗时返回 undefined —— 新建的那个是唯一的非停靠实例，谁取都对。
+ */
+function findFloatingSellTileId() {
+  const tile = tiles.find('XIT SELL').find(x => !x.docked && x.container.contains(x.frame));
+  return tile?.id;
+}
+
+/**
  * 投递队列。
  *
  * `showBuffer` 在拿创建锁**之前**检查已有窗口，拿锁之后不再复查。两次投递挤在
@@ -194,7 +206,8 @@ function sendToSellPane(items: PickedItem[], exchangeCode: string | undefined) {
     // 先注册等待者再写缓存：面板可能在 showBuffer 之前就响应事件并取走数据，
     // 反过来的话就等不到这次通知了。
     const consumed = whenSellImportConsumed();
-    queueTickersForSell(tickers, amounts, exchangeCode);
+    // 同时开着多个浮窗时指定目标，避免数据被非聚焦的那个实例抢走。
+    queueTickersForSell(tickers, amounts, exchangeCode, findFloatingSellTileId());
     await showBuffer('XIT SELL');
     await Promise.race([
       consumed,

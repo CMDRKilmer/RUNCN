@@ -21,6 +21,7 @@ import {
   consumeDraggedTickers,
   consumeDraggedAmounts,
   consumeDraggedExchange,
+  isSellImportFor,
   SELL_IMPORT_EVENT,
 } from '@src/features/XIT/SELL/drag-import';
 
@@ -75,22 +76,30 @@ onMounted(() => {
   // 另开一个浮窗。如果停靠实例也去抢这份一次性缓存，结果就是它原有的行被
   // 换掉、而真正新开出来的浮窗却是空的（缓存已被抢走）。
   // 停靠面板照常按自己的输入框读取库存即可。
+  // 停靠面板不参与外部投递；同时开着多个浮窗时，只有被指定为目标的那一个取数据。
   if (tile?.docked === true) {
     return;
   }
 
-  const tickers = consumeDraggedTickers();
-  const amounts = consumeDraggedAmounts();
-  const importedExchange = consumeDraggedExchange();
-  if (importedExchange !== undefined && exchanges.includes(importedExchange)) {
-    exchange.value = importedExchange;
-  }
-  if (tickers.length > 0) {
-    tickersInput.value = tickers.join(', ');
-    loadInventory(amounts);
+  // 首次消费也要校验目标。注意监听器必须照常注册 —— 这一份不是给我的，
+  // 不代表下一份也不是，提前 return 会让这个实例从此收不到投递。
+  if (isSellImportFor(tile?.id)) {
+    const tickers = consumeDraggedTickers();
+    const amounts = consumeDraggedAmounts();
+    const importedExchange = consumeDraggedExchange();
+    if (importedExchange !== undefined && exchanges.includes(importedExchange)) {
+      exchange.value = importedExchange;
+    }
+    if (tickers.length > 0) {
+      tickersInput.value = tickers.join(', ');
+      loadInventory(amounts);
+    }
   }
   // 浮窗已开、又收到一次投递时不会重新挂载，只能靠事件通知它再读一次。
   const onImport = () => {
+    if (!isSellImportFor(tile?.id)) {
+      return;
+    }
     const pending = consumeDraggedTickers();
     const pendingAmounts = consumeDraggedAmounts();
     const pendingExchange = consumeDraggedExchange();

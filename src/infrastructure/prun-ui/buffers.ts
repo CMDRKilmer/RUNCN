@@ -28,6 +28,9 @@ const pendingResolvers: (() => void)[] = [];
  */
 const WINDOW_CREATE_TIMEOUT = 10000;
 
+/** 等 `Tile.selector` 出现的上限，同样是给无出口的等待留一条退路。 */
+const WINDOW_SELECTOR_TIMEOUT = 10000;
+
 interface ShowBufferOptions {
   force?: boolean;
   // 插到等待队列最前面。仍是同一时间只创建一个窗口（seenWindows 检测不能并发），
@@ -159,7 +162,25 @@ async function processWindow(window: HTMLDivElement, command: string, options?: 
     await sleep(0);
     form.requestSubmit();
   }
-  const selector = await $(window, C.Tile.selector);
+  // 等 selector 这一步也要有出口：窗口可能在它出现之前就被关闭（命令被取消、
+  // 游戏重排），那样这里会一直等下去，showBuffer 卡住、槽位不释放。
+  const selector = await Promise.race([
+    $(window, C.Tile.selector),
+    new Promise<undefined>(resolve => {
+      onNodeDisconnected(window, () => resolve(undefined));
+    }),
+    new Promise<undefined>(resolve => {
+      setTimeout(() => resolve(undefined), WINDOW_SELECTOR_TIMEOUT);
+    }),
+  ]);
+  if (!selector) {
+    // selector 没出现（窗口已关，或等超时）：不再等 warning。
+    // 窗口还活着的话要显示回来，否则它会一直停留在 hidden 状态。
+    if (window.isConnected) {
+      window.classList.remove(css.hidden);
+    }
+    return;
+  }
   await Promise.any([
     new Promise<void>(resolve => onNodeDisconnected(input, resolve)),
     $(selector, C.Tile.warning),
