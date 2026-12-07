@@ -13,6 +13,7 @@ import {
   REPO_RELEASES_PAGE_URL,
 } from './news-service';
 import { MarkdownBlock, parseReleaseMarkdown } from './parse-release-markdown';
+import { ddmmyyyy } from '@src/utils/format';
 
 interface RenderedRelease extends ReleaseNote {
   blocks: MarkdownBlock[];
@@ -36,8 +37,7 @@ function formatDate(iso: string) {
   if (Number.isNaN(date.getTime())) {
     return iso.slice(0, 10);
   }
-  const pad = (x: number) => String(x).padStart(2, '0');
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+  return ddmmyyyy(date);
 }
 
 const releases = computed<RenderedRelease[]>(() =>

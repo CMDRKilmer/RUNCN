@@ -317,7 +317,7 @@ The Codex summary comment's `has_unresolved_findings` tracks GitHub **thread res
 gh api graphql -f query='query { repository(owner:"CMDRKilmer", name:"RUNCN") { pullRequest(number:N) { reviewThreads(first:100) { nodes { id isResolved path comments(first:1) { nodes { databaseId } } } } } } }'
 ```
 
-Reply to a thread with `gh api repos/.../pulls/N/comments -F in_reply_to=<databaseId> -f body=...` — `-F` is required (`-f` sends a string and the API 422s). **Never resolve review threads yourself** (do not call `resolveReviewThread`); leave thread resolution to the reviewer or maintainer. Fix commits should follow the existing `fix(<scope>): 处理 PR #N 第 X 轮 review 发现` style and be pushed to the PR branch.
+Reply to a thread with `gh api repos/.../pulls/N/comments -F in_reply_to=<databaseId> -f body=...` — `-F` is required (`-f` sends a string and the API 422s). Resolve with the `resolveReviewThread(threadId:)` mutation. Fix commits should follow the existing `fix(<scope>): 处理 PR #N 第 X 轮 review 发现` style and be pushed to the PR branch.
 
 Reviews evaluate the **merge result**, not the branch tip, so a PR that is behind `origin/main` can carry findings about code that only exists on `main`. Merge `origin/main` into the PR branch (this repo merges, it does not rebase) before resolving findings, and re-check token/API parity afterwards.
 
