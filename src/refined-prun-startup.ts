@@ -125,48 +125,49 @@ async function loadUserData(ipcNonce: string): Promise<StartupLoadResult> {
   const userDataKey = 'rp-user-data';
   const secretKeysKey = 'rp-secret-keys';
   const extensionId = chrome.runtime.id;
+  let userData: unknown;
+  let secretsLoadFailed = true;
   try {
-    await loadSessionKey();
-  } catch {
-    console.warn('refined-prun: Failed to load session key');
-  }
+    try {
+      await loadSessionKey();
+    } catch {
+      console.warn('refined-prun: Failed to load session key');
+    }
 
-  let stored: Record<string, unknown>;
-  try {
-    stored = await chrome.storage.local.get([userDataKey, secretKeysKey]);
-  } catch {
-    console.warn('refined-prun: Failed to load data from storage');
-    installStorageIpcHost({ ipcNonce, userDataKey, secretKeysKey, secretsLoadFailed: true });
-    return { userData: undefined, secretsLoadFailed: true };
-  }
-  const userData = stored[userDataKey];
-  const secretResult = await loadStoredSecrets(stored[secretKeysKey], extensionId, secretKeysKey);
-  let secretsLoadFailed = !secretResult.ok;
-  const secretKeys = secretResult.secrets;
-  if (userData !== undefined && typeof userData === 'object') {
-    const data = userData as { settings?: { translation?: { providerConfigs?: unknown } } };
-    const configs = data?.settings?.translation?.providerConfigs as
-      Record<string, { apiKey?: string }> | undefined;
-    if (configs !== undefined) {
-      for (const id of Object.keys(configs)) {
-        const config = configs[id];
-        if (typeof config === 'object' && config !== null) {
-          const realKey = secretKeys[id] ?? '';
-          if (realKey.length > 0) {
-            try {
-              const encrypted = await encryptWithSessionKey(realKey);
-              config.apiKey = ENCRYPTED_API_KEY_PREFIX + JSON.stringify(encrypted);
-            } catch {
-              console.warn('refined-prun: Failed to encrypt API key');
+    const stored = await chrome.storage.local.get([userDataKey, secretKeysKey]);
+    userData = stored[userDataKey];
+    const secretResult = await loadStoredSecrets(stored[secretKeysKey], extensionId, secretKeysKey);
+    secretsLoadFailed = !secretResult.ok;
+    const secretKeys = secretResult.secrets;
+    if (userData !== null && typeof userData === 'object') {
+      const data = userData as { settings?: { translation?: { providerConfigs?: unknown } } };
+      const configs = data?.settings?.translation?.providerConfigs;
+      if (typeof configs === 'object' && configs !== null) {
+        const configMap = configs as Record<string, { apiKey?: string }>;
+        for (const id of Object.keys(configMap)) {
+          const config = configMap[id];
+          if (typeof config === 'object' && config !== null) {
+            const realKey = secretKeys[id] ?? '';
+            if (realKey.length > 0) {
+              try {
+                const encrypted = await encryptWithSessionKey(realKey);
+                config.apiKey = ENCRYPTED_API_KEY_PREFIX + JSON.stringify(encrypted);
+              } catch {
+                console.warn('refined-prun: Failed to encrypt API key');
+                config.apiKey = '';
+                secretsLoadFailed = true;
+              }
+            } else {
               config.apiKey = '';
-              secretsLoadFailed = true;
             }
-          } else {
-            config.apiKey = '';
           }
         }
       }
     }
+  } catch {
+    console.warn('refined-prun: Failed to load data from storage');
+    userData = undefined;
+    secretsLoadFailed = true;
   }
   installStorageIpcHost({ ipcNonce, userDataKey, secretKeysKey, secretsLoadFailed });
   return { userData, secretsLoadFailed };

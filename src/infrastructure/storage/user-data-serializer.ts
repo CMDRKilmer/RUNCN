@@ -19,9 +19,32 @@ let nextSaveRequestId = 0;
 let saveQueue: Promise<boolean> = Promise.resolve(true);
 let userDataMutationEpoch = 0;
 let secretsRecovered = false;
+let pageHoldsSecrets = false;
 
 function isSecretsLoadFailed(): boolean {
   return !secretsRecovered && config.secretsLoadFailed === true;
+}
+
+function hasAnyApiKey(data: unknown): boolean {
+  if (data === null || typeof data !== 'object') {
+    return false;
+  }
+  const configs = (data as { settings?: { translation?: { providerConfigs?: unknown } } })?.settings
+    ?.translation?.providerConfigs;
+  if (configs === null || typeof configs !== 'object') {
+    return false;
+  }
+  const configMap = configs as Record<string, unknown>;
+  for (const id of Object.keys(configMap)) {
+    const cfg = configMap[id];
+    if (cfg !== null && typeof cfg === 'object') {
+      const apiKey = (cfg as { apiKey?: unknown }).apiKey;
+      if (typeof apiKey === 'string' && apiKey.length > 0) {
+        return true;
+      }
+    }
+  }
+  return false;
 }
 
 export function loadUserData() {
@@ -43,7 +66,10 @@ export function loadUserData() {
       loaded = false;
     }
   }
-  if (!loaded) {
+  if (loaded) {
+    pageHoldsSecrets = hasAnyApiKey(userData);
+  } else {
+    pageHoldsSecrets = false;
     migrateUserData(userData);
     disableFullEquityModeForNewUsers();
   }
@@ -171,13 +197,15 @@ async function persistUserDataSnapshot(
   const allowSecretKeysOverwrite = options?.allowSecretKeysOverwrite === true;
   const secretsLoadUnrecovered = isSecretsLoadFailed() && !allowSecretKeysOverwrite;
   const configs = (data as { settings?: { translation?: { providerConfigs?: unknown } } })?.settings
-    ?.translation?.providerConfigs as Record<string, { apiKey?: string }> | undefined;
+    ?.translation?.providerConfigs;
+  const hasConfigs = typeof configs === 'object' && configs !== null;
+  const configMap = hasConfigs ? (configs as Record<string, { apiKey?: string }>) : undefined;
   const secretKeys: Record<string, string> = {};
   let hasUnresolvedSecret = false;
   try {
-    if (!skipSecretKeysSave && configs !== undefined) {
-      for (const id of Object.keys(configs)) {
-        const config = configs[id];
+    if (!skipSecretKeysSave && configMap !== undefined) {
+      for (const id of Object.keys(configMap)) {
+        const config = configMap[id];
         if (config === undefined || typeof config !== 'object' || config === null) {
           continue;
         }
@@ -221,18 +249,21 @@ async function persistUserDataSnapshot(
         );
         showStorageSaveError('部分加密 API Key 解密失败，已跳过密钥写入');
         return false;
-      } else if (configs !== undefined) {
+      } else if (configMap !== undefined) {
         const isClear = Object.keys(secretKeys).length === 0;
-        const secretResult = await postSaveSecretKeys(secretKeys, SAVE_TIMEOUT_MS, {
-          clear: isClear,
-          allowOverwrite: allowSecretKeysOverwrite,
-        });
-        if (!secretResult.ok) {
-          showStorageSaveError(secretResult.error ?? 'Unknown storage error');
-          return false;
-        }
-        if (allowSecretKeysOverwrite) {
-          secretsRecovered = true;
+        if (!isClear || pageHoldsSecrets || allowSecretKeysOverwrite) {
+          const secretResult = await postSaveSecretKeys(secretKeys, SAVE_TIMEOUT_MS, {
+            clear: isClear,
+            allowOverwrite: allowSecretKeysOverwrite,
+          });
+          if (!secretResult.ok) {
+            showStorageSaveError(secretResult.error ?? 'Unknown storage error');
+            return false;
+          }
+          pageHoldsSecrets = !isClear;
+          if (allowSecretKeysOverwrite) {
+            secretsRecovered = true;
+          }
         }
       }
     }
@@ -257,10 +288,17 @@ async function persistUserDataSnapshot(
 }
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-export function restoreBackup(backup: any) {
-  userDataMutationEpoch++;
-  const userData = migrateUserData(backup);
-  applyUserData(userData);
+export async function restoreBackup(backup: any): Promise<ImportUserDataResult | null> {
+  const restoreEpoch = ++userDataMutationEpoch;
+  const migrated = migrateUserData(backup);
+  const currentConfigs = deepToRaw(userData).settings?.translation?.providerConfigs as
+    Record<string, { apiKey?: string }> | undefined;
+  const skippedSecretProviders = await reconcileImportedSecrets(migrated, currentConfigs);
+  if (restoreEpoch !== userDataMutationEpoch) {
+    return null;
+  }
+  applyUserData(migrated);
+  return { skippedSecretProviders };
 }
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any

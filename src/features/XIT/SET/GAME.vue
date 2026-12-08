@@ -164,6 +164,7 @@ const SAVE_ERROR_MESSAGE = '保存失败，待保存的更改已保留，已取�
 const saveError = ref('');
 const saveErrorSection = ref<'import' | 'backup' | 'reset' | null>(null);
 const importWarning = ref('');
+const backupWarning = ref('');
 const isSaving = ref(false);
 
 function reloadPage() {
@@ -178,6 +179,7 @@ async function saveAndReload(
   saveError.value = '';
   saveErrorSection.value = null;
   importWarning.value = '';
+  backupWarning.value = '';
   try {
     const saved = await saveUserData(
       section === 'reset'
@@ -194,6 +196,10 @@ async function saveAndReload(
     const skipped = options?.skippedSecretProviders ?? [];
     if (section === 'import' && skipped.length > 0) {
       importWarning.value = `普通设置已导入并保存，以下服务的旧会话 API Key 无法解密未导入（已保留当前已保存的密钥）：${skipped.join('、')}。请点击重载页面生效，或在翻译设置中重新填写。`;
+      return;
+    }
+    if (section === 'backup' && skipped.length > 0) {
+      backupWarning.value = `普通设置已从备份恢复并保存，以下服务的旧会话 API Key 无法解密未恢复（已保留当前已保存的密钥）：${skipped.join('、')}。请点击重载页面生效，或在翻译设置中重新填写。`;
       return;
     }
     window.location.reload();
@@ -227,8 +233,14 @@ async function restoreBackupAndReload(ev: Event, backup: UserDataBackup) {
       if (isSaving.value) {
         return;
       }
-      restoreBackup(backup);
-      await saveAndReload('backup');
+      const result = await restoreBackup(backup);
+      if (result === null) {
+        return;
+      }
+      await saveAndReload('backup', {
+        skipSecretKeysSave: result.skippedSecretProviders.length > 0,
+        skippedSecretProviders: result.skippedSecretProviders,
+      });
     },
     {
       message: '确定要恢复此备份吗？这将覆盖你当前的数据。',
@@ -402,6 +414,10 @@ function openDesktopNotifications() {
         <PrunButton danger @click="confirmDeleteBackup($event, backup)">删除</PrunButton>
       </Commands>
     </form>
+    <div v-if="backupWarning.length > 0" :class="$style.importWarning">
+      <div>{{ backupWarning }}</div>
+      <PrunButton primary @click="reloadPage">立即重载</PrunButton>
+    </div>
     <div v-if="saveErrorSection === 'backup' && saveError.length > 0" :class="$style.saveError">
       {{ saveError }}
     </div>
