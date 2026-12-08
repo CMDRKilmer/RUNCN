@@ -82,7 +82,7 @@ shortcut({
   name: 'PRUN PLANNER',
   description: 'PrUn 规划工具。',
   url: parameters => {
-    return 'https://prunplanner.org/' + parameters.join('/');
+    return 'https://planner.kilmer.cn/' + parameters.join('/');
   },
 });
 
