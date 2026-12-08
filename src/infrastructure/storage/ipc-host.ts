@@ -94,19 +94,28 @@ async function decryptSecretMap(
   }
 }
 
+export interface LoadStoredSecretsResult {
+  secrets: Record<string, string>;
+  ok: boolean;
+}
+
 export async function loadStoredSecrets(
   storedSecrets: unknown,
   legacyExtensionId: string,
   secretKeysKey: string,
-): Promise<Record<string, string>> {
+): Promise<LoadStoredSecretsResult> {
+  if (storedSecrets === undefined) {
+    return { secrets: {}, ok: true };
+  }
   if (!isEncryptedSecretBlob(storedSecrets)) {
-    return {};
+    return { secrets: {}, ok: false };
   }
   const initialKeys = await decryptSecretMap(storedSecrets, legacyExtensionId);
   if (initialKeys === null) {
-    return {};
+    return { secrets: {}, ok: false };
   }
   let resolvedKeys = initialKeys;
+  let ok = true;
 
   if (needsSecretMigration(storedSecrets)) {
     try {
@@ -129,7 +138,12 @@ export async function loadStoredSecrets(
           return;
         }
         const latestKeys = await decryptSecretMap(current, legacyExtensionId);
-        resolvedKeys = latestKeys ?? {};
+        if (latestKeys === null) {
+          resolvedKeys = {};
+          ok = false;
+          return;
+        }
+        resolvedKeys = latestKeys;
       });
     } catch {
       console.warn('refined-prun: Failed to migrate legacy encrypted secret keys');
@@ -146,21 +160,28 @@ export async function loadStoredSecrets(
           current.ct !== storedSecrets.ct
         ) {
           const latestKeys = await decryptSecretMap(current, legacyExtensionId);
-          resolvedKeys = latestKeys ?? {};
+          if (latestKeys === null) {
+            resolvedKeys = {};
+            ok = false;
+          } else {
+            resolvedKeys = latestKeys;
+          }
         }
       } catch {
         resolvedKeys = {};
+        ok = false;
       }
     }
   }
 
-  return resolvedKeys;
+  return { secrets: resolvedKeys, ok };
 }
 
 export interface StorageIpcHostOptions {
   ipcNonce: string;
   userDataKey: string;
   secretKeysKey: string;
+  secretsLoadFailed?: boolean;
 }
 
 export interface StorageIpcHost {
@@ -169,6 +190,7 @@ export interface StorageIpcHost {
 
 export function installStorageIpcHost(options: StorageIpcHostOptions): StorageIpcHost {
   const { ipcNonce, userDataKey, secretKeysKey } = options;
+  let secretsLoadFailed = options.secretsLoadFailed === true;
   let authenticatedPort: MessagePort | null = null;
   let disposed = false;
 
@@ -200,6 +222,17 @@ export function installStorageIpcHost(options: StorageIpcHostOptions): StorageIp
     }
 
     if (type === 'rp-save-secret-keys') {
+      const clear = data.clear === true;
+      const allowOverwrite = data.allowOverwrite === true;
+      if (secretsLoadFailed && !allowOverwrite) {
+        port.postMessage({
+          type: 'rp-secret-keys-saved',
+          requestId,
+          ok: false,
+          error: 'Secret keys failed to load at startup; refusing to overwrite stored secrets',
+        });
+        return;
+      }
       const secretKeys = data.secretKeys as Record<string, unknown> | null | undefined;
       const sanitized: Record<string, string> = {};
       if (typeof secretKeys === 'object' && secretKeys !== null) {
@@ -210,17 +243,30 @@ export function installStorageIpcHost(options: StorageIpcHostOptions): StorageIp
           }
         }
       }
+      const isEmpty = Object.keys(sanitized).length === 0;
+      if (isEmpty && !clear) {
+        port.postMessage({
+          type: 'rp-secret-keys-saved',
+          requestId,
+          ok: false,
+          error: 'Refusing to clear secret keys without explicit clear flag',
+        });
+        return;
+      }
       let ok = true;
       let errorMessage: string | undefined;
       try {
         await withSecretsWriteLock(async () => {
-          if (Object.keys(sanitized).length === 0) {
+          if (isEmpty) {
             await chrome.storage.local.remove(secretKeysKey);
             return;
           }
           const encrypted = await encryptSecrets(JSON.stringify(sanitized));
           await chrome.storage.local.set({ [secretKeysKey]: encrypted });
         });
+        if (allowOverwrite) {
+          secretsLoadFailed = false;
+        }
       } catch (error) {
         ok = false;
         errorMessage = error instanceof Error ? error.message : String(error);

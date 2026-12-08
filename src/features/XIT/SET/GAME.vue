@@ -180,7 +180,11 @@ async function saveAndReload(
   importWarning.value = '';
   try {
     const saved = await saveUserData(
-      options?.skipSecretKeysSave ? { skipSecretKeysSave: true } : undefined,
+      section === 'reset'
+        ? { allowSecretKeysOverwrite: true }
+        : options?.skipSecretKeysSave
+          ? { skipSecretKeysSave: true }
+          : undefined,
     );
     if (!saved || !(await flushUserDataSaves())) {
       saveError.value = SAVE_ERROR_MESSAGE;
@@ -203,6 +207,9 @@ function importUserDataAndReload() {
     return;
   }
   importUserData(result => {
+    if (isSaving.value) {
+      return;
+    }
     void saveAndReload('import', {
       skipSecretKeysSave: result.skippedSecretProviders.length > 0,
       skippedSecretProviders: result.skippedSecretProviders,

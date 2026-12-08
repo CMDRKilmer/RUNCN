@@ -32,11 +32,15 @@ async function startup() {
   }
   const ipcNonce = generateIpcNonce();
   let userData: unknown;
+  let secretsLoadFailed = false;
   try {
-    userData = await loadUserData(ipcNonce);
+    const loaded = await loadUserData(ipcNonce);
+    userData = loaded.userData;
+    secretsLoadFailed = loaded.secretsLoadFailed;
   } catch {
     console.warn('refined-prun: Failed to load user data from storage');
     userData = undefined;
+    secretsLoadFailed = true;
   }
   await waitDocumentReady();
   // 首屏防闪：色板写在样式表里的主题（注册表中 mode:'token'，色板在
@@ -80,6 +84,7 @@ async function startup() {
   css.textContent = JSON.stringify(rules);
   const config: RefinedPrunConfig & { ipcNonce: string } = {
     userData,
+    secretsLoadFailed,
     ipcNonce,
     version: chrome.runtime.getManifest().version,
     url: {
@@ -111,11 +116,15 @@ async function startup() {
   container.appendChild(script);
 }
 
-async function loadUserData(ipcNonce: string) {
+interface StartupLoadResult {
+  userData: unknown;
+  secretsLoadFailed: boolean;
+}
+
+async function loadUserData(ipcNonce: string): Promise<StartupLoadResult> {
   const userDataKey = 'rp-user-data';
   const secretKeysKey = 'rp-secret-keys';
   const extensionId = chrome.runtime.id;
-  installStorageIpcHost({ ipcNonce, userDataKey, secretKeysKey });
   try {
     await loadSessionKey();
   } catch {
@@ -127,10 +136,13 @@ async function loadUserData(ipcNonce: string) {
     stored = await chrome.storage.local.get([userDataKey, secretKeysKey]);
   } catch {
     console.warn('refined-prun: Failed to load data from storage');
-    return undefined;
+    installStorageIpcHost({ ipcNonce, userDataKey, secretKeysKey, secretsLoadFailed: true });
+    return { userData: undefined, secretsLoadFailed: true };
   }
   const userData = stored[userDataKey];
-  const secretKeys = await loadStoredSecrets(stored[secretKeysKey], extensionId, secretKeysKey);
+  const secretResult = await loadStoredSecrets(stored[secretKeysKey], extensionId, secretKeysKey);
+  let secretsLoadFailed = !secretResult.ok;
+  const secretKeys = secretResult.secrets;
   if (userData !== undefined && typeof userData === 'object') {
     const data = userData as { settings?: { translation?: { providerConfigs?: unknown } } };
     const configs = data?.settings?.translation?.providerConfigs as
@@ -147,6 +159,7 @@ async function loadUserData(ipcNonce: string) {
             } catch {
               console.warn('refined-prun: Failed to encrypt API key');
               config.apiKey = '';
+              secretsLoadFailed = true;
             }
           } else {
             config.apiKey = '';
@@ -155,7 +168,8 @@ async function loadUserData(ipcNonce: string) {
       }
     }
   }
-  return userData;
+  installStorageIpcHost({ ipcNonce, userDataKey, secretKeysKey, secretsLoadFailed });
+  return { userData, secretsLoadFailed };
 }
 
 async function waitDocumentReady() {

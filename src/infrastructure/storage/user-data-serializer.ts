@@ -17,6 +17,12 @@ const fileType = 'rp-user-data';
 const SAVE_TIMEOUT_MS = 10_000;
 let nextSaveRequestId = 0;
 let saveQueue: Promise<boolean> = Promise.resolve(true);
+let userDataMutationEpoch = 0;
+let secretsRecovered = false;
+
+function isSecretsLoadFailed(): boolean {
+  return !secretsRecovered && config.secretsLoadFailed === true;
+}
 
 export function loadUserData() {
   let loaded = false;
@@ -85,6 +91,7 @@ function watchUserData() {
 
 export interface SaveUserDataOptions {
   skipSecretKeysSave?: boolean;
+  allowSecretKeysOverwrite?: boolean;
 }
 
 export interface ImportUserDataResult {
@@ -161,6 +168,8 @@ async function persistUserDataSnapshot(
   // strip apiKey fields from the rp-user-data copy so plaintext keys are never
   // written to rp-user-data. Startup rehydrates apiKey from rp-secret-keys.
   const skipSecretKeysSave = options?.skipSecretKeysSave === true;
+  const allowSecretKeysOverwrite = options?.allowSecretKeysOverwrite === true;
+  const secretsLoadUnrecovered = isSecretsLoadFailed() && !allowSecretKeysOverwrite;
   const configs = (data as { settings?: { translation?: { providerConfigs?: unknown } } })?.settings
     ?.translation?.providerConfigs as Record<string, { apiKey?: string }> | undefined;
   const secretKeys: Record<string, string> = {};
@@ -197,18 +206,33 @@ async function persistUserDataSnapshot(
       return false;
     }
     if (!skipSecretKeysSave) {
-      if (hasUnresolvedSecret) {
+      if (secretsLoadUnrecovered) {
+        if (Object.keys(secretKeys).length > 0 || hasUnresolvedSecret) {
+          console.warn(
+            'refined-prun: Skipping secret keys save because stored secrets failed to load at startup',
+          );
+          showStorageSaveError('启动时密钥加载失败，已跳过密钥写入以免覆盖旧密钥，请刷新页面重试');
+          return false;
+        }
+        // Normal settings were saved; leave unverified rp-secret-keys untouched.
+      } else if (hasUnresolvedSecret) {
         console.warn(
           'refined-prun: Skipping secret keys save because one or more encrypted keys could not be resolved',
         );
         showStorageSaveError('部分加密 API Key 解密失败，已跳过密钥写入');
         return false;
-      }
-      if (configs !== undefined) {
-        const secretResult = await postSaveSecretKeys(secretKeys, SAVE_TIMEOUT_MS);
+      } else if (configs !== undefined) {
+        const isClear = Object.keys(secretKeys).length === 0;
+        const secretResult = await postSaveSecretKeys(secretKeys, SAVE_TIMEOUT_MS, {
+          clear: isClear,
+          allowOverwrite: allowSecretKeysOverwrite,
+        });
         if (!secretResult.ok) {
           showStorageSaveError(secretResult.error ?? 'Unknown storage error');
           return false;
+        }
+        if (allowSecretKeysOverwrite) {
+          secretsRecovered = true;
         }
       }
     }
@@ -234,6 +258,7 @@ async function persistUserDataSnapshot(
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export function restoreBackup(backup: any) {
+  userDataMutationEpoch++;
   const userData = migrateUserData(backup);
   applyUserData(userData);
 }
@@ -299,8 +324,9 @@ export async function reconcileImportedSecrets(
 }
 
 export function importUserData(onSuccess?: (result: ImportUserDataResult) => void) {
+  const importEpoch = ++userDataMutationEpoch;
   uploadJson(json => {
-    if (json?.type !== fileType) {
+    if (importEpoch !== userDataMutationEpoch || json?.type !== fileType) {
       return;
     }
     void (async () => {
@@ -308,6 +334,9 @@ export function importUserData(onSuccess?: (result: ImportUserDataResult) => voi
       const currentConfigs = deepToRaw(userData).settings?.translation?.providerConfigs as
         Record<string, { apiKey?: string }> | undefined;
       const skippedSecretProviders = await reconcileImportedSecrets(migrated, currentConfigs);
+      if (importEpoch !== userDataMutationEpoch) {
+        return;
+      }
       applyUserData(migrated);
       onSuccess?.({ skippedSecretProviders });
     })();
@@ -323,6 +352,7 @@ export function exportUserData() {
 }
 
 export function resetUserData() {
+  userDataMutationEpoch++;
   applyInitialUserData();
   migrateUserData(userData);
 }
