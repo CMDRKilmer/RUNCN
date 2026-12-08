@@ -127,13 +127,18 @@ async function loadUserData() {
       return;
     }
     if (e.data.type === 'rp-save-user-data') {
-      const { userData } = e.data as { userData: unknown };
+      const { userData, requestId } = e.data as { userData: unknown; requestId?: number };
       try {
         await chrome.storage.local.set({ [userDataKey]: userData });
+        window.postMessage({ type: 'rp-user-data-saved', requestId }, location.origin);
       } catch (error) {
         console.warn('refined-prun: Failed to save user data to storage', error);
+        const message = error instanceof Error ? error.message : String(error);
+        window.postMessage(
+          { type: 'rp-user-data-save-failed', requestId, error: message },
+          location.origin,
+        );
       }
-      window.postMessage({ type: 'rp-user-data-saved' }, location.origin);
       return;
     }
     if (e.data.type === 'rp-save-secret-keys') {
