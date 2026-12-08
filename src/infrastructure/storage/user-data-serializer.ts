@@ -6,8 +6,12 @@ import { backupUserData, getUserDataBackups } from '@src/infrastructure/storage/
 import { userDataStore } from '@src/infrastructure/prun-api/data/user-data';
 import dayjs from 'dayjs';
 import { isEncryptedApiKeyValue, postSaveSecretKeys, resolveApiKey } from './api-key-gateway';
+import { clearStorageSaveError, showStorageSaveError } from './storage-error-banner';
 
 const fileType = 'rp-user-data';
+const SAVE_TIMEOUT_MS = 10_000;
+let nextSaveRequestId = 0;
+let saveQueue: Promise<void> = Promise.resolve();
 
 export function loadUserData() {
   let loaded = false;
@@ -62,7 +66,9 @@ function watchUserData() {
       }
       if (!saveQueued) {
         setTimeout(() => {
-          void saveUserData();
+          void saveUserData().catch(error => {
+            console.error('refined-prun: Failed to save user data', error);
+          });
           saveQueued = false;
         }, 1000);
         saveQueued = true;
@@ -72,8 +78,17 @@ function watchUserData() {
   );
 }
 
-export async function saveUserData() {
+export function saveUserData(): Promise<void> {
+  const requestId = ++nextSaveRequestId;
   const data = deepToRaw(userData);
+  const task = saveQueue
+    .catch(() => undefined)
+    .then(() => persistUserDataSnapshot(data, requestId));
+  saveQueue = task;
+  return task;
+}
+
+async function persistUserDataSnapshot(data: unknown, requestId: number) {
   // The apiKey fields in userData are wrapped ciphertext by default.
   // Pull the plaintext out for any non-empty wrapped key and ship it
   // to the content script in a dedicated, separately-encrypted
@@ -104,25 +119,74 @@ export async function saveUserData() {
       }
     }
   }
-  backupUserData(data);
-  await new Promise<void>(resolve => {
-    const listener = (e: MessageEvent) => {
-      if (e.source !== window) {
-        return;
-      }
-      if (e.data.type === 'rp-user-data-saved') {
+  try {
+    await new Promise<void>((resolve, reject) => {
+      let settled = false;
+      const finish = (error?: Error) => {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        clearTimeout(timer);
         window.removeEventListener('message', listener);
-        resolve();
-      }
-    };
-    window.addEventListener('message', listener);
-    // Use a specific targetOrigin instead of '*' so a malicious frame in a
-    // different origin cannot receive the payload. Page and content script
-    // share the same origin (apex.prosperousuniverse.com).
-    window.postMessage({ type: 'rp-save-user-data', userData: data }, location.origin);
-  });
-  if (Object.keys(secretKeys).length > 0) {
-    await postSaveSecretKeys(secretKeys);
+        if (error !== undefined) {
+          reject(error);
+        } else {
+          resolve();
+        }
+      };
+      const listener = (e: MessageEvent) => {
+        if (e.source !== window) {
+          return;
+        }
+        const message = e.data as
+          { type?: unknown; requestId?: unknown; error?: unknown } | null | undefined;
+        if (message === null || message === undefined || typeof message !== 'object') {
+          return;
+        }
+        if (message.requestId !== requestId) {
+          return;
+        }
+        if (message.type === 'rp-user-data-saved') {
+          finish();
+          return;
+        }
+        if (message.type === 'rp-user-data-save-failed') {
+          const reason =
+            typeof message.error === 'string' && message.error.length > 0
+              ? message.error
+              : 'Unknown storage error';
+          finish(new Error(reason));
+        }
+      };
+      const timer = window.setTimeout(() => {
+        finish(new Error('Timed out waiting for storage save acknowledgement'));
+      }, SAVE_TIMEOUT_MS);
+      window.addEventListener('message', listener);
+      // Use a specific targetOrigin instead of '*' so a malicious frame in a
+      // different origin cannot receive the payload. Page and content script
+      // share the same origin (apex.prosperousuniverse.com).
+      window.postMessage({ type: 'rp-save-user-data', userData: data, requestId }, location.origin);
+    });
+    if (requestId === nextSaveRequestId) {
+      clearStorageSaveError();
+    }
+    if (Object.keys(secretKeys).length > 0) {
+      await postSaveSecretKeys(secretKeys);
+    }
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    showStorageSaveError(message);
+    throw error;
+  } finally {
+    // Persist localStorage backup after primary storage settles so a backup
+    // quota failure can never block chrome.storage.local persistence, while
+    // still attempting a best-effort fallback copy when primary save fails.
+    try {
+      backupUserData(data);
+    } catch (error) {
+      console.warn('refined-prun: Failed to save user data backup', error);
+    }
   }
 }
 

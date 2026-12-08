@@ -35,29 +35,42 @@ function loadBackups() {
   }
 }
 
-function saveBackups(backups: UserDataBackup[]) {
-  localStorage.setItem(storageKey, JSON.stringify({ backups }));
-  refBackups.value = [...backups];
+function saveBackups(backups: UserDataBackup[]): boolean {
+  try {
+    localStorage.setItem(storageKey, JSON.stringify({ backups }));
+    refBackups.value = [...backups];
+    return true;
+  } catch (error) {
+    console.warn('refined-prun: Failed to save user data backup to localStorage', error);
+    return false;
+  }
 }
 
-export function backupUserData(data: any) {
+export function backupUserData(data: any): boolean {
   const backups = getUserDataBackups();
   const hasRecentBackup =
     backups.length > 0 && backups[0].timestamp > Date.now() - hoursBetweenBackups * 3600000;
   if (hasRecentBackup) {
-    return;
+    return true;
   }
-  backups.unshift({
-    // Strip credentials before writing to localStorage. Any same-origin
-    // script can read localStorage with no effort, so secrets must not live
-    // there. Users restoring from backup will need to re-enter API keys.
-    data: sanitizeForBackup(data),
-    timestamp: Date.now(),
-  });
-  while (backups.length > maxBackups) {
-    backups.pop();
+  let sanitized: any;
+  try {
+    sanitized = sanitizeForBackup(data);
+  } catch (error) {
+    console.warn('refined-prun: Failed to sanitize user data for backup', error);
+    return false;
   }
-  saveBackups(backups);
+  const nextBackups = [
+    {
+      // Strip credentials before writing to localStorage. Any same-origin
+      // script can read localStorage with no effort, so secrets must not live
+      // there. Users restoring from backup will need to re-enter API keys.
+      data: sanitized,
+      timestamp: Date.now(),
+    },
+    ...backups,
+  ].slice(0, maxBackups);
+  return saveBackups(nextBackups);
 }
 
 // Returns a deep clone with all credential-bearing fields blanked out.
