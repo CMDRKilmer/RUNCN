@@ -119,6 +119,7 @@ export default function socketIOMiddleware<T>(middleware: Middleware<T>) {
       let data = '';
       let isSocketIORequest = false;
       let requestId = 0;
+      let pendingProxyOpenRequestId: number | undefined;
 
       const proxy = new Proxy(xhr, {
         get(target, prop) {
@@ -128,13 +129,30 @@ export default function socketIOMiddleware<T>(middleware: Middleware<T>) {
           const value = Reflect.get(target, prop);
           if (prop === 'open' && typeof value === 'function') {
             return function (...args: Parameters<XMLHttpRequest['open']>) {
-              const result = value.apply(target, args);
-              requestId += 1;
+              const prevData = data;
+              const prevIsSocketIORequest = isSocketIORequest;
+              const prevRequestId = requestId;
+              const nextRequestId = prevRequestId + 1;
+              const rawUrl = stringifyOpenUrl(args[1]);
+              // Update state before native open() so synchronous OPENED callbacks see the new request.
+              requestId = nextRequestId;
               data = '';
-              const url = args[1];
-              const rawUrl = url instanceof URL ? url.href : typeof url === 'string' ? url : '';
               isSocketIORequest = isSocketIOPollingUrl(rawUrl);
-              return result;
+              pendingProxyOpenRequestId = nextRequestId;
+              try {
+                return value.apply(target, args);
+              } catch (error) {
+                if (requestId === nextRequestId) {
+                  requestId = prevRequestId;
+                  data = prevData;
+                  isSocketIORequest = prevIsSocketIORequest;
+                }
+                throw error;
+              } finally {
+                if (pendingProxyOpenRequestId === nextRequestId) {
+                  pendingProxyOpenRequestId = undefined;
+                }
+              }
             };
           }
           if (typeof value === 'function') {
@@ -148,6 +166,16 @@ export default function socketIOMiddleware<T>(middleware: Middleware<T>) {
               return Reflect.set(target, prop, value);
             }
             target.onreadystatechange = async (ev: Event) => {
+              if (target.readyState === 1) {
+                if (pendingProxyOpenRequestId === requestId) {
+                  pendingProxyOpenRequestId = undefined;
+                } else {
+                  // Invalidate previous request state if native open() bypassed the proxy (e.g. ev.target.open()).
+                  requestId += 1;
+                  data = '';
+                  isSocketIORequest = false;
+                }
+              }
               const currentRequestId = requestId;
               if (
                 target.readyState === 4 &&
@@ -158,12 +186,14 @@ export default function socketIOMiddleware<T>(middleware: Middleware<T>) {
                 try {
                   const responseText = target.responseText;
                   const processed = await processMessage(responseText, middleware);
-                  if (currentRequestId !== requestId) {
+                  if (
+                    currentRequestId !== requestId ||
+                    target.readyState !== 4 ||
+                    target.status !== 200
+                  ) {
                     return;
                   }
-                  if (processed !== responseText) {
-                    data = processed;
-                  }
+                  data = processed !== responseText ? processed : '';
                 } catch (error) {
                   console.error(error);
                   if (currentRequestId !== requestId) {
@@ -187,13 +217,30 @@ export default function socketIOMiddleware<T>(middleware: Middleware<T>) {
   });
 }
 
+function stringifyOpenUrl(url: unknown) {
+  if (url === undefined) {
+    return '';
+  }
+  try {
+    return String(url);
+  } catch {
+    return '';
+  }
+}
+
 function isSocketIOPollingUrl(rawUrl: string) {
   if (rawUrl === '') {
     return false;
   }
   try {
     const base =
-      typeof location !== 'undefined' ? location.href : 'https://apex.prosperousuniverse.com/';
+      typeof document !== 'undefined' &&
+      typeof document.baseURI === 'string' &&
+      document.baseURI !== ''
+        ? document.baseURI
+        : typeof location !== 'undefined'
+          ? location.href
+          : 'https://apex.prosperousuniverse.com/';
     const url = new URL(rawUrl, base);
     const hasSocketIOPath = /(?:^|\/)socket\.io(?:\/|$)/i.test(url.pathname);
     const isPollingQuery =
