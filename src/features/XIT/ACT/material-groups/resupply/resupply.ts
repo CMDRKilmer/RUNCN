@@ -6,9 +6,11 @@ import { sitesStore } from '@src/infrastructure/prun-api/data/sites';
 import { workforcesStore } from '@src/infrastructure/prun-api/data/workforces';
 import { productionStore } from '@src/infrastructure/prun-api/data/production';
 import { storagesStore } from '@src/infrastructure/prun-api/data/storage';
+import { materialsStore } from '@src/infrastructure/prun-api/data/materials';
 import { configurableValue } from '@src/features/XIT/ACT/shared-types';
 import { calculatePlanetBurn, computeNeed } from '@src/core/burn';
 import { fitResupplyDays } from '@src/features/XIT/FLEET/supplies-cap';
+import { GreedyResupplyItem, packResupplyGreedy } from '@src/features/XIT/BURN/cargo-greedy';
 import { watchWhile } from '@src/utils/watch';
 import {
   getEntityNameFromAddress,
@@ -23,7 +25,9 @@ act.addMaterialGroup<Config>({
     }
 
     const storageLimit = data.limitToStorage === true ? '（按限仓计算）' : '';
-    return `为 ${data.planet} 补给 ${data.days} 天的物资${storageLimit}`;
+    const cargoLimit =
+      data.cargoWeight !== undefined && data.cargoVolume !== undefined ? '（按舱容填满）' : '';
+    return `为 ${data.planet} 补给 ${data.days} 天的物资${storageLimit}${cargoLimit}`;
   },
   editComponent: Edit,
   configureComponent: Configure,
@@ -102,6 +106,27 @@ act.addMaterialGroup<Config>({
       log.error('基地仓储数据未就绪，无法按限仓计算');
       return undefined;
     }
-    return billForDays(targetDays);
+    const bill = billForDays(targetDays);
+    if (data.cargoWeight === undefined || data.cargoVolume === undefined) {
+      return bill;
+    }
+
+    const items: GreedyResupplyItem[] = [];
+    for (const [ticker, demand] of Object.entries(bill)) {
+      const matBurn = planetBurn[ticker];
+      const mat = materialsStore.getByTicker(ticker);
+      items.push({
+        ticker,
+        demand,
+        dailyConsume: -matBurn.dailyAmount,
+        inventory: useBaseInv ? matBurn.inventory : 0,
+        unitWeight: mat?.weight ?? 0,
+        unitVolume: mat?.volume ?? 0,
+      });
+    }
+    return packResupplyGreedy(items, {
+      weight: data.cargoWeight,
+      volume: data.cargoVolume,
+    }).amounts;
   },
 });

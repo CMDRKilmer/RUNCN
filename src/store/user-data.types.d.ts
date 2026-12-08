@@ -71,6 +71,8 @@ declare namespace UserData {
     planet?: string;
     useBaseInv?: boolean;
     limitToStorage?: boolean;
+    cargoWeight?: number;
+    cargoVolume?: number;
     materials?: Record<string, number>;
     exclusions?: string[];
     consumablesOnly?: boolean;

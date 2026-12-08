@@ -28,6 +28,7 @@ import { showBuffer } from '@src/infrastructure/prun-ui/buffers';
 import { serializeStorage } from '@src/features/XIT/ACT/actions/utils';
 import { withOptionalRareExchanges } from '@src/core/exchange-options';
 import { fitResupplyDays } from '@src/features/XIT/FLEET/supplies-cap';
+import { GreedyResupplyItem, packResupplyGreedy } from '@src/features/XIT/BURN/cargo-greedy';
 
 const parameters = useXitParameters();
 const planetName = computed(() => parameters.join(' '));
@@ -104,6 +105,7 @@ const genUnload = persistedRef('genact-burn-unload', true);
 
 interface LoadResult {
   loadAmounts: Record<string, number>;
+  items: GreedyResupplyItem[];
   weight: number;
   volume: number;
 }
@@ -111,6 +113,7 @@ interface LoadResult {
 function calcLoadAmounts(targetDays: number): LoadResult {
   const burnData = burn.value?.burn ?? {};
   const loadAmounts: Record<string, number> = {};
+  const items: GreedyResupplyItem[] = [];
   let totalWeight = 0;
   let totalVolume = 0;
 
@@ -135,13 +138,21 @@ function calcLoadAmounts(targetDays: number): LoadResult {
     loadAmounts[ticker] = loadAmount;
 
     const mat = materialsStore.getByTicker(ticker);
-    if (mat) {
-      totalWeight += mat.weight * loadAmount;
-      totalVolume += mat.volume * loadAmount;
-    }
+    const unitWeight = mat?.weight ?? 0;
+    const unitVolume = mat?.volume ?? 0;
+    totalWeight += unitWeight * loadAmount;
+    totalVolume += unitVolume * loadAmount;
+    items.push({
+      ticker,
+      demand: loadAmount,
+      dailyConsume: -matBurn.dailyAmount,
+      inventory: useBaseInv.value ? matBurn.inventory : 0,
+      unitWeight,
+      unitVolume,
+    });
   }
 
-  return { loadAmounts, weight: totalWeight, volume: totalVolume };
+  return { loadAmounts, items, weight: totalWeight, volume: totalVolume };
 }
 
 // 卸货目标：星球基地仓库，锁定为 <星球名> Base（执行时不再配置）。
@@ -234,7 +245,34 @@ const packageName = computed(() => {
   return `${name} Resupply ${days.value}d`;
 });
 
-const loadResult = computed(() => calcLoadAmounts(effectiveDays.value ?? 0));
+// 选了具体飞船时按飞船剩余舱容计算；只选标准货箱时按货箱容量计算。
+const cargoCapacity = computed(() => {
+  if (selectedShip.value) {
+    const shipStore = storagesStore.getById(selectedShip.value.storeId);
+    if (shipStore) {
+      return {
+        weight: Math.max(0, shipStore.weightCapacity - shipStore.weightLoad),
+        volume: Math.max(0, shipStore.volumeCapacity - shipStore.volumeLoad),
+        isPartial: shipStore.weightLoad > 0 || shipStore.volumeLoad > 0,
+      };
+    }
+  }
+  const box = boxSize.value ? boxSizes[boxSize.value] : undefined;
+  if (box) {
+    return { weight: box.weight, volume: box.volume, isPartial: false };
+  }
+  return undefined;
+});
+
+const loadResult = computed(() => {
+  const raw = calcLoadAmounts(effectiveDays.value ?? 0);
+  const cap = cargoCapacity.value;
+  if (!cap) {
+    return { loadAmounts: raw.loadAmounts, weight: raw.weight, volume: raw.volume };
+  }
+  const packed = packResupplyGreedy(raw.items, cap);
+  return { loadAmounts: packed.amounts, weight: packed.weight, volume: packed.volume };
+});
 const materialBill = computed(() => {
   if (!burn.value || days.value <= 0) {
     return undefined;
@@ -243,19 +281,18 @@ const materialBill = computed(() => {
   return Object.keys(loadAmounts).length > 0 ? loadAmounts : undefined;
 });
 
-// 标准货箱只用于筛选飞船和展示占箱情况，补给天数始终取「补充天数」。
 const boxLoad = computed(() => {
-  const box = boxSize.value ? boxSizes[boxSize.value] : undefined;
-  if (!box || !materialBill.value) {
+  const cap = cargoCapacity.value;
+  if (!cap || !burn.value || days.value <= 0) {
     return undefined;
   }
   const { weight, volume } = loadResult.value;
-  const over = weight > box.weight || volume > box.volume;
-  const text =
-    `${over ? '超出货箱容量：' : '货箱占用：'}` +
-    `${fixed01(weight)}/${fixed01(box.weight)} t · ` +
-    `${fixed01(volume)}/${fixed01(box.volume)} m³`;
-  return { over, text };
+  const label = cap.isPartial ? '剩余舱容占用：' : '货箱占用：';
+  return (
+    `${label}` +
+    `${fixed01(weight)}/${fixed01(cap.weight)} t · ` +
+    `${fixed01(volume)}/${fixed01(cap.volume)} m³`
+  );
 });
 
 // Preview: total volume and weight.
@@ -316,6 +353,12 @@ function onGenerateClick() {
         planet: name,
         days: days.value,
         limitToStorage: limitToStorage.value,
+        ...(cargoCapacity.value !== undefined
+          ? {
+              cargoWeight: cargoCapacity.value.weight,
+              cargoVolume: cargoCapacity.value.volume,
+            }
+          : {}),
         useBaseInv: useBaseInv.value,
         consumablesOnly,
         includeConsumables: includeConsumables.value,
@@ -438,10 +481,10 @@ function onGenerateClick() {
       </Active>
       <Active
         label="标准货箱"
-        tooltip="按箱容量筛选飞船，并显示本次补给占箱情况（跟随「按限仓购买」后的实际补给量）；天数仍按「补充天数」计算。再次点击取消选择。">
+        tooltip="按箱容量筛选飞船；超出舱容时按飞船剩余舱容（未选船按货箱容量）贪心填满，不超过设定天数需求。再次点击取消选择。">
         <ExchangeSelector v-model="boxSize" :options="boxSizeOptions" deselectable />
-        <span v-if="boxLoad" :class="boxLoad.over ? $style.overCapacity : $style.shipHint">
-          {{ boxLoad.text }}
+        <span v-if="boxLoad" :class="$style.shipHint">
+          {{ boxLoad }}
         </span>
       </Active>
       <Active
@@ -534,12 +577,6 @@ function onGenerateClick() {
 .shipHint {
   padding-left: 8px;
   color: rgb(167, 176, 183);
-  font-size: 12px;
-}
-
-.overCapacity {
-  padding-left: 8px;
-  color: rgb(217, 83, 79);
   font-size: 12px;
 }
 </style>
