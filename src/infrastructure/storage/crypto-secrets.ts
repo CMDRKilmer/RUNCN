@@ -1,23 +1,35 @@
-// AES-GCM helpers for encrypting the secret-keys blob in chrome.storage.
+// AES-GCM helpers for encrypting the secret-keys blob in chrome.storage.local.
 //
-// We derive the AES key from chrome.runtime.id (a per-extension constant)
-// using PBKDF2 over a fixed application salt. This is not a fortress:
-// anyone with code execution inside the extension can call
-// chrome.runtime.id and re-derive the same key. The threat we mitigate
-// is *passive* exfiltration of the on-disk storage blob (for example a
-// backup, a stolen profile copy, or a debug page that prints the raw
-// storage contents).
+// v2 blobs derive a per-blob AES-256-GCM key via HKDF-SHA-256 from a
+// randomly generated 256-bit device secret (persisted in chrome.storage.local
+// under DEVICE_SECRET_STORAGE_KEY) and a fresh 16-byte random salt stored
+// alongside the ciphertext: { v: 2, s: <base64(salt)>, ct: <base64(iv|ct)> }.
 //
-// Format on disk: { v: 1, ct: <base64(iv|ciphertext)> }. We prepend a
-// version byte so a future migration can ship a new scheme without
-// losing existing data.
+// Legacy v1 blobs ({ v: 1, ct: <base64(iv|ct)> }) derived their key via
+// PBKDF2 over chrome.runtime.id + a fixed salt. Decryption of v1 remains
+// supported so existing profiles migrate transparently to v2 on startup.
 
-const VERSION = 1;
-const PBKDF2_ITERATIONS = 100_000;
-const SALT = 'refined-prun-translation-secrets-v1';
+const LEGACY_VERSION = 1;
+const LEGACY_PBKDF2_ITERATIONS = 100_000;
+const LEGACY_SALT = 'refined-prun-translation-secrets-v1';
 
-let cachedKey: CryptoKey | null = null;
-let cachedKeyFor: string | null = null;
+const CURRENT_VERSION = 2;
+const DEVICE_SECRET_STORAGE_KEY = 'rp-secret-kdf-key';
+const DEVICE_SECRET_VERSION = 1;
+const DEVICE_SECRET_BYTES = 32;
+const SALT_BYTES = 16;
+const IV_BYTES = 12;
+const HKDF_INFO = 'refined-prun-translation-secrets-v2';
+
+const deviceSecretCache = new WeakMap<object, Uint8Array>();
+
+let cachedLegacyKey: CryptoKey | null = null;
+let cachedLegacyKeyFor: string | null = null;
+
+interface DeviceSecretEnvelope {
+  v: number;
+  k: string;
+}
 
 function bytesToBase64(bytes: Uint8Array): string {
   let s = '';
@@ -36,9 +48,76 @@ function base64ToBytes(b64: string): Uint8Array {
   return out;
 }
 
-async function getKey(extensionId: string): Promise<CryptoKey> {
-  if (cachedKey !== null && cachedKeyFor === extensionId) {
-    return cachedKey;
+function isDeviceSecretEnvelope(value: unknown): value is DeviceSecretEnvelope {
+  if (value === null || typeof value !== 'object') {
+    return false;
+  }
+  const v = (value as { v?: unknown }).v;
+  const k = (value as { k?: unknown }).k;
+  return v === DEVICE_SECRET_VERSION && typeof k === 'string' && k.length > 0;
+}
+
+async function loadDeviceSecret(createIfMissing: boolean): Promise<Uint8Array | null> {
+  const storage = chrome.storage.local;
+  const cached = deviceSecretCache.get(storage);
+  if (cached !== undefined) {
+    return cached;
+  }
+
+  const stored = await storage.get(DEVICE_SECRET_STORAGE_KEY);
+  const envelope = stored[DEVICE_SECRET_STORAGE_KEY];
+  if (isDeviceSecretEnvelope(envelope)) {
+    try {
+      const decoded = base64ToBytes(envelope.k);
+      if (decoded.length === DEVICE_SECRET_BYTES) {
+        deviceSecretCache.set(storage, decoded);
+        return decoded;
+      }
+    } catch {
+      // Malformed envelope falls through to regenerate or fail closed.
+    }
+  }
+
+  if (!createIfMissing) {
+    return null;
+  }
+
+  const secret = crypto.getRandomValues(new Uint8Array(DEVICE_SECRET_BYTES));
+  await storage.set({
+    [DEVICE_SECRET_STORAGE_KEY]: {
+      v: DEVICE_SECRET_VERSION,
+      k: bytesToBase64(secret),
+    },
+  });
+  deviceSecretCache.set(storage, secret);
+  return secret;
+}
+
+async function deriveV2Key(deviceSecret: Uint8Array, salt: Uint8Array): Promise<CryptoKey> {
+  const baseKey = await crypto.subtle.importKey(
+    'raw',
+    deviceSecret as BufferSource,
+    'HKDF',
+    false,
+    ['deriveKey'],
+  );
+  return await crypto.subtle.deriveKey(
+    {
+      name: 'HKDF',
+      hash: 'SHA-256',
+      salt: salt as BufferSource,
+      info: new TextEncoder().encode(HKDF_INFO) as BufferSource,
+    },
+    baseKey,
+    { name: 'AES-GCM', length: 256 },
+    false,
+    ['encrypt', 'decrypt'],
+  );
+}
+
+async function getLegacyV1Key(extensionId: string): Promise<CryptoKey> {
+  if (cachedLegacyKey !== null && cachedLegacyKeyFor === extensionId) {
+    return cachedLegacyKey;
   }
   const enc = new TextEncoder();
   const baseKey = await crypto.subtle.importKey('raw', enc.encode(extensionId), 'PBKDF2', false, [
@@ -47,57 +126,91 @@ async function getKey(extensionId: string): Promise<CryptoKey> {
   const key = await crypto.subtle.deriveKey(
     {
       name: 'PBKDF2',
-      salt: enc.encode(SALT),
-      iterations: PBKDF2_ITERATIONS,
+      salt: enc.encode(LEGACY_SALT),
+      iterations: LEGACY_PBKDF2_ITERATIONS,
       hash: 'SHA-256',
     },
     baseKey,
     { name: 'AES-GCM', length: 256 },
     false,
-    ['encrypt', 'decrypt'],
+    ['decrypt'],
   );
-  cachedKey = key;
-  cachedKeyFor = extensionId;
+  cachedLegacyKey = key;
+  cachedLegacyKeyFor = extensionId;
   return key;
 }
 
 export interface EncryptedSecretBlob {
   v: number;
   ct: string;
+  s?: string;
 }
 
-export async function encryptSecrets(
-  extensionId: string,
-  plaintext: string,
-): Promise<EncryptedSecretBlob> {
-  const key = await getKey(extensionId);
-  const iv = crypto.getRandomValues(new Uint8Array(12));
+export async function encryptSecrets(plaintext: string): Promise<EncryptedSecretBlob> {
+  const deviceSecret = await loadDeviceSecret(true);
+  if (deviceSecret === null) {
+    throw new Error('refined-prun: Failed to initialize device secret');
+  }
+  const salt = crypto.getRandomValues(new Uint8Array(SALT_BYTES));
+  const iv = crypto.getRandomValues(new Uint8Array(IV_BYTES));
+  const key = await deriveV2Key(deviceSecret, salt);
   const enc = new TextEncoder();
   const ciphertext = new Uint8Array(
-    await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, enc.encode(plaintext)),
+    await crypto.subtle.encrypt(
+      { name: 'AES-GCM', iv: iv as BufferSource },
+      key,
+      enc.encode(plaintext) as BufferSource,
+    ),
   );
   const combined = new Uint8Array(iv.length + ciphertext.length);
   combined.set(iv, 0);
   combined.set(ciphertext, iv.length);
-  return { v: VERSION, ct: bytesToBase64(combined) };
+  return {
+    v: CURRENT_VERSION,
+    s: bytesToBase64(salt),
+    ct: bytesToBase64(combined),
+  };
 }
 
 export async function decryptSecrets(
-  extensionId: string,
   blob: EncryptedSecretBlob,
+  legacyExtensionId?: string,
 ): Promise<string | null> {
-  if (blob.v !== VERSION) {
-    return null;
-  }
   try {
-    const key = await getKey(extensionId);
-    const combined = base64ToBytes(blob.ct);
-    if (combined.length <= 12) {
+    let key: CryptoKey;
+    if (blob.v === CURRENT_VERSION) {
+      if (typeof blob.s !== 'string' || blob.s.length === 0) {
+        return null;
+      }
+      const deviceSecret = await loadDeviceSecret(false);
+      if (deviceSecret === null) {
+        return null;
+      }
+      const salt = base64ToBytes(blob.s);
+      if (salt.length === 0) {
+        return null;
+      }
+      key = await deriveV2Key(deviceSecret, salt);
+    } else if (blob.v === LEGACY_VERSION) {
+      if (typeof legacyExtensionId !== 'string' || legacyExtensionId.length === 0) {
+        return null;
+      }
+      key = await getLegacyV1Key(legacyExtensionId);
+    } else {
       return null;
     }
-    const iv = combined.slice(0, 12);
-    const ciphertext = combined.slice(12);
-    const plaintext = await crypto.subtle.decrypt({ name: 'AES-GCM', iv }, key, ciphertext);
+
+    const combined = base64ToBytes(blob.ct);
+    if (combined.length <= IV_BYTES) {
+      return null;
+    }
+    const iv = combined.slice(0, IV_BYTES);
+    const ciphertext = combined.slice(IV_BYTES);
+    const plaintext = await crypto.subtle.decrypt(
+      { name: 'AES-GCM', iv: iv as BufferSource },
+      key,
+      ciphertext as BufferSource,
+    );
     return new TextDecoder().decode(plaintext);
   } catch {
     // Wrong key, corrupted blob, or version mismatch. Callers fall
@@ -106,11 +219,25 @@ export async function decryptSecrets(
   }
 }
 
+export function needsSecretMigration(blob: EncryptedSecretBlob): boolean {
+  return blob.v === LEGACY_VERSION;
+}
+
 export function isEncryptedSecretBlob(value: unknown): value is EncryptedSecretBlob {
   if (value === null || typeof value !== 'object') {
     return false;
   }
   const v = (value as { v?: unknown }).v;
   const ct = (value as { ct?: unknown }).ct;
-  return typeof v === 'number' && typeof ct === 'string';
+  if (typeof ct !== 'string') {
+    return false;
+  }
+  if (v === LEGACY_VERSION) {
+    return true;
+  }
+  if (v === CURRENT_VERSION) {
+    const s = (value as { s?: unknown }).s;
+    return typeof s === 'string' && s.length > 0;
+  }
+  return false;
 }

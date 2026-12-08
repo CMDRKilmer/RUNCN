@@ -5,7 +5,12 @@ import { deepToRaw } from '@src/utils/deep-to-raw';
 import { backupUserData, getUserDataBackups } from '@src/infrastructure/storage/user-data-backup';
 import { userDataStore } from '@src/infrastructure/prun-api/data/user-data';
 import dayjs from 'dayjs';
-import { isEncryptedApiKeyValue, postSaveSecretKeys, resolveApiKey } from './api-key-gateway';
+import {
+  isEncryptedApiKeyValue,
+  postSaveSecretKeys,
+  postSaveUserData,
+  resolveApiKey,
+} from './api-key-gateway';
 
 const fileType = 'rp-user-data';
 
@@ -105,22 +110,7 @@ export async function saveUserData() {
     }
   }
   backupUserData(data);
-  await new Promise<void>(resolve => {
-    const listener = (e: MessageEvent) => {
-      if (e.source !== window) {
-        return;
-      }
-      if (e.data.type === 'rp-user-data-saved') {
-        window.removeEventListener('message', listener);
-        resolve();
-      }
-    };
-    window.addEventListener('message', listener);
-    // Use a specific targetOrigin instead of '*' so a malicious frame in a
-    // different origin cannot receive the payload. Page and content script
-    // share the same origin (apex.prosperousuniverse.com).
-    window.postMessage({ type: 'rp-save-user-data', userData: data }, location.origin);
-  });
+  await postSaveUserData(data);
   if (Object.keys(secretKeys).length > 0) {
     await postSaveSecretKeys(secretKeys);
   }

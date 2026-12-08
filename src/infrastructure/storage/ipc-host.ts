@@ -1,0 +1,218 @@
+// Content-script side of the authenticated MessageChannel IPC and
+// encrypted-at-rest secret loading/migration.
+//
+// Privileged messages (`rp-save-user-data`, `rp-save-secret-keys`,
+// `rp-decrypt-api-key`) are never accepted on `window.postMessage`.
+// Instead, the page script transfers one `MessagePort` via a single-use
+// `rp-ipc-connect` handshake and authenticates it inside the port with
+// the per-session random `ipcNonce`. Once authenticated, the `window`
+// listener is removed and every privileged message on the port must
+// still carry the matching `ipcNonce`.
+
+import {
+  decryptSecrets,
+  encryptSecrets,
+  isEncryptedSecretBlob,
+  needsSecretMigration,
+} from './crypto-secrets';
+import { decryptWithSessionKey } from './session-key';
+
+const ENCRYPTED_API_KEY_PREFIX = '__rpenc__:';
+const IPC_NONCE_BYTES = 32;
+
+export function generateIpcNonce(): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(IPC_NONCE_BYTES));
+  let hex = '';
+  for (let i = 0; i < bytes.length; i++) {
+    hex += (bytes[i] as number).toString(16).padStart(2, '0');
+  }
+  return hex;
+}
+
+function constantTimeEqual(a: string, b: string): boolean {
+  if (a.length !== b.length) {
+    return false;
+  }
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) {
+    diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  }
+  return diff === 0;
+}
+
+export async function loadStoredSecrets(
+  storedSecrets: unknown,
+  legacyExtensionId: string,
+  secretKeysKey: string,
+): Promise<Record<string, string>> {
+  const secretKeys: Record<string, string> = {};
+  if (!isEncryptedSecretBlob(storedSecrets)) {
+    return secretKeys;
+  }
+  const json = await decryptSecrets(storedSecrets, legacyExtensionId);
+  if (json === null) {
+    return secretKeys;
+  }
+  try {
+    const parsed = JSON.parse(json) as Record<string, string>;
+    for (const id of Object.keys(parsed)) {
+      const value = parsed[id];
+      if (typeof value === 'string' && value.length > 0) {
+        secretKeys[id] = value;
+      }
+    }
+  } catch {
+    console.warn('refined-prun: Failed to parse stored secrets JSON');
+    return secretKeys;
+  }
+
+  if (needsSecretMigration(storedSecrets)) {
+    try {
+      const migrated = await encryptSecrets(JSON.stringify(secretKeys));
+      await chrome.storage.local.set({ [secretKeysKey]: migrated });
+    } catch {
+      console.warn('refined-prun: Failed to migrate legacy encrypted secret keys');
+    }
+  }
+
+  return secretKeys;
+}
+
+export interface StorageIpcHostOptions {
+  ipcNonce: string;
+  userDataKey: string;
+  secretKeysKey: string;
+}
+
+export interface StorageIpcHost {
+  dispose: () => void;
+}
+
+export function installStorageIpcHost(options: StorageIpcHostOptions): StorageIpcHost {
+  const { ipcNonce, userDataKey, secretKeysKey } = options;
+  let authenticatedPort: MessagePort | null = null;
+  let disposed = false;
+
+  const handleAuthenticatedMessage = async (port: MessagePort, portEvent: MessageEvent) => {
+    const data = portEvent.data as Record<string, unknown> | null | undefined;
+    if (data === null || data === undefined || typeof data !== 'object') {
+      return;
+    }
+    const nonce = data.nonce;
+    if (typeof nonce !== 'string' || !constantTimeEqual(nonce, ipcNonce)) {
+      return;
+    }
+    const requestId = data.requestId;
+    const type = data.type;
+
+    if (type === 'rp-save-user-data') {
+      const userData = data.userData;
+      try {
+        await chrome.storage.local.set({ [userDataKey]: userData });
+      } catch (error) {
+        console.warn('refined-prun: Failed to save user data to storage', error);
+      }
+      port.postMessage({ type: 'rp-user-data-saved', requestId });
+      return;
+    }
+
+    if (type === 'rp-save-secret-keys') {
+      const secretKeys = data.secretKeys as Record<string, unknown> | null | undefined;
+      const sanitized: Record<string, string> = {};
+      if (typeof secretKeys === 'object' && secretKeys !== null) {
+        for (const id of Object.keys(secretKeys)) {
+          const value = secretKeys[id];
+          if (typeof value === 'string' && value.length > 0) {
+            sanitized[id] = value;
+          }
+        }
+      }
+      try {
+        const encrypted = await encryptSecrets(JSON.stringify(sanitized));
+        await chrome.storage.local.set({ [secretKeysKey]: encrypted });
+      } catch {
+        console.warn('refined-prun: Failed to save secret keys to storage');
+      }
+      port.postMessage({ type: 'rp-secret-keys-saved', requestId });
+      return;
+    }
+
+    if (type === 'rp-decrypt-api-key') {
+      const wrapped = data.wrapped;
+      let plaintext: string | null = null;
+      try {
+        if (typeof wrapped === 'string' && wrapped.startsWith(ENCRYPTED_API_KEY_PREFIX)) {
+          const payload = JSON.parse(wrapped.slice(ENCRYPTED_API_KEY_PREFIX.length)) as unknown;
+          if (payload !== null && typeof payload === 'object' && 'v' in payload) {
+            plaintext = await decryptWithSessionKey(
+              payload as { v: number; iv: string; ct: string },
+            );
+          }
+        }
+      } catch {
+        plaintext = null;
+      }
+      port.postMessage({ type: 'rp-api-key-decrypted', requestId, plaintext });
+    }
+  };
+
+  const onWindowMessage = (e: MessageEvent) => {
+    if (disposed || authenticatedPort !== null) {
+      return;
+    }
+    if (e.source !== window) {
+      return;
+    }
+    if (e.origin !== location.origin) {
+      return;
+    }
+    const data = e.data as { type?: unknown } | null | undefined;
+    if (data === null || data === undefined || typeof data !== 'object') {
+      return;
+    }
+    if (data.type !== 'rp-ipc-connect') {
+      return;
+    }
+    if (e.ports.length !== 1) {
+      return;
+    }
+    const candidatePort = e.ports[0];
+    candidatePort.onmessage = (authEvent: MessageEvent) => {
+      if (disposed || authenticatedPort !== null) {
+        candidatePort.close();
+        return;
+      }
+      const authData = authEvent.data as { type?: unknown; nonce?: unknown } | null | undefined;
+      if (
+        authData === null ||
+        authData === undefined ||
+        typeof authData !== 'object' ||
+        authData.type !== 'rp-ipc-auth' ||
+        typeof authData.nonce !== 'string' ||
+        !constantTimeEqual(authData.nonce, ipcNonce)
+      ) {
+        candidatePort.close();
+        return;
+      }
+      authenticatedPort = candidatePort;
+      window.removeEventListener('message', onWindowMessage);
+      candidatePort.onmessage = (portEvent: MessageEvent) => {
+        void handleAuthenticatedMessage(candidatePort, portEvent);
+      };
+      candidatePort.postMessage({ type: 'rp-ipc-ready' });
+    };
+  };
+
+  window.addEventListener('message', onWindowMessage);
+
+  return {
+    dispose: () => {
+      disposed = true;
+      window.removeEventListener('message', onWindowMessage);
+      if (authenticatedPort !== null) {
+        authenticatedPort.close();
+        authenticatedPort = null;
+      }
+    },
+  };
+}
