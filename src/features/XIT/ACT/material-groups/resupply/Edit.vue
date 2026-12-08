@@ -47,9 +47,9 @@ function validate() {
   isValid &&= !planetError.value;
   daysError.value = days.value <= 0;
   isValid &&= !daysError.value;
-  cargoWeightError.value = limitToCargo.value && cargoWeight.value < 0;
+  cargoWeightError.value = limitToCargo.value && cargoWeight.value <= 0;
   isValid &&= !cargoWeightError.value;
-  cargoVolumeError.value = limitToCargo.value && cargoVolume.value < 0;
+  cargoVolumeError.value = limitToCargo.value && cargoVolume.value <= 0;
   isValid &&= !cargoVolumeError.value;
   return isValid;
 }
@@ -66,6 +66,9 @@ function save() {
   if (limitToCargo.value) {
     group.cargoWeight = cargoWeight.value;
     group.cargoVolume = cargoVolume.value;
+  } else {
+    delete group.cargoWeight;
+    delete group.cargoVolume;
   }
   group.consumablesOnly = workforceOnly.value;
 }

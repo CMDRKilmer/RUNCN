@@ -229,8 +229,11 @@ const eligibleShips = computed<ShipOption[]>(() => {
 
 // 用户选中的飞船 id。值变更不持久化（每次重新打开面板临时选择）。
 const selectedShipId = ref('');
-const selectedShip = computed(
-  () => eligibleShips.value.find(s => s.id === selectedShipId.value) ?? null,
+const selectedShip = computed(() =>
+  selectedShipId.value !== '' ? shipsStore.getById(selectedShipId.value) : undefined,
+);
+const selectedShipStore = computed(() =>
+  selectedShip.value !== undefined ? findShipCargoStore(selectedShip.value) : undefined,
 );
 
 // 切换交易所或标准货箱时清空飞船选择，避免指向已不满足条件的飞船。
@@ -245,11 +248,11 @@ const packageName = computed(() => {
   return `${name} Resupply ${days.value}d`;
 });
 
-// 选了具体飞船时按飞船剩余舱容计算；只选标准货箱时按货箱容量计算。
+// 选了具体飞船时按飞船剩余舱容计算（数据缺失时不回退整箱容量）；未选船时按货箱容量计算。
 const cargoCapacity = computed(() => {
-  if (selectedShip.value) {
-    const shipStore = storagesStore.getById(selectedShip.value.storeId);
-    if (!shipStore) {
+  if (selectedShipId.value !== '') {
+    const shipStore = selectedShipStore.value;
+    if (shipStore === undefined) {
       return undefined;
     }
     return {
@@ -266,7 +269,7 @@ const cargoCapacity = computed(() => {
 });
 
 const shipStoreMissing = computed(
-  () => selectedShip.value !== null && cargoCapacity.value === undefined,
+  () => selectedShipId.value !== '' && selectedShipStore.value === undefined,
 );
 
 const loadResult = computed(() => {
@@ -337,11 +340,8 @@ function onGenerateClick() {
 
   // 选中飞船时把 MTRA 终点预填为该飞船货仓；否则保留 configurableValue 由执行时配置。
   let transferDest: string = configurableValue;
-  if (selectedShip.value) {
-    const shipStore = storagesStore.getById(selectedShip.value.storeId);
-    if (shipStore) {
-      transferDest = serializeStorage(shipStore);
-    }
+  if (selectedShipStore.value !== undefined) {
+    transferDest = serializeStorage(selectedShipStore.value);
   }
 
   const pkg: UserData.ActionPackageData = {
@@ -502,10 +502,10 @@ function onGenerateClick() {
             {{ s.registration }} {{ s.name }} ({{ s.weightCapacity }}t/{{ s.volumeCapacity }}m³)
           </option>
         </select>
-        <span v-if="boxSize && eligibleShips.length === 0" :class="$style.shipHint">
+        <span v-if="shipStoreMissing" :class="$style.shipHint">等待飞船仓储数据</span>
+        <span v-else-if="boxSize && eligibleShips.length === 0" :class="$style.shipHint">
           没有符合条件的飞船
         </span>
-        <span v-else-if="shipStoreMissing" :class="$style.shipHint">等待飞船仓储数据</span>
       </Active>
       <Active label="打开航行控制" tooltip="转移完成后自动打开 SFC 并输入目的地。">
         <ToggleButton v-model="openSfc">打开航行控制</ToggleButton>
