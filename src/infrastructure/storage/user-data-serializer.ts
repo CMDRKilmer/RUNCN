@@ -11,6 +11,7 @@ import { clearStorageSaveError, showStorageSaveError } from './storage-error-ban
 const fileType = 'rp-user-data';
 const SAVE_TIMEOUT_MS = 10_000;
 let nextSaveRequestId = 0;
+let saveQueue: Promise<void> = Promise.resolve();
 
 export function loadUserData() {
   let loaded = false;
@@ -77,8 +78,17 @@ function watchUserData() {
   );
 }
 
-export async function saveUserData() {
+export function saveUserData(): Promise<void> {
+  const requestId = ++nextSaveRequestId;
   const data = deepToRaw(userData);
+  const task = saveQueue
+    .catch(() => undefined)
+    .then(() => persistUserDataSnapshot(data, requestId));
+  saveQueue = task;
+  return task;
+}
+
+async function persistUserDataSnapshot(data: unknown, requestId: number) {
   // The apiKey fields in userData are wrapped ciphertext by default.
   // Pull the plaintext out for any non-empty wrapped key and ship it
   // to the content script in a dedicated, separately-encrypted
@@ -109,7 +119,6 @@ export async function saveUserData() {
       }
     }
   }
-  const requestId = ++nextSaveRequestId;
   try {
     await new Promise<void>((resolve, reject) => {
       let settled = false;
@@ -135,7 +144,7 @@ export async function saveUserData() {
         if (message === null || message === undefined || typeof message !== 'object') {
           return;
         }
-        if (message.requestId !== undefined && message.requestId !== requestId) {
+        if (message.requestId !== requestId) {
           return;
         }
         if (message.type === 'rp-user-data-saved') {
@@ -159,21 +168,25 @@ export async function saveUserData() {
       // share the same origin (apex.prosperousuniverse.com).
       window.postMessage({ type: 'rp-save-user-data', userData: data, requestId }, location.origin);
     });
+    if (requestId === nextSaveRequestId) {
+      clearStorageSaveError();
+    }
+    if (Object.keys(secretKeys).length > 0) {
+      await postSaveSecretKeys(secretKeys);
+    }
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     showStorageSaveError(message);
     throw error;
-  }
-  clearStorageSaveError();
-  if (Object.keys(secretKeys).length > 0) {
-    await postSaveSecretKeys(secretKeys);
-  }
-  // Persist localStorage backup after primary storage succeeds so a backup
-  // quota failure can never block chrome.storage.local persistence.
-  try {
-    backupUserData(data);
-  } catch (error) {
-    console.warn('refined-prun: Failed to save user data backup', error);
+  } finally {
+    // Persist localStorage backup after primary storage settles so a backup
+    // quota failure can never block chrome.storage.local persistence, while
+    // still attempting a best-effort fallback copy when primary save fails.
+    try {
+      backupUserData(data);
+    } catch (error) {
+      console.warn('refined-prun: Failed to save user data backup', error);
+    }
   }
 }
 
