@@ -5,6 +5,12 @@
 // under DEVICE_SECRET_STORAGE_KEY) and a fresh 16-byte random salt stored
 // alongside the ciphertext: { v: 2, s: <base64(salt)>, ct: <base64(iv|ct)> }.
 //
+// Threat boundary: without a remote KMS or user master password, persistent
+// key material lives in chrome.storage.local alongside the ciphertext. v2
+// eliminates deterministic offline decryption from a leaked rp-secret-keys
+// blob combined with the public chrome.runtime.id and fixed salt, though it
+// does not defend against an attacker who dumps all of chrome.storage.local.
+//
 // Legacy v1 blobs ({ v: 1, ct: <base64(iv|ct)> }) derived their key via
 // PBKDF2 over chrome.runtime.id + a fixed salt. Decryption of v1 remains
 // supported so existing profiles migrate transparently to v2 on startup.
@@ -15,6 +21,7 @@ const LEGACY_SALT = 'refined-prun-translation-secrets-v1';
 
 const CURRENT_VERSION = 2;
 const DEVICE_SECRET_STORAGE_KEY = 'rp-secret-kdf-key';
+const DEVICE_SECRET_LOCK_NAME = 'refined-prun:secret-kdf-init';
 const DEVICE_SECRET_VERSION = 1;
 const DEVICE_SECRET_BYTES = 32;
 const SALT_BYTES = 16;
@@ -22,6 +29,7 @@ const IV_BYTES = 12;
 const HKDF_INFO = 'refined-prun-translation-secrets-v2';
 
 const deviceSecretCache = new WeakMap<object, Uint8Array>();
+const deviceSecretInFlight = new WeakMap<object, Promise<Uint8Array | null>>();
 
 let cachedLegacyKey: CryptoKey | null = null;
 let cachedLegacyKeyFor: string | null = null;
@@ -57,6 +65,34 @@ function isDeviceSecretEnvelope(value: unknown): value is DeviceSecretEnvelope {
   return v === DEVICE_SECRET_VERSION && typeof k === 'string' && k.length > 0;
 }
 
+async function withOriginLock<T>(name: string, fn: () => Promise<T>): Promise<T> {
+  const locks =
+    typeof navigator !== 'undefined' ? (navigator.locks as LockManager | undefined) : undefined;
+  if (locks !== undefined && typeof locks.request === 'function') {
+    return await locks.request(name, fn);
+  }
+  return await fn();
+}
+
+async function readExistingDeviceSecret(
+  storage: chrome.storage.StorageArea,
+): Promise<Uint8Array | null> {
+  const stored = await storage.get(DEVICE_SECRET_STORAGE_KEY);
+  const envelope = stored[DEVICE_SECRET_STORAGE_KEY];
+  if (!isDeviceSecretEnvelope(envelope)) {
+    return null;
+  }
+  try {
+    const decoded = base64ToBytes(envelope.k);
+    if (decoded.length === DEVICE_SECRET_BYTES) {
+      return decoded;
+    }
+  } catch {
+    // Malformed envelope falls through to regenerate or fail closed.
+  }
+  return null;
+}
+
 async function loadDeviceSecret(createIfMissing: boolean): Promise<Uint8Array | null> {
   const storage = chrome.storage.local;
   const cached = deviceSecretCache.get(storage);
@@ -64,33 +100,46 @@ async function loadDeviceSecret(createIfMissing: boolean): Promise<Uint8Array | 
     return cached;
   }
 
-  const stored = await storage.get(DEVICE_SECRET_STORAGE_KEY);
-  const envelope = stored[DEVICE_SECRET_STORAGE_KEY];
-  if (isDeviceSecretEnvelope(envelope)) {
-    try {
-      const decoded = base64ToBytes(envelope.k);
-      if (decoded.length === DEVICE_SECRET_BYTES) {
-        deviceSecretCache.set(storage, decoded);
-        return decoded;
-      }
-    } catch {
-      // Malformed envelope falls through to regenerate or fail closed.
-    }
-  }
-
   if (!createIfMissing) {
-    return null;
+    const existing = await readExistingDeviceSecret(storage);
+    if (existing !== null) {
+      deviceSecretCache.set(storage, existing);
+    }
+    return existing;
   }
 
-  const secret = crypto.getRandomValues(new Uint8Array(DEVICE_SECRET_BYTES));
-  await storage.set({
-    [DEVICE_SECRET_STORAGE_KEY]: {
-      v: DEVICE_SECRET_VERSION,
-      k: bytesToBase64(secret),
-    },
+  const inFlight = deviceSecretInFlight.get(storage);
+  if (inFlight !== undefined) {
+    return await inFlight;
+  }
+
+  const task = withOriginLock(DEVICE_SECRET_LOCK_NAME, async () => {
+    const rechecked = deviceSecretCache.get(storage);
+    if (rechecked !== undefined) {
+      return rechecked;
+    }
+    const existing = await readExistingDeviceSecret(storage);
+    if (existing !== null) {
+      deviceSecretCache.set(storage, existing);
+      return existing;
+    }
+    const secret = crypto.getRandomValues(new Uint8Array(DEVICE_SECRET_BYTES));
+    await storage.set({
+      [DEVICE_SECRET_STORAGE_KEY]: {
+        v: DEVICE_SECRET_VERSION,
+        k: bytesToBase64(secret),
+      },
+    });
+    deviceSecretCache.set(storage, secret);
+    return secret;
   });
-  deviceSecretCache.set(storage, secret);
-  return secret;
+
+  deviceSecretInFlight.set(storage, task);
+  try {
+    return await task;
+  } finally {
+    deviceSecretInFlight.delete(storage);
+  }
 }
 
 async function deriveV2Key(deviceSecret: Uint8Array, salt: Uint8Array): Promise<CryptoKey> {

@@ -19,6 +19,16 @@ import { decryptWithSessionKey } from './session-key';
 
 const ENCRYPTED_API_KEY_PREFIX = '__rpenc__:';
 const IPC_NONCE_BYTES = 32;
+const SECRET_MIGRATION_LOCK_NAME = 'refined-prun:secret-migration';
+
+async function withMigrationLock<T>(fn: () => Promise<T>): Promise<T> {
+  const locks =
+    typeof navigator !== 'undefined' ? (navigator.locks as LockManager | undefined) : undefined;
+  if (locks !== undefined && typeof locks.request === 'function') {
+    return await locks.request(SECRET_MIGRATION_LOCK_NAME, fn);
+  }
+  return await fn();
+}
 
 export function generateIpcNonce(): string {
   const bytes = crypto.getRandomValues(new Uint8Array(IPC_NONCE_BYTES));
@@ -68,8 +78,19 @@ export async function loadStoredSecrets(
 
   if (needsSecretMigration(storedSecrets)) {
     try {
-      const migrated = await encryptSecrets(JSON.stringify(secretKeys));
-      await chrome.storage.local.set({ [secretKeysKey]: migrated });
+      await withMigrationLock(async () => {
+        const latest = await chrome.storage.local.get(secretKeysKey);
+        const current = latest[secretKeysKey];
+        if (
+          !isEncryptedSecretBlob(current) ||
+          !needsSecretMigration(current) ||
+          current.ct !== storedSecrets.ct
+        ) {
+          return;
+        }
+        const migrated = await encryptSecrets(JSON.stringify(secretKeys));
+        await chrome.storage.local.set({ [secretKeysKey]: migrated });
+      });
     } catch {
       console.warn('refined-prun: Failed to migrate legacy encrypted secret keys');
     }

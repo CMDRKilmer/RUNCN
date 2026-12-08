@@ -64,13 +64,15 @@ export function createApiKeyGateway(
   });
 
   const finishReady = (ok: boolean) => {
+    if (!disposed) {
+      isReady = ok;
+    }
     if (resolveReady === null) {
       return;
     }
     const fn = resolveReady;
     resolveReady = null;
     clearTimeout(readyTimer);
-    isReady = ok;
     fn(ok);
   };
 
@@ -145,6 +147,7 @@ export function createApiKeyGateway(
     },
     dispose: () => {
       disposed = true;
+      isReady = false;
       finishReady(false);
       for (const entry of pending.values()) {
         clearTimeout(entry.timer);
