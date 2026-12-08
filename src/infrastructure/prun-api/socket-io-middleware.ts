@@ -123,17 +123,17 @@ export default function socketIOMiddleware<T>(middleware: Middleware<T>) {
 
       const proxy = new Proxy(xhr, {
         get(target, prop) {
-          if (prop === 'responseText' && data !== '') {
+          if (prop === 'responseText' && data !== '' && isTextResponseType(target.responseType)) {
             return data;
           }
           const value = Reflect.get(target, prop);
           if (prop === 'open' && typeof value === 'function') {
             return function (...args: Parameters<XMLHttpRequest['open']>) {
+              const rawUrl = stringifyOpenUrl(args[1]);
               const prevData = data;
               const prevIsSocketIORequest = isSocketIORequest;
               const prevRequestId = requestId;
               const nextRequestId = prevRequestId + 1;
-              const rawUrl = stringifyOpenUrl(args[1]);
               // Update state before native open() so synchronous OPENED callbacks see the new request.
               requestId = nextRequestId;
               data = '';
@@ -165,7 +165,7 @@ export default function socketIOMiddleware<T>(middleware: Middleware<T>) {
             if (typeof value !== 'function') {
               return Reflect.set(target, prop, value);
             }
-            target.onreadystatechange = async (ev: Event) => {
+            target.onreadystatechange = (ev: Event) => {
               if (target.readyState === 1) {
                 if (pendingProxyOpenRequestId === requestId) {
                   pendingProxyOpenRequestId = undefined;
@@ -176,32 +176,41 @@ export default function socketIOMiddleware<T>(middleware: Middleware<T>) {
                   isSocketIORequest = false;
                 }
               }
-              const currentRequestId = requestId;
               if (
                 target.readyState === 4 &&
                 target.status === 200 &&
-                (target.responseType === '' || target.responseType === 'text') &&
+                isTextResponseType(target.responseType) &&
                 (isSocketIORequest || isSocketIOPollingUrl(target.responseURL))
               ) {
-                try {
-                  const responseText = target.responseText;
-                  const processed = await processMessage(responseText, middleware);
-                  if (
-                    currentRequestId !== requestId ||
-                    target.readyState !== 4 ||
-                    target.status !== 200
-                  ) {
-                    return;
+                const currentRequestId = requestId;
+                void (async () => {
+                  try {
+                    const responseText = target.responseText;
+                    const processed = await processMessage(responseText, middleware);
+                    if (
+                      currentRequestId !== requestId ||
+                      target.readyState !== 4 ||
+                      target.status !== 200
+                    ) {
+                      return;
+                    }
+                    data = processed !== responseText ? processed : '';
+                  } catch (error) {
+                    console.error(error);
+                    if (
+                      currentRequestId !== requestId ||
+                      target.readyState !== 4 ||
+                      target.status !== 200
+                    ) {
+                      return;
+                    }
                   }
-                  data = processed !== responseText ? processed : '';
-                } catch (error) {
-                  console.error(error);
-                  if (currentRequestId !== requestId) {
-                    return;
+                  try {
+                    value.call(proxy, ev);
+                  } catch (error) {
+                    console.error(error);
                   }
-                }
-              }
-              if (currentRequestId !== requestId) {
+                })();
                 return;
               }
               value.call(proxy, ev);
@@ -215,6 +224,10 @@ export default function socketIOMiddleware<T>(middleware: Middleware<T>) {
       return proxy;
     },
   });
+}
+
+function isTextResponseType(responseType: XMLHttpRequestResponseType) {
+  return responseType === '' || responseType === 'text';
 }
 
 function stringifyOpenUrl(url: unknown) {
