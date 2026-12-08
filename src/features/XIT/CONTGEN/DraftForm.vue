@@ -187,6 +187,12 @@ function resetItems() {
   importStatus.value = null;
 }
 
+// 该行是否会进入输出合同：ticker 非空且数量有效。总价拆分与 output 必须共用这个判断，
+// 否则清空 ticker 的残行会在拆分里被扣掉、却不进合同，导致拆出的单价与合同实际总价不符。
+function isValidRow(row: Item) {
+  return row.ticker.trim().length > 0 && row.amount > 0;
+}
+
 function rowSubtotal(item: Item) {
   const amount = Number(item.amount ?? 0);
   const unit = Number(item.price ?? 0);
@@ -247,18 +253,16 @@ const loanPreviewHint = computed(() => {
 });
 
 const output = computed<ContractJson>(() => {
-  const cleanedItems = items.value
-    .filter(x => x.ticker.trim().length > 0 && x.amount > 0)
-    .map(x => {
-      const row: OutputItem = {
-        commodity: x.ticker.trim().toUpperCase(),
-        amount: x.amount,
-      };
-      if (isBuyOrSell.value && x.price !== undefined && x.price > 0) {
-        row.price = x.price;
-      }
-      return row;
-    });
+  const cleanedItems = items.value.filter(isValidRow).map(x => {
+    const row: OutputItem = {
+      commodity: x.ticker.trim().toUpperCase(),
+      amount: x.amount,
+    };
+    if (isBuyOrSell.value && x.price !== undefined && x.price > 0) {
+      row.price = x.price;
+    }
+    return row;
+  });
 
   const result: ContractJson = {
     template: template.value,
@@ -522,18 +526,20 @@ function applyTotalPrice() {
     importStatus.value = { kind: 'err', message: '请输入有效的总价。' };
     return;
   }
-  const first = items.value.at(0);
-  if (first === undefined || first.amount <= 0) {
+  // 只按「会进入输出合同」的行拆分，与 output 的过滤条件保持一致（ticker 非空且数量 > 0）。
+  // 否则清空 ticker 的残行仍会被算进 otherTotal：例如首行 100 COF、次行数量 100 但 ticker
+  // 已清空、总价 1000 时，首行单价被压到 9，而 output 只剩首行，合同实际总价是你 900。
+  // 首条有效行承担余价（而不是恒定第 0 行），全部行有效时结果与原实现一致。
+  const validRows = items.value.filter(isValidRow);
+  const first = validRows.at(0);
+  if (first === undefined) {
     importStatus.value = { kind: 'err', message: '请先添加至少一个有效物品。' };
     return;
   }
-  // 先计算其余行按单价 1 扣除后的余价，校验通过后再写入各行单价，避免失败时污染表单。
+  // 先计算其余有效行按单价 1 扣除后的余价，校验通过后再写入各行单价，避免失败时污染表单。
   let otherTotal = 0;
-  for (let i = 1; i < items.value.length; i++) {
-    const amount = Number(items.value[i].amount ?? 0);
-    if (Number.isFinite(amount) && amount > 0) {
-      otherTotal += amount;
-    }
+  for (const row of validRows.slice(1)) {
+    otherTotal += Number(row.amount);
   }
   const remainder = total - otherTotal;
   const amount = Math.max(1, Math.ceil(first.amount));
@@ -545,14 +551,15 @@ function applyTotalPrice() {
     };
     return;
   }
-  for (let i = 1; i < items.value.length; i++) {
-    items.value[i].price = 1;
+  for (const row of validRows.slice(1)) {
+    row.price = 1;
   }
   first.price = unit;
-  const sum = items.value.reduce((s, it) => s + (it.amount ?? 0) * (it.price ?? 0), 0);
+  // 合计按有效行算，与拆分的口径一致。
+  const sum = validRows.reduce((s, it) => s + Number(it.amount) * Number(it.price ?? 0), 0);
   const difference = sum - total;
   const roundingNote = Math.abs(difference) >= 0.01 ? `；单价精度差额 ${fixed02(difference)}` : '';
-  if (items.value.length === 1) {
+  if (validRows.length === 1) {
     importStatus.value = {
       kind: 'ok',
       message: `已应用总价 ${fixed02(total)}：单价 ${fixed02(unit)}`,
