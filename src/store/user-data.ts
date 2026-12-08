@@ -131,6 +131,9 @@ export const initialUserData = deepFreeze({
     showHiddenBlueprints: false,
     // XIT NEWS 上次已自动弹出或已确认的扩展版本号，确保同一版本只主动弹出一次。
     lastSeenNewsVersion: undefined as string | undefined,
+    // 启动时向组织看板服务器（prun.kilmer.cn）上报当前登录用户名与公司代码（用于在线统计）。
+    // 默认关闭（opt-in），仅用户显式启用后才在扩展启动时发送。
+    reportUserOnStartup: false,
   },
   sorting: {} as Record<string, UserData.StoreSortingData>,
   balanceHistory: {

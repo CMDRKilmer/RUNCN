@@ -71,6 +71,12 @@ const invContextMenu = computed({
   set: value => (userData.settings.invContextMenu = value),
 });
 
+// 启动在线统计上报开关。默认关闭（老数据没有该字段时同样按 false 处理）。
+const reportUserOnStartup = computed({
+  get: () => userData.settings.reportUserOnStartup ?? false,
+  set: value => (userData.settings.reportUserOnStartup = value),
+});
+
 const exchangeChartTypes: { label: string; value: UserData.ExchangeChartType }[] = [
   {
     label: '平滑',
@@ -290,6 +296,15 @@ function openDesktopNotifications() {
       <PrunButton primary @click="confirmResetSidebar">重置</PrunButton>
       <PrunButton primary @click="addSidebarButton">添加</PrunButton>
     </Commands>
+  </form>
+  <SectionHeader>隐私与数据上报</SectionHeader>
+  <form>
+    <Active
+      label="启动在线上报"
+      tooltip-position="top"
+      tooltip="默认关闭。开启后，每次加载游戏时会向组织看板服务器（prun.kilmer.cn）发送当前 PrUn 用户名与公司代码，用于统计扩展在线用户数；关闭时不发送任何请求。">
+      <RadioItem v-model="reportUserOnStartup">启用</RadioItem>
+    </Active>
   </form>
   <SectionHeader>导入/导出</SectionHeader>
   <form>
