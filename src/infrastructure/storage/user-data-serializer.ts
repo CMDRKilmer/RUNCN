@@ -88,6 +88,7 @@ export async function saveUserData() {
   const configs = (data as { settings?: { translation?: { providerConfigs?: unknown } } })?.settings
     ?.translation?.providerConfigs as Record<string, { apiKey?: string }> | undefined;
   const secretKeys: Record<string, string> = {};
+  let hasUnresolvedSecret = false;
   if (configs !== undefined) {
     for (const id of Object.keys(configs)) {
       const config = configs[id];
@@ -106,12 +107,20 @@ export async function saveUserData() {
       const plain = await resolveApiKey(wrapped);
       if (plain.length > 0) {
         secretKeys[id] = plain;
+      } else {
+        hasUnresolvedSecret = true;
       }
     }
   }
   backupUserData(data);
-  await postSaveUserData(data);
-  if (Object.keys(secretKeys).length > 0) {
+  const savedUserData = await postSaveUserData(data);
+  if (hasUnresolvedSecret) {
+    console.warn(
+      'refined-prun: Skipping secret keys save because one or more encrypted keys could not be resolved',
+    );
+    return;
+  }
+  if (savedUserData && Object.keys(secretKeys).length > 0) {
     await postSaveSecretKeys(secretKeys);
   }
 }

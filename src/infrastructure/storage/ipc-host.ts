@@ -19,13 +19,13 @@ import { decryptWithSessionKey } from './session-key';
 
 const ENCRYPTED_API_KEY_PREFIX = '__rpenc__:';
 const IPC_NONCE_BYTES = 32;
-const SECRET_MIGRATION_LOCK_NAME = 'refined-prun:secret-migration';
+const SECRET_WRITE_LOCK_NAME = 'refined-prun:secret-migration';
 
-async function withMigrationLock<T>(fn: () => Promise<T>): Promise<T> {
+async function withSecretsWriteLock<T>(fn: () => Promise<T>): Promise<T> {
   const locks =
     typeof navigator !== 'undefined' ? (navigator.locks as LockManager | undefined) : undefined;
   if (locks !== undefined && typeof locks.request === 'function') {
-    return await locks.request(SECRET_MIGRATION_LOCK_NAME, fn);
+    return await locks.request(SECRET_WRITE_LOCK_NAME, fn);
   }
   return await fn();
 }
@@ -78,7 +78,7 @@ export async function loadStoredSecrets(
 
   if (needsSecretMigration(storedSecrets)) {
     try {
-      await withMigrationLock(async () => {
+      await withSecretsWriteLock(async () => {
         const latest = await chrome.storage.local.get(secretKeysKey);
         const current = latest[secretKeysKey];
         if (
@@ -128,12 +128,14 @@ export function installStorageIpcHost(options: StorageIpcHostOptions): StorageIp
 
     if (type === 'rp-save-user-data') {
       const userData = data.userData;
+      let ok = true;
       try {
         await chrome.storage.local.set({ [userDataKey]: userData });
       } catch (error) {
+        ok = false;
         console.warn('refined-prun: Failed to save user data to storage', error);
       }
-      port.postMessage({ type: 'rp-user-data-saved', requestId });
+      port.postMessage({ type: 'rp-user-data-saved', requestId, ok });
       return;
     }
 
@@ -148,13 +150,17 @@ export function installStorageIpcHost(options: StorageIpcHostOptions): StorageIp
           }
         }
       }
+      let ok = true;
       try {
-        const encrypted = await encryptSecrets(JSON.stringify(sanitized));
-        await chrome.storage.local.set({ [secretKeysKey]: encrypted });
+        await withSecretsWriteLock(async () => {
+          const encrypted = await encryptSecrets(JSON.stringify(sanitized));
+          await chrome.storage.local.set({ [secretKeysKey]: encrypted });
+        });
       } catch {
+        ok = false;
         console.warn('refined-prun: Failed to save secret keys to storage');
       }
-      port.postMessage({ type: 'rp-secret-keys-saved', requestId });
+      port.postMessage({ type: 'rp-secret-keys-saved', requestId, ok });
       return;
     }
 

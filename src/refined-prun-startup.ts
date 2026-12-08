@@ -115,8 +115,12 @@ async function loadUserData(ipcNonce: string) {
   const userDataKey = 'rp-user-data';
   const secretKeysKey = 'rp-secret-keys';
   const extensionId = chrome.runtime.id;
-  await loadSessionKey();
   installStorageIpcHost({ ipcNonce, userDataKey, secretKeysKey });
+  try {
+    await loadSessionKey();
+  } catch {
+    console.warn('refined-prun: Failed to load session key');
+  }
 
   let stored: Record<string, unknown>;
   try {

@@ -27,8 +27,8 @@ export function isEncryptedApiKeyValue(value: unknown): boolean {
 
 export interface ApiKeyGateway {
   resolveApiKey: (wrapped: string, timeoutMs?: number) => Promise<string>;
-  postSaveSecretKeys: (secretKeys: Record<string, string>) => Promise<void>;
-  postSaveUserData: (userData: unknown) => Promise<void>;
+  postSaveSecretKeys: (secretKeys: Record<string, string>) => Promise<boolean>;
+  postSaveUserData: (userData: unknown) => Promise<boolean>;
   dispose: () => void;
 }
 
@@ -39,8 +39,8 @@ export function createApiKeyGateway(
   if (nonce.length === 0) {
     return {
       resolveApiKey: async wrapped => (isEncryptedApiKeyValue(wrapped) ? '' : wrapped),
-      postSaveSecretKeys: async () => {},
-      postSaveUserData: async () => {},
+      postSaveSecretKeys: async () => false,
+      postSaveUserData: async () => false,
       dispose: () => {},
     };
   }
@@ -140,10 +140,15 @@ export function createApiKeyGateway(
       return typeof reply?.plaintext === 'string' ? reply.plaintext : '';
     },
     postSaveSecretKeys: async (secretKeys: Record<string, string>) => {
-      await sendRequest({ type: 'rp-save-secret-keys', secretKeys }, DEFAULT_TIMEOUT_MS);
+      const reply = await sendRequest(
+        { type: 'rp-save-secret-keys', secretKeys },
+        DEFAULT_TIMEOUT_MS,
+      );
+      return reply !== null && reply.ok !== false;
     },
     postSaveUserData: async (userData: unknown) => {
-      await sendRequest({ type: 'rp-save-user-data', userData }, DEFAULT_TIMEOUT_MS);
+      const reply = await sendRequest({ type: 'rp-save-user-data', userData }, DEFAULT_TIMEOUT_MS);
+      return reply !== null && reply.ok !== false;
     },
     dispose: () => {
       disposed = true;
@@ -169,10 +174,10 @@ export async function resolveApiKey(
 }
 
 // Used by the settings UI to persist a freshly entered API key.
-export async function postSaveSecretKeys(secretKeys: Record<string, string>): Promise<void> {
-  await defaultGateway.postSaveSecretKeys(secretKeys);
+export async function postSaveSecretKeys(secretKeys: Record<string, string>): Promise<boolean> {
+  return await defaultGateway.postSaveSecretKeys(secretKeys);
 }
 
-export async function postSaveUserData(userData: unknown): Promise<void> {
-  await defaultGateway.postSaveUserData(userData);
+export async function postSaveUserData(userData: unknown): Promise<boolean> {
+  return await defaultGateway.postSaveUserData(userData);
 }
