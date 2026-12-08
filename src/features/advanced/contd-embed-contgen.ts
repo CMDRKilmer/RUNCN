@@ -1,5 +1,6 @@
-// CONTD 合同草案详情视图：把 XIT CONTGEN 合同生成器直接嵌入到「条件」区下方，
-// 让用户无需在独立的 XIT CONTGEN 面板与 CONTD 之间来回切换即可就地生成并填充条件。
+// CONTD 合同草案详情视图：把合同起草表单（与 XIT CONTS「起草合同」页签同一套界面）
+// 直接嵌入到「条件」区下方，让用户无需在独立的 XIT CONTGEN 面板与 CONTD 之间来回切换
+// 即可就地生成并填充条件。
 //
 // 设计要点：
 // 1) 只作用于详情视图（tile.parameter 存在，形如 CD-XXX-XXXX）；列表面板没有条件表单，
@@ -12,7 +13,7 @@
 // 5) React 会随服务端推送重绘条件区并可能销毁注入 DOM：用 subscribe 在每个新出现的
 //    条件容器上重建；用 marker 检测已挂载且仍连接的容器，避免重复注入。容器断开时
 //    createFragmentApp.appendTo 内置的 onNodeDisconnected 会自动卸载 Vue app。
-import CONTGEN from '@src/features/XIT/CONTGEN/CONTGEN.vue';
+import DraftForm from '@src/features/XIT/CONTGEN/DraftForm.vue';
 import { fillDraft, hideLegacyPanel } from '@src/features/basic/contd-auto-fill';
 import { tileStatePlugin } from '@src/store/user-data-tiles';
 import { tileKey } from '@src/hooks/use-tile';
@@ -62,7 +63,7 @@ function mountGenerator(tile: PrunTile, conditions: HTMLElement) {
   // 标题行：复用游戏原生 SectionHeader 类，格式与「发送合同草案」完全一致。
   const title = document.createElement('div');
   title.className = C.SectionHeader.container;
-  title.textContent = '合同生成器';
+  title.textContent = '合同起草';
   title.setAttribute('data-rp-embed-title', 'true');
   container.append(title);
 
@@ -81,7 +82,7 @@ function mountGenerator(tile: PrunTile, conditions: HTMLElement) {
   // EMBED_MARKER 检查补齐。
   hideLegacyPanel(tile.anchor);
 
-  createFragmentApp(CONTGEN, {
+  createFragmentApp(DraftForm, {
     fillCurrent: (json: string) => fillDraft(tile, json),
   })
     .use(tileStatePlugin, { tile })
