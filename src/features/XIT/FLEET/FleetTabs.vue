@@ -16,6 +16,7 @@ const { tabs, domIdPrefix, ariaLabel } = defineProps<{
   ariaLabel?: string;
 }>();
 const model = defineModel<T>({ required: true });
+const emit = defineEmits<{ select: [id: T] }>();
 
 const strip = useTemplateRef<HTMLDivElement>('strip');
 
@@ -38,12 +39,17 @@ function revealActive() {
 watch(model, revealActive);
 onMounted(revealActive);
 
+function activate(id: T) {
+  model.value = id;
+  emit('select', id);
+}
+
 function selectAt(index: number) {
   const tab = tabs.at(index);
   if (tab === undefined) {
     return;
   }
-  model.value = tab.id;
+  activate(tab.id);
   void nextTick(() => document.getElementById(tabDomId(tab.id))?.focus());
 }
 
@@ -89,7 +95,7 @@ function onKeyDown(e: KeyboardEvent) {
         :aria-selected="model === tab.id"
         :aria-controls="model === tab.id ? panelDomId(tab.id) : undefined"
         :data-active="model === tab.id"
-        @click="model = tab.id">
+        @click="activate(tab.id)">
         <a
           :class="[
             model === tab.id && C.Tabs.tabActive,
@@ -120,6 +126,7 @@ function onKeyDown(e: KeyboardEvent) {
 .strip {
   flex: 0 1 auto;
   min-width: 0;
+  padding-bottom: 4px;
   overflow-x: auto;
   overflow-y: hidden;
   scrollbar-width: thin;

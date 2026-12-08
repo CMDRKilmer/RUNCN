@@ -1754,7 +1754,7 @@ function flightTotalText(shipId: string): string {
           :tabs="chainTabs"
           :dom-id-prefix="subTabIdPrefix"
           aria-label="产业链环线视图"
-          @update:model-value="selectChainTab" />
+          @select="selectChainTab" />
 
         <template v-if="chainTab === 'plan'">
           <SelectInput
