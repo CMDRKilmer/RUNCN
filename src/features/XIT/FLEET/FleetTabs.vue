@@ -70,6 +70,12 @@ function onKeyDown(e: KeyboardEvent) {
     target = tabs.length - 1;
   }
   if (target === undefined) {
+    // 页签是 div[role=tab]，浏览器不会像 button 那样把 Enter / 空格转成点击，
+    // 这里自己补上：重新激活当前页签（重复点击「运行中」即可重试校准）。
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      activate(model.value);
+    }
     return;
   }
   e.preventDefault();
