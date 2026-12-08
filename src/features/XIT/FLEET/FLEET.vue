@@ -7,6 +7,7 @@ import BSN from '@src/features/XIT/BSN/BSN.vue';
 import PlanetRow from '@src/features/XIT/FLEET/PlanetRow.vue';
 import InventoryView from '@src/features/XIT/FLEET/InventoryView.vue';
 import ChainView from '@src/features/XIT/FLEET/ChainView.vue';
+import FleetTabs, { type FleetTabItem } from '@src/features/XIT/FLEET/FleetTabs.vue';
 import type { ChainPlannerBase } from '@src/features/XIT/FLEET/chain-types';
 import { liveNativeRoutes } from '@src/features/XIT/FLEET/native-route-live';
 import { useNativeRouteGeneration } from '@src/features/XIT/FLEET/use-native-route-generation';
@@ -65,6 +66,18 @@ const requestedChainGroup = ref<string | undefined>(undefined);
 const runningRouteCount = computed(
   () => liveNativeRoutes.value.length + (routeGeneration.active.value !== undefined ? 1 : 0),
 );
+
+const tabs = computed<FleetTabItem<ViewMode>[]>(() => [
+  { id: 'plan', label: '基地规划' },
+  {
+    id: 'chain',
+    label: '产业链环线',
+    badge: runningRouteCount.value > 0 ? runningRouteCount.value : undefined,
+    badgeTone: 'success',
+  },
+  { id: 'inventory', label: '库存总览' },
+  { id: 'bsn', label: '基地配置' },
+]);
 
 function openChainForGroup(groupName: string) {
   requestedChainGroup.value = groupName;
@@ -320,51 +333,13 @@ const cxShips = computed(() => getShipsAtCX() ?? []);
 
 <template>
   <div :class="$style.layout">
-    <!-- 顶部融合导航栏：左侧分段式页签，右侧融合当前页签的快捷筛选/操作。 -->
+    <!-- 顶部融合导航栏：左侧页签，右侧融合当前页签的快捷筛选/操作。 -->
     <div :class="$style.topBar">
-      <div :class="$style.segGroup" role="tablist" aria-label="基地管理视图">
-        <button
-          :id="`${tabIdPrefix}-tab-plan`"
-          type="button"
-          role="tab"
-          :aria-selected="viewMode === 'plan'"
-          :aria-controls="`${tabIdPrefix}-panel-plan`"
-          :class="[$style.segBtn, viewMode === 'plan' && $style.segBtnActive]"
-          @click="viewMode = 'plan'">
-          基地规划
-        </button>
-        <button
-          :id="`${tabIdPrefix}-tab-chain`"
-          type="button"
-          role="tab"
-          :aria-selected="viewMode === 'chain'"
-          :aria-controls="`${tabIdPrefix}-panel-chain`"
-          :class="[$style.segBtn, viewMode === 'chain' && $style.segBtnActive]"
-          @click="viewMode = 'chain'">
-          产业链环线
-          <span v-if="runningRouteCount > 0" :class="$style.tabBadge">{{ runningRouteCount }}</span>
-        </button>
-        <button
-          :id="`${tabIdPrefix}-tab-inventory`"
-          type="button"
-          role="tab"
-          :aria-selected="viewMode === 'inventory'"
-          :aria-controls="`${tabIdPrefix}-panel-inventory`"
-          :class="[$style.segBtn, viewMode === 'inventory' && $style.segBtnActive]"
-          @click="viewMode = 'inventory'">
-          库存总览
-        </button>
-        <button
-          :id="`${tabIdPrefix}-tab-bsn`"
-          type="button"
-          role="tab"
-          :aria-selected="viewMode === 'bsn'"
-          :aria-controls="`${tabIdPrefix}-panel-bsn`"
-          :class="[$style.segBtn, viewMode === 'bsn' && $style.segBtnActive]"
-          @click="viewMode = 'bsn'">
-          基地配置
-        </button>
-      </div>
+      <FleetTabs
+        v-model="viewMode"
+        :tabs="tabs"
+        :dom-id-prefix="tabIdPrefix"
+        aria-label="基地管理视图" />
 
       <div :class="$style.separator" />
 
@@ -541,65 +516,6 @@ const cxShips = computed(() => getShipsAtCX() ?? []);
   border-bottom: 1px solid rgba(148, 163, 184, 0.2);
   background: rgba(128, 128, 128, 0.06);
   flex: 0 0 auto;
-}
-
-.segGroup {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  padding: 2px;
-  border-radius: 6px;
-  border: 1px solid rgba(148, 163, 184, 0.22);
-  background: rgba(128, 128, 128, 0.12);
-  flex: 0 0 auto;
-}
-
-.segBtn {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 3px 9px;
-  border: 1px solid transparent;
-  border-radius: 4px;
-  background: transparent;
-  color: inherit;
-  opacity: 0.72;
-  font: inherit;
-  font-size: 11.5px;
-  font-weight: 500;
-  line-height: 16px;
-  cursor: pointer;
-  white-space: nowrap;
-  transition:
-    background 0.14s ease,
-    border-color 0.14s ease,
-    opacity 0.14s ease;
-}
-
-.segBtn:hover {
-  opacity: 1;
-}
-
-.segBtnActive {
-  opacity: 1;
-  font-weight: 600;
-  background: rgba(56, 189, 248, 0.16);
-  border-color: rgba(56, 189, 248, 0.42);
-  color: var(--rp-color-accent-primary, inherit);
-}
-
-.tabBadge {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  padding: 0 5px;
-  border-radius: 999px;
-  font-size: 10px;
-  font-weight: 600;
-  line-height: 14px;
-  background: rgba(52, 211, 153, 0.18);
-  color: var(--rp-color-green, #34d399);
-  font-variant-numeric: tabular-nums;
 }
 
 .separator {
