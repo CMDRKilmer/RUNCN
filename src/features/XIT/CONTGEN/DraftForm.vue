@@ -11,6 +11,13 @@ import PrunButton from '@src/components/PrunButton.vue';
 import MaterialPicker from '@src/features/XIT/CONTGEN/MaterialPicker.vue';
 import AddressPicker from '@src/features/XIT/CONTGEN/AddressPicker.vue';
 import { parseActJson } from '@src/features/XIT/CONTGEN/act-import';
+import {
+  calcItemsEstimatedTotal,
+  type DraftItem,
+  isValidDraftRow,
+  resolveImportedTemplate,
+  splitTotalPrice,
+} from '@src/features/XIT/CONTGEN/draft-pricing';
 import { getTileState, useTileState } from '@src/store/user-data-tiles';
 import { useTile } from '@src/hooks/use-tile';
 import { useClipboard } from '@src/hooks/use-clipboard';
@@ -31,12 +38,6 @@ const tile = useTile();
 type Template = 'BUY' | 'SELL' | 'SHIP' | 'LOAN_STABLE' | 'LOAN_ANNUITY' | 'LOAN_INTEREST';
 type TemplateGroup = 'BUY' | 'SELL' | 'SHIP' | 'LOAN';
 type PreviewMode = 'output' | 'import';
-
-interface Item {
-  ticker: string;
-  amount: number;
-  price?: number;
-}
 
 interface OutputItem {
   commodity: string;
@@ -64,17 +65,6 @@ interface ContractJson {
 }
 
 const CURRENCIES = ['ICA', 'NCC', 'AIC', 'CIS'] as const;
-
-// 合法模板值。外部 JSON（INV 右键、BPC/BMAT 导入）带的 template 必须先过这一关，
-// 否则会把表单切到一个不存在的类型上，输出 JSON 也随之非法。
-const TEMPLATE_IDS = [
-  'BUY',
-  'SELL',
-  'SHIP',
-  'LOAN_STABLE',
-  'LOAN_ANNUITY',
-  'LOAN_INTEREST',
-] as const;
 
 const TEMPLATE_GROUPS: { id: TemplateGroup; label: string }[] = [
   { id: 'BUY', label: '购买' },
@@ -115,7 +105,7 @@ const loanInitialRepaymentPct = useTileState<number | undefined>('loanInitialRep
 // 物品清单与导入文本。独立 CONTGEN 面板里这两项由父组件持有（切页签不丢）；
 // 内嵌版没有父组件，自己持有即可——卸载时会随容器一起销毁，重新挂载从 tileState 之外
 // 的默认值开始，与「关掉窗口重开」的预期一致。
-const items = ref<Item[]>([{ ticker: '', amount: 0, price: 0 }]);
+const items = ref<DraftItem[]>([{ ticker: '', amount: 0, price: 0 }]);
 const importText = ref('');
 type ImportStatus = { kind: 'ok' | 'warn' | 'err'; message: string };
 const importStatus = ref<ImportStatus | null>(null);
@@ -142,13 +132,6 @@ function selectGroup(group: TemplateGroup) {
   }
   template.value = group;
 }
-
-// 运费只属于运输模板；离开 SHIP 后必须清空，否则会经贷款模板泄漏到采购合同顶层 price。
-watch(template, next => {
-  if (next !== 'SHIP') {
-    price.value = undefined;
-  }
-});
 
 // 消费外部送进来的物料（INV 右键「发送到合同生成器」、BPC / BMAT / CART 等）。
 onMounted(() => {
@@ -191,13 +174,7 @@ function resetItems() {
   importStatus.value = null;
 }
 
-// 该行是否会进入输出合同：ticker 非空且数量有效。总价拆分与 output 必须共用这个判断，
-// 否则清空 ticker 的残行会在拆分里被扣掉、却不进合同，导致拆出的单价与合同实际总价不符。
-function isValidRow(row: Item) {
-  return row.ticker.trim().length > 0 && row.amount > 0;
-}
-
-function rowSubtotal(item: Item) {
+function rowSubtotal(item: DraftItem) {
   const amount = Number(item.amount ?? 0);
   const unit = Number(item.price ?? 0);
   if (!Number.isFinite(amount) || !Number.isFinite(unit) || amount <= 0 || unit <= 0) {
@@ -213,17 +190,7 @@ const estimatedTotal = computed(() => {
   if (isLoan.value) {
     return Number(loanAmount.value ?? 0);
   }
-  // 与 output 用同一套有效行判断：ticker 已清空的残行不进合同，也不该出现在预估合计里。
-  // 否则「100 COF × 10」再加一条数量 100、单价 1 的残行，会显示 1100 而合同实际 1000。
-  let sum = 0;
-  for (const it of items.value.filter(isValidRow)) {
-    const amount = Number(it.amount);
-    const unit = Number(it.price ?? 0);
-    if (Number.isFinite(unit) && unit > 0) {
-      sum += amount * unit;
-    }
-  }
-  return sum;
+  return calcItemsEstimatedTotal(items.value);
 });
 
 const loanPreviewHint = computed(() => {
@@ -259,7 +226,7 @@ const loanPreviewHint = computed(() => {
 });
 
 const output = computed<ContractJson>(() => {
-  const cleanedItems = items.value.filter(isValidRow).map(x => {
+  const cleanedItems = items.value.filter(isValidDraftRow).map(x => {
     const row: OutputItem = {
       commodity: x.ticker.trim().toUpperCase(),
       amount: x.amount,
@@ -306,15 +273,9 @@ const output = computed<ContractJson>(() => {
     }
   }
 
-  const allRowsHaveExplicitPrice =
-    cleanedItems.length > 0 && cleanedItems.every(x => typeof x.price === 'number');
+  // 顶层 price 仅属于运输模板（运费总价）；其它模板不输出，切换模板时也无需清空它。
   const rawPrice = price.value;
-  if (
-    typeof rawPrice === 'number' &&
-    Number.isFinite(rawPrice) &&
-    rawPrice >= 0 &&
-    (isShip.value || !allRowsHaveExplicitPrice)
-  ) {
+  if (isShip.value && typeof rawPrice === 'number' && Number.isFinite(rawPrice) && rawPrice >= 0) {
     result.price = rawPrice;
   }
   if (!isLoan.value && deadline.value !== undefined && deadline.value > 0) {
@@ -431,7 +392,7 @@ async function copyJson() {
 
 function applyImportedRaw(rawJson: string) {
   try {
-    applyImported(JSON.parse(rawJson));
+    applyImported(JSON.parse(rawJson), { allowTemplateSwitch: true });
   } catch (e) {
     importStatus.value = {
       kind: 'err',
@@ -440,7 +401,7 @@ function applyImportedRaw(rawJson: string) {
   }
 }
 
-function applyImported(rawJson: unknown) {
+function applyImported(rawJson: unknown, options: { allowTemplateSwitch?: boolean } = {}) {
   try {
     const result = parseActJson(rawJson);
     items.value = result.rows.map(row => ({
@@ -449,14 +410,9 @@ function applyImported(rawJson: unknown) {
       price: row.price ?? 0,
     }));
     importText.value = '';
-    // 合同类型：INV 右键「发送到合同草案」带的是 SELL，切过去才对得上物料清单
-    // （BUY/SELL 才有单价与地点，运输才有出发地/目的地组合）。只认已知模板值。
-    const rawTemplate = (rawJson as { template?: unknown } | null)?.template;
-    if (
-      typeof rawTemplate === 'string' &&
-      (TEMPLATE_IDS as readonly string[]).includes(rawTemplate)
-    ) {
-      template.value = rawTemplate as Template;
+    const nextTemplate = resolveImportedTemplate(rawJson, options.allowTemplateSwitch === true);
+    if (nextTemplate !== undefined) {
+      template.value = nextTemplate;
     }
     if (result.name !== undefined) {
       contractName.value = result.name;
@@ -518,62 +474,42 @@ const canApplyTotal = computed(
   () => isBuyOrSell.value && typeof totalPrice.value === 'number' && items.value.length > 0,
 );
 
-function computeUnit(total: number, amount: number) {
-  const safeAmount = Math.max(1, Math.ceil(amount));
-  return Math.round((total / safeAmount) * 100) / 100;
-}
-
 function applyTotalPrice() {
   if (!canApplyTotal.value) {
     return;
   }
   const total = Number(totalPrice.value);
-  if (!Number.isFinite(total) || total < 0) {
-    importStatus.value = { kind: 'err', message: '请输入有效的总价。' };
+  const split = splitTotalPrice(items.value, total);
+  if (!split.ok) {
+    if (split.reason === 'invalid_total') {
+      importStatus.value = { kind: 'err', message: '请输入有效的总价。' };
+    } else if (split.reason === 'no_valid_rows') {
+      importStatus.value = { kind: 'err', message: '请先添加至少一个有效物品。' };
+    } else {
+      importStatus.value = {
+        kind: 'err',
+        message: `总价不足以拆分（需大于 ${fixed02(split.otherTotal ?? 0)}，使首行单价大于 0）。`,
+      };
+    }
     return;
   }
-  // 只按「会进入输出合同」的行拆分，与 output 的过滤条件保持一致（ticker 非空且数量 > 0）。
-  // 否则清空 ticker 的残行仍会被算进 otherTotal：例如首行 100 COF、次行数量 100 但 ticker
-  // 已清空、总价 1000 时，首行单价被压到 9，而 output 只剩首行，合同实际总价是你 900。
-  // 首条有效行承担余价（而不是恒定第 0 行），全部行有效时结果与原实现一致。
-  const validRows = items.value.filter(isValidRow);
-  const first = validRows.at(0);
-  if (first === undefined) {
-    importStatus.value = { kind: 'err', message: '请先添加至少一个有效物品。' };
-    return;
-  }
-  // 先计算其余有效行按单价 1 扣除后的余价，校验通过后再写入各行单价，避免失败时污染表单。
-  let otherTotal = 0;
-  for (const row of validRows.slice(1)) {
-    otherTotal += Number(row.amount);
-  }
-  const remainder = total - otherTotal;
-  const amount = Math.max(1, Math.ceil(first.amount));
-  const unit = computeUnit(remainder, amount);
-  if (remainder <= 0 || unit <= 0) {
-    importStatus.value = {
-      kind: 'err',
-      message: `总价不足以拆分（需大于 ${fixed02(otherTotal)}，使首行单价大于 0）。`,
-    };
-    return;
-  }
-  for (const row of validRows.slice(1)) {
-    row.price = 1;
-  }
-  first.price = unit;
-  // 合计按有效行算，与拆分的口径一致。
-  const sum = validRows.reduce((s, it) => s + Number(it.amount) * Number(it.price ?? 0), 0);
-  const difference = sum - total;
-  const roundingNote = Math.abs(difference) >= 0.01 ? `；单价精度差额 ${fixed02(difference)}` : '';
-  if (validRows.length === 1) {
-    importStatus.value = {
-      kind: 'ok',
-      message: `已应用总价 ${fixed02(total)}：单价 ${fixed02(unit)}`,
-    };
+  const roundingNote = split.hasRoundingDiff ? `；单价精度差额 ${fixed02(split.difference)}` : '';
+  if (split.validCount === 1) {
+    if (split.hasRoundingDiff) {
+      importStatus.value = {
+        kind: 'warn',
+        message: `已应用总价 ${fixed02(total)}：单价 ${fixed02(split.unit)}；合计 ${fixed02(split.sum)}${roundingNote}`,
+      };
+    } else {
+      importStatus.value = {
+        kind: 'ok',
+        message: `已应用总价 ${fixed02(total)}：单价 ${fixed02(split.unit)}`,
+      };
+    }
   } else {
     importStatus.value = {
       kind: 'warn',
-      message: `已应用总价 ${fixed02(total)}；首行单价 ${fixed02(unit)}，其余单价 1；合计 ${fixed02(sum)}${roundingNote}`,
+      message: `已应用总价 ${fixed02(total)}；首行单价 ${fixed02(split.unit)}，其余单价 1；合计 ${fixed02(split.sum)}${roundingNote}`,
     };
   }
 }
@@ -1151,7 +1087,7 @@ function applyTotalPrice() {
   color: var(--rp-color-red, #d9534f);
 }
 
-/* 视觉上等同于禁用，但仍接收指针事件，好让「至少保留一行」的气泡提示能显示出来。 */
+/* 视觉上等同于禁用，但仍接收指针事件，点击时由 removeItem 拦下并在底部给出原因。 */
 .removeBtnDisabled {
   opacity: 0.35;
   cursor: not-allowed;
