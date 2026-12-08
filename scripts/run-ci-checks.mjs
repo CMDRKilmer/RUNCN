@@ -56,6 +56,7 @@ for (const name of ciScripts) {
     cwd: repoRoot,
     encoding: 'utf8',
     timeout: scriptTimeoutMs,
+    maxBuffer: 16 * 1024 * 1024,
   });
   const elapsed = ((Date.now() - startedAt) / 1000).toFixed(2);
 
