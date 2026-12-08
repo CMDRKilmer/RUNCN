@@ -46,17 +46,17 @@ export const charts = computed<ChartDef[]>(() => {
     },
     {
       value: 'CA DEPOSITS',
-      label: '-- 存款',
+      label: '-- 挂单押金',
       getValue: summary.calcTotalDeposits,
     },
     {
       value: 'CA DEPOSITS CX',
-      label: '--- 存款：CX',
+      label: '--- 挂单押金：CX',
       getValue: x => x.assets?.current?.cashAndCashEquivalents?.deposits?.cx,
     },
     {
       value: 'CA DEPOSITS FX',
-      label: '--- 存款：FX',
+      label: '--- 挂单押金：FX',
       getValue: x => x.assets?.current?.cashAndCashEquivalents?.deposits?.fx,
     },
     {
@@ -91,13 +91,18 @@ export const charts = computed<ChartDef[]>(() => {
     },
     {
       value: 'CA CX LISTED MATERIALS',
-      label: '-- CX 挂牌材料',
+      label: '-- CX挂单',
       getValue: x => x.assets?.current?.inventory?.cxListedMaterials,
     },
     {
       value: 'CA CX INVENTORY',
-      label: '-- CX 库存',
+      label: '-- CX库存',
       getValue: x => x.assets?.current?.inventory?.cxInventory,
+    },
+    {
+      value: 'CA SHIP INVENTORY',
+      label: '-- 船舶货舱',
+      getValue: x => x.assets?.current?.inventory?.shipInventory,
     },
     {
       value: 'CA MATERIALS IN TRANSIT',
@@ -126,7 +131,7 @@ export const charts = computed<ChartDef[]>(() => {
     },
     {
       value: 'CA WORKFORCE CONSUMABLES',
-      label: '--- 劳动力消耗品',
+      label: '--- 工人消耗品',
       getValue: x => x.assets?.current?.inventory?.baseInventory?.workforceConsumables,
     },
     {
@@ -136,12 +141,12 @@ export const charts = computed<ChartDef[]>(() => {
     },
     {
       value: 'CA FUEL TANKS',
-      label: '-- 燃料箱',
+      label: '-- 船舶燃料',
       getValue: x => x.assets?.current?.inventory?.fuelTanks,
     },
     {
       value: 'CA MATERIALS RECEIVABLE',
-      label: '-- 应收材料',
+      label: '-- 待收材料',
       getValue: x => x.assets?.current?.inventory?.materialsReceivable,
     },
 
@@ -155,48 +160,48 @@ export const charts = computed<ChartDef[]>(() => {
     },
     {
       value: 'NCA BUILDINGS',
-      label: '- 建筑（净值）',
+      label: '- 建筑物（账面净值）',
       getValue: summary.calcTotalBuildings,
     },
     {
       value: 'NCA BUILDINGS VALUE',
-      label: '-- 建筑市值',
+      label: '-- 建筑物市值',
       getValue: summary.calcTotalBuildingsMarketValue,
     },
     {
       value: 'NCA BUILDINGS INFRASTRUCTURE',
-      label: '--- 建筑：基础设施',
+      label: '--- 建筑物：基础设施',
       getValue: x => x.assets?.nonCurrent?.buildings?.marketValue?.infrastructure,
     },
     {
       value: 'NCA BUILDINGS RESOURCE EXTRACTION',
-      label: '--- 建筑：资源开采',
+      label: '--- 建筑物：资源开采建筑',
       getValue: x => x.assets?.nonCurrent?.buildings?.marketValue?.resourceExtraction,
     },
     {
       value: 'NCA BUILDINGS PRODUCTION',
-      label: '--- 建筑：生产',
+      label: '--- 建筑物：生产类建筑',
       getValue: x => x.assets?.nonCurrent?.buildings?.marketValue?.production,
     },
     {
       value: 'NCA BUILDINGS DEPRECIATION',
-      label: '-- 建筑累计折旧',
+      label: '-- 建筑物累计折旧',
       less: true,
       getValue: x => x.assets?.nonCurrent?.buildings?.accumulatedDepreciation,
     },
     {
       value: 'NCA SHIPS',
-      label: '- 飞船（净值）',
+      label: '- 船舶（账面净值）',
       getValue: summary.calcTotalShips,
     },
     {
       value: 'NCA SHIPS VALUE',
-      label: '-- 飞船市值',
+      label: '-- 船舶市值',
       getValue: x => x.assets?.nonCurrent?.ships?.marketValue,
     },
     {
       value: 'NCA SHIPS DEPRECIATION',
-      label: '-- 飞船累计折旧',
+      label: '-- 船舶累计折旧',
       less: true,
       getValue: x => x.assets?.nonCurrent?.ships?.accumulatedDepreciation,
     },
@@ -217,7 +222,7 @@ export const charts = computed<ChartDef[]>(() => {
     },
     {
       value: 'NCA MATERIALS RECEIVABLE',
-      label: '-- 长期应收材料',
+      label: '-- 长期待收材料',
       getValue: x => x.assets?.nonCurrent?.longTermReceivables?.materialsReceivable,
     },
     {
@@ -265,7 +270,7 @@ export const charts = computed<ChartDef[]>(() => {
     },
     {
       value: 'CL MATERIALS PAYABLE',
-      label: '- 应付材料',
+      label: '- 待付材料',
       getValue: x => x.liabilities?.current?.materialsPayable,
     },
     {
@@ -304,7 +309,7 @@ export const charts = computed<ChartDef[]>(() => {
     },
     {
       value: 'NCL MATERIALS PAYABLE',
-      label: '-- 长期应付材料',
+      label: '-- 长期待付材料',
       getValue: x => x.liabilities?.nonCurrent?.longTermPayables?.materialsPayable,
     },
     {

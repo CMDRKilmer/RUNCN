@@ -7,6 +7,41 @@ import { liveBalanceSheet } from '@src/core/balance/balance-sheet-live';
 import { nativeLedger } from '@src/core/finance/sources/native';
 
 // 财务历史快照。V1/V2 是旧格式，只读；新写入一律 V3（估值字段 + 原生期间摘要）。
+// V3 的估值字段沿用 V2 的固定 37 项。新增的船舱值必须插在原生摘要之前，
+// 否则旧版用 at(-3/-2/-1) 读摘要时会错位；布局标记让新版能区分新旧尾部排列。
+const V3_FIELD_COUNT = 37;
+const V3_SHIP_INDEX = 37;
+const V3_MARKER_INDEX = 38;
+const V3_SUMMARY_START = 39;
+// 与旧版不冲突的负数标记，旧版反序列化 V2 前 37 项时会忽略这个槽位。
+const V3_LAYOUT_MARKER = -1;
+
+interface V3Layout {
+  shipInventory: number;
+  summaryStart: number;
+  transitIncludesShip: boolean;
+}
+
+function readV3Layout(data: UserData.BalanceSheetDataV3): V3Layout {
+  if (data.length === V3_FIELD_COUNT + 5 && data[V3_MARKER_INDEX] === V3_LAYOUT_MARKER) {
+    return {
+      shipInventory: data[V3_SHIP_INDEX] ?? 0,
+      summaryStart: V3_SUMMARY_START,
+      transitIncludesShip: true,
+    };
+  }
+  // 过渡布局（41 项）：船舱值追加在摘要之后，in-transit 槽已只含合同运费。
+  if (data.length === V3_FIELD_COUNT + 4) {
+    return {
+      shipInventory: data.at(-1) ?? 0,
+      summaryStart: V3_FIELD_COUNT,
+      transitIncludesShip: false,
+    };
+  }
+  // 老布局（40 项）：in-transit 槽含船舱，没有独立的船舱值。
+  return { shipInventory: 0, summaryStart: V3_FIELD_COUNT, transitIncludesShip: false };
+}
+
 const v1 = computed(() => userData.balanceHistory.v1.map(deserializeBalanceSheetV1Data));
 const v2 = computed(() => userData.balanceHistory.v2.map(deserializeBalanceSheetV2Data));
 const v3 = computed(() => userData.balanceHistory.v3.map(deserializeBalanceSheetV3Data));
@@ -73,15 +108,16 @@ export interface NativeSummaryEntry {
 export const nativeSummaries = computed<NativeSummaryEntry[]>(() => {
   const result: NativeSummaryEntry[] = [];
   for (const data of userData.balanceHistory.v3) {
-    const period = data.at(-3) ?? 0;
+    const { summaryStart } = readV3Layout(data);
+    const period = data[summaryStart] ?? 0;
     if (period <= 0) {
       continue;
     }
     result.push({
       timestamp: data[0],
       period,
-      revenue: data.at(-2) ?? 0,
-      expense: data.at(-1) ?? 0,
+      revenue: data[summaryStart + 1] ?? 0,
+      expense: data[summaryStart + 2] ?? 0,
     });
   }
   return result;
@@ -197,6 +233,8 @@ export function deserializeBalanceSheetV2Data(
         inventory: {
           cxListedMaterials,
           cxInventory,
+          // 老快照的 materialsInTransit 含船舱库存，拆项后没有独立值，补 0 保持总额不变。
+          shipInventory: 0,
           materialsInTransit: materialsInTransitCurrent,
           baseInventory: {
             finishedGoods,
@@ -257,10 +295,19 @@ export function deserializeBalanceSheetV2Data(
 export function deserializeBalanceSheetV3Data(
   data: UserData.BalanceSheetDataV3,
 ): PartialBalanceSheet {
-  // 前 36 项与 V2 完全一致，最后 3 项是原生期间摘要。
-  return deserializeBalanceSheetV2Data(
-    data.slice(0, data.length - 3) as UserData.BalanceSheetDataV2,
+  const layout = readV3Layout(data);
+  const sheet = deserializeBalanceSheetV2Data(
+    data.slice(0, V3_FIELD_COUNT) as UserData.BalanceSheetDataV2,
   );
+  const inventory = sheet.assets?.current?.inventory;
+  if (inventory) {
+    inventory.shipInventory = layout.shipInventory;
+    if (layout.transitIncludesShip) {
+      // 新布局的 in-transit 槽保留旧语义（船舱 + 合同在途），扣掉船舱还原合同部分。
+      inventory.materialsInTransit -= layout.shipInventory;
+    }
+  }
+  return sheet;
 }
 
 export function serializeBalanceSheet(
@@ -279,12 +326,18 @@ export function serializeBalanceSheetV3(
   }
   const period = nativeLedger.periods.at(-1)?.period;
   const totals = period === undefined ? undefined : nativeLedger.periodTotals(period);
+  const shipInventory = data.assets?.current?.inventory?.shipInventory ?? 0;
+  // in-transit 槽写回船舱 + 合同在途的合计，旧版读这条快照时总额不会少算船舱。
+  fields[16] += Math.round(shipInventory);
   return [
     ...fields,
+    Math.round(shipInventory),
+    V3_LAYOUT_MARKER,
     period ?? 0,
     totals?.revenue ?? 0,
     totals?.expense ?? 0,
-  ] as UserData.BalanceSheetDataV3;
+    // serializeFields 保证前 37 项齐全，TS 无法从展开数组推断定长。
+  ] as unknown as UserData.BalanceSheetDataV3;
 }
 
 // 估值字段的固定顺序。任一字段缺失就整条不写，避免把半张表当完整快照存下来。
