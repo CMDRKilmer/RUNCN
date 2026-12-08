@@ -118,6 +118,7 @@ export default function socketIOMiddleware<T>(middleware: Middleware<T>) {
       const xhr = new target();
       let data = '';
       let isSocketIORequest = false;
+      let requestId = 0;
 
       const proxy = new Proxy(xhr, {
         get(target, prop) {
@@ -127,11 +128,13 @@ export default function socketIOMiddleware<T>(middleware: Middleware<T>) {
           const value = Reflect.get(target, prop);
           if (prop === 'open' && typeof value === 'function') {
             return function (...args: Parameters<XMLHttpRequest['open']>) {
+              const result = value.apply(target, args);
+              requestId += 1;
               data = '';
               const url = args[1];
               const rawUrl = url instanceof URL ? url.href : typeof url === 'string' ? url : '';
               isSocketIORequest = isSocketIOPollingUrl(rawUrl);
-              return value.apply(target, args);
+              return result;
             };
           }
           if (typeof value === 'function') {
@@ -145,6 +148,7 @@ export default function socketIOMiddleware<T>(middleware: Middleware<T>) {
               return Reflect.set(target, prop, value);
             }
             target.onreadystatechange = async (ev: Event) => {
+              const currentRequestId = requestId;
               if (
                 target.readyState === 4 &&
                 target.status === 200 &&
@@ -154,12 +158,21 @@ export default function socketIOMiddleware<T>(middleware: Middleware<T>) {
                 try {
                   const responseText = target.responseText;
                   const processed = await processMessage(responseText, middleware);
+                  if (currentRequestId !== requestId) {
+                    return;
+                  }
                   if (processed !== responseText) {
                     data = processed;
                   }
                 } catch (error) {
                   console.error(error);
+                  if (currentRequestId !== requestId) {
+                    return;
+                  }
                 }
+              }
+              if (currentRequestId !== requestId) {
+                return;
               }
               value.call(proxy, ev);
             };
@@ -230,13 +243,13 @@ async function processEngineIOPacket<T>(packet: EIOPacket, middleware: Middlewar
   if (
     decodedPacket.type !== PacketType.EVENT ||
     !Array.isArray(data) ||
-    data[0] !== 'event' ||
-    data[1] === undefined
+    data.at(0) !== 'event' ||
+    data.at(1) === undefined
   ) {
     return false;
   }
 
-  const payload = data[1];
+  const payload = data.at(1);
   let rewrite: boolean;
   try {
     rewrite = await middleware.onMessage(payload);
