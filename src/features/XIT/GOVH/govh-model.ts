@@ -929,3 +929,71 @@ export function solve(input: GovhInput): GovhResult {
     },
   };
 }
+
+// ── 降级运行提示 ────────────────────────────────────────────────────────
+// 满供给口径下，判断每座已建建筑能否调低运行等级（政府议案指定、下次人口报告生效），
+// 而其覆盖的需求仍达到 100%。与用户勾选无关：降级讨论的是运行等级与维护消耗，
+// 理论供给上限才是判定基准，否则清空勾选会让所有降级提示一起消失。
+export interface DowngradeHint {
+  ticker: string;
+  buildingName: string;
+  currentLevel: number;
+  // 仍能覆盖全部覆盖需求的最低运行等级（>= 1；降到 0 等于停用，不在提示范围）。
+  suggestedLevel: number;
+  needs: InfraNeed[];
+}
+
+export function computeDowngradeHints(input: GovhInput): DowngradeHint[] {
+  const needed = computeNeeded(input.population);
+  const base = 50 * input.baseCount;
+  const levelOf = (ticker: string) => input.effectiveLevels?.[ticker] ?? input.levels[ticker] ?? 0;
+
+  // 满供给总提供 = 基地基线 + Σ 各建筑每级需求 × 当前运行等级。
+  const totalProvided = {} as Record<InfraNeed, number>;
+  for (const need of INFRA_NEEDS) {
+    totalProvided[need] = need === 'SAFETY' || need === 'HEALTH' ? base : 0;
+  }
+  for (const building of UPKEEP_BUILDINGS) {
+    const level = levelOf(building.ticker);
+    if (level <= 0) {
+      continue;
+    }
+    for (const [need, amount] of Object.entries(building.needs) as [InfraNeed, number][]) {
+      totalProvided[need] += amount * level;
+    }
+  }
+
+  const hints: DowngradeHint[] = [];
+  for (const building of UPKEEP_BUILDINGS) {
+    const level = levelOf(building.ticker);
+    if (level <= 1) {
+      continue;
+    }
+    const needs = Object.keys(building.needs) as InfraNeed[];
+    let suggested = level;
+    for (let candidate = level - 1; candidate >= 1; candidate--) {
+      let covered = true;
+      for (const need of needs) {
+        const after = totalProvided[need] - (building.needs[need] ?? 0) * (level - candidate);
+        if (after < needed[need] - 1e-9) {
+          covered = false;
+          break;
+        }
+      }
+      if (!covered) {
+        break;
+      }
+      suggested = candidate;
+    }
+    if (suggested < level) {
+      hints.push({
+        ticker: building.ticker,
+        buildingName: building.name,
+        currentLevel: level,
+        suggestedLevel: suggested,
+        needs,
+      });
+    }
+  }
+  return hints;
+}

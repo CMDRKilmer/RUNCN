@@ -34,6 +34,7 @@ import { readPrices, subscribePrices, GOVH_EXCHANGES } from './govh-prices';
 import { readPlanetBaseCount } from './govh-base-count';
 import {
   solve,
+  computeDowngradeHints,
   LEVELS,
   LEVEL_LABELS,
   NEEDS,
@@ -45,6 +46,7 @@ import {
   type LifeSupportAssumption,
   type FillScope,
   type SupplyOption,
+  type DowngradeHint,
 } from './govh-model';
 
 const parameters = useXitParameters();
@@ -617,6 +619,39 @@ const infraWarnings = computed(() => {
   return warnings;
 });
 
+// 建筑栏的两个只读标注（都不改求解）：
+//   ① 当前运行等级低于建成等级（LR「当前」列，议案降级尚未生效 / 已生效）→ 标出当前等级；
+//      满级运行的不会命中，读不到「当前」列时按建成算，同样不标注。
+//   ② 满供给口径下仍可下调运行等级（超需求）→ 显眼提示可降级，省维护品。
+interface BuildingNote {
+  currentLevel: number;
+  builtLevel: number;
+  runningBelowBuilt: boolean;
+  downgrade?: DowngradeHint;
+}
+const buildingNotes = computed<Map<string, BuildingNote>>(() => {
+  const notes = new Map<string, BuildingNote>();
+  const base = solveBase.value;
+  if (!base) {
+    return notes;
+  }
+  const hints = new Map(computeDowngradeHints(base).map(hint => [hint.ticker, hint]));
+  for (const building of UPKEEP_BUILDINGS) {
+    const builtLevel = snapshot.value?.levels[building.ticker] ?? 0;
+    if (builtLevel <= 0) {
+      continue;
+    }
+    const currentLevel = base.effectiveLevels?.[building.ticker] ?? builtLevel;
+    notes.set(building.ticker, {
+      currentLevel,
+      builtLevel,
+      runningBelowBuilt: currentLevel < builtLevel,
+      downgrade: hints.get(building.ticker),
+    });
+  }
+  return notes;
+});
+
 // 物料表按建筑分组：buildOptions 按 UPKEEP_BUILDINGS 顺序逐建筑连续 push，
 // solve() 不重排 options，故同一建筑的物料行始终相邻。
 // 每行携带：是否组首、建筑列 / 覆盖需求列 rowspan（组首为组内行数，其余为 0 不渲染）、
@@ -627,6 +662,7 @@ interface MaterialRow {
   buildingSpan: number;
   groupIndex: number;
   groupNeeds: InfraNeed[];
+  note?: BuildingNote;
   fillDisabled: boolean;
   // 合并列「待补量」里的紧凑算式：`700−0−0=` + 得数 `700`。
   calcExpr: string;
@@ -670,6 +706,7 @@ const materialRows = computed<MaterialRow[]>(() => {
       buildingSpan: buildingStart ? (counts.get(option.building) ?? 1) : 0,
       groupIndex,
       groupNeeds: buildingStart ? orderedNeeds(option.building) : [],
+      note: buildingStart ? buildingNotes.value.get(option.building) : undefined,
       calcExpr: calcExpr ?? '',
       calcResult: calcResult ?? '',
       // 读数期间 POPID hidden 窗口可能与目标命令同名，禁用以免复用到正在关闭的窗。
@@ -1359,7 +1396,7 @@ onUnmounted(() => {
             <table :class="[$style.table, $style.supplyTable]">
               <thead>
                 <tr>
-                  <th>建筑</th>
+                  <th>建筑运行等级</th>
                   <th :class="$style.needsHeader">覆盖需求</th>
                   <th :class="$style.checkCol">选</th>
                   <th :class="$style.materialCol">物料</th>
@@ -1393,6 +1430,14 @@ onUnmounted(() => {
                       <div :class="$style.buildingName">
                         {{ row.option.buildingName }}
                         <span :class="$style.dim">Lv{{ row.option.builtLevel }}</span>
+                      </div>
+                      <div v-if="row.note?.runningBelowBuilt" :class="$style.runningLevelTag">
+                        ↓ 当前运行 Lv{{ row.note.currentLevel }} / 建成 Lv{{ row.note.builtLevel }}
+                      </div>
+                      <div v-if="row.note?.downgrade" :class="$style.downgradeTag">
+                        <span :class="$style.downgradeMark">↓</span>运行可降至 Lv{{
+                          row.note.downgrade.suggestedLevel
+                        }}
                       </div>
                       <PrunButton
                         dark
@@ -2008,6 +2053,26 @@ onUnmounted(() => {
   font-size: 11px;
   line-height: 1.4;
 }
+/* 非满级运行标注：次级信息，只标「当前 < 建成」的设施，满级不显示。 */
+.runningLevelTag {
+  color: rgb(167, 176, 183);
+  font-size: 10px;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+}
+/* 可降级提示：醒目橙色，与纯提示的 runningLevelTag 拉开层级。
+   字色走 --rp-skin-warning 语义变量，主题引擎不会刷成 ink。 */
+.downgradeTag {
+  color: var(--rp-skin-warning, #c2410c);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+}
+.downgradeMark {
+  font-size: 12px;
+  margin-right: 1px;
+}
 /* R30：同一建筑的建筑列 / 覆盖需求列都合并单元格；组间只保留粗线 + 建筑列色条，
    不加交替底色（用户要求：留粗线即可，底色区分去掉）。 */
 /* 组间粗线：`.table th, .table td` 是 (0,1,1)，必须带 .table + 双类抬到足够特异性。 */
@@ -2098,17 +2163,19 @@ onUnmounted(() => {
   font-size: 11px;
   margin-left: auto;
 }
+/* 14 座建筑小卡片压到约 8 个汉字宽（11px × 8 ≈ 88px），一行能排更多、少占面板高度。
+   名称过长走 ellipsis，等级数字始终保留。 */
 .buildingGrid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(88px, 1fr));
   gap: 4px;
 }
 .buildingCell {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 6px;
-  padding: 3px 6px;
+  gap: 4px;
+  padding: 3px 4px;
   border: 1px solid rgb(48, 58, 66);
   border-radius: 2px;
   font-size: 11px;
