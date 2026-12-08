@@ -113,48 +113,77 @@ export default function socketIOMiddleware<T>(middleware: Middleware<T>) {
     return this.addEventListener(type, listener, options);
   };
 
-  window.XMLHttpRequest = new Proxy(XMLHttpRequest, {
+  const NativeXMLHttpRequest = window.XMLHttpRequest;
+  const nativeOpen = NativeXMLHttpRequest.prototype.open;
+  type XhrState = {
+    target: XMLHttpRequest;
+    data: string;
+    isSocketIORequest: boolean;
+    requestId: number;
+  };
+  const xhrStates = new WeakMap<XMLHttpRequest, XhrState>();
+
+  NativeXMLHttpRequest.prototype.open = function (
+    this: XMLHttpRequest,
+    ...args: [
+      method: string,
+      url: string | URL,
+      async?: boolean,
+      username?: string | null,
+      password?: string | null,
+    ]
+  ) {
+    const state = xhrStates.get(this);
+    if (state === undefined) {
+      return nativeOpen.apply(this, args as Parameters<XMLHttpRequest['open']>);
+    }
+    const target = state.target;
+    if ((args as unknown[]).length < 2) {
+      return nativeOpen.apply(target, args as Parameters<XMLHttpRequest['open']>);
+    }
+    const rawUrl = coerceOpenUrl(args[1]);
+    const forwardArgs = [...args] as Parameters<XMLHttpRequest['open']>;
+    forwardArgs[1] = rawUrl;
+    const prevData = state.data;
+    const prevIsSocketIORequest = state.isSocketIORequest;
+    const prevRequestId = state.requestId;
+    const nextRequestId = prevRequestId + 1;
+    // Update state before native open() so synchronous OPENED callbacks see the new request.
+    state.requestId = nextRequestId;
+    state.data = '';
+    state.isSocketIORequest = isSocketIOPollingUrl(rawUrl);
+    try {
+      return nativeOpen.apply(target, forwardArgs);
+    } catch (error) {
+      if (state.requestId === nextRequestId) {
+        state.requestId = prevRequestId;
+        state.data = prevData;
+        state.isSocketIORequest = prevIsSocketIORequest;
+      }
+      throw error;
+    }
+  };
+
+  window.XMLHttpRequest = new Proxy(NativeXMLHttpRequest, {
     construct(target: typeof XMLHttpRequest) {
       const xhr = new target();
-      let data = '';
-      let isSocketIORequest = false;
-      let requestId = 0;
-      let pendingProxyOpenRequestId: number | undefined;
+      const state: XhrState = {
+        target: xhr,
+        data: '',
+        isSocketIORequest: false,
+        requestId: 0,
+      };
 
       const proxy = new Proxy(xhr, {
         get(target, prop) {
-          if (prop === 'responseText' && data !== '' && isTextResponseType(target.responseType)) {
-            return data;
+          if (
+            prop === 'responseText' &&
+            state.data !== '' &&
+            isTextResponseType(target.responseType)
+          ) {
+            return state.data;
           }
           const value = Reflect.get(target, prop);
-          if (prop === 'open' && typeof value === 'function') {
-            return function (...args: Parameters<XMLHttpRequest['open']>) {
-              const rawUrl = stringifyOpenUrl(args[1]);
-              const prevData = data;
-              const prevIsSocketIORequest = isSocketIORequest;
-              const prevRequestId = requestId;
-              const nextRequestId = prevRequestId + 1;
-              // Update state before native open() so synchronous OPENED callbacks see the new request.
-              requestId = nextRequestId;
-              data = '';
-              isSocketIORequest = isSocketIOPollingUrl(rawUrl);
-              pendingProxyOpenRequestId = nextRequestId;
-              try {
-                return value.apply(target, args);
-              } catch (error) {
-                if (requestId === nextRequestId) {
-                  requestId = prevRequestId;
-                  data = prevData;
-                  isSocketIORequest = prevIsSocketIORequest;
-                }
-                throw error;
-              } finally {
-                if (pendingProxyOpenRequestId === nextRequestId) {
-                  pendingProxyOpenRequestId = undefined;
-                }
-              }
-            };
-          }
           if (typeof value === 'function') {
             return value.bind(target);
           }
@@ -166,39 +195,30 @@ export default function socketIOMiddleware<T>(middleware: Middleware<T>) {
               return Reflect.set(target, prop, value);
             }
             target.onreadystatechange = (ev: Event) => {
-              if (target.readyState === 1) {
-                if (pendingProxyOpenRequestId === requestId) {
-                  pendingProxyOpenRequestId = undefined;
-                } else {
-                  // Invalidate previous request state if native open() bypassed the proxy (e.g. ev.target.open()).
-                  requestId += 1;
-                  data = '';
-                  isSocketIORequest = false;
-                }
-              }
+              const proxiedEvent = createProxiedEvent(ev, target, proxy);
               if (
                 target.readyState === 4 &&
                 target.status === 200 &&
                 isTextResponseType(target.responseType) &&
-                (isSocketIORequest || isSocketIOPollingUrl(target.responseURL))
+                (state.isSocketIORequest || isSocketIOPollingUrl(target.responseURL))
               ) {
-                const currentRequestId = requestId;
+                const currentRequestId = state.requestId;
                 void (async () => {
                   try {
                     const responseText = target.responseText;
                     const processed = await processMessage(responseText, middleware);
                     if (
-                      currentRequestId !== requestId ||
+                      currentRequestId !== state.requestId ||
                       target.readyState !== 4 ||
                       target.status !== 200
                     ) {
                       return;
                     }
-                    data = processed !== responseText ? processed : '';
+                    state.data = processed !== responseText ? processed : '';
                   } catch (error) {
                     console.error(error);
                     if (
-                      currentRequestId !== requestId ||
+                      currentRequestId !== state.requestId ||
                       target.readyState !== 4 ||
                       target.status !== 200
                     ) {
@@ -206,14 +226,14 @@ export default function socketIOMiddleware<T>(middleware: Middleware<T>) {
                     }
                   }
                   try {
-                    value.call(proxy, ev);
+                    value.call(proxy, proxiedEvent);
                   } catch (error) {
                     console.error(error);
                   }
                 })();
                 return;
               }
-              value.call(proxy, ev);
+              value.call(proxy, proxiedEvent);
             };
             return true;
           }
@@ -221,7 +241,34 @@ export default function socketIOMiddleware<T>(middleware: Middleware<T>) {
         },
       });
 
+      xhrStates.set(xhr, state);
+      xhrStates.set(proxy, state);
       return proxy;
+    },
+  });
+}
+
+function createProxiedEvent(
+  ev: Event | null | undefined,
+  target: XMLHttpRequest,
+  proxy: XMLHttpRequest,
+) {
+  if (ev === null || ev === undefined || typeof ev !== 'object') {
+    return ev;
+  }
+  return new Proxy(ev, {
+    get(eventTarget, prop) {
+      const value = Reflect.get(eventTarget, prop);
+      if (
+        (prop === 'target' || prop === 'currentTarget' || prop === 'srcElement') &&
+        value === target
+      ) {
+        return proxy;
+      }
+      if (typeof value === 'function') {
+        return value.bind(eventTarget);
+      }
+      return value;
     },
   });
 }
@@ -230,15 +277,14 @@ function isTextResponseType(responseType: XMLHttpRequestResponseType) {
   return responseType === '' || responseType === 'text';
 }
 
-function stringifyOpenUrl(url: unknown) {
-  if (url === undefined) {
-    return '';
+function coerceOpenUrl(url: unknown) {
+  if (typeof url === 'string') {
+    return url;
   }
-  try {
-    return String(url);
-  } catch {
-    return '';
+  if (typeof url === 'symbol') {
+    throw new TypeError('Cannot convert a Symbol value to a string');
   }
+  return String(url);
 }
 
 function isSocketIOPollingUrl(rawUrl: string) {
