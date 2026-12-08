@@ -118,18 +118,29 @@ function toggleClass(id: string) {
   return disabledFeatures.value.has(id) ? undefined : [C.RadioItem.active, C.effects.shadowPrimary];
 }
 
+const SAVE_ERROR_MESSAGE = '保存失败，待保存的更改已保留，已取消自动重载，请重试。';
+const saveError = ref('');
+
 async function onReloadClick() {
-  await saveUserData();
+  saveError.value = '';
+  if (!(await saveUserData())) {
+    saveError.value = SAVE_ERROR_MESSAGE;
+    return;
+  }
   window.location.reload();
 }
 
 async function onChangeModeClick() {
+  saveError.value = '';
   if (isFullMode) {
     userData.settings.mode = 'BASIC';
   } else {
     userData.settings.mode = 'FULL';
   }
-  await saveUserData();
+  if (!(await saveUserData())) {
+    saveError.value = SAVE_ERROR_MESSAGE;
+    return;
+  }
   window.location.reload();
 }
 </script>
@@ -157,6 +168,7 @@ async function onChangeModeClick() {
         </PrunButton>
       </Active>
     </form>
+    <div v-if="saveError.length > 0" :class="$style.saveError">{{ saveError }}</div>
     <SectionHeader :class="$style.compactHeader">
       功能: {{ filtered.length }}
       <span v-if="filtered.length !== sorted.length"> / {{ sorted.length }}</span>
@@ -337,5 +349,11 @@ async function onChangeModeClick() {
   width: 100%;
   position: absolute;
   bottom: -100%;
+}
+
+.saveError {
+  color: rgb(217, 83, 79);
+  font-size: 12px;
+  padding: 4px 0;
 }
 </style>

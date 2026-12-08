@@ -50,19 +50,18 @@ function constantTimeEqual(a: string, b: string): boolean {
   return diff === 0;
 }
 
-export async function loadStoredSecrets(
-  storedSecrets: unknown,
+async function decryptSecretMap(
+  blob: unknown,
   legacyExtensionId: string,
-  secretKeysKey: string,
-): Promise<Record<string, string>> {
-  const secretKeys: Record<string, string> = {};
-  if (!isEncryptedSecretBlob(storedSecrets)) {
-    return secretKeys;
+): Promise<Record<string, string> | null> {
+  if (!isEncryptedSecretBlob(blob)) {
+    return null;
   }
-  const json = await decryptSecrets(storedSecrets, legacyExtensionId);
+  const json = await decryptSecrets(blob, legacyExtensionId);
   if (json === null) {
-    return secretKeys;
+    return null;
   }
+  const secretKeys: Record<string, string> = {};
   try {
     const parsed = JSON.parse(json) as Record<string, string>;
     for (const id of Object.keys(parsed)) {
@@ -71,10 +70,26 @@ export async function loadStoredSecrets(
         secretKeys[id] = value;
       }
     }
+    return secretKeys;
   } catch {
     console.warn('refined-prun: Failed to parse stored secrets JSON');
-    return secretKeys;
+    return null;
   }
+}
+
+export async function loadStoredSecrets(
+  storedSecrets: unknown,
+  legacyExtensionId: string,
+  secretKeysKey: string,
+): Promise<Record<string, string>> {
+  if (!isEncryptedSecretBlob(storedSecrets)) {
+    return {};
+  }
+  const initialKeys = await decryptSecretMap(storedSecrets, legacyExtensionId);
+  if (initialKeys === null) {
+    return {};
+  }
+  let resolvedKeys = initialKeys;
 
   if (needsSecretMigration(storedSecrets)) {
     try {
@@ -82,21 +97,31 @@ export async function loadStoredSecrets(
         const latest = await chrome.storage.local.get(secretKeysKey);
         const current = latest[secretKeysKey];
         if (
-          !isEncryptedSecretBlob(current) ||
-          !needsSecretMigration(current) ||
-          current.ct !== storedSecrets.ct
+          isEncryptedSecretBlob(current) &&
+          needsSecretMigration(current) &&
+          current.ct === storedSecrets.ct
         ) {
+          const migrated = await encryptSecrets(JSON.stringify(initialKeys));
+          await chrome.storage.local.set({ [secretKeysKey]: migrated });
           return;
         }
-        const migrated = await encryptSecrets(JSON.stringify(secretKeys));
-        await chrome.storage.local.set({ [secretKeysKey]: migrated });
+        // Another tab migrated or updated secrets while waiting for the lock;
+        // return the authoritative keys instead of replaying the superseded v1 snapshot.
+        if (current === undefined) {
+          resolvedKeys = {};
+          return;
+        }
+        const latestKeys = await decryptSecretMap(current, legacyExtensionId);
+        if (latestKeys !== null) {
+          resolvedKeys = latestKeys;
+        }
       });
     } catch {
       console.warn('refined-prun: Failed to migrate legacy encrypted secret keys');
     }
   }
 
-  return secretKeys;
+  return resolvedKeys;
 }
 
 export interface StorageIpcHostOptions {

@@ -153,10 +153,24 @@ function confirmResetSidebar(ev: Event) {
   });
 }
 
+const SAVE_ERROR_MESSAGE = '保存失败，待保存的更改已保留，已取消自动重载，请重试。';
+const saveError = ref('');
+const saveErrorSection = ref<'import' | 'backup' | 'reset' | null>(null);
+
+async function saveAndReload(section: 'import' | 'backup' | 'reset') {
+  saveError.value = '';
+  saveErrorSection.value = null;
+  if (!(await saveUserData())) {
+    saveError.value = SAVE_ERROR_MESSAGE;
+    saveErrorSection.value = section;
+    return;
+  }
+  window.location.reload();
+}
+
 function importUserDataAndReload() {
   importUserData(async () => {
-    await saveUserData();
-    window.location.reload();
+    await saveAndReload('import');
   });
 }
 
@@ -165,8 +179,7 @@ async function restoreBackupAndReload(ev: Event, backup: UserDataBackup) {
     ev,
     async () => {
       restoreBackup(backup);
-      await saveUserData();
-      window.location.reload();
+      await saveAndReload('backup');
     },
     {
       message: '确定要恢复此备份吗？这将覆盖你当前的数据。',
@@ -181,8 +194,7 @@ function confirmDeleteBackup(ev: Event, backup: UserDataBackup) {
 function confirmResetAllData(ev: Event) {
   showConfirmationOverlay(ev, async () => {
     resetUserData();
-    await saveUserData();
-    window.location.reload();
+    await saveAndReload('reset');
   });
 }
 
@@ -298,6 +310,9 @@ function openDesktopNotifications() {
       <PrunButton primary @click="exportUserData">导出用户数据</PrunButton>
     </Commands>
   </form>
+  <div v-if="saveErrorSection === 'import' && saveError.length > 0" :class="$style.saveError">
+    {{ saveError }}
+  </div>
   <template v-if="backups.length > 0">
     <SectionHeader>备份</SectionHeader>
     <form>
@@ -312,6 +327,9 @@ function openDesktopNotifications() {
         <PrunButton danger @click="confirmDeleteBackup($event, backup)">删除</PrunButton>
       </Commands>
     </form>
+    <div v-if="saveErrorSection === 'backup' && saveError.length > 0" :class="$style.saveError">
+      {{ saveError }}
+    </div>
   </template>
   <SectionHeader>危险区域</SectionHeader>
   <form>
@@ -319,6 +337,9 @@ function openDesktopNotifications() {
       <PrunButton danger @click="confirmResetAllData">重置所有数据</PrunButton>
     </Commands>
   </form>
+  <div v-if="saveErrorSection === 'reset' && saveError.length > 0" :class="$style.saveError">
+    {{ saveError }}
+  </div>
 </template>
 
 <style module>
@@ -356,5 +377,11 @@ function openDesktopNotifications() {
 
 .sidebarRow:hover .grip {
   opacity: 1;
+}
+
+.saveError {
+  color: rgb(217, 83, 79);
+  font-size: 12px;
+  padding: 4px 0;
 }
 </style>

@@ -77,7 +77,7 @@ function watchUserData() {
   );
 }
 
-export async function saveUserData() {
+export async function saveUserData(): Promise<boolean> {
   const data = deepToRaw(userData);
   // The apiKey fields in userData are wrapped ciphertext by default.
   // Pull the plaintext out for any non-empty wrapped key and ship it
@@ -118,11 +118,15 @@ export async function saveUserData() {
     console.warn(
       'refined-prun: Skipping secret keys save because one or more encrypted keys could not be resolved',
     );
-    return;
+    return false;
   }
-  if (savedUserData && Object.keys(secretKeys).length > 0) {
-    await postSaveSecretKeys(secretKeys);
+  if (!savedUserData) {
+    return false;
   }
+  if (Object.keys(secretKeys).length > 0) {
+    return await postSaveSecretKeys(secretKeys);
+  }
+  return true;
 }
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
