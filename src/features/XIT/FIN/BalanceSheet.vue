@@ -23,7 +23,7 @@ const currentAssets = computed<SectionData>(() => ({
           figure: () => cash().total,
         },
         {
-          name: '存款',
+          name: '挂单押金',
           chartId: 'CA DEPOSITS',
           value: summary.calcTotalDeposits,
           children: [
@@ -78,14 +78,19 @@ const currentAssets = computed<SectionData>(() => ({
       value: summary.calcTotalInventory,
       children: [
         {
-          name: 'CX 上市材料',
+          name: 'CX挂单',
           chartId: 'CA CX LISTED MATERIALS',
           value: x => x.assets?.current?.inventory?.cxListedMaterials,
         },
         {
-          name: 'CX 库存',
+          name: 'CX库存',
           chartId: 'CA CX INVENTORY',
           value: x => x.assets?.current?.inventory?.cxInventory,
+        },
+        {
+          name: '船舶货舱',
+          chartId: 'CA SHIP INVENTORY',
+          value: x => x.assets?.current?.inventory?.shipInventory,
         },
         {
           name: '在途材料',
@@ -113,7 +118,7 @@ const currentAssets = computed<SectionData>(() => ({
               value: x => x.assets?.current?.inventory?.baseInventory?.rawMaterials,
             },
             {
-              name: '劳动力消耗品',
+              name: '工人消耗品',
               chartId: 'CA WORKFORCE CONSUMABLES',
               value: x => x.assets?.current?.inventory?.baseInventory?.workforceConsumables,
             },
@@ -125,12 +130,12 @@ const currentAssets = computed<SectionData>(() => ({
           ],
         },
         {
-          name: '燃料箱',
+          name: '船舶燃料',
           chartId: 'CA FUEL TANKS',
           value: x => x.assets?.current?.inventory?.fuelTanks,
         },
         {
-          name: '应收材料',
+          name: '待收材料',
           chartId: 'CA MATERIALS RECEIVABLE',
           value: x => x.assets?.current?.inventory?.materialsReceivable,
         },
@@ -145,7 +150,7 @@ const nonCurrentAssets = computed<SectionData>(() => ({
   value: summary.calcTotalNonCurrentAssets,
   children: [
     {
-      name: '建筑物（净值）',
+      name: '建筑物（账面净值）',
       chartId: 'NCA BUILDINGS',
       value: summary.calcTotalBuildings,
       children: [
@@ -160,12 +165,12 @@ const nonCurrentAssets = computed<SectionData>(() => ({
               value: x => x.assets?.nonCurrent?.buildings?.marketValue?.infrastructure,
             },
             {
-              name: '资源开采',
+              name: '资源开采建筑',
               chartId: 'NCA BUILDINGS RESOURCE EXTRACTION',
               value: x => x.assets?.nonCurrent?.buildings?.marketValue?.resourceExtraction,
             },
             {
-              name: '生产',
+              name: '生产类建筑',
               chartId: 'NCA BUILDINGS PRODUCTION',
               value: x => x.assets?.nonCurrent?.buildings?.marketValue?.production,
             },
@@ -180,7 +185,7 @@ const nonCurrentAssets = computed<SectionData>(() => ({
       ],
     },
     {
-      name: '船舶（净值）',
+      name: '船舶（账面净值）',
       chartId: 'NCA SHIPS',
       value: summary.calcTotalShips,
       excluded: !userData.fullEquityMode,
@@ -214,7 +219,7 @@ const nonCurrentAssets = computed<SectionData>(() => ({
           value: x => x.assets?.nonCurrent?.longTermReceivables?.materialsInTransit,
         },
         {
-          name: '应收材料',
+          name: '待收材料',
           chartId: 'NCA MATERIALS RECEIVABLE',
           value: x => x.assets?.nonCurrent?.longTermReceivables?.materialsReceivable,
         },
@@ -257,7 +262,7 @@ const currentLiabilities = computed<SectionData>(() => ({
       value: x => x.liabilities?.current?.accountsPayable,
     },
     {
-      name: '应付材料',
+      name: '待付材料',
       chartId: 'CL MATERIALS PAYABLE',
       value: x => x.liabilities?.current?.materialsPayable,
     },
@@ -297,7 +302,7 @@ const nonCurrentLiabilities = computed<SectionData>(() => ({
           value: x => x.liabilities?.nonCurrent?.longTermPayables?.accountsPayable,
         },
         {
-          name: '应付材料',
+          name: '待付材料',
           chartId: 'NCL MATERIALS PAYABLE',
           value: x => x.liabilities?.nonCurrent?.longTermPayables?.materialsPayable,
         },

@@ -7,6 +7,10 @@ import { liveBalanceSheet } from '@src/core/balance/balance-sheet-live';
 import { nativeLedger } from '@src/core/finance/sources/native';
 
 // 财务历史快照。V1/V2 是旧格式，只读；新写入一律 V3（估值字段 + 原生期间摘要）。
+// V3 的估值字段沿用 V2 的固定 37 项，原生摘要与后续新增字段只能追加在末尾，
+// 否则会打乱老快照的位置对齐。
+const V3_FIELD_COUNT = 37;
+
 const v1 = computed(() => userData.balanceHistory.v1.map(deserializeBalanceSheetV1Data));
 const v2 = computed(() => userData.balanceHistory.v2.map(deserializeBalanceSheetV2Data));
 const v3 = computed(() => userData.balanceHistory.v3.map(deserializeBalanceSheetV3Data));
@@ -73,15 +77,15 @@ export interface NativeSummaryEntry {
 export const nativeSummaries = computed<NativeSummaryEntry[]>(() => {
   const result: NativeSummaryEntry[] = [];
   for (const data of userData.balanceHistory.v3) {
-    const period = data.at(-3) ?? 0;
+    const period = data[V3_FIELD_COUNT] ?? 0;
     if (period <= 0) {
       continue;
     }
     result.push({
       timestamp: data[0],
       period,
-      revenue: data.at(-2) ?? 0,
-      expense: data.at(-1) ?? 0,
+      revenue: data[V3_FIELD_COUNT + 1] ?? 0,
+      expense: data[V3_FIELD_COUNT + 2] ?? 0,
     });
   }
   return result;
@@ -197,6 +201,8 @@ export function deserializeBalanceSheetV2Data(
         inventory: {
           cxListedMaterials,
           cxInventory,
+          // 老快照的 materialsInTransit 含船舱库存，拆项后没有独立值，补 0 保持总额不变。
+          shipInventory: 0,
           materialsInTransit: materialsInTransitCurrent,
           baseInventory: {
             finishedGoods,
@@ -257,10 +263,14 @@ export function deserializeBalanceSheetV2Data(
 export function deserializeBalanceSheetV3Data(
   data: UserData.BalanceSheetDataV3,
 ): PartialBalanceSheet {
-  // 前 36 项与 V2 完全一致，最后 3 项是原生期间摘要。
-  return deserializeBalanceSheetV2Data(
-    data.slice(0, data.length - 3) as UserData.BalanceSheetDataV2,
+  const sheet = deserializeBalanceSheetV2Data(
+    data.slice(0, V3_FIELD_COUNT) as UserData.BalanceSheetDataV2,
   );
+  const shipInventory = data.at(V3_FIELD_COUNT + 3);
+  if (shipInventory !== undefined && sheet.assets?.current?.inventory) {
+    sheet.assets.current.inventory.shipInventory = shipInventory;
+  }
+  return sheet;
 }
 
 export function serializeBalanceSheet(
@@ -279,11 +289,13 @@ export function serializeBalanceSheetV3(
   }
   const period = nativeLedger.periods.at(-1)?.period;
   const totals = period === undefined ? undefined : nativeLedger.periodTotals(period);
+  const shipInventory = data.assets?.current?.inventory?.shipInventory;
   return [
     ...fields,
     period ?? 0,
     totals?.revenue ?? 0,
     totals?.expense ?? 0,
+    ...(shipInventory === undefined ? [] : [Math.round(shipInventory)]),
   ] as UserData.BalanceSheetDataV3;
 }
 

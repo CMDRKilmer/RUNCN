@@ -22,6 +22,7 @@ export interface BalanceSheet {
       inventory: {
         cxListedMaterials: number;
         cxInventory: number;
+        shipInventory: number;
         materialsInTransit: number;
         baseInventory: {
           finishedGoods: number;

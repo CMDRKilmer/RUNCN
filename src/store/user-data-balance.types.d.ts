@@ -70,5 +70,6 @@ declare namespace UserData {
     period: number,
     revenue: number,
     expense: number,
+    shipInventory?: number,
   ];
 }
