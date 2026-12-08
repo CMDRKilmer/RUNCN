@@ -53,10 +53,25 @@ function selectAt(index: number) {
   void nextTick(() => document.getElementById(tabDomId(tab.id))?.focus());
 }
 
+function focusedTabIndex(e: KeyboardEvent): number {
+  const tabEl = e.target instanceof Element ? e.target.closest<HTMLElement>('[role="tab"]') : null;
+  if (tabEl !== null) {
+    const idx = tabs.findIndex(x => tabDomId(x.id) === tabEl.id);
+    if (idx >= 0) {
+      return idx;
+    }
+  }
+  return tabs.findIndex(x => x.id === model.value);
+}
+
 // 左右方向键在页签间移动，Home / End 跳到两端；与 ARIA tabs 模式一致。
 function onKeyDown(e: KeyboardEvent) {
-  const index = tabs.findIndex(x => x.id === model.value);
+  const index = focusedTabIndex(e);
   if (index < 0) {
+    return;
+  }
+  const current = tabs.at(index);
+  if (current === undefined) {
     return;
   }
   let target: number | undefined;
@@ -71,10 +86,13 @@ function onKeyDown(e: KeyboardEvent) {
   }
   if (target === undefined) {
     // 页签是 div[role=tab]，浏览器不会像 button 那样把 Enter / 空格转成点击，
-    // 这里自己补上：重新激活当前页签（重复点击「运行中」即可重试校准）。
+    // 这里自己补上：激活当前获得焦点的页签（重复激活「运行中」即可重试校准），
+    // 并忽略长按产生的自动重复事件以免连续发起校准请求。
     if (e.key === 'Enter' || e.key === ' ') {
       e.preventDefault();
-      activate(model.value);
+      if (!e.repeat) {
+        activate(current.id);
+      }
     }
     return;
   }
