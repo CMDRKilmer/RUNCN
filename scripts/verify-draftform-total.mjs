@@ -99,5 +99,29 @@ const r6 = simulate(
 );
 check('总价不足时报错', typeof r6.error === 'string', r6);
 
+// 预估合计：必须与 output 同口径，残行不计入。
+function estimatedTotal(items) {
+  let sum = 0;
+  for (const it of items.filter(isValidRow)) {
+    const unit = Number(it.price ?? 0);
+    if (Number.isFinite(unit) && unit > 0) {
+      sum += Number(it.amount) * unit;
+    }
+  }
+  return sum;
+}
+
+const est = estimatedTotal([
+  { ticker: 'COF', amount: 100, price: 10 },
+  { ticker: '', amount: 100, price: 1 },
+]);
+check('预估合计忽略残行：1000 而非 1100', est === 1000, { est });
+
+const estAll = estimatedTotal([
+  { ticker: 'COF', amount: 100, price: 10 },
+  { ticker: 'RAT', amount: 10, price: 5 },
+]);
+check('全有效行时预估合计 1050', estAll === 1050, { estAll });
+
 console.log(`\n${pass} 通过, ${fail} 失败`);
 process.exit(fail === 0 ? 0 : 1);

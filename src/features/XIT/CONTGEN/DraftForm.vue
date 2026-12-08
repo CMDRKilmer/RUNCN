@@ -209,11 +209,13 @@ const estimatedTotal = computed(() => {
   if (isLoan.value) {
     return Number(loanAmount.value ?? 0);
   }
+  // 与 output 用同一套有效行判断：ticker 已清空的残行不进合同，也不该出现在预估合计里。
+  // 否则「100 COF × 10」再加一条数量 100、单价 1 的残行，会显示 1100 而合同实际 1000。
   let sum = 0;
-  for (const it of items.value) {
-    const amount = Number(it.amount ?? 0);
+  for (const it of items.value.filter(isValidRow)) {
+    const amount = Number(it.amount);
     const unit = Number(it.price ?? 0);
-    if (Number.isFinite(amount) && Number.isFinite(unit) && amount > 0 && unit > 0) {
+    if (Number.isFinite(unit) && unit > 0) {
       sum += amount * unit;
     }
   }
