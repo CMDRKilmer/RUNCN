@@ -157,6 +157,18 @@ function disableLegacyFleetRouteTriggers(data: {
 // 日期仅供参考，不影响迁移顺序。
 const migrations: MigrationEntry[] = [
   [
+    '08.12.2026 Add opt-in startup user report setting',
+    userData => {
+      // 存量数据没有该字段，回填 false：启动在线上报改为显式 opt-in，
+      // 未主动开启时不在启动阶段向外部服务器发送任何数据。
+      const settings = userData.settings;
+      if (!settings) {
+        return;
+      }
+      settings.reportUserOnStartup ??= false;
+    },
+  ],
+  [
     '04.12.2026 Remove burn-command-column',
     userData => {
       removeFeature(userData, 'burn-command-column');

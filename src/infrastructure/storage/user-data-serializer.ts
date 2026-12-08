@@ -11,8 +11,12 @@ import {
   postSaveUserData,
   resolveApiKey,
 } from './api-key-gateway';
+import { clearStorageSaveError, showStorageSaveError } from './storage-error-banner';
 
 const fileType = 'rp-user-data';
+const SAVE_TIMEOUT_MS = 10_000;
+let nextSaveRequestId = 0;
+let saveQueue: Promise<boolean> = Promise.resolve(true);
 
 export function loadUserData() {
   let loaded = false;
@@ -67,7 +71,9 @@ function watchUserData() {
       }
       if (!saveQueued) {
         setTimeout(() => {
-          void saveUserData();
+          void saveUserData().catch(error => {
+            console.error('refined-prun: Failed to save user data', error);
+          });
           saveQueued = false;
         }, 1000);
         saveQueued = true;
@@ -77,8 +83,17 @@ function watchUserData() {
   );
 }
 
-export async function saveUserData(): Promise<boolean> {
+export function saveUserData(): Promise<boolean> {
+  const requestId = ++nextSaveRequestId;
   const data = deepToRaw(userData);
+  const task = saveQueue
+    .catch(() => false)
+    .then(() => persistUserDataSnapshot(data, requestId));
+  saveQueue = task;
+  return task;
+}
+
+async function persistUserDataSnapshot(data: unknown, requestId: number): Promise<boolean> {
   // The apiKey fields in userData are wrapped ciphertext by default.
   // Pull the plaintext out for any non-empty wrapped key and ship it
   // to the content script in a dedicated, separately-encrypted
@@ -89,44 +104,67 @@ export async function saveUserData(): Promise<boolean> {
     ?.translation?.providerConfigs as Record<string, { apiKey?: string }> | undefined;
   const secretKeys: Record<string, string> = {};
   let hasUnresolvedSecret = false;
-  if (configs !== undefined) {
-    for (const id of Object.keys(configs)) {
-      const config = configs[id];
-      if (config === undefined || typeof config !== 'object' || config === null) {
-        continue;
-      }
-      const wrapped = config.apiKey;
-      if (typeof wrapped !== 'string' || wrapped.length === 0) {
-        continue;
-      }
-      if (!isEncryptedApiKeyValue(wrapped)) {
-        // Plaintext key (e.g. legacy data). Just ship it as-is.
-        secretKeys[id] = wrapped;
-        continue;
-      }
-      const plain = await resolveApiKey(wrapped);
-      if (plain.length > 0) {
-        secretKeys[id] = plain;
-      } else {
-        hasUnresolvedSecret = true;
+  try {
+    if (configs !== undefined) {
+      for (const id of Object.keys(configs)) {
+        const config = configs[id];
+        if (config === undefined || typeof config !== 'object' || config === null) {
+          continue;
+        }
+        const wrapped = config.apiKey;
+        if (typeof wrapped !== 'string' || wrapped.length === 0) {
+          continue;
+        }
+        if (!isEncryptedApiKeyValue(wrapped)) {
+          // Plaintext key (e.g. legacy data). Just ship it as-is.
+          secretKeys[id] = wrapped;
+          continue;
+        }
+        const plain = await resolveApiKey(wrapped);
+        if (plain.length > 0) {
+          secretKeys[id] = plain;
+        } else {
+          hasUnresolvedSecret = true;
+        }
       }
     }
-  }
-  backupUserData(data);
-  const savedUserData = await postSaveUserData(data);
-  if (hasUnresolvedSecret) {
-    console.warn(
-      'refined-prun: Skipping secret keys save because one or more encrypted keys could not be resolved',
-    );
+    const userDataResult = await postSaveUserData(data, SAVE_TIMEOUT_MS);
+    if (!userDataResult.ok) {
+      showStorageSaveError(userDataResult.error ?? 'Unknown storage error');
+      return false;
+    }
+    if (hasUnresolvedSecret) {
+      console.warn(
+        'refined-prun: Skipping secret keys save because one or more encrypted keys could not be resolved',
+      );
+      showStorageSaveError('部分加密 API Key 解密失败，已跳过密钥写入');
+      return false;
+    }
+    if (Object.keys(secretKeys).length > 0) {
+      const secretResult = await postSaveSecretKeys(secretKeys, SAVE_TIMEOUT_MS);
+      if (!secretResult.ok) {
+        showStorageSaveError(secretResult.error ?? 'Unknown storage error');
+        return false;
+      }
+    }
+    if (requestId === nextSaveRequestId) {
+      clearStorageSaveError();
+    }
+    return true;
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    showStorageSaveError(message);
     return false;
+  } finally {
+    // Persist localStorage backup after primary storage settles so a backup
+    // quota failure can never block chrome.storage.local persistence, while
+    // still attempting a best-effort fallback copy when primary save fails.
+    try {
+      backupUserData(data);
+    } catch (error) {
+      console.warn('refined-prun: Failed to save user data backup', error);
+    }
   }
-  if (!savedUserData) {
-    return false;
-  }
-  if (Object.keys(secretKeys).length > 0) {
-    return await postSaveSecretKeys(secretKeys);
-  }
-  return true;
 }
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any

@@ -68,11 +68,13 @@ manifest.browser_specific_settings = {
     // validation warnings, so keep the floor at the Android-introducing version.
     strict_min_version: '142.0',
     // AMO requires this key for new extensions (and eventually for updates).
-    // Declared as "none": the extension collects/transmits no data by itself
-    // (see PRIVACY.md). User-configured opt-in relays/translators connect
-    // directly from the page and are not handled by the extension.
+    // required is "none": no data is collected or transmitted by default.
+    // optional declares the opt-in startup online-user report (disabled by
+    // default in XIT SET; when enabled, sends PrUn username and company code
+    // to prun.kilmer.cn — see PRIVACY.md).
     data_collection_permissions: {
       required: ['none'],
+      optional: ['technicalAndInteraction', 'personallyIdentifyingInfo'],
     },
   },
 };

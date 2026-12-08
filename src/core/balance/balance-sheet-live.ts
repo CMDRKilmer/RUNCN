@@ -44,6 +44,7 @@ function createLiveBalanceSheet(): PartialBalanceSheet {
         inventory: unwrapRefProperties({
           cxListedMaterials: currentAssets.inventory.cxListedMaterials,
           cxInventory: currentAssets.inventory.cxInventoryTotal,
+          shipInventory: currentAssets.inventory.shipInventory,
           materialsInTransit: currentAssets.inventory.materialsInTransit,
           baseInventory: unwrapRefProperties({
             finishedGoods: currentAssets.inventory.finishedGoods,

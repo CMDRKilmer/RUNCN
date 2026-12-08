@@ -106,7 +106,7 @@ const pollCallbacks: PollCallbacks = {
 };
 
 onMounted(() => {
-  // 用户在线上报已迁移到 main.ts 的扩展启动阶段（reportExtensionUserOnStartup），
+  // 用户在线上报位于扩展启动阶段（reportExtensionUserOnStartup，默认关闭，可在 XIT SET 隐私设置中按需开启），
   // 这里只负责会话/轮询初始化。
   if (session.value) {
     setCurrentUser(session.value.user);

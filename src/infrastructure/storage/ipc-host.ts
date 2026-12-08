@@ -154,13 +154,15 @@ export function installStorageIpcHost(options: StorageIpcHostOptions): StorageIp
     if (type === 'rp-save-user-data') {
       const userData = data.userData;
       let ok = true;
+      let errorMessage: string | undefined;
       try {
         await chrome.storage.local.set({ [userDataKey]: userData });
       } catch (error) {
         ok = false;
+        errorMessage = error instanceof Error ? error.message : String(error);
         console.warn('refined-prun: Failed to save user data to storage', error);
       }
-      port.postMessage({ type: 'rp-user-data-saved', requestId, ok });
+      port.postMessage({ type: 'rp-user-data-saved', requestId, ok, error: errorMessage });
       return;
     }
 
@@ -176,16 +178,18 @@ export function installStorageIpcHost(options: StorageIpcHostOptions): StorageIp
         }
       }
       let ok = true;
+      let errorMessage: string | undefined;
       try {
         await withSecretsWriteLock(async () => {
           const encrypted = await encryptSecrets(JSON.stringify(sanitized));
           await chrome.storage.local.set({ [secretKeysKey]: encrypted });
         });
-      } catch {
+      } catch (error) {
         ok = false;
+        errorMessage = error instanceof Error ? error.message : String(error);
         console.warn('refined-prun: Failed to save secret keys to storage');
       }
-      port.postMessage({ type: 'rp-secret-keys-saved', requestId, ok });
+      port.postMessage({ type: 'rp-secret-keys-saved', requestId, ok, error: errorMessage });
       return;
     }
 

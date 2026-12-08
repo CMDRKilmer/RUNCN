@@ -312,11 +312,11 @@ const otherItems = computed(() =>
 
 const fuelTanks = computed(() => sumStoresValue(storagesStore.fuelStores.value));
 
+/** 所有船只货舱的库存价值。停靠中的船也算在内，不只航行中的。 */
 const shipInventory = computed(() => sumStoresValue(storagesStore.getByType('SHIP_STORE')));
 
-const materialsInTransit = computed(() =>
-  sum(shipInventory.value, sumShipmentDeliveries(partnerCurrentConditions)),
-);
+/** 运输合同中已装船、还没送到的那部分货物。 */
+const materialsInTransit = computed(() => sumShipmentDeliveries(partnerCurrentConditions));
 
 const materialsReceivable = computed(() =>
   sum(sumDeliveries(partnerCurrentConditions), sumMaterialsPickup(selfCurrentConditions)),
@@ -328,6 +328,7 @@ export const inventory = {
   cxInventory,
   mmMaterialsTotal,
   cxInventoryTotal,
+  shipInventory,
   materialsInTransit,
   finishedGoods,
   workInProgress,

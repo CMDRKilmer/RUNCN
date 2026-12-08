@@ -6,6 +6,7 @@ import Tooltip from '@src/components/Tooltip.vue';
 import NumberInput from '@src/components/forms/NumberInput.vue';
 import SelectInput from '@src/components/forms/SelectInput.vue';
 import { getResupplyDays } from '@src/core/burn';
+import FleetTabs, { type FleetTabItem } from './FleetTabs.vue';
 import { useChainPlanning } from './use-chain-planning';
 import { useChainLoopPlanning } from './use-chain-loop-planning';
 import { shipLabel, formatFlightDuration } from './chain-format';
@@ -1434,9 +1435,9 @@ const focusedRoute = ref<string>();
 const pendingFocusRoute = ref<{ routeId?: string; naturalId: string }>();
 // 运行中卡片默认全部折叠；仅用户主动展开或刚生成跳转的目标航线展开。
 const expandedRoutes = ref(new Set<string>());
-const chainTabs = computed(() => [
-  { id: 'plan' as const, label: '规划中', count: planTables.value.length },
-  { id: 'running' as const, label: '运行中', count: runningTabItems.value.length },
+const chainTabs = computed<FleetTabItem<'plan' | 'running'>[]>(() => [
+  { id: 'plan', label: '规划中', badge: planTables.value.length },
+  { id: 'running', label: '运行中', badge: runningTabItems.value.length },
 ]);
 
 function isRouteExpanded(key: string) {
@@ -1748,21 +1749,12 @@ function flightTotalText(shipId: string): string {
     <!-- 顶部融合栏右侧控件：子页签切换、分组选择、配置折展与主操作。 -->
     <Teleport v-if="toolbarTarget" :to="toolbarTarget">
       <div :class="$style.fusedControls">
-        <div :class="$style.subSeg" role="tablist" aria-label="产业链环线视图">
-          <button
-            v-for="t in chainTabs"
-            :id="`${subTabIdPrefix}-tab-${t.id}`"
-            :key="t.id"
-            type="button"
-            role="tab"
-            :aria-selected="chainTab === t.id"
-            :aria-controls="`${subTabIdPrefix}-panel`"
-            :class="[$style.subSegBtn, chainTab === t.id && $style.subSegBtnActive]"
-            @click="selectChainTab(t.id)">
-            {{ t.label }}
-            <span :class="$style.subSegCount">{{ t.count }}</span>
-          </button>
-        </div>
+        <FleetTabs
+          :model-value="chainTab"
+          :tabs="chainTabs"
+          :dom-id-prefix="subTabIdPrefix"
+          aria-label="产业链环线视图"
+          @select="selectChainTab" />
 
         <template v-if="chainTab === 'plan'">
           <SelectInput
@@ -1825,7 +1817,7 @@ function flightTotalText(shipId: string): string {
     </Teleport>
 
     <div
-      :id="`${subTabIdPrefix}-panel`"
+      :id="`${subTabIdPrefix}-panel-${chainTab}`"
       ref="content"
       role="tabpanel"
       :aria-labelledby="`${subTabIdPrefix}-tab-${chainTab}`"
@@ -2915,50 +2907,6 @@ function flightTotalText(shipId: string): string {
   gap: 6px;
   flex: 1 1 auto;
   min-width: 0;
-}
-
-.subSeg {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  padding: 2px;
-  border-radius: 6px;
-  border: 1px solid rgba(148, 163, 184, 0.22);
-  background: rgba(128, 128, 128, 0.1);
-}
-
-.subSegBtn {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 2px 8px;
-  border: 1px solid transparent;
-  border-radius: 4px;
-  background: transparent;
-  color: inherit;
-  opacity: 0.72;
-  font: inherit;
-  font-size: 11px;
-  line-height: 16px;
-  cursor: pointer;
-  white-space: nowrap;
-}
-
-.subSegBtn:hover {
-  opacity: 1;
-}
-
-.subSegBtnActive {
-  opacity: 1;
-  font-weight: 600;
-  background: rgba(56, 189, 248, 0.16);
-  border-color: rgba(56, 189, 248, 0.42);
-  color: var(--rp-color-accent-primary, inherit);
-}
-
-.subSegCount {
-  opacity: 0.8;
-  font-variant-numeric: tabular-nums;
 }
 
 .runningTip {

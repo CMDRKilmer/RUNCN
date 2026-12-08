@@ -25,11 +25,33 @@ export function isEncryptedApiKeyValue(value: unknown): boolean {
   return typeof value === 'string' && value.startsWith(ENCRYPTED_API_KEY_PREFIX);
 }
 
+export interface StorageSaveResult {
+  ok: boolean;
+  error?: string;
+}
+
 export interface ApiKeyGateway {
   resolveApiKey: (wrapped: string, timeoutMs?: number) => Promise<string>;
-  postSaveSecretKeys: (secretKeys: Record<string, string>) => Promise<boolean>;
-  postSaveUserData: (userData: unknown) => Promise<boolean>;
+  postSaveSecretKeys: (
+    secretKeys: Record<string, string>,
+    timeoutMs?: number,
+  ) => Promise<StorageSaveResult>;
+  postSaveUserData: (userData: unknown, timeoutMs?: number) => Promise<StorageSaveResult>;
   dispose: () => void;
+}
+
+function toSaveResult(reply: Record<string, unknown> | null): StorageSaveResult {
+  if (reply === null) {
+    return { ok: false, error: 'Timed out waiting for storage save acknowledgement' };
+  }
+  if (reply.ok === false) {
+    const error =
+      typeof reply.error === 'string' && reply.error.length > 0
+        ? reply.error
+        : 'Unknown storage error';
+    return { ok: false, error };
+  }
+  return { ok: true };
 }
 
 export function createApiKeyGateway(
@@ -39,8 +61,8 @@ export function createApiKeyGateway(
   if (nonce.length === 0) {
     return {
       resolveApiKey: async wrapped => (isEncryptedApiKeyValue(wrapped) ? '' : wrapped),
-      postSaveSecretKeys: async () => false,
-      postSaveUserData: async () => false,
+      postSaveSecretKeys: async () => ({ ok: false, error: 'IPC channel is not initialized' }),
+      postSaveUserData: async () => ({ ok: false, error: 'IPC channel is not initialized' }),
       dispose: () => {},
     };
   }
@@ -139,16 +161,16 @@ export function createApiKeyGateway(
       const reply = await sendRequest({ type: 'rp-decrypt-api-key', wrapped }, timeoutMs);
       return typeof reply?.plaintext === 'string' ? reply.plaintext : '';
     },
-    postSaveSecretKeys: async (secretKeys: Record<string, string>) => {
-      const reply = await sendRequest(
-        { type: 'rp-save-secret-keys', secretKeys },
-        DEFAULT_TIMEOUT_MS,
-      );
-      return reply !== null && reply.ok !== false;
+    postSaveSecretKeys: async (
+      secretKeys: Record<string, string>,
+      timeoutMs: number = DEFAULT_TIMEOUT_MS,
+    ) => {
+      const reply = await sendRequest({ type: 'rp-save-secret-keys', secretKeys }, timeoutMs);
+      return toSaveResult(reply);
     },
-    postSaveUserData: async (userData: unknown) => {
-      const reply = await sendRequest({ type: 'rp-save-user-data', userData }, DEFAULT_TIMEOUT_MS);
-      return reply !== null && reply.ok !== false;
+    postSaveUserData: async (userData: unknown, timeoutMs: number = DEFAULT_TIMEOUT_MS) => {
+      const reply = await sendRequest({ type: 'rp-save-user-data', userData }, timeoutMs);
+      return toSaveResult(reply);
     },
     dispose: () => {
       disposed = true;
@@ -174,10 +196,16 @@ export async function resolveApiKey(
 }
 
 // Used by the settings UI to persist a freshly entered API key.
-export async function postSaveSecretKeys(secretKeys: Record<string, string>): Promise<boolean> {
-  return await defaultGateway.postSaveSecretKeys(secretKeys);
+export async function postSaveSecretKeys(
+  secretKeys: Record<string, string>,
+  timeoutMs: number = DEFAULT_TIMEOUT_MS,
+): Promise<StorageSaveResult> {
+  return await defaultGateway.postSaveSecretKeys(secretKeys, timeoutMs);
 }
 
-export async function postSaveUserData(userData: unknown): Promise<boolean> {
-  return await defaultGateway.postSaveUserData(userData);
+export async function postSaveUserData(
+  userData: unknown,
+  timeoutMs: number = DEFAULT_TIMEOUT_MS,
+): Promise<StorageSaveResult> {
+  return await defaultGateway.postSaveUserData(userData, timeoutMs);
 }
