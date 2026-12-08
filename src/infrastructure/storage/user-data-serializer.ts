@@ -83,27 +83,90 @@ function watchUserData() {
   );
 }
 
-export function saveUserData(): Promise<boolean> {
+export interface SaveUserDataOptions {
+  skipSecretKeysSave?: boolean;
+}
+
+export interface ImportUserDataResult {
+  skippedSecretProviders: string[];
+}
+
+export function saveUserData(options?: SaveUserDataOptions): Promise<boolean> {
   const requestId = ++nextSaveRequestId;
   const data = deepToRaw(userData);
-  const task = saveQueue.catch(() => false).then(() => persistUserDataSnapshot(data, requestId));
+  const task = saveQueue
+    .catch(() => false)
+    .then(() => persistUserDataSnapshot(data, requestId, options));
   saveQueue = task;
   return task;
 }
 
-async function persistUserDataSnapshot(data: unknown, requestId: number): Promise<boolean> {
-  // The apiKey fields in userData are wrapped ciphertext by default.
-  // Pull the plaintext out for any non-empty wrapped key and ship it
-  // to the content script in a dedicated, separately-encrypted
-  // message. The main userData blob is persisted with the ciphertext
-  // values unchanged so reads on the next page load are self
-  // contained.
+export async function flushUserDataSaves(): Promise<boolean> {
+  let lastOk = true;
+  let observedId = -1;
+  while (observedId !== nextSaveRequestId) {
+    observedId = nextSaveRequestId;
+    lastOk = await saveQueue;
+  }
+  return lastOk;
+}
+
+function stripApiKeysForStorage(data: unknown): unknown {
+  if (data === null || typeof data !== 'object') {
+    return data;
+  }
+  const root = data as Record<string, unknown>;
+  const settings = root.settings;
+  if (settings === null || typeof settings !== 'object') {
+    return data;
+  }
+  const settingsObj = settings as Record<string, unknown>;
+  const translation = settingsObj.translation;
+  if (translation === null || typeof translation !== 'object') {
+    return data;
+  }
+  const translationObj = translation as Record<string, unknown>;
+  const providerConfigs = translationObj.providerConfigs;
+  if (providerConfigs === null || typeof providerConfigs !== 'object') {
+    return data;
+  }
+  const configsObj = providerConfigs as Record<string, unknown>;
+  const strippedConfigs: Record<string, unknown> = {};
+  for (const id of Object.keys(configsObj)) {
+    const cfg = configsObj[id];
+    if (cfg !== null && typeof cfg === 'object') {
+      strippedConfigs[id] = { ...(cfg as Record<string, unknown>), apiKey: '' };
+    } else {
+      strippedConfigs[id] = cfg;
+    }
+  }
+  return {
+    ...root,
+    settings: {
+      ...settingsObj,
+      translation: {
+        ...translationObj,
+        providerConfigs: strippedConfigs,
+      },
+    },
+  };
+}
+
+async function persistUserDataSnapshot(
+  data: unknown,
+  requestId: number,
+  options?: SaveUserDataOptions,
+): Promise<boolean> {
+  // Persist API keys exclusively via the encrypted rp-secret-keys channel and
+  // strip apiKey fields from the rp-user-data copy so plaintext keys are never
+  // written to rp-user-data. Startup rehydrates apiKey from rp-secret-keys.
+  const skipSecretKeysSave = options?.skipSecretKeysSave === true;
   const configs = (data as { settings?: { translation?: { providerConfigs?: unknown } } })?.settings
     ?.translation?.providerConfigs as Record<string, { apiKey?: string }> | undefined;
   const secretKeys: Record<string, string> = {};
   let hasUnresolvedSecret = false;
   try {
-    if (configs !== undefined) {
+    if (!skipSecretKeysSave && configs !== undefined) {
       for (const id of Object.keys(configs)) {
         const config = configs[id];
         if (config === undefined || typeof config !== 'object' || config === null) {
@@ -114,7 +177,8 @@ async function persistUserDataSnapshot(data: unknown, requestId: number): Promis
           continue;
         }
         if (!isEncryptedApiKeyValue(wrapped)) {
-          // Plaintext key (e.g. legacy data). Just ship it as-is.
+          // Plaintext key (e.g. newly entered or legacy data). Ship via the
+          // encrypted secrets channel only.
           secretKeys[id] = wrapped;
           continue;
         }
@@ -126,23 +190,26 @@ async function persistUserDataSnapshot(data: unknown, requestId: number): Promis
         }
       }
     }
-    const userDataResult = await postSaveUserData(data, SAVE_TIMEOUT_MS);
+    const persistedData = stripApiKeysForStorage(data);
+    const userDataResult = await postSaveUserData(persistedData, SAVE_TIMEOUT_MS);
     if (!userDataResult.ok) {
       showStorageSaveError(userDataResult.error ?? 'Unknown storage error');
       return false;
     }
-    if (hasUnresolvedSecret) {
-      console.warn(
-        'refined-prun: Skipping secret keys save because one or more encrypted keys could not be resolved',
-      );
-      showStorageSaveError('部分加密 API Key 解密失败，已跳过密钥写入');
-      return false;
-    }
-    if (Object.keys(secretKeys).length > 0) {
-      const secretResult = await postSaveSecretKeys(secretKeys, SAVE_TIMEOUT_MS);
-      if (!secretResult.ok) {
-        showStorageSaveError(secretResult.error ?? 'Unknown storage error');
+    if (!skipSecretKeysSave) {
+      if (hasUnresolvedSecret) {
+        console.warn(
+          'refined-prun: Skipping secret keys save because one or more encrypted keys could not be resolved',
+        );
+        showStorageSaveError('部分加密 API Key 解密失败，已跳过密钥写入');
         return false;
+      }
+      if (configs !== undefined) {
+        const secretResult = await postSaveSecretKeys(secretKeys, SAVE_TIMEOUT_MS);
+        if (!secretResult.ok) {
+          showStorageSaveError(secretResult.error ?? 'Unknown storage error');
+          return false;
+        }
       }
     }
     if (requestId === nextSaveRequestId) {
@@ -180,14 +247,70 @@ export function downloadBackup(backup: any, timestamp: number) {
   downloadJson(json, `${fileType}-${timestamp}.json`);
 }
 
-export function importUserData(onSuccess?: () => void) {
+export async function reconcileImportedSecrets(
+  migrated: unknown,
+  currentConfigs?: Record<string, { apiKey?: string }>,
+): Promise<string[]> {
+  const importedConfigs = (
+    migrated as { settings?: { translation?: { providerConfigs?: unknown } } }
+  )?.settings?.translation?.providerConfigs as Record<string, { apiKey?: string }> | undefined;
+  if (importedConfigs === undefined || importedConfigs === null) {
+    return [];
+  }
+  const skippedProviders: string[] = [];
+  for (const id of Object.keys(importedConfigs)) {
+    const cfg = importedConfigs[id];
+    if (cfg === undefined || typeof cfg !== 'object' || cfg === null) {
+      continue;
+    }
+    const wrapped = cfg.apiKey;
+    if (typeof wrapped !== 'string' || !isEncryptedApiKeyValue(wrapped)) {
+      continue;
+    }
+    const plain = await resolveApiKey(wrapped);
+    if (plain.length === 0) {
+      skippedProviders.push(id);
+    }
+  }
+  if (skippedProviders.length > 0) {
+    // Keep existing in-memory credentials intact so neither the import save nor
+    // the debounced watcher overwrites stored secrets with an incomplete table.
+    for (const id of Object.keys(importedConfigs)) {
+      const cfg = importedConfigs[id];
+      if (cfg !== undefined && typeof cfg === 'object' && cfg !== null) {
+        cfg.apiKey = currentConfigs?.[id]?.apiKey ?? '';
+      }
+    }
+    if (currentConfigs !== undefined) {
+      for (const id of Object.keys(currentConfigs)) {
+        const existing = currentConfigs[id];
+        if (
+          existing !== undefined &&
+          typeof existing.apiKey === 'string' &&
+          existing.apiKey.length > 0 &&
+          importedConfigs[id] === undefined
+        ) {
+          importedConfigs[id] = { ...existing };
+        }
+      }
+    }
+  }
+  return skippedProviders;
+}
+
+export function importUserData(onSuccess?: (result: ImportUserDataResult) => void) {
   uploadJson(json => {
     if (json?.type !== fileType) {
       return;
     }
-    const userData = migrateUserData(json.data);
-    applyUserData(userData);
-    onSuccess?.();
+    void (async () => {
+      const migrated = migrateUserData(json.data);
+      const currentConfigs = deepToRaw(userData).settings?.translation?.providerConfigs as
+        Record<string, { apiKey?: string }> | undefined;
+      const skippedSecretProviders = await reconcileImportedSecrets(migrated, currentConfigs);
+      applyUserData(migrated);
+      onSuccess?.({ skippedSecretProviders });
+    })();
   });
 }
 

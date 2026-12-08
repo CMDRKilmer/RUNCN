@@ -15,6 +15,14 @@
 //      `rp-save-secret-keys`, `rp-save-user-data`) travel exclusively
 //      over the authenticated `MessagePort` with `nonce` attached, so
 //      plaintext keys never appear on `window.postMessage`.
+//
+// Threat boundary: `window.postMessage` is the only standard MV3 channel
+// for transferring a `MessagePort` between MAIN and ISOLATED worlds. The
+// content script intercepts `rp-ipc-connect` in capture phase at
+// `document_start` with `stopImmediatePropagation()` to block passive
+// page `message` listeners, but active MAIN-world XSS is outside this
+// boundary because the extension UI and translation fetches themselves
+// execute in the MAIN world.
 
 import { consumeIpcNonce } from '@src/infrastructure/shell/config';
 

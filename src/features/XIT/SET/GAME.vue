@@ -13,6 +13,7 @@ import { initialUserData, userData } from '@src/store/user-data';
 import {
   downloadBackup,
   exportUserData,
+  flushUserDataSaves,
   importUserData,
   resetUserData,
   restoreBackup,
@@ -162,28 +163,63 @@ function confirmResetSidebar(ev: Event) {
 const SAVE_ERROR_MESSAGE = '保存失败，待保存的更改已保留，已取消自动重载，请重试。';
 const saveError = ref('');
 const saveErrorSection = ref<'import' | 'backup' | 'reset' | null>(null);
+const importWarning = ref('');
+const isSaving = ref(false);
 
-async function saveAndReload(section: 'import' | 'backup' | 'reset') {
-  saveError.value = '';
-  saveErrorSection.value = null;
-  if (!(await saveUserData())) {
-    saveError.value = SAVE_ERROR_MESSAGE;
-    saveErrorSection.value = section;
-    return;
-  }
+function reloadPage() {
   window.location.reload();
 }
 
+async function saveAndReload(
+  section: 'import' | 'backup' | 'reset',
+  options?: { skipSecretKeysSave?: boolean; skippedSecretProviders?: string[] },
+) {
+  isSaving.value = true;
+  saveError.value = '';
+  saveErrorSection.value = null;
+  importWarning.value = '';
+  try {
+    const saved = await saveUserData(
+      options?.skipSecretKeysSave ? { skipSecretKeysSave: true } : undefined,
+    );
+    if (!saved || !(await flushUserDataSaves())) {
+      saveError.value = SAVE_ERROR_MESSAGE;
+      saveErrorSection.value = section;
+      return;
+    }
+    const skipped = options?.skippedSecretProviders ?? [];
+    if (section === 'import' && skipped.length > 0) {
+      importWarning.value = `普通设置已导入并保存，以下服务的旧会话 API Key 无法解密未导入（已保留当前已保存的密钥）：${skipped.join('、')}。请点击重载页面生效，或在翻译设置中重新填写。`;
+      return;
+    }
+    window.location.reload();
+  } finally {
+    isSaving.value = false;
+  }
+}
+
 function importUserDataAndReload() {
-  importUserData(async () => {
-    await saveAndReload('import');
+  if (isSaving.value) {
+    return;
+  }
+  importUserData(result => {
+    void saveAndReload('import', {
+      skipSecretKeysSave: result.skippedSecretProviders.length > 0,
+      skippedSecretProviders: result.skippedSecretProviders,
+    });
   });
 }
 
 async function restoreBackupAndReload(ev: Event, backup: UserDataBackup) {
+  if (isSaving.value) {
+    return;
+  }
   showConfirmationOverlay(
     ev,
     async () => {
+      if (isSaving.value) {
+        return;
+      }
       restoreBackup(backup);
       await saveAndReload('backup');
     },
@@ -198,7 +234,13 @@ function confirmDeleteBackup(ev: Event, backup: UserDataBackup) {
 }
 
 function confirmResetAllData(ev: Event) {
+  if (isSaving.value) {
+    return;
+  }
   showConfirmationOverlay(ev, async () => {
+    if (isSaving.value) {
+      return;
+    }
     resetUserData();
     await saveAndReload('reset');
   });
@@ -321,10 +363,16 @@ function openDesktopNotifications() {
   <SectionHeader>导入/导出</SectionHeader>
   <form>
     <Commands>
-      <PrunButton primary @click="importUserDataAndReload">导入用户数据</PrunButton>
+      <PrunButton primary :disabled="isSaving" @click="importUserDataAndReload">
+        导入用户数据
+      </PrunButton>
       <PrunButton primary @click="exportUserData">导出用户数据</PrunButton>
     </Commands>
   </form>
+  <div v-if="importWarning.length > 0" :class="$style.importWarning">
+    <div>{{ importWarning }}</div>
+    <PrunButton primary @click="reloadPage">立即重载</PrunButton>
+  </div>
   <div v-if="saveErrorSection === 'import' && saveError.length > 0" :class="$style.saveError">
     {{ saveError }}
   </div>
@@ -338,7 +386,12 @@ function openDesktopNotifications() {
         <PrunButton primary @click="downloadBackup(backup.data, backup.timestamp)">
           导出
         </PrunButton>
-        <PrunButton primary @click="restoreBackupAndReload($event, backup.data)"> 恢复 </PrunButton>
+        <PrunButton
+          primary
+          :disabled="isSaving"
+          @click="restoreBackupAndReload($event, backup.data)">
+          恢复
+        </PrunButton>
         <PrunButton danger @click="confirmDeleteBackup($event, backup)">删除</PrunButton>
       </Commands>
     </form>
@@ -349,7 +402,7 @@ function openDesktopNotifications() {
   <SectionHeader>危险区域</SectionHeader>
   <form>
     <Commands>
-      <PrunButton danger @click="confirmResetAllData">重置所有数据</PrunButton>
+      <PrunButton danger :disabled="isSaving" @click="confirmResetAllData">重置所有数据</PrunButton>
     </Commands>
   </form>
   <div v-if="saveErrorSection === 'reset' && saveError.length > 0" :class="$style.saveError">
@@ -398,5 +451,16 @@ function openDesktopNotifications() {
   color: rgb(217, 83, 79);
   font-size: 12px;
   padding: 4px 0;
+}
+
+.importWarning {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  color: #d9822b;
+  font-size: 12px;
+  line-height: 1.5;
+  padding: 6px 0;
 }
 </style>

@@ -133,6 +133,24 @@ export async function loadStoredSecrets(
       });
     } catch {
       console.warn('refined-prun: Failed to migrate legacy encrypted secret keys');
+      // Re-verify storage before returning the initial v1 snapshot so a lock timeout
+      // cannot replay superseded keys if another tab already migrated or updated them.
+      try {
+        const latest = await chrome.storage.local.get(secretKeysKey);
+        const current = latest[secretKeysKey];
+        if (current === undefined) {
+          resolvedKeys = {};
+        } else if (
+          !isEncryptedSecretBlob(current) ||
+          !needsSecretMigration(current) ||
+          current.ct !== storedSecrets.ct
+        ) {
+          const latestKeys = await decryptSecretMap(current, legacyExtensionId);
+          resolvedKeys = latestKeys ?? {};
+        }
+      } catch {
+        resolvedKeys = {};
+      }
     }
   }
 
@@ -196,6 +214,10 @@ export function installStorageIpcHost(options: StorageIpcHostOptions): StorageIp
       let errorMessage: string | undefined;
       try {
         await withSecretsWriteLock(async () => {
+          if (Object.keys(sanitized).length === 0) {
+            await chrome.storage.local.remove(secretKeysKey);
+            return;
+          }
           const encrypted = await encryptSecrets(JSON.stringify(sanitized));
           await chrome.storage.local.set({ [secretKeysKey]: encrypted });
         });
@@ -247,6 +269,7 @@ export function installStorageIpcHost(options: StorageIpcHostOptions): StorageIp
     if (e.ports.length !== 1) {
       return;
     }
+    e.stopImmediatePropagation();
     const candidatePort = e.ports[0];
     candidatePort.onmessage = (authEvent: MessageEvent) => {
       if (disposed || authenticatedPort !== null) {
@@ -266,7 +289,7 @@ export function installStorageIpcHost(options: StorageIpcHostOptions): StorageIp
         return;
       }
       authenticatedPort = candidatePort;
-      window.removeEventListener('message', onWindowMessage);
+      window.removeEventListener('message', onWindowMessage, true);
       candidatePort.onmessage = (portEvent: MessageEvent) => {
         void handleAuthenticatedMessage(candidatePort, portEvent);
       };
@@ -274,12 +297,12 @@ export function installStorageIpcHost(options: StorageIpcHostOptions): StorageIp
     };
   };
 
-  window.addEventListener('message', onWindowMessage);
+  window.addEventListener('message', onWindowMessage, true);
 
   return {
     dispose: () => {
       disposed = true;
-      window.removeEventListener('message', onWindowMessage);
+      window.removeEventListener('message', onWindowMessage, true);
       if (authenticatedPort !== null) {
         authenticatedPort.close();
         authenticatedPort = null;
