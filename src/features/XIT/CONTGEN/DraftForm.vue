@@ -174,11 +174,15 @@ function addItem() {
 }
 
 function removeItem(index: number) {
+  // 至少保留一行：只剩一行时清空它而不是删掉，同时给一句明确反馈——
+  // 否则玩家点了没反应，会以为是按钮坏了。
   if (items.value.length <= 1) {
     items.value = [{ ticker: '', amount: 0, price: 0 }];
+    importStatus.value = { kind: 'warn', message: '至少保留一行，已清空该行内容。' };
     return;
   }
   items.value.splice(index, 1);
+  importStatus.value = null;
 }
 
 function resetItems() {
@@ -813,10 +817,14 @@ function applyTotalPrice() {
                 <span v-if="isBuyOrSell" :class="[$style.subtotal, hub.muted]">
                   {{ rowSubtotal(item) }}
                 </span>
+                <!-- 只用 aria-disabled 标记不可用，不加原生 disabled：disabled 的按钮不派发
+                     mouseenter，气泡提示永远不会出现，玩家只看到一个变灰的 × ，以为是故障。
+                     这里保留可点击，点了由 removeItem 拦下并说明原因。 -->
                 <button
+                  v-floating-tip="items.length <= 1 ? '至少保留一行' : '删除这一行'"
                   type="button"
-                  :class="$style.removeBtn"
-                  :disabled="items.length <= 1"
+                  :class="[$style.removeBtn, items.length <= 1 && $style.removeBtnDisabled]"
+                  :aria-disabled="items.length <= 1"
                   :aria-label="`删除第 ${idx + 1} 行`"
                   @click="removeItem(idx)">
                   ×
@@ -1139,12 +1147,13 @@ function applyTotalPrice() {
   line-height: 1;
 }
 
-.removeBtn:hover:not(:disabled) {
+.removeBtn:hover:not(.removeBtnDisabled) {
   border-color: var(--rp-color-red, #d9534f);
   color: var(--rp-color-red, #d9534f);
 }
 
-.removeBtn:disabled {
+/* 视觉上等同于禁用，但仍接收指针事件，好让「至少保留一行」的气泡提示能显示出来。 */
+.removeBtnDisabled {
   opacity: 0.35;
   cursor: not-allowed;
 }
