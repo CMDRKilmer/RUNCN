@@ -818,10 +818,9 @@ function applyTotalPrice() {
                   {{ rowSubtotal(item) }}
                 </span>
                 <!-- 只用 aria-disabled 标记不可用，不加原生 disabled：disabled 的按钮不派发
-                     mouseenter，气泡提示永远不会出现，玩家只看到一个变灰的 × ，以为是故障。
-                     这里保留可点击，点了由 removeItem 拦下并说明原因。 -->
+                     pointer 事件，玩家点了完全没反应会以为是故障。这里保留可点击，
+                     点了由 removeItem 拦下并在表单底部说明原因。 -->
                 <button
-                  v-floating-tip="items.length <= 1 ? '至少保留一行' : '删除这一行'"
                   type="button"
                   :class="[$style.removeBtn, items.length <= 1 && $style.removeBtnDisabled]"
                   :aria-disabled="items.length <= 1"
