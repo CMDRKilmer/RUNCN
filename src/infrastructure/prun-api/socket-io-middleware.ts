@@ -117,13 +117,23 @@ export default function socketIOMiddleware<T>(middleware: Middleware<T>) {
     construct(target: typeof XMLHttpRequest) {
       const xhr = new target();
       let data = '';
+      let isSocketIORequest = false;
 
-      return new Proxy(xhr, {
+      const proxy = new Proxy(xhr, {
         get(target, prop) {
-          if (prop === 'responseText' && data) {
+          if (prop === 'responseText' && data !== '') {
             return data;
           }
           const value = Reflect.get(target, prop);
+          if (prop === 'open' && typeof value === 'function') {
+            return function (...args: Parameters<XMLHttpRequest['open']>) {
+              data = '';
+              const url = args[1];
+              const rawUrl = url instanceof URL ? url.href : typeof url === 'string' ? url : '';
+              isSocketIORequest = isSocketIOPollingUrl(rawUrl);
+              return value.apply(target, args);
+            };
+          }
           if (typeof value === 'function') {
             return value.bind(target);
           }
@@ -131,22 +141,60 @@ export default function socketIOMiddleware<T>(middleware: Middleware<T>) {
         },
         set(target, prop, value) {
           if (prop === 'onreadystatechange') {
-            target.onreadystatechange = async () => {
-              if (target.readyState === 4 && target.status === 200) {
-                data = await processMessage(target.responseText, middleware);
+            if (typeof value !== 'function') {
+              return Reflect.set(target, prop, value);
+            }
+            target.onreadystatechange = async (ev: Event) => {
+              if (
+                target.readyState === 4 &&
+                target.status === 200 &&
+                (target.responseType === '' || target.responseType === 'text') &&
+                (isSocketIORequest || isSocketIOPollingUrl(target.responseURL))
+              ) {
+                try {
+                  const responseText = target.responseText;
+                  const processed = await processMessage(responseText, middleware);
+                  if (processed !== responseText) {
+                    data = processed;
+                  }
+                } catch (error) {
+                  console.error(error);
+                }
               }
-              value();
+              value.call(proxy, ev);
             };
             return true;
           }
           return Reflect.set(target, prop, value);
         },
       });
+
+      return proxy;
     },
   });
 }
 
+function isSocketIOPollingUrl(rawUrl: string) {
+  if (rawUrl === '') {
+    return false;
+  }
+  try {
+    const base =
+      typeof location !== 'undefined' ? location.href : 'https://apex.prosperousuniverse.com/';
+    const url = new URL(rawUrl, base);
+    const hasSocketIOPath = /(?:^|\/)socket\.io(?:\/|$)/i.test(url.pathname);
+    const isPollingQuery =
+      url.searchParams.get('transport') === 'polling' && url.searchParams.has('EIO');
+    return hasSocketIOPath || isPollingQuery;
+  } catch {
+    return false;
+  }
+}
+
 async function processMessage<T>(data: string, middleware: Middleware<T>) {
+  if (typeof data !== 'string' || data.length === 0) {
+    return data;
+  }
   const engineIOPackets = decodePayload(data);
   const rewrite = await Promise.all(
     engineIOPackets.map(packet => processEngineIOPacket(packet, middleware)),
@@ -155,7 +203,7 @@ async function processMessage<T>(data: string, middleware: Middleware<T>) {
 }
 
 async function processEngineIOPacket<T>(packet: EIOPacket, middleware: Middleware<T>) {
-  if (packet.type !== 'message') {
+  if (packet.type !== 'message' || typeof packet.data !== 'string' || packet.data.length === 0) {
     return false;
   }
 
@@ -165,8 +213,11 @@ async function processEngineIOPacket<T>(packet: EIOPacket, middleware: Middlewar
     return false;
   }
 
-  const data = decodedPacket.data;
-  if (decodedPacket.type === 0) {
+  if (decodedPacket.type === PacketType.CONNECT) {
+    // Valid Socket.IO CONNECT packets never carry a numeric ack id (e.g. "404" decodes as id: 4).
+    if (decodedPacket.id !== undefined) {
+      return false;
+    }
     try {
       middleware.onOpen();
     } catch (error) {
@@ -175,11 +226,17 @@ async function processEngineIOPacket<T>(packet: EIOPacket, middleware: Middlewar
     return false;
   }
 
-  const payload = data[1];
-  if (decodedPacket.type !== 2 || data[0] !== 'event' || payload === undefined) {
+  const data = decodedPacket.data;
+  if (
+    decodedPacket.type !== PacketType.EVENT ||
+    !Array.isArray(data) ||
+    data[0] !== 'event' ||
+    data[1] === undefined
+  ) {
     return false;
   }
 
+  const payload = data[1];
   let rewrite: boolean;
   try {
     rewrite = await middleware.onMessage(payload);
@@ -210,10 +267,17 @@ function encodeSIOPacket(packet: SIOPacket) {
 }
 
 function decodeSIOPacket(data: unknown) {
+  if (typeof data !== 'string' || data.length === 0) {
+    return undefined;
+  }
   const decoder = new Decoder();
   let decodedPacket: SIOPacket | undefined;
   decoder.on('decoded', x => (decodedPacket = x));
-  decoder.add(data);
+  try {
+    decoder.add(data);
+  } catch {
+    return undefined;
+  }
   return decodedPacket;
 }
 
