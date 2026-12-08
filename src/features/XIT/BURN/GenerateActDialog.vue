@@ -249,13 +249,14 @@ const packageName = computed(() => {
 const cargoCapacity = computed(() => {
   if (selectedShip.value) {
     const shipStore = storagesStore.getById(selectedShip.value.storeId);
-    if (shipStore) {
-      return {
-        weight: Math.max(0, shipStore.weightCapacity - shipStore.weightLoad),
-        volume: Math.max(0, shipStore.volumeCapacity - shipStore.volumeLoad),
-        isPartial: shipStore.weightLoad > 0 || shipStore.volumeLoad > 0,
-      };
+    if (!shipStore) {
+      return undefined;
     }
+    return {
+      weight: Math.max(0, shipStore.weightCapacity - shipStore.weightLoad),
+      volume: Math.max(0, shipStore.volumeCapacity - shipStore.volumeLoad),
+      isPartial: shipStore.weightLoad > 0 || shipStore.volumeLoad > 0,
+    };
   }
   const box = boxSize.value ? boxSizes[boxSize.value] : undefined;
   if (box) {
@@ -263,6 +264,10 @@ const cargoCapacity = computed(() => {
   }
   return undefined;
 });
+
+const shipStoreMissing = computed(
+  () => selectedShip.value !== null && cargoCapacity.value === undefined,
+);
 
 const loadResult = computed(() => {
   const raw = calcLoadAmounts(effectiveDays.value ?? 0);
@@ -288,11 +293,7 @@ const boxLoad = computed(() => {
   }
   const { weight, volume } = loadResult.value;
   const label = cap.isPartial ? '剩余舱容占用：' : '货箱占用：';
-  return (
-    `${label}` +
-    `${fixed01(weight)}/${fixed01(cap.weight)} t · ` +
-    `${fixed01(volume)}/${fixed01(cap.volume)} m³`
-  );
+  return `${label}${fixed01(weight)}/${fixed01(cap.weight)} t · ${fixed01(volume)}/${fixed01(cap.volume)} m³`;
 });
 
 // Preview: total volume and weight.
@@ -322,7 +323,7 @@ function onPreviewClick() {
 }
 
 function onGenerateClick() {
-  if (effectiveDays.value === undefined) {
+  if (effectiveDays.value === undefined || shipStoreMissing.value) {
     return;
   }
   if (days.value <= 0) {
@@ -504,6 +505,7 @@ function onGenerateClick() {
         <span v-if="boxSize && eligibleShips.length === 0" :class="$style.shipHint">
           没有符合条件的飞船
         </span>
+        <span v-else-if="shipStoreMissing" :class="$style.shipHint">等待飞船仓储数据</span>
       </Active>
       <Active label="打开航行控制" tooltip="转移完成后自动打开 SFC 并输入目的地。">
         <ToggleButton v-model="openSfc">打开航行控制</ToggleButton>
@@ -523,7 +525,10 @@ function onGenerateClick() {
         <span>{{ packageName }}</span>
       </Active>
       <Commands>
-        <PrunButton primary :disabled="effectiveDays === undefined" @click="onGenerateClick"
+        <PrunButton
+          primary
+          :disabled="effectiveDays === undefined || shipStoreMissing"
+          @click="onGenerateClick"
           >生成</PrunButton
         >
         <PrunButton primary @click="onPreviewClick">

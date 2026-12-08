@@ -33,6 +33,11 @@ const exclusions = ref(group.exclusions?.join(', ') ?? '');
 
 const useBaseInventory = ref(group.useBaseInv ?? true);
 const limitToStorage = ref(group.limitToStorage ?? false);
+const limitToCargo = ref(group.cargoWeight !== undefined && group.cargoVolume !== undefined);
+const cargoWeight = ref(group.cargoWeight ?? 0);
+const cargoVolume = ref(group.cargoVolume ?? 0);
+const cargoWeightError = ref(false);
+const cargoVolumeError = ref(false);
 
 const workforceOnly = ref(group.consumablesOnly ?? false);
 
@@ -42,6 +47,10 @@ function validate() {
   isValid &&= !planetError.value;
   daysError.value = days.value <= 0;
   isValid &&= !daysError.value;
+  cargoWeightError.value = limitToCargo.value && cargoWeight.value < 0;
+  isValid &&= !cargoWeightError.value;
+  cargoVolumeError.value = limitToCargo.value && cargoVolume.value < 0;
+  isValid &&= !cargoVolumeError.value;
   return isValid;
 }
 
@@ -54,6 +63,10 @@ function save() {
     .filter(x => x !== undefined);
   group.useBaseInv = useBaseInventory.value;
   group.limitToStorage = limitToStorage.value;
+  if (limitToCargo.value) {
+    group.cargoWeight = cargoWeight.value;
+    group.cargoVolume = cargoVolume.value;
+  }
   group.consumablesOnly = workforceOnly.value;
 }
 
@@ -69,6 +82,25 @@ defineExpose({ validate, save });
   </Active>
   <Active label="按限仓购买" tooltip="开启时，按执行时的基地仓储上限计算补给量。">
     <RadioItem v-model="limitToStorage">按限仓购买</RadioItem>
+  </Active>
+  <Active label="按舱容填满" tooltip="开启时，在需求范围内按指定舱容上限贪心填满。">
+    <RadioItem v-model="limitToCargo">按舱容填满</RadioItem>
+  </Active>
+  <Active
+    v-if="limitToCargo"
+    label="舱容重量 (t)"
+    tooltip="装船可用重量上限（吨）。"
+    tooltip-position="top"
+    :error="cargoWeightError">
+    <NumberInput v-model="cargoWeight" />
+  </Active>
+  <Active
+    v-if="limitToCargo"
+    label="舱容体积 (m³)"
+    tooltip="装船可用体积上限（立方米）。"
+    tooltip-position="top"
+    :error="cargoVolumeError">
+    <NumberInput v-model="cargoVolume" />
   </Active>
   <Active label="材料排除" tooltip="要从组中排除的材料。用逗号分隔材料代码。">
     <TextInput v-model="exclusions" />
