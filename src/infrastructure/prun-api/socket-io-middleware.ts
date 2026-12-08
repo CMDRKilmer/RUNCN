@@ -195,13 +195,19 @@ export default function socketIOMiddleware<T>(middleware: Middleware<T>) {
               return Reflect.set(target, prop, value);
             }
             target.onreadystatechange = (ev: Event) => {
-              const proxiedEvent = createProxiedEvent(ev, target, proxy);
               if (
                 target.readyState === 4 &&
                 target.status === 200 &&
                 isTextResponseType(target.responseType) &&
                 (state.isSocketIORequest || isSocketIOPollingUrl(target.responseURL))
               ) {
+                let isDeferredCallbackActive = false;
+                const proxiedEvent = createProxiedEvent(
+                  ev,
+                  target,
+                  proxy,
+                  () => isDeferredCallbackActive,
+                );
                 const currentRequestId = state.requestId;
                 void (async () => {
                   try {
@@ -225,15 +231,18 @@ export default function socketIOMiddleware<T>(middleware: Middleware<T>) {
                       return;
                     }
                   }
+                  isDeferredCallbackActive = true;
                   try {
                     value.call(proxy, proxiedEvent);
                   } catch (error) {
                     console.error(error);
+                  } finally {
+                    isDeferredCallbackActive = false;
                   }
                 })();
                 return;
               }
-              value.call(proxy, proxiedEvent);
+              value.call(proxy, createProxiedEvent(ev, target, proxy));
             };
             return true;
           }
@@ -252,12 +261,22 @@ function createProxiedEvent(
   ev: Event | null | undefined,
   target: XMLHttpRequest,
   proxy: XMLHttpRequest,
+  isDeferredActive?: () => boolean,
 ) {
   if (ev === null || ev === undefined || typeof ev !== 'object') {
     return ev;
   }
+  // Native DOM dispatch clears currentTarget to null once the synchronous listener returns.
+  const capturedCurrentTarget = ev.currentTarget === target ? proxy : undefined;
   return new Proxy(ev, {
     get(eventTarget, prop) {
+      if (
+        prop === 'currentTarget' &&
+        capturedCurrentTarget !== undefined &&
+        isDeferredActive?.() === true
+      ) {
+        return capturedCurrentTarget;
+      }
       const value = Reflect.get(eventTarget, prop);
       if (
         (prop === 'target' || prop === 'currentTarget' || prop === 'srcElement') &&
