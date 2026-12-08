@@ -86,9 +86,7 @@ function watchUserData() {
 export function saveUserData(): Promise<boolean> {
   const requestId = ++nextSaveRequestId;
   const data = deepToRaw(userData);
-  const task = saveQueue
-    .catch(() => false)
-    .then(() => persistUserDataSnapshot(data, requestId));
+  const task = saveQueue.catch(() => false).then(() => persistUserDataSnapshot(data, requestId));
   saveQueue = task;
   return task;
 }

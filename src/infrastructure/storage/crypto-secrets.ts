@@ -22,6 +22,7 @@ const LEGACY_SALT = 'refined-prun-translation-secrets-v1';
 const CURRENT_VERSION = 2;
 const DEVICE_SECRET_STORAGE_KEY = 'rp-secret-kdf-key';
 const DEVICE_SECRET_LOCK_NAME = 'refined-prun:secret-kdf-init';
+const DEVICE_SECRET_LOCK_TIMEOUT_MS = 5_000;
 const DEVICE_SECRET_VERSION = 1;
 const DEVICE_SECRET_BYTES = 32;
 const SALT_BYTES = 16;
@@ -65,11 +66,24 @@ function isDeviceSecretEnvelope(value: unknown): value is DeviceSecretEnvelope {
   return v === DEVICE_SECRET_VERSION && typeof k === 'string' && k.length > 0;
 }
 
-async function withOriginLock<T>(name: string, fn: () => Promise<T>): Promise<T> {
+async function withOriginLock<T>(
+  name: string,
+  fn: () => Promise<T>,
+  timeoutMs: number = DEVICE_SECRET_LOCK_TIMEOUT_MS,
+): Promise<T> {
   const locks =
     typeof navigator !== 'undefined' ? (navigator.locks as LockManager | undefined) : undefined;
   if (locks !== undefined && typeof locks.request === 'function') {
-    return await locks.request(name, fn);
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      return await locks.request(name, { signal: controller.signal }, async () => {
+        clearTimeout(timer);
+        return await fn();
+      });
+    } finally {
+      clearTimeout(timer);
+    }
   }
   return await fn();
 }

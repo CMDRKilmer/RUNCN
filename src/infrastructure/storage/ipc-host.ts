@@ -20,12 +20,29 @@ import { decryptWithSessionKey } from './session-key';
 const ENCRYPTED_API_KEY_PREFIX = '__rpenc__:';
 const IPC_NONCE_BYTES = 32;
 const SECRET_WRITE_LOCK_NAME = 'refined-prun:secret-migration';
+const SECRET_LOCK_TIMEOUT_MS = 5_000;
 
-async function withSecretsWriteLock<T>(fn: () => Promise<T>): Promise<T> {
+async function withSecretsWriteLock<T>(
+  fn: () => Promise<T>,
+  timeoutMs: number = SECRET_LOCK_TIMEOUT_MS,
+): Promise<T> {
   const locks =
     typeof navigator !== 'undefined' ? (navigator.locks as LockManager | undefined) : undefined;
   if (locks !== undefined && typeof locks.request === 'function') {
-    return await locks.request(SECRET_WRITE_LOCK_NAME, fn);
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      return await locks.request(
+        SECRET_WRITE_LOCK_NAME,
+        { signal: controller.signal },
+        async () => {
+          clearTimeout(timer);
+          return await fn();
+        },
+      );
+    } finally {
+      clearTimeout(timer);
+    }
   }
   return await fn();
 }
@@ -112,9 +129,7 @@ export async function loadStoredSecrets(
           return;
         }
         const latestKeys = await decryptSecretMap(current, legacyExtensionId);
-        if (latestKeys !== null) {
-          resolvedKeys = latestKeys;
-        }
+        resolvedKeys = latestKeys ?? {};
       });
     } catch {
       console.warn('refined-prun: Failed to migrate legacy encrypted secret keys');
