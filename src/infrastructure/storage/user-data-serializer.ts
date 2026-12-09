@@ -133,6 +133,7 @@ export interface SaveUserDataOptions {
 
 export interface ImportUserDataResult {
   skippedSecretProviders: string[];
+  hasValidImportedSecrets: boolean;
 }
 
 export function saveUserData(options?: SaveUserDataOptions): Promise<boolean> {
@@ -321,14 +322,15 @@ export async function restoreBackup(backup: any): Promise<ImportUserDataResult |
   const migrated = migrateUserData(cloneUserData(backup));
   const currentConfigs = deepToRaw(userData).settings?.translation?.providerConfigs as
     Record<string, { apiKey?: string }> | undefined;
-  const skippedSecretProviders = await reconcileImportedSecrets(migrated, currentConfigs, {
-    preserveExistingWhenEmpty: true,
-  });
+  const { skippedSecretProviders, hasValidImportedSecrets } =
+    await reconcileImportedSecretsDetailed(migrated, currentConfigs, {
+      preserveExistingWhenEmpty: true,
+    });
   if (restoreEpoch !== userDataMutationEpoch) {
     return null;
   }
   applyUserData(migrated);
-  return { skippedSecretProviders };
+  return { skippedSecretProviders, hasValidImportedSecrets };
 }
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -340,19 +342,19 @@ export function downloadBackup(backup: any, timestamp: number) {
   downloadJson(json, `${fileType}-${timestamp}.json`);
 }
 
-export async function reconcileImportedSecrets(
+async function reconcileImportedSecretsDetailed(
   migrated: unknown,
   currentConfigs?: Record<string, { apiKey?: string }>,
   options?: { preserveExistingWhenEmpty?: boolean },
-): Promise<string[]> {
+): Promise<ImportUserDataResult> {
   const importedConfigs = (
     migrated as { settings?: { translation?: { providerConfigs?: unknown } } }
   )?.settings?.translation?.providerConfigs as Record<string, { apiKey?: string }> | undefined;
   if (importedConfigs === undefined || importedConfigs === null) {
-    return [];
+    return { skippedSecretProviders: [], hasValidImportedSecrets: false };
   }
   const skippedProviders: string[] = [];
-  let hasAnyNonEmptyImportedKey = false;
+  let hasValidImportedSecrets = false;
   for (const id of Object.keys(importedConfigs)) {
     const cfg = importedConfigs[id];
     if (cfg === undefined || typeof cfg !== 'object' || cfg === null) {
@@ -362,13 +364,15 @@ export async function reconcileImportedSecrets(
     if (typeof wrapped !== 'string' || wrapped.length === 0) {
       continue;
     }
-    hasAnyNonEmptyImportedKey = true;
     if (!isEncryptedApiKeyValue(wrapped)) {
+      hasValidImportedSecrets = true;
       continue;
     }
     const plain = await resolveApiKey(wrapped);
     if (plain.length === 0) {
       skippedProviders.push(id);
+    } else {
+      hasValidImportedSecrets = true;
     }
   }
   if (skippedProviders.length > 0) {
@@ -384,23 +388,34 @@ export async function reconcileImportedSecrets(
       for (const id of Object.keys(currentConfigs)) {
         const existing = currentConfigs[id];
         if (
-          existing !== undefined &&
-          typeof existing.apiKey === 'string' &&
-          existing.apiKey.length > 0 &&
-          importedConfigs[id] === undefined
+          existing === undefined ||
+          typeof existing.apiKey !== 'string' ||
+          existing.apiKey.length === 0
         ) {
+          continue;
+        }
+        const target = importedConfigs[id];
+        if (target === undefined) {
           importedConfigs[id] = { ...existing };
+        } else if (
+          options?.preserveExistingWhenEmpty === true &&
+          !hasValidImportedSecrets &&
+          typeof target === 'object' &&
+          target !== null &&
+          (typeof target.apiKey !== 'string' || target.apiKey.length === 0)
+        ) {
+          target.apiKey = existing.apiKey;
         }
       }
     }
   } else if (
     options?.preserveExistingWhenEmpty === true &&
-    !hasAnyNonEmptyImportedKey &&
+    !hasValidImportedSecrets &&
     currentConfigs !== undefined
   ) {
-    // Sanitized localStorage backups have all apiKey fields stripped. Preserve
-    // the current session's credentials so restoring a backup does not treat
-    // stripped fields as an explicit user request to delete stored keys.
+    // Sanitized backups / exported backup files have all apiKey fields stripped.
+    // Preserve the current session's credentials so restoring or importing them
+    // does not treat stripped fields as an explicit request to delete stored keys.
     for (const id of Object.keys(currentConfigs)) {
       const existing = currentConfigs[id];
       if (
@@ -418,7 +433,20 @@ export async function reconcileImportedSecrets(
       }
     }
   }
-  return skippedProviders;
+  return { skippedSecretProviders: skippedProviders, hasValidImportedSecrets };
+}
+
+export async function reconcileImportedSecrets(
+  migrated: unknown,
+  currentConfigs?: Record<string, { apiKey?: string }>,
+  options?: { preserveExistingWhenEmpty?: boolean },
+): Promise<string[]> {
+  const { skippedSecretProviders } = await reconcileImportedSecretsDetailed(
+    migrated,
+    currentConfigs,
+    options,
+  );
+  return skippedSecretProviders;
 }
 
 export function importUserData(onSuccess?: (result: ImportUserDataResult) => void) {
@@ -436,12 +464,15 @@ export function importUserData(onSuccess?: (result: ImportUserDataResult) => voi
         const migrated = migrateUserData(cloneUserData(json.data));
         const currentConfigs = deepToRaw(userData).settings?.translation?.providerConfigs as
           Record<string, { apiKey?: string }> | undefined;
-        const skippedSecretProviders = await reconcileImportedSecrets(migrated, currentConfigs);
+        const { skippedSecretProviders, hasValidImportedSecrets } =
+          await reconcileImportedSecretsDetailed(migrated, currentConfigs, {
+            preserveExistingWhenEmpty: true,
+          });
         if (importEpoch !== userDataMutationEpoch) {
           return;
         }
         applyUserData(migrated);
-        onSuccess?.({ skippedSecretProviders });
+        onSuccess?.({ skippedSecretProviders, hasValidImportedSecrets });
       } catch (error) {
         console.error('Error importing user data', error);
         alert('Invalid JSON file.');

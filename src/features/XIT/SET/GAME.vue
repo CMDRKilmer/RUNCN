@@ -217,7 +217,8 @@ function importUserDataAndReload() {
       return;
     }
     void saveAndReload('import', {
-      skipSecretKeysSave: result.skippedSecretProviders.length > 0,
+      skipSecretKeysSave:
+        result.skippedSecretProviders.length > 0 && !result.hasValidImportedSecrets,
       skippedSecretProviders: result.skippedSecretProviders,
     });
   });
@@ -238,7 +239,8 @@ async function restoreBackupAndReload(ev: Event, backup: UserDataBackup) {
         return;
       }
       await saveAndReload('backup', {
-        skipSecretKeysSave: result.skippedSecretProviders.length > 0,
+        skipSecretKeysSave:
+          result.skippedSecretProviders.length > 0 && !result.hasValidImportedSecrets,
         skippedSecretProviders: result.skippedSecretProviders,
       });
     },
