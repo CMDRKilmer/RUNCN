@@ -47,41 +47,76 @@ function encodeRequestMessage<T>(message: T) {
 }
 
 export default function socketIOMiddleware<T>(middleware: Middleware<T>) {
-  const addEventListener = WebSocket.prototype.addEventListener;
-  window.WebSocket = new Proxy(WebSocket, {
+  const NativeWebSocket = window.WebSocket;
+  const nativeAddEventListener = NativeWebSocket.prototype.addEventListener;
+  const nativeRemoveEventListener = NativeWebSocket.prototype.removeEventListener;
+  const wsTargets = new WeakMap<WebSocket, WebSocket>();
+
+  // Proxy instances fail native EventTarget brand checks when invoked via WebSocket.prototype.
+  NativeWebSocket.prototype.addEventListener = function (
+    this: WebSocket,
+    ...args: Parameters<WebSocket['addEventListener']>
+  ) {
+    const target = wsTargets.get(this) ?? this;
+    return nativeAddEventListener.apply(target, args);
+  };
+
+  NativeWebSocket.prototype.removeEventListener = function (
+    this: WebSocket,
+    ...args: Parameters<WebSocket['removeEventListener']>
+  ) {
+    const target = wsTargets.get(this) ?? this;
+    return nativeRemoveEventListener.apply(target, args);
+  };
+
+  window.WebSocket = new Proxy(NativeWebSocket, {
     construct(target: typeof WebSocket, args: [string, (string | string[])?]) {
       const ws = new target(...args);
       activeSocket = ws;
       middleware.websocket = ws;
+      let registeredDispatch: ((payload: T) => void) | undefined;
 
-      return new Proxy(ws, {
+      const proxy = new Proxy(ws, {
         set(target, prop, value) {
           if (prop === 'onmessage') {
-            middleware.dispatchClientMessage.value = message => {
-              value(new MessageEvent('message', { data: encodeMessage(message) }));
+            if (typeof value !== 'function') {
+              if (
+                registeredDispatch !== undefined &&
+                middleware.dispatchClientMessage.value === registeredDispatch
+              ) {
+                middleware.dispatchClientMessage.value = undefined;
+                registeredDispatch = undefined;
+              }
+              return Reflect.set(target, prop, value);
+            }
+            const dispatch = (message: T) => {
+              value.call(proxy, new MessageEvent('message', { data: encodeMessage(message) }));
             };
+            registeredDispatch = dispatch;
+            middleware.dispatchClientMessage.value = dispatch;
             target.onmessage = async e => {
               const data = await processMessage(e.data, middleware);
               if (data !== e.data) {
                 e = new Proxy(e, {
-                  get(target, prop) {
-                    if (prop === 'data') {
+                  get(eventTarget, eventProp) {
+                    if (eventProp === 'data') {
                       return data;
                     }
-                    return Reflect.get(target, prop);
+                    const eventValue = Reflect.get(eventTarget, eventProp);
+                    if (typeof eventValue === 'function') {
+                      return eventValue.bind(eventTarget);
+                    }
+                    return eventValue;
                   },
                 });
               }
-              value(e);
+              value.call(proxy, e);
             };
             return true;
           }
           return Reflect.set(target, prop, value);
         },
         get(target, prop) {
-          if (prop === 'addEventListener') {
-            return addEventListener.bind(target);
-          }
           const value = Reflect.get(target, prop);
           if (prop === 'send' && typeof value === 'function') {
             // 每次游戏真实发送时刷新活跃连接：扩展热重载（不刷新页面）时
@@ -104,14 +139,11 @@ export default function socketIOMiddleware<T>(middleware: Middleware<T>) {
           return value;
         },
       });
+
+      wsTargets.set(proxy, ws);
+      return proxy;
     },
   });
-
-  // 我不记得这个覆写是做什么的了，哈哈。可能是一些 FIO 兼容性问题。
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  WebSocket.prototype.addEventListener = function (type: any, listener: any, options: any) {
-    return this.addEventListener(type, listener, options);
-  };
 
   const NativeXMLHttpRequest = window.XMLHttpRequest;
   const nativeOpen = NativeXMLHttpRequest.prototype.open;
