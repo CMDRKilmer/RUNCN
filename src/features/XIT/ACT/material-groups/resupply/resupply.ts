@@ -112,8 +112,8 @@ act.addMaterialGroup<Config>({
     }
 
     if (!materialsStore.fetched.value) {
-      setStatus('Loading materials data...');
-      await watchWhile(toRef(() => !materialsStore.fetched.value));
+      log.error('材料目录数据未就绪，无法按舱容计算');
+      return undefined;
     }
 
     const items: GreedyResupplyItem[] = [];

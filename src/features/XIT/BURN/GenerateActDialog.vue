@@ -324,15 +324,16 @@ const materialsMissing = computed(() => !materialsStore.fetched.value);
 
 const loadResult = computed(() => {
   if (materialsMissing.value) {
-    return { loadAmounts: {}, weight: 0, volume: 0 };
+    return { loadAmounts: {}, weight: 0, volume: 0, hasDemand: false };
   }
   const raw = calcLoadAmounts(effectiveDays.value ?? 0);
+  const hasDemand = raw.items.length > 0;
   const cap = cargoCapacity.value;
   if (!cap) {
-    return { loadAmounts: raw.loadAmounts, weight: raw.weight, volume: raw.volume };
+    return { loadAmounts: raw.loadAmounts, weight: raw.weight, volume: raw.volume, hasDemand };
   }
   const packed = packResupplyGreedy(raw.items, cap);
-  return { loadAmounts: packed.amounts, weight: packed.weight, volume: packed.volume };
+  return { loadAmounts: packed.amounts, weight: packed.weight, volume: packed.volume, hasDemand };
 });
 const materialBill = computed(() => {
   if (!burn.value || days.value <= 0) {
@@ -341,6 +342,14 @@ const materialBill = computed(() => {
   const { loadAmounts } = loadResult.value;
   return Object.keys(loadAmounts).length > 0 ? loadAmounts : undefined;
 });
+const cargoInsufficient = computed(
+  () =>
+    !materialsMissing.value &&
+    cargoCapacity.value !== undefined &&
+    days.value > 0 &&
+    loadResult.value.hasDemand &&
+    materialBill.value === undefined,
+);
 
 const boxLoad = computed(() => {
   const cap = cargoCapacity.value;
@@ -383,6 +392,7 @@ function onGenerateClick() {
     effectiveDays.value === undefined ||
     shipStoreMissing.value ||
     cargoCapacityEmpty.value ||
+    cargoInsufficient.value ||
     materialsMissing.value
   ) {
     return;
@@ -564,6 +574,9 @@ function onGenerateClick() {
         <span v-else-if="cargoCapacityEmpty" :class="$style.shipHintError">
           所选飞船已无剩余舱容，请换船或清理货舱
         </span>
+        <span v-else-if="cargoInsufficient" :class="$style.shipHintError">
+          当前舱容不足以装下任何所需物料，请换船或调整货箱
+        </span>
         <span v-else-if="boxSize && eligibleShips.length === 0" :class="$style.shipHint">
           没有符合条件的飞船
         </span>
@@ -592,6 +605,7 @@ function onGenerateClick() {
             effectiveDays === undefined ||
             shipStoreMissing ||
             cargoCapacityEmpty ||
+            cargoInsufficient ||
             materialsMissing
           "
           @click="onGenerateClick"
