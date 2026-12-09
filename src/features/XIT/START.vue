@@ -4,17 +4,40 @@ import PrunButton from '@src/components/PrunButton.vue';
 import { userData } from '@src/store/user-data';
 import { saveUserData } from '@src/infrastructure/storage/user-data-serializer';
 
+const SAVE_ERROR_MESSAGE = '保存失败，待保存的更改已保留，已取消自动重载，请重试。';
 const needsToChoose = ref(userData.settings.mode === undefined);
+const isSaving = ref(false);
+const saveError = ref('');
 
 function onBasicClick() {
+  if (isSaving.value) {
+    return;
+  }
+  saveError.value = '';
   needsToChoose.value = false;
   userData.settings.mode = 'BASIC';
 }
 
 async function onFullClick() {
-  needsToChoose.value = false;
+  if (isSaving.value) {
+    return;
+  }
+  saveError.value = '';
+  isSaving.value = true;
   userData.settings.mode = 'FULL';
-  await saveUserData();
+  let saved = false;
+  try {
+    saved = await saveUserData();
+  } finally {
+    if (!saved) {
+      isSaving.value = false;
+    }
+  }
+  if (!saved) {
+    saveError.value = SAVE_ERROR_MESSAGE;
+    return;
+  }
+  needsToChoose.value = false;
   window.location.reload();
 }
 </script>
@@ -43,13 +66,13 @@ async function onFullClick() {
         更改）
       </p>
       <div :class="$style.features">
-        <PrunButton primary :class="$style.feature" @click="onBasicClick">
+        <PrunButton primary :disabled="isSaving" :class="$style.feature" @click="onBasicClick">
           <div :class="$style.featureTitle">
             <div :class="$style.title">基础</div>
           </div>
           <div :class="$style.featureDescription">包含增强 APEX UI 的功能</div>
         </PrunButton>
-        <PrunButton primary :class="$style.feature" @click="onFullClick">
+        <PrunButton primary :disabled="isSaving" :class="$style.feature" @click="onFullClick">
           <div :class="$style.featureTitle">
             <div :class="$style.title">完整</div>
             <div>（需要重启）</div>
@@ -59,6 +82,7 @@ async function onFullClick() {
           </div>
         </PrunButton>
       </div>
+      <p v-if="saveError.length > 0" :class="$style.saveError">{{ saveError }}</p>
     </template>
     <p v-else>
       你可以随时通过
@@ -104,5 +128,10 @@ async function onFullClick() {
 
 .featureDescription {
   padding-top: 4px;
+}
+
+.saveError {
+  color: rgb(217, 83, 79);
+  margin-top: 8px;
 }
 </style>

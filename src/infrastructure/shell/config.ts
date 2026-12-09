@@ -8,6 +8,19 @@ if (json.length === 0) {
       'ran twice (another copy of this extension may be enabled on this site).',
   );
 }
-const config = JSON.parse(json) as RefinedPrunConfig;
+const raw = JSON.parse(json) as RefinedPrunConfig & { ipcNonce?: unknown };
 script!.textContent = null;
+script!.remove();
+
+let ipcNonce = typeof raw.ipcNonce === 'string' ? raw.ipcNonce : '';
+delete raw.ipcNonce;
+
+const config: RefinedPrunConfig = raw;
+
+export function consumeIpcNonce(): string {
+  const value = ipcNonce;
+  ipcNonce = '';
+  return value;
+}
+
 export default config;

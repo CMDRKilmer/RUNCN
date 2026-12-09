@@ -1,13 +1,9 @@
+import { encryptWithSessionKey, loadSessionKey } from './infrastructure/storage/session-key';
 import {
-  decryptSecrets,
-  encryptSecrets,
-  isEncryptedSecretBlob,
-} from './infrastructure/storage/crypto-secrets';
-import {
-  decryptWithSessionKey,
-  encryptWithSessionKey,
-  loadSessionKey,
-} from './infrastructure/storage/session-key';
+  generateIpcNonce,
+  installStorageIpcHost,
+  loadStoredSecrets,
+} from './infrastructure/storage/ipc-host';
 import { needsStartupMarker } from './features/basic/theme-registry';
 import { applyThemeAppearance } from './features/basic/theme-appearance';
 
@@ -34,12 +30,17 @@ async function startup() {
   if (!isExtensionContext()) {
     return;
   }
+  const ipcNonce = generateIpcNonce();
   let userData: unknown;
+  let secretsLoadFailed = false;
   try {
-    userData = await loadUserData();
+    const loaded = await loadUserData(ipcNonce);
+    userData = loaded.userData;
+    secretsLoadFailed = loaded.secretsLoadFailed;
   } catch {
     console.warn('refined-prun: Failed to load user data from storage');
     userData = undefined;
+    secretsLoadFailed = true;
   }
   await waitDocumentReady();
   // 首屏防闪：色板写在样式表里的主题（注册表中 mode:'token'，色板在
@@ -81,8 +82,18 @@ async function startup() {
     rules[(rule as CSSStyleRule).selectorText] = rule.cssText;
   }
   css.textContent = JSON.stringify(rules);
-  const config: RefinedPrunConfig = {
+  // Threat boundary: the config element below is part of the page DOM, so a
+  // same-origin script can read the session nonce from it while it exists.
+  // The nonce is therefore only used to answer the content script's
+  // challenge (it never travels over the transferred port), and the page
+  // consumes it exactly once. Removing the remaining exposure requires the
+  // privileged operations to run in an extension-origin context instead of
+  // the page's MAIN world, which is a larger architectural change than this
+  // fix can carry.
+  const config: RefinedPrunConfig & { ipcNonce: string } = {
     userData,
+    secretsLoadFailed,
+    ipcNonce,
     version: chrome.runtime.getManifest().version,
     url: {
       manifest: chrome.runtime.getURL('manifest.json'),
@@ -113,138 +124,61 @@ async function startup() {
   container.appendChild(script);
 }
 
-async function loadUserData() {
+interface StartupLoadResult {
+  userData: unknown;
+  secretsLoadFailed: boolean;
+}
+
+async function loadUserData(ipcNonce: string): Promise<StartupLoadResult> {
   const userDataKey = 'rp-user-data';
   const secretKeysKey = 'rp-secret-keys';
   const extensionId = chrome.runtime.id;
-  await loadSessionKey();
-
-  window.addEventListener('message', async (e: MessageEvent) => {
-    if (e.source !== window) {
-      return;
-    }
-    if (e.origin !== location.origin) {
-      return;
-    }
-    if (e.data.type === 'rp-save-user-data') {
-      const { userData, requestId } = e.data as { userData: unknown; requestId?: number };
-      try {
-        await chrome.storage.local.set({ [userDataKey]: userData });
-        window.postMessage({ type: 'rp-user-data-saved', requestId }, location.origin);
-      } catch (error) {
-        console.warn('refined-prun: Failed to save user data to storage', error);
-        const message = error instanceof Error ? error.message : String(error);
-        window.postMessage(
-          { type: 'rp-user-data-save-failed', requestId, error: message },
-          location.origin,
-        );
-      }
-      return;
-    }
-    if (e.data.type === 'rp-save-secret-keys') {
-      if (e.ports.length === 0) {
-        return;
-      }
-      const port = e.ports[0];
-      const { secretKeys } = e.data as { secretKeys: Record<string, string> };
-      const sanitized: Record<string, string> = {};
-      if (typeof secretKeys === 'object' && secretKeys !== null) {
-        for (const id of Object.keys(secretKeys)) {
-          const value = secretKeys[id];
-          if (typeof value === 'string' && value.length > 0) {
-            sanitized[id] = value;
-          }
-        }
-      }
-      try {
-        const encrypted = await encryptSecrets(extensionId, JSON.stringify(sanitized));
-        await chrome.storage.local.set({ [secretKeysKey]: encrypted });
-      } catch {
-        console.warn('refined-prun: Failed to save secret keys to storage');
-      }
-      // Reply on the transferred port so the ack is delivered only to
-      // the page-side postSaveSecretKeys() caller, never broadcast on
-      // window.
-      port.postMessage({ type: 'rp-secret-keys-saved' });
-      return;
-    }
-    if (e.data.type === 'rp-decrypt-api-key') {
-      if (e.ports.length === 0) {
-        return;
-      }
-      const port = e.ports[0];
-      const { wrapped } = e.data as { wrapped: string };
-      let plaintext: string | null = null;
-      try {
-        if (typeof wrapped === 'string' && wrapped.startsWith(ENCRYPTED_API_KEY_PREFIX)) {
-          const payload = JSON.parse(wrapped.slice(ENCRYPTED_API_KEY_PREFIX.length)) as unknown;
-          if (payload && typeof payload === 'object' && 'v' in payload) {
-            plaintext = await decryptWithSessionKey(
-              payload as { v: number; iv: string; ct: string },
-            );
-          }
-        }
-      } catch {
-        plaintext = null;
-      }
-      // Reply on the transferred port so plaintext is delivered only to
-      // the page-side resolveApiKey() caller, never broadcast on window.
-      port.postMessage({ plaintext });
-      return;
-    }
-  });
-
-  let stored: Record<string, unknown>;
+  let userData: unknown;
+  let secretsLoadFailed = true;
   try {
-    stored = await chrome.storage.local.get([userDataKey, secretKeysKey]);
-  } catch {
-    console.warn('refined-prun: Failed to load data from storage');
-    return undefined;
-  }
-  const userData = stored[userDataKey];
-  const storedSecrets = stored[secretKeysKey];
-  const secretKeys: Record<string, string> = {};
-  if (isEncryptedSecretBlob(storedSecrets)) {
-    const json = await decryptSecrets(extensionId, storedSecrets);
-    if (json !== null) {
-      try {
-        const parsed = JSON.parse(json) as Record<string, string>;
-        for (const id of Object.keys(parsed)) {
-          const value = parsed[id];
-          if (typeof value === 'string' && value.length > 0) {
-            secretKeys[id] = value;
-          }
-        }
-      } catch {
-        console.warn('refined-prun: Failed to parse stored secrets JSON');
-      }
+    try {
+      await loadSessionKey();
+    } catch {
+      console.warn('refined-prun: Failed to load session key');
     }
-  }
-  if (userData !== undefined && typeof userData === 'object') {
-    const data = userData as { settings?: { translation?: { providerConfigs?: unknown } } };
-    const configs = data?.settings?.translation?.providerConfigs as
-      Record<string, { apiKey?: string }> | undefined;
-    if (configs !== undefined) {
-      for (const id of Object.keys(configs)) {
-        const config = configs[id];
-        if (typeof config === 'object' && config !== null) {
-          const realKey = secretKeys[id] ?? '';
-          if (realKey.length > 0) {
-            try {
-              const encrypted = await encryptWithSessionKey(realKey);
-              config.apiKey = ENCRYPTED_API_KEY_PREFIX + JSON.stringify(encrypted);
-            } catch {
-              console.warn('refined-prun: Failed to encrypt API key');
+
+    const stored = await chrome.storage.local.get([userDataKey, secretKeysKey]);
+    userData = stored[userDataKey];
+    const secretResult = await loadStoredSecrets(stored[secretKeysKey], extensionId, secretKeysKey);
+    secretsLoadFailed = !secretResult.ok;
+    const secretKeys = secretResult.secrets;
+    if (userData !== null && typeof userData === 'object') {
+      const data = userData as { settings?: { translation?: { providerConfigs?: unknown } } };
+      const configs = data?.settings?.translation?.providerConfigs;
+      if (typeof configs === 'object' && configs !== null) {
+        const configMap = configs as Record<string, { apiKey?: string }>;
+        for (const id of Object.keys(configMap)) {
+          const config = configMap[id];
+          if (typeof config === 'object' && config !== null) {
+            const realKey = secretKeys[id] ?? '';
+            if (realKey.length > 0) {
+              try {
+                const encrypted = await encryptWithSessionKey(realKey);
+                config.apiKey = ENCRYPTED_API_KEY_PREFIX + JSON.stringify(encrypted);
+              } catch {
+                console.warn('refined-prun: Failed to encrypt API key');
+                config.apiKey = '';
+                secretsLoadFailed = true;
+              }
+            } else {
               config.apiKey = '';
             }
-          } else {
-            config.apiKey = '';
           }
         }
       }
     }
+  } catch {
+    console.warn('refined-prun: Failed to load data from storage');
+    userData = undefined;
+    secretsLoadFailed = true;
   }
-  return userData;
+  installStorageIpcHost({ ipcNonce, userDataKey, secretKeysKey, secretsLoadFailed });
+  return { userData, secretsLoadFailed };
 }
 
 async function waitDocumentReady() {

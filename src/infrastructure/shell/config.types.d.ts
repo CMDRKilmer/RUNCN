@@ -1,6 +1,7 @@
 interface RefinedPrunConfig {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   userData: any;
+  secretsLoadFailed?: boolean;
   version: string;
   url: {
     manifest: string;

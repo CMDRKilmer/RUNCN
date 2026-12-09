@@ -37,8 +37,15 @@ function loadBackups() {
 
 function saveBackups(backups: UserDataBackup[]): boolean {
   try {
-    localStorage.setItem(storageKey, JSON.stringify({ backups }));
-    refBackups.value = [...backups];
+    // Every write goes through the sanitizer. The backup list can contain
+    // entries that were restored into the page and rewritten there, and a
+    // plaintext API key must never reach localStorage.
+    const sanitized = backups.map(backup => ({
+      ...backup,
+      data: sanitizeForBackup(backup.data),
+    }));
+    localStorage.setItem(storageKey, JSON.stringify({ backups: sanitized }));
+    refBackups.value = sanitized;
     return true;
   } catch (error) {
     console.warn('refined-prun: Failed to save user data backup to localStorage', error);
@@ -75,6 +82,9 @@ export function backupUserData(data: any): boolean {
 
 // Returns a deep clone with all credential-bearing fields blanked out.
 function sanitizeForBackup(data: any): any {
+  if (data === null || data === undefined) {
+    return data;
+  }
   // JSON round-trip gives a plain clone of the already-toRaw'd userData.
   const clone = JSON.parse(JSON.stringify(data));
   if (clone?.settings?.translation?.providerConfigs) {
@@ -89,6 +99,8 @@ function sanitizeForBackup(data: any): any {
 }
 
 export function deleteUserDataBackup(backup: UserDataBackup) {
-  const backups = getUserDataBackups().filter(x => x !== backup);
+  // Match by timestamp: saveBackups rewrites the stored entries into fresh
+  // objects, so object identity is not stable across writes.
+  const backups = getUserDataBackups().filter(x => x.timestamp !== backup.timestamp);
   saveBackups(backups);
 }
