@@ -339,16 +339,37 @@ const hasMissingMaterial = computed(
 
 const loadResult = computed(() => {
   if (materialsMissing.value || hasMissingMaterial.value) {
-    return { loadAmounts: {}, weight: 0, volume: 0, hasDemand: false };
+    return {
+      loadAmounts: {},
+      weight: 0,
+      volume: 0,
+      hasDemand: false,
+      clipped: false,
+      minDays: undefined,
+    };
   }
   const raw = calcLoadAmounts(effectiveDays.value ?? 0);
   const hasDemand = raw.items.length > 0;
   const cap = cargoCapacity.value;
   if (!cap) {
-    return { loadAmounts: raw.loadAmounts, weight: raw.weight, volume: raw.volume, hasDemand };
+    return {
+      loadAmounts: raw.loadAmounts,
+      weight: raw.weight,
+      volume: raw.volume,
+      hasDemand,
+      clipped: false,
+      minDays: undefined,
+    };
   }
   const packed = packResupplyGreedy(raw.items, cap);
-  return { loadAmounts: packed.amounts, weight: packed.weight, volume: packed.volume, hasDemand };
+  return {
+    loadAmounts: packed.amounts,
+    weight: packed.weight,
+    volume: packed.volume,
+    hasDemand,
+    clipped: packed.clipped,
+    minDays: packed.minDays,
+  };
 });
 const materialBill = computed(() => {
   if (!burn.value || days.value <= 0) {
@@ -378,9 +399,13 @@ const boxLoad = computed(() => {
   ) {
     return undefined;
   }
-  const { weight, volume } = loadResult.value;
+  const { weight, volume, clipped, minDays } = loadResult.value;
   const label = cap.isPartial ? '剩余舱容占用：' : '货箱占用：';
-  return `${label}${fixed01(weight)}/${fixed01(cap.weight)} t · ${fixed01(volume)}/${fixed01(cap.volume)} m³`;
+  const base = `${label}${fixed01(weight)}/${fixed01(cap.weight)} t · ${fixed01(volume)}/${fixed01(cap.volume)} m³`;
+  if (clipped && minDays !== undefined && materialBill.value !== undefined) {
+    return `${base}（可补充约 ${fixed02(minDays)} 天）`;
+  }
+  return base;
 });
 
 // Preview: total volume and weight.

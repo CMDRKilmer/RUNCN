@@ -17,6 +17,7 @@ export interface GreedyPackResult {
   weight: number;
   volume: number;
   clipped: boolean;
+  minDays: number | undefined;
 }
 
 interface ActiveItem extends GreedyResupplyItem {
@@ -37,6 +38,23 @@ function maxAdditionalUnits(item: ActiveItem, remW: number, remV: number): numbe
 
 function itemDaysLeft(item: ActiveItem): number {
   return (item.inventory + item.packed) / item.dailyConsume;
+}
+
+function calcMinDays(
+  items: readonly ActiveItem[],
+  getPacked: (x: ActiveItem) => number,
+): number | undefined {
+  if (items.length === 0) {
+    return undefined;
+  }
+  let minDays = Number.POSITIVE_INFINITY;
+  for (const item of items) {
+    const days = (item.inventory + getPacked(item)) / item.dailyConsume;
+    if (days < minDays) {
+      minDays = days;
+    }
+  }
+  return minDays;
 }
 
 // 均衡水位 + 残余贪心填满：在不超过需求量与舱容上限的前提下，
@@ -66,7 +84,13 @@ export function packResupplyGreedy(
     for (const item of active) {
       amounts[item.ticker] = item.demand;
     }
-    return { amounts, weight: fullW, volume: fullV, clipped: false };
+    return {
+      amounts,
+      weight: fullW,
+      volume: fullV,
+      clipped: false,
+      minDays: calcMinDays(active, x => x.demand),
+    };
   }
 
   let usedW = 0;
@@ -178,5 +202,11 @@ export function packResupplyGreedy(
       amounts[item.ticker] = item.packed;
     }
   }
-  return { amounts, weight: usedW, volume: usedV, clipped };
+  return {
+    amounts,
+    weight: usedW,
+    volume: usedV,
+    clipped,
+    minDays: calcMinDays(active, x => x.packed),
+  };
 }
