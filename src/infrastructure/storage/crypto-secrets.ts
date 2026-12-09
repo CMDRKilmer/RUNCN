@@ -8,8 +8,12 @@
 // Threat boundary: without a remote KMS or user master password, persistent
 // key material lives in chrome.storage.local alongside the ciphertext. v2
 // eliminates deterministic offline decryption from a leaked rp-secret-keys
-// blob combined with the public chrome.runtime.id and fixed salt, though it
-// does not defend against an attacker who dumps all of chrome.storage.local.
+// blob combined with the public chrome.runtime.id and fixed salt (v1 was
+// fully deterministic), but it does not defend against an attacker who
+// dumps all of chrome.storage.local: that dump contains both the device
+// secret and the ciphertext it protects. Resisting a full storage dump
+// would require key material that never lands in the same storage area,
+// which is not available without a remote KMS or a user master password.
 //
 // Legacy v1 blobs ({ v: 1, ct: <base64(iv|ct)> }) derived their key via
 // PBKDF2 over chrome.runtime.id + a fixed salt. Decryption of v1 remains
@@ -110,16 +114,23 @@ async function readExistingDeviceSecret(
 async function loadDeviceSecret(createIfMissing: boolean): Promise<Uint8Array | null> {
   const storage = chrome.storage.local;
   const cached = deviceSecretCache.get(storage);
-  if (cached !== undefined) {
-    return cached;
-  }
 
   if (!createIfMissing) {
-    const existing = await readExistingDeviceSecret(storage);
-    if (existing !== null) {
-      deviceSecretCache.set(storage, existing);
+    try {
+      // Always read the secret that is stored right now. A cached copy can
+      // be stale when another window (an incognito window does not share
+      // the Web Lock scope with a regular one) replaced it.
+      const existing = await readExistingDeviceSecret(storage);
+      if (existing !== null) {
+        deviceSecretCache.set(storage, existing);
+        return existing;
+      }
+      return null;
+    } catch {
+      // Transient storage failure: fall back to the last known good value
+      // instead of pretending the device secret does not exist.
+      return cached ?? null;
     }
-    return existing;
   }
 
   const inFlight = deviceSecretInFlight.get(storage);
@@ -128,10 +139,6 @@ async function loadDeviceSecret(createIfMissing: boolean): Promise<Uint8Array | 
   }
 
   const task = withOriginLock(DEVICE_SECRET_LOCK_NAME, async () => {
-    const rechecked = deviceSecretCache.get(storage);
-    if (rechecked !== undefined) {
-      return rechecked;
-    }
     const existing = await readExistingDeviceSecret(storage);
     if (existing !== null) {
       deviceSecretCache.set(storage, existing);
@@ -144,8 +151,18 @@ async function loadDeviceSecret(createIfMissing: boolean): Promise<Uint8Array | 
         k: bytesToBase64(secret),
       },
     });
-    deviceSecretCache.set(storage, secret);
-    return secret;
+    // Another window may have written its own secret in the meantime.
+    // Adopt whatever is actually stored so both windows derive the same
+    // key instead of ending up with ciphertext that cannot be decrypted.
+    let winner: Uint8Array | null = null;
+    try {
+      winner = await readExistingDeviceSecret(storage);
+    } catch {
+      winner = null;
+    }
+    const chosen = winner ?? secret;
+    deviceSecretCache.set(storage, chosen);
+    return chosen;
   });
 
   deviceSecretInFlight.set(storage, task);
@@ -210,7 +227,10 @@ export interface EncryptedSecretBlob {
 }
 
 export async function encryptSecrets(plaintext: string): Promise<EncryptedSecretBlob> {
-  const deviceSecret = await loadDeviceSecret(true);
+  // Prefer the device secret that is currently stored: encrypting with a
+  // stale cached secret would produce ciphertext that the stored secret
+  // cannot decrypt.
+  const deviceSecret = (await loadDeviceSecret(false)) ?? (await loadDeviceSecret(true));
   if (deviceSecret === null) {
     throw new Error('refined-prun: Failed to initialize device secret');
   }
@@ -280,6 +300,70 @@ export async function decryptSecrets(
     // back to treating the slot as empty.
     return null;
   }
+}
+
+// Decrypts a v2 blob with the device secret that is stored right now,
+// ignoring the in-memory cache. Used to check that a freshly written
+// ciphertext still matches the device secret that is actually in storage.
+export async function decryptSecretsWithStoredDeviceSecret(
+  blob: EncryptedSecretBlob,
+): Promise<string | null> {
+  if (blob.v !== CURRENT_VERSION) {
+    return null;
+  }
+  if (typeof blob.s !== 'string' || blob.s.length === 0) {
+    return null;
+  }
+  let deviceSecret: Uint8Array | null;
+  try {
+    deviceSecret = await readExistingDeviceSecret(chrome.storage.local);
+  } catch {
+    return null;
+  }
+  if (deviceSecret === null) {
+    return null;
+  }
+  try {
+    const salt = base64ToBytes(blob.s);
+    if (salt.length === 0) {
+      return null;
+    }
+    const key = await deriveV2Key(deviceSecret, salt);
+    const combined = base64ToBytes(blob.ct);
+    if (combined.length <= IV_BYTES) {
+      return null;
+    }
+    const iv = combined.slice(0, IV_BYTES);
+    const ciphertext = combined.slice(IV_BYTES);
+    const plaintext = await crypto.subtle.decrypt(
+      { name: 'AES-GCM', iv: iv as BufferSource },
+      key,
+      ciphertext as BufferSource,
+    );
+    return new TextDecoder().decode(plaintext);
+  } catch {
+    return null;
+  }
+}
+
+// Encrypts with the device secret that is stored right now. A regular and
+// an incognito window share chrome.storage.local but not the Web Lock
+// scope, so the device secret can be rotated by another window between
+// reading it and writing the ciphertext. The result would be ciphertext
+// that the stored secret cannot decrypt, which silently drops the user's
+// API keys, so the ciphertext is verified and re-created when needed.
+export async function encryptSecretsStable(
+  plaintext: string,
+  attempts: number = 3,
+): Promise<EncryptedSecretBlob> {
+  let blob = await encryptSecrets(plaintext);
+  for (let attempt = 1; attempt < attempts; attempt++) {
+    if ((await decryptSecretsWithStoredDeviceSecret(blob)) !== null) {
+      return blob;
+    }
+    blob = await encryptSecrets(plaintext);
+  }
+  return blob;
 }
 
 export function needsSecretMigration(blob: EncryptedSecretBlob): boolean {

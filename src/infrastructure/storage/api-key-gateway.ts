@@ -3,31 +3,46 @@
 //
 // The page script never holds plaintext API keys in long-lived memory.
 // At startup it consumes the one-time per-session `ipcNonce` from the
-// removed `#refined-prun-config` element and establishes a single
-// private `MessageChannel` with the content script:
+// removed `#refined-prun-config` element and establishes a private
+// `MessageChannel` with the content script:
 //   1. `window.postMessage({ type: 'rp-ipc-connect' }, origin, [port2])`
 //      transfers the port without putting the nonce or any secrets on
 //      `window`.
-//   2. `port1.postMessage({ type: 'rp-ipc-auth', nonce })` authenticates
-//      the port privately; the content script then removes its `window`
-//      handshake listener.
+//   2. The content script answers on that port with a random challenge and
+//      the page replies with `HMAC-SHA-256(nonce, challenge)`. The nonce
+//      itself never travels over the port, so a listener that manages to
+//      observe the port only learns a challenge-bound MAC and cannot use
+//      it to authenticate a port of its own.
 //   3. All subsequent privileged calls (`rp-decrypt-api-key`,
 //      `rp-save-secret-keys`, `rp-save-user-data`) travel exclusively
-//      over the authenticated `MessagePort` with `nonce` attached, so
-//      plaintext keys never appear on `window.postMessage`.
+//      over the authenticated `MessagePort`.
+//
+// A failed handshake is never cached: the attempt is dropped and the next
+// request starts a fresh handshake, so a content script that installed
+// late (or a port that was lost) can no longer disable storage saves for
+// the rest of the page session.
 //
 // Threat boundary: `window.postMessage` is the only standard MV3 channel
 // for transferring a `MessagePort` between MAIN and ISOLATED worlds. The
 // content script intercepts `rp-ipc-connect` in capture phase at
-// `document_start` with `stopImmediatePropagation()` to block passive
-// page `message` listeners, but active MAIN-world XSS is outside this
-// boundary because the extension UI and translation fetches themselves
-// execute in the MAIN world.
+// `document_start` with `stopImmediatePropagation()` so passive page
+// `message` listeners never see the transferred port, but the extension
+// UI and the translation fetches themselves execute in the MAIN world.
+// The same-origin page can also read the injected `#refined-prun-config`
+// element while it exists, so the nonce it carries is readable by page
+// scripts; closing that hole requires moving the privileged operations
+// into an extension-origin context (see the note in crypto-secrets.ts).
 
 import { consumeIpcNonce } from '@src/infrastructure/shell/config';
+import { computeIpcAuthProof } from './ipc-auth';
 
 const ENCRYPTED_API_KEY_PREFIX = '__rpenc__:';
 const DEFAULT_TIMEOUT_MS = 5_000;
+// The page gives up on a handshake later than the content script drops a
+// candidate port, so the content script never keeps a port bound that the
+// page has already abandoned.
+const DEFAULT_READY_TIMEOUT_MS = 5_000;
+const HANDSHAKE_ATTEMPTS = 2;
 
 export function isEncryptedApiKeyValue(value: unknown): boolean {
   return typeof value === 'string' && value.startsWith(ENCRYPTED_API_KEY_PREFIX);
@@ -70,7 +85,7 @@ function toSaveResult(reply: Record<string, unknown> | null): StorageSaveResult 
 
 export function createApiKeyGateway(
   nonce: string,
-  readyTimeoutMs: number = DEFAULT_TIMEOUT_MS,
+  readyTimeoutMs: number = DEFAULT_READY_TIMEOUT_MS,
 ): ApiKeyGateway {
   if (nonce.length === 0) {
     return {
@@ -81,10 +96,13 @@ export function createApiKeyGateway(
     };
   }
 
-  const channel = new MessageChannel();
   let nextRequestId = 0;
   let isReady = false;
   let disposed = false;
+  let activePort: MessagePort | null = null;
+  let readyPromise: Promise<boolean> | null = null;
+  let resolveReady: ((ok: boolean) => void) | null = null;
+  let readyTimer: ReturnType<typeof setTimeout> | null = null;
 
   const pending = new Map<
     number,
@@ -94,33 +112,57 @@ export function createApiKeyGateway(
     }
   >();
 
-  let resolveReady: ((ok: boolean) => void) | null = null;
-  const readyPromise = new Promise<boolean>(resolve => {
-    resolveReady = resolve;
-  });
-
-  const finishReady = (ok: boolean) => {
+  const settleReady = (ok: boolean) => {
+    if (readyTimer !== null) {
+      clearTimeout(readyTimer);
+      readyTimer = null;
+    }
     if (!disposed) {
       isReady = ok;
     }
-    if (resolveReady === null) {
-      return;
-    }
     const fn = resolveReady;
     resolveReady = null;
-    clearTimeout(readyTimer);
-    fn(ok);
+    if (fn !== null) {
+      fn(ok);
+    }
   };
 
-  const readyTimer = setTimeout(() => finishReady(false), readyTimeoutMs);
+  const failPending = () => {
+    for (const entry of pending.values()) {
+      clearTimeout(entry.timer);
+      entry.resolve(null);
+    }
+    pending.clear();
+  };
 
-  channel.port1.onmessage = (e: MessageEvent) => {
+  const handlePortMessage = async (port: MessagePort, e: MessageEvent) => {
     const data = e.data as Record<string, unknown> | null | undefined;
     if (data === null || data === undefined || typeof data !== 'object') {
       return;
     }
+    if (data.type === 'rp-ipc-challenge') {
+      const challenge = data.challenge;
+      if (typeof challenge !== 'string' || challenge.length === 0) {
+        return;
+      }
+      try {
+        const proof = await computeIpcAuthProof(nonce, challenge);
+        if (disposed || activePort !== port) {
+          return;
+        }
+        // The nonce itself stays on the page side: only a proof bound to
+        // this challenge ever crosses the port.
+        port.postMessage({ type: 'rp-ipc-auth-proof', proof });
+      } catch {
+        // crypto.subtle is unavailable in insecure contexts. Failing the
+        // handshake is preferable to sending the nonce in the clear.
+      }
+      return;
+    }
     if (data.type === 'rp-ipc-ready') {
-      finishReady(true);
+      // A ready that arrives after the handshake timeout still recovers the
+      // channel: the port is bound on the content script side.
+      settleReady(true);
       return;
     }
     const requestId = data.requestId;
@@ -136,10 +178,58 @@ export function createApiKeyGateway(
     entry.resolve(data);
   };
 
-  // Queue authentication on port1 before transferring port2 so the nonce
-  // never appears in the broadcast window.postMessage payload.
-  channel.port1.postMessage({ type: 'rp-ipc-auth', nonce });
-  window.postMessage({ type: 'rp-ipc-connect' }, location.origin, [channel.port2]);
+  const startHandshake = (): Promise<boolean> => {
+    if (disposed) {
+      return Promise.resolve(false);
+    }
+    // Abandon the previous attempt: a port that never reached the content
+    // script can never answer, and the content script drops stale
+    // candidates on its own timeout.
+    if (activePort !== null) {
+      activePort.close();
+      activePort = null;
+    }
+    isReady = false;
+    const channel = new MessageChannel();
+    const port = channel.port1;
+    activePort = port;
+    const promise = new Promise<boolean>(resolve => {
+      resolveReady = resolve;
+    });
+    readyPromise = promise;
+    readyTimer = setTimeout(() => {
+      settleReady(false);
+    }, readyTimeoutMs);
+    port.onmessage = (e: MessageEvent) => {
+      void handlePortMessage(port, e);
+    };
+    window.postMessage({ type: 'rp-ipc-connect' }, location.origin, [channel.port2]);
+    return promise;
+  };
+
+  const ensureReady = async (): Promise<boolean> => {
+    if (disposed) {
+      return false;
+    }
+    for (let attempt = 0; attempt < HANDSHAKE_ATTEMPTS; attempt++) {
+      if (isReady) {
+        return true;
+      }
+      const attemptPromise = readyPromise ?? startHandshake();
+      const ok = await attemptPromise;
+      if (ok) {
+        return true;
+      }
+      if (disposed) {
+        return false;
+      }
+      // The attempt failed: drop it so that the next attempt starts a
+      // fresh handshake instead of caching a negative result for the whole
+      // page session.
+      readyPromise = null;
+    }
+    return false;
+  };
 
   const sendRequest = async (
     payload: Record<string, unknown>,
@@ -148,8 +238,12 @@ export function createApiKeyGateway(
     if (disposed) {
       return null;
     }
-    const ready = isReady ? true : await readyPromise;
+    const ready = await ensureReady();
     if (!ready || disposed) {
+      return null;
+    }
+    const port = activePort;
+    if (port === null) {
       return null;
     }
     const requestId = ++nextRequestId;
@@ -159,10 +253,11 @@ export function createApiKeyGateway(
         resolve(null);
       }, timeoutMs);
       pending.set(requestId, { resolve, timer });
-      channel.port1.postMessage({
+      // The port is already authenticated, so requests no longer carry the
+      // session nonce.
+      port.postMessage({
         ...payload,
         requestId,
-        nonce,
       });
     });
   };
@@ -198,13 +293,13 @@ export function createApiKeyGateway(
     dispose: () => {
       disposed = true;
       isReady = false;
-      finishReady(false);
-      for (const entry of pending.values()) {
-        clearTimeout(entry.timer);
-        entry.resolve(null);
+      settleReady(false);
+      failPending();
+      if (activePort !== null) {
+        activePort.close();
+        activePort = null;
       }
-      pending.clear();
-      channel.port1.close();
+      readyPromise = null;
     },
   };
 }

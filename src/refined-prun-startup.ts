@@ -82,6 +82,14 @@ async function startup() {
     rules[(rule as CSSStyleRule).selectorText] = rule.cssText;
   }
   css.textContent = JSON.stringify(rules);
+  // Threat boundary: the config element below is part of the page DOM, so a
+  // same-origin script can read the session nonce from it while it exists.
+  // The nonce is therefore only used to answer the content script's
+  // challenge (it never travels over the transferred port), and the page
+  // consumes it exactly once. Removing the remaining exposure requires the
+  // privileged operations to run in an extension-origin context instead of
+  // the page's MAIN world, which is a larger architectural change than this
+  // fix can carry.
   const config: RefinedPrunConfig & { ipcNonce: string } = {
     userData,
     secretsLoadFailed,

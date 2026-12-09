@@ -25,6 +25,17 @@ function isSecretsLoadFailed(): boolean {
   return !secretsRecovered && config.secretsLoadFailed === true;
 }
 
+// The retained backup list must never share nested objects with the data
+// that is loaded into the page. Restoring or importing rewrites the API key
+// fields in place, and a later backup write would then persist those
+// rewritten values (a plaintext key) into localStorage.
+function cloneUserData<T>(data: T): T {
+  if (data === null || data === undefined) {
+    return data;
+  }
+  return JSON.parse(JSON.stringify(data)) as T;
+}
+
 function hasAnyApiKey(data: unknown): boolean {
   if (data === null || typeof data !== 'object') {
     return false;
@@ -58,7 +69,7 @@ export function loadUserData() {
   }
   if (userDataToLoad) {
     try {
-      const userData = migrateUserData(userDataToLoad);
+      const userData = migrateUserData(cloneUserData(userDataToLoad));
       applyUserData(userData);
       loaded = true;
     } catch (e) {
@@ -202,6 +213,14 @@ async function persistUserDataSnapshot(
   const configMap = hasConfigs ? (configs as Record<string, { apiKey?: string }>) : undefined;
   const secretKeys: Record<string, string> = {};
   let hasUnresolvedSecret = false;
+  // The page holds secret material as soon as the snapshot carries an API
+  // key (plaintext or session ciphertext), even when the write has not been
+  // confirmed yet. Without this a save that timed out would leave the page
+  // believing it never held a key, and the next explicit clear would be
+  // skipped instead of removing the stored key.
+  if (hasAnyApiKey(data)) {
+    pageHoldsSecrets = true;
+  }
   try {
     if (!skipSecretKeysSave && configMap !== undefined) {
       for (const id of Object.keys(configMap)) {
@@ -251,6 +270,9 @@ async function persistUserDataSnapshot(
         return false;
       } else if (configMap !== undefined) {
         const isClear = Object.keys(secretKeys).length === 0;
+        // An empty key table only means "remove the stored keys" when this
+        // page held a key before. A page that never loaded one must not
+        // wipe the keys that another tab saved.
         if (!isClear || pageHoldsSecrets || allowSecretKeysOverwrite) {
           const secretResult = await postSaveSecretKeys(secretKeys, SAVE_TIMEOUT_MS, {
             clear: isClear,
@@ -280,7 +302,10 @@ async function persistUserDataSnapshot(
     // quota failure can never block chrome.storage.local persistence, while
     // still attempting a best-effort fallback copy when primary save fails.
     try {
-      backupUserData(data);
+      // Backups live in localStorage, which any same-origin script can read.
+      // Persist the stripped snapshot so a plaintext API key never ends up
+      // in a backup (and never leaves through an exported backup file).
+      backupUserData(stripApiKeysForStorage(data));
     } catch (error) {
       console.warn('refined-prun: Failed to save user data backup', error);
     }
@@ -290,7 +315,10 @@ async function persistUserDataSnapshot(
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export async function restoreBackup(backup: any): Promise<ImportUserDataResult | null> {
   const restoreEpoch = ++userDataMutationEpoch;
-  const migrated = migrateUserData(backup);
+  // Clone before migrating: reconcileImportedSecrets rewrites the API key
+  // fields in place, and the backup list has to keep its own copy so that
+  // deleting another backup cannot write those values into localStorage.
+  const migrated = migrateUserData(cloneUserData(backup));
   const currentConfigs = deepToRaw(userData).settings?.translation?.providerConfigs as
     Record<string, { apiKey?: string }> | undefined;
   const skippedSecretProviders = await reconcileImportedSecrets(migrated, currentConfigs);
@@ -368,7 +396,7 @@ export function importUserData(onSuccess?: (result: ImportUserDataResult) => voi
       return;
     }
     void (async () => {
-      const migrated = migrateUserData(json.data);
+      const migrated = migrateUserData(cloneUserData(json.data));
       const currentConfigs = deepToRaw(userData).settings?.translation?.providerConfigs as
         Record<string, { apiKey?: string }> | undefined;
       const skippedSecretProviders = await reconcileImportedSecrets(migrated, currentConfigs);

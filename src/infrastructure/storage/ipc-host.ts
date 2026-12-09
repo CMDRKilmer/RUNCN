@@ -4,21 +4,28 @@
 // Privileged messages (`rp-save-user-data`, `rp-save-secret-keys`,
 // `rp-decrypt-api-key`) are never accepted on `window.postMessage`.
 // Instead, the page script transfers one `MessagePort` via a single-use
-// `rp-ipc-connect` handshake and authenticates it inside the port with
-// the per-session random `ipcNonce`. Once authenticated, the `window`
-// listener is removed and every privileged message on the port must
-// still carry the matching `ipcNonce`.
+// `rp-ipc-connect` handshake and authenticates it with a
+// challenge-response: the host sends a random challenge on the port and
+// the page answers with `HMAC-SHA-256(ipcNonce, challenge)`. The nonce
+// itself never crosses the port, so observing the port does not hand out
+// a reusable credential. Once a port is authenticated the `window`
+// listener is removed and every later message on that port is trusted.
 
 import {
   decryptSecrets,
-  encryptSecrets,
+  encryptSecretsStable,
   isEncryptedSecretBlob,
   needsSecretMigration,
 } from './crypto-secrets';
 import { decryptWithSessionKey } from './session-key';
+import { computeIpcAuthProof, constantTimeEqual } from './ipc-auth';
 
 const ENCRYPTED_API_KEY_PREFIX = '__rpenc__:';
 const IPC_NONCE_BYTES = 32;
+// The page waits longer for a ready message than the host waits for the
+// authentication proof, so the host never keeps a candidate port that the
+// page has already abandoned.
+const IPC_AUTH_TIMEOUT_MS = 3_000;
 const SECRET_WRITE_LOCK_NAME = 'refined-prun:secret-migration';
 const SECRET_LOCK_TIMEOUT_MS = 5_000;
 
@@ -54,17 +61,6 @@ export function generateIpcNonce(): string {
     hex += (bytes[i] as number).toString(16).padStart(2, '0');
   }
   return hex;
-}
-
-function constantTimeEqual(a: string, b: string): boolean {
-  if (a.length !== b.length) {
-    return false;
-  }
-  let diff = 0;
-  for (let i = 0; i < a.length; i++) {
-    diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
-  }
-  return diff === 0;
 }
 
 async function decryptSecretMap(
@@ -127,7 +123,7 @@ export async function loadStoredSecrets(
           needsSecretMigration(current) &&
           current.ct === storedSecrets.ct
         ) {
-          const migrated = await encryptSecrets(JSON.stringify(initialKeys));
+          const migrated = await encryptSecretsStable(JSON.stringify(initialKeys));
           await chrome.storage.local.set({ [secretKeysKey]: migrated });
           return;
         }
@@ -193,14 +189,22 @@ export function installStorageIpcHost(options: StorageIpcHostOptions): StorageIp
   let secretsLoadFailed = options.secretsLoadFailed === true;
   let authenticatedPort: MessagePort | null = null;
   let disposed = false;
+  const pendingCandidates = new Set<MessagePort>();
+  const candidateTimers = new Map<MessagePort, ReturnType<typeof setTimeout>>();
+
+  const dropCandidate = (port: MessagePort) => {
+    pendingCandidates.delete(port);
+    const timer = candidateTimers.get(port);
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      candidateTimers.delete(port);
+    }
+    port.close();
+  };
 
   const handleAuthenticatedMessage = async (port: MessagePort, portEvent: MessageEvent) => {
     const data = portEvent.data as Record<string, unknown> | null | undefined;
     if (data === null || data === undefined || typeof data !== 'object') {
-      return;
-    }
-    const nonce = data.nonce;
-    if (typeof nonce !== 'string' || !constantTimeEqual(nonce, ipcNonce)) {
       return;
     }
     const requestId = data.requestId;
@@ -261,7 +265,11 @@ export function installStorageIpcHost(options: StorageIpcHostOptions): StorageIp
             await chrome.storage.local.remove(secretKeysKey);
             return;
           }
-          const encrypted = await encryptSecrets(JSON.stringify(sanitized));
+          // encryptSecretsStable re-encrypts when the stored device secret
+          // rotates underneath us (a normal and an incognito window do not
+          // share the Web Lock scope), so the ciphertext always matches the
+          // device secret that is actually in storage.
+          const encrypted = await encryptSecretsStable(JSON.stringify(sanitized));
           await chrome.storage.local.set({ [secretKeysKey]: encrypted });
         });
         if (allowOverwrite) {
@@ -270,7 +278,7 @@ export function installStorageIpcHost(options: StorageIpcHostOptions): StorageIp
       } catch (error) {
         ok = false;
         errorMessage = error instanceof Error ? error.message : String(error);
-        console.warn('refined-prun: Failed to save secret keys to storage');
+        console.warn('refined-prun: Failed to save secret keys to storage', error);
       }
       port.postMessage({ type: 'rp-secret-keys-saved', requestId, ok, error: errorMessage });
       return;
@@ -296,7 +304,7 @@ export function installStorageIpcHost(options: StorageIpcHostOptions): StorageIp
   };
 
   const onWindowMessage = (e: MessageEvent) => {
-    if (disposed || authenticatedPort !== null) {
+    if (disposed) {
       return;
     }
     if (e.source !== window) {
@@ -315,32 +323,68 @@ export function installStorageIpcHost(options: StorageIpcHostOptions): StorageIp
     if (e.ports.length !== 1) {
       return;
     }
+    // Capture phase + stopImmediatePropagation keeps the transferred port
+    // away from every other listener on this window. The event is swallowed
+    // even when a port is already bound, so a late connect attempt never
+    // becomes visible to page scripts.
     e.stopImmediatePropagation();
+    if (authenticatedPort !== null) {
+      return;
+    }
     const candidatePort = e.ports[0];
+    const challenge = generateIpcNonce();
+    pendingCandidates.add(candidatePort);
+    const timer = setTimeout(() => {
+      dropCandidate(candidatePort);
+    }, IPC_AUTH_TIMEOUT_MS);
+    candidateTimers.set(candidatePort, timer);
     candidatePort.onmessage = (authEvent: MessageEvent) => {
-      if (disposed || authenticatedPort !== null) {
-        candidatePort.close();
+      if (disposed) {
+        dropCandidate(candidatePort);
         return;
       }
-      const authData = authEvent.data as { type?: unknown; nonce?: unknown } | null | undefined;
+      const authData = authEvent.data as { type?: unknown; proof?: unknown } | null | undefined;
       if (
         authData === null ||
         authData === undefined ||
         typeof authData !== 'object' ||
-        authData.type !== 'rp-ipc-auth' ||
-        typeof authData.nonce !== 'string' ||
-        !constantTimeEqual(authData.nonce, ipcNonce)
+        authData.type !== 'rp-ipc-auth-proof' ||
+        typeof authData.proof !== 'string'
       ) {
-        candidatePort.close();
+        dropCandidate(candidatePort);
         return;
       }
-      authenticatedPort = candidatePort;
-      window.removeEventListener('message', onWindowMessage, true);
-      candidatePort.onmessage = (portEvent: MessageEvent) => {
-        void handleAuthenticatedMessage(candidatePort, portEvent);
-      };
-      candidatePort.postMessage({ type: 'rp-ipc-ready' });
+      const proof = authData.proof;
+      void (async () => {
+        let expectedProof: string;
+        try {
+          expectedProof = await computeIpcAuthProof(ipcNonce, challenge);
+        } catch {
+          dropCandidate(candidatePort);
+          return;
+        }
+        if (!constantTimeEqual(expectedProof, proof)) {
+          dropCandidate(candidatePort);
+          return;
+        }
+        if (disposed || authenticatedPort !== null) {
+          dropCandidate(candidatePort);
+          return;
+        }
+        const timer = candidateTimers.get(candidatePort);
+        if (timer !== undefined) {
+          clearTimeout(timer);
+          candidateTimers.delete(candidatePort);
+        }
+        pendingCandidates.delete(candidatePort);
+        authenticatedPort = candidatePort;
+        candidatePort.onmessage = (portEvent: MessageEvent) => {
+          void handleAuthenticatedMessage(candidatePort, portEvent);
+        };
+        candidatePort.postMessage({ type: 'rp-ipc-ready' });
+      })();
     };
+    candidatePort.postMessage({ type: 'rp-ipc-challenge', challenge });
   };
 
   window.addEventListener('message', onWindowMessage, true);
@@ -349,6 +393,9 @@ export function installStorageIpcHost(options: StorageIpcHostOptions): StorageIp
     dispose: () => {
       disposed = true;
       window.removeEventListener('message', onWindowMessage, true);
+      for (const candidate of [...pendingCandidates]) {
+        dropCandidate(candidate);
+      }
       if (authenticatedPort !== null) {
         authenticatedPort.close();
         authenticatedPort = null;
