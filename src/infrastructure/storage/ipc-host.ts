@@ -3,13 +3,14 @@
 //
 // Privileged messages (`rp-save-user-data`, `rp-save-secret-keys`,
 // `rp-decrypt-api-key`) are never accepted on `window.postMessage`.
-// Instead, the page script transfers one `MessagePort` via a single-use
-// `rp-ipc-connect` handshake and authenticates it with a
-// challenge-response: the host sends a random challenge on the port and
-// the page answers with `HMAC-SHA-256(ipcNonce, challenge)`. The nonce
-// itself never crosses the port, so observing the port does not hand out
-// a reusable credential. Once a port is authenticated the `window`
-// listener is removed and every later message on that port is trusted.
+// Instead, the page script transfers a `MessagePort` via `rp-ipc-connect`
+// and authenticates it with a challenge-response: the host sends a random
+// challenge on the port and the page answers with `HMAC-SHA-256(ipcNonce,
+// challenge)`. The nonce itself never crosses the port, so observing the
+// port does not hand out a reusable credential. The capture-phase `window`
+// listener stays registered until `dispose()` so it continues to swallow
+// `rp-ipc-connect` events via `stopImmediatePropagation()` and allows a
+// legitimate page to re-authenticate if a handshake attempt timed out.
 
 import {
   decryptSecrets,
@@ -324,13 +325,11 @@ export function installStorageIpcHost(options: StorageIpcHostOptions): StorageIp
       return;
     }
     // Capture phase + stopImmediatePropagation keeps the transferred port
-    // away from every other listener on this window. The event is swallowed
-    // even when a port is already bound, so a late connect attempt never
-    // becomes visible to page scripts.
+    // away from every other listener on this window. Allow re-authentication
+    // via challenge-response so a page whose handshake timer fired before
+    // rp-ipc-ready arrived can recover; unauthenticated callers still fail
+    // the HMAC proof and cannot displace the active port.
     e.stopImmediatePropagation();
-    if (authenticatedPort !== null) {
-      return;
-    }
     const candidatePort = e.ports[0];
     const challenge = generateIpcNonce();
     pendingCandidates.add(candidatePort);
@@ -367,7 +366,7 @@ export function installStorageIpcHost(options: StorageIpcHostOptions): StorageIp
           dropCandidate(candidatePort);
           return;
         }
-        if (disposed || authenticatedPort !== null) {
+        if (disposed || !pendingCandidates.has(candidatePort)) {
           dropCandidate(candidatePort);
           return;
         }
@@ -377,6 +376,9 @@ export function installStorageIpcHost(options: StorageIpcHostOptions): StorageIp
           candidateTimers.delete(candidatePort);
         }
         pendingCandidates.delete(candidatePort);
+        if (authenticatedPort !== null) {
+          authenticatedPort.close();
+        }
         authenticatedPort = candidatePort;
         candidatePort.onmessage = (portEvent: MessageEvent) => {
           void handleAuthenticatedMessage(candidatePort, portEvent);

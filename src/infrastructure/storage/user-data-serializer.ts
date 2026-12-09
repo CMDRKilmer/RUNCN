@@ -321,7 +321,9 @@ export async function restoreBackup(backup: any): Promise<ImportUserDataResult |
   const migrated = migrateUserData(cloneUserData(backup));
   const currentConfigs = deepToRaw(userData).settings?.translation?.providerConfigs as
     Record<string, { apiKey?: string }> | undefined;
-  const skippedSecretProviders = await reconcileImportedSecrets(migrated, currentConfigs);
+  const skippedSecretProviders = await reconcileImportedSecrets(migrated, currentConfigs, {
+    preserveExistingWhenEmpty: true,
+  });
   if (restoreEpoch !== userDataMutationEpoch) {
     return null;
   }
@@ -341,6 +343,7 @@ export function downloadBackup(backup: any, timestamp: number) {
 export async function reconcileImportedSecrets(
   migrated: unknown,
   currentConfigs?: Record<string, { apiKey?: string }>,
+  options?: { preserveExistingWhenEmpty?: boolean },
 ): Promise<string[]> {
   const importedConfigs = (
     migrated as { settings?: { translation?: { providerConfigs?: unknown } } }
@@ -349,13 +352,18 @@ export async function reconcileImportedSecrets(
     return [];
   }
   const skippedProviders: string[] = [];
+  let hasAnyNonEmptyImportedKey = false;
   for (const id of Object.keys(importedConfigs)) {
     const cfg = importedConfigs[id];
     if (cfg === undefined || typeof cfg !== 'object' || cfg === null) {
       continue;
     }
     const wrapped = cfg.apiKey;
-    if (typeof wrapped !== 'string' || !isEncryptedApiKeyValue(wrapped)) {
+    if (typeof wrapped !== 'string' || wrapped.length === 0) {
+      continue;
+    }
+    hasAnyNonEmptyImportedKey = true;
+    if (!isEncryptedApiKeyValue(wrapped)) {
       continue;
     }
     const plain = await resolveApiKey(wrapped);
@@ -364,9 +372,9 @@ export async function reconcileImportedSecrets(
     }
   }
   if (skippedProviders.length > 0) {
-    // Keep existing in-memory credentials intact so neither the import save nor
-    // the debounced watcher overwrites stored secrets with an incomplete table.
-    for (const id of Object.keys(importedConfigs)) {
+    // Only restore existing keys for providers whose imported ciphertext could
+    // not be resolved, keeping any valid plaintext or resolvable imported keys.
+    for (const id of skippedProviders) {
       const cfg = importedConfigs[id];
       if (cfg !== undefined && typeof cfg === 'object' && cfg !== null) {
         cfg.apiKey = currentConfigs?.[id]?.apiKey ?? '';
@@ -385,6 +393,30 @@ export async function reconcileImportedSecrets(
         }
       }
     }
+  } else if (
+    options?.preserveExistingWhenEmpty === true &&
+    !hasAnyNonEmptyImportedKey &&
+    currentConfigs !== undefined
+  ) {
+    // Sanitized localStorage backups have all apiKey fields stripped. Preserve
+    // the current session's credentials so restoring a backup does not treat
+    // stripped fields as an explicit user request to delete stored keys.
+    for (const id of Object.keys(currentConfigs)) {
+      const existing = currentConfigs[id];
+      if (
+        existing === undefined ||
+        typeof existing.apiKey !== 'string' ||
+        existing.apiKey.length === 0
+      ) {
+        continue;
+      }
+      const target = importedConfigs[id];
+      if (target !== undefined && typeof target === 'object' && target !== null) {
+        target.apiKey = existing.apiKey;
+      } else {
+        importedConfigs[id] = { ...existing };
+      }
+    }
   }
   return skippedProviders;
 }
@@ -395,16 +427,25 @@ export function importUserData(onSuccess?: (result: ImportUserDataResult) => voi
     if (importEpoch !== userDataMutationEpoch || json?.type !== fileType) {
       return;
     }
+    if (json.data === null || typeof json.data !== 'object') {
+      alert('Invalid JSON file.');
+      return;
+    }
     void (async () => {
-      const migrated = migrateUserData(cloneUserData(json.data));
-      const currentConfigs = deepToRaw(userData).settings?.translation?.providerConfigs as
-        Record<string, { apiKey?: string }> | undefined;
-      const skippedSecretProviders = await reconcileImportedSecrets(migrated, currentConfigs);
-      if (importEpoch !== userDataMutationEpoch) {
-        return;
+      try {
+        const migrated = migrateUserData(cloneUserData(json.data));
+        const currentConfigs = deepToRaw(userData).settings?.translation?.providerConfigs as
+          Record<string, { apiKey?: string }> | undefined;
+        const skippedSecretProviders = await reconcileImportedSecrets(migrated, currentConfigs);
+        if (importEpoch !== userDataMutationEpoch) {
+          return;
+        }
+        applyUserData(migrated);
+        onSuccess?.({ skippedSecretProviders });
+      } catch (error) {
+        console.error('Error importing user data', error);
+        alert('Invalid JSON file.');
       }
-      applyUserData(migrated);
-      onSuccess?.({ skippedSecretProviders });
     })();
   });
 }

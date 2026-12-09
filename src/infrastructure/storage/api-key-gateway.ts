@@ -101,8 +101,7 @@ export function createApiKeyGateway(
   let disposed = false;
   let activePort: MessagePort | null = null;
   let readyPromise: Promise<boolean> | null = null;
-  let resolveReady: ((ok: boolean) => void) | null = null;
-  let readyTimer: ReturnType<typeof setTimeout> | null = null;
+  let cancelActiveHandshake: (() => void) | null = null;
 
   const pending = new Map<
     number,
@@ -112,21 +111,6 @@ export function createApiKeyGateway(
     }
   >();
 
-  const settleReady = (ok: boolean) => {
-    if (readyTimer !== null) {
-      clearTimeout(readyTimer);
-      readyTimer = null;
-    }
-    if (!disposed) {
-      isReady = ok;
-    }
-    const fn = resolveReady;
-    resolveReady = null;
-    if (fn !== null) {
-      fn(ok);
-    }
-  };
-
   const failPending = () => {
     for (const entry of pending.values()) {
       clearTimeout(entry.timer);
@@ -135,7 +119,11 @@ export function createApiKeyGateway(
     pending.clear();
   };
 
-  const handlePortMessage = async (port: MessagePort, e: MessageEvent) => {
+  const handlePortMessage = async (
+    port: MessagePort,
+    settleAttempt: (ok: boolean) => void,
+    e: MessageEvent,
+  ) => {
     const data = e.data as Record<string, unknown> | null | undefined;
     if (data === null || data === undefined || typeof data !== 'object') {
       return;
@@ -161,8 +149,14 @@ export function createApiKeyGateway(
     }
     if (data.type === 'rp-ipc-ready') {
       // A ready that arrives after the handshake timeout still recovers the
-      // channel: the port is bound on the content script side.
-      settleReady(true);
+      // channel if this port is still the active attempt.
+      if (!disposed && activePort === port) {
+        isReady = true;
+      }
+      settleAttempt(true);
+      return;
+    }
+    if (activePort !== port) {
       return;
     }
     const requestId = data.requestId;
@@ -185,6 +179,10 @@ export function createApiKeyGateway(
     // Abandon the previous attempt: a port that never reached the content
     // script can never answer, and the content script drops stale
     // candidates on its own timeout.
+    if (cancelActiveHandshake !== null) {
+      cancelActiveHandshake();
+      cancelActiveHandshake = null;
+    }
     if (activePort !== null) {
       activePort.close();
       activePort = null;
@@ -193,15 +191,37 @@ export function createApiKeyGateway(
     const channel = new MessageChannel();
     const port = channel.port1;
     activePort = port;
+    let settled = false;
+    let resolveAttempt: ((ok: boolean) => void) | null = null;
+    let attemptTimer: ReturnType<typeof setTimeout> | null = null;
+    const settleAttempt = (ok: boolean) => {
+      if (attemptTimer !== null) {
+        clearTimeout(attemptTimer);
+        attemptTimer = null;
+      }
+      if (settled) {
+        return;
+      }
+      settled = true;
+      if (!disposed && activePort === port) {
+        isReady = ok;
+      }
+      const fn = resolveAttempt;
+      resolveAttempt = null;
+      if (fn !== null) {
+        fn(ok);
+      }
+    };
     const promise = new Promise<boolean>(resolve => {
-      resolveReady = resolve;
+      resolveAttempt = resolve;
     });
     readyPromise = promise;
-    readyTimer = setTimeout(() => {
-      settleReady(false);
+    cancelActiveHandshake = () => settleAttempt(false);
+    attemptTimer = setTimeout(() => {
+      settleAttempt(false);
     }, readyTimeoutMs);
     port.onmessage = (e: MessageEvent) => {
-      void handlePortMessage(port, e);
+      void handlePortMessage(port, settleAttempt, e);
     };
     window.postMessage({ type: 'rp-ipc-connect' }, location.origin, [channel.port2]);
     return promise;
@@ -223,10 +243,11 @@ export function createApiKeyGateway(
       if (disposed) {
         return false;
       }
-      // The attempt failed: drop it so that the next attempt starts a
-      // fresh handshake instead of caching a negative result for the whole
-      // page session.
-      readyPromise = null;
+      // Only clear if another concurrent caller has not already started a
+      // newer retry, so concurrent callers share the same retry attempt.
+      if (readyPromise === attemptPromise) {
+        readyPromise = null;
+      }
     }
     return false;
   };
@@ -293,7 +314,10 @@ export function createApiKeyGateway(
     dispose: () => {
       disposed = true;
       isReady = false;
-      settleReady(false);
+      if (cancelActiveHandshake !== null) {
+        cancelActiveHandshake();
+        cancelActiveHandshake = null;
+      }
       failPending();
       if (activePort !== null) {
         activePort.close();

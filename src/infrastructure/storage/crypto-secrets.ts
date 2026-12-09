@@ -356,14 +356,13 @@ export async function encryptSecretsStable(
   plaintext: string,
   attempts: number = 3,
 ): Promise<EncryptedSecretBlob> {
-  let blob = await encryptSecrets(plaintext);
-  for (let attempt = 1; attempt < attempts; attempt++) {
+  for (let attempt = 0; attempt < attempts; attempt++) {
+    const blob = await encryptSecrets(plaintext);
     if ((await decryptSecretsWithStoredDeviceSecret(blob)) !== null) {
       return blob;
     }
-    blob = await encryptSecrets(plaintext);
   }
-  return blob;
+  throw new Error('refined-prun: Failed to verify encrypted secrets against stored device secret');
 }
 
 export function needsSecretMigration(blob: EncryptedSecretBlob): boolean {
