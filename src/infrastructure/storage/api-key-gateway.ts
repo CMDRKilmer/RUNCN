@@ -58,6 +58,10 @@ export interface SaveSecretKeysOptions {
   allowOverwrite?: boolean;
 }
 
+export interface SaveUserDataGatewayOptions {
+  allowOverwrite?: boolean;
+}
+
 export interface ApiKeyGateway {
   resolveApiKey: (wrapped: string, timeoutMs?: number) => Promise<string>;
   postSaveSecretKeys: (
@@ -65,7 +69,11 @@ export interface ApiKeyGateway {
     timeoutMs?: number,
     options?: SaveSecretKeysOptions,
   ) => Promise<StorageSaveResult>;
-  postSaveUserData: (userData: unknown, timeoutMs?: number) => Promise<StorageSaveResult>;
+  postSaveUserData: (
+    userData: unknown,
+    timeoutMs?: number,
+    options?: SaveUserDataGatewayOptions,
+  ) => Promise<StorageSaveResult>;
   dispose: () => void;
 }
 
@@ -307,8 +315,19 @@ export function createApiKeyGateway(
       );
       return toSaveResult(reply);
     },
-    postSaveUserData: async (userData: unknown, timeoutMs: number = DEFAULT_TIMEOUT_MS) => {
-      const reply = await sendRequest({ type: 'rp-save-user-data', userData }, timeoutMs);
+    postSaveUserData: async (
+      userData: unknown,
+      timeoutMs: number = DEFAULT_TIMEOUT_MS,
+      options?: SaveUserDataGatewayOptions,
+    ) => {
+      const reply = await sendRequest(
+        {
+          type: 'rp-save-user-data',
+          userData,
+          allowOverwrite: options?.allowOverwrite === true,
+        },
+        timeoutMs,
+      );
       return toSaveResult(reply);
     },
     dispose: () => {
@@ -349,6 +368,7 @@ export async function postSaveSecretKeys(
 export async function postSaveUserData(
   userData: unknown,
   timeoutMs: number = DEFAULT_TIMEOUT_MS,
+  options?: SaveUserDataGatewayOptions,
 ): Promise<StorageSaveResult> {
-  return await defaultGateway.postSaveUserData(userData, timeoutMs);
+  return await defaultGateway.postSaveUserData(userData, timeoutMs, options);
 }

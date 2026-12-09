@@ -1,11 +1,48 @@
-const BANNER_ID = 'rp-storage-save-error-banner';
+const CONTAINER_ID = 'rp-storage-error-banner-container';
+const SAVE_ERROR_BANNER_ID = 'rp-storage-save-error-banner';
+const LOAD_ERROR_BANNER_ID = 'rp-storage-load-error-banner';
 
-export function showStorageSaveError(reason: string) {
+export interface StorageLoadErrorOptions {
+  loadedFromBackup?: boolean;
+}
+
+function getOrCreateContainer(): HTMLElement | null {
   if (typeof document === 'undefined' || document.body === null) {
+    return null;
+  }
+  const existing = document.getElementById(CONTAINER_ID);
+  if (existing !== null) {
+    return existing;
+  }
+  const container = document.createElement('div');
+  container.id = CONTAINER_ID;
+  container.style.position = 'fixed';
+  container.style.top = '12px';
+  container.style.right = '12px';
+  container.style.zIndex = '999999';
+  container.style.display = 'flex';
+  container.style.flexDirection = 'column';
+  container.style.gap = '8px';
+  document.body.appendChild(container);
+  return container;
+}
+
+function cleanupEmptyContainer() {
+  if (typeof document === 'undefined') {
     return;
   }
-  const text = `Refined PrUn 数据保存失败：${reason}（请尽快在 XIT SET 中导出数据备份，避免刷新后丢失更改）`;
-  const existing = document.getElementById(BANNER_ID);
+  const container = document.getElementById(CONTAINER_ID);
+  if (container !== null && container.children.length === 0) {
+    container.remove();
+  }
+}
+
+function showStorageBanner(id: string, text: string) {
+  const container = getOrCreateContainer();
+  if (container === null) {
+    return;
+  }
+  const existing = document.getElementById(id);
   if (existing !== null) {
     const messageEl = existing.querySelector('[data-rp-storage-error-message]');
     if (messageEl !== null) {
@@ -15,12 +52,8 @@ export function showStorageSaveError(reason: string) {
   }
 
   const banner = document.createElement('div');
-  banner.id = BANNER_ID;
+  banner.id = id;
   banner.setAttribute('role', 'alert');
-  banner.style.position = 'fixed';
-  banner.style.top = '12px';
-  banner.style.right = '12px';
-  banner.style.zIndex = '999999';
   banner.style.maxWidth = '420px';
   banner.style.display = 'flex';
   banner.style.alignItems = 'flex-start';
@@ -52,18 +85,41 @@ export function showStorageSaveError(reason: string) {
   closeButton.style.padding = '0 2px';
   closeButton.addEventListener('click', () => {
     banner.remove();
+    cleanupEmptyContainer();
   });
   banner.appendChild(closeButton);
 
-  document.body.appendChild(banner);
+  container.appendChild(banner);
 }
 
-export function clearStorageSaveError() {
+function clearStorageBanner(id: string) {
   if (typeof document === 'undefined') {
     return;
   }
-  const existing = document.getElementById(BANNER_ID);
+  const existing = document.getElementById(id);
   if (existing !== null) {
     existing.remove();
+    cleanupEmptyContainer();
   }
+}
+
+export function showStorageSaveError(reason: string) {
+  const text = `Refined PrUn 数据保存失败：${reason}（请尽快在 XIT SET 中导出数据备份，避免刷新后丢失更改）`;
+  showStorageBanner(SAVE_ERROR_BANNER_ID, text);
+}
+
+export function clearStorageSaveError() {
+  clearStorageBanner(SAVE_ERROR_BANNER_ID);
+}
+
+export function showStorageLoadError(reason: string, options?: StorageLoadErrorOptions) {
+  const suffix =
+    options?.loadedFromBackup === true
+      ? '（已从本地备份以只读降级模式加载，自动保存已暂停以免覆盖原存储数据；请刷新页面重试，或在 XIT SET 中手动导入/恢复/重置数据）'
+      : '（已进入只读降级模式，自动保存已暂停以免用空白数据覆盖原存储；请刷新页面重试，或在 XIT SET 中手动导入/恢复/重置数据）';
+  showStorageBanner(LOAD_ERROR_BANNER_ID, `Refined PrUn 数据加载失败：${reason}${suffix}`);
+}
+
+export function clearStorageLoadError() {
+  clearStorageBanner(LOAD_ERROR_BANNER_ID);
 }
