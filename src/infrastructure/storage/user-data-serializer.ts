@@ -29,6 +29,7 @@ let watchingUserData = false;
 let userDataReadOnly = false;
 let userDataLoadFailureReason: string | undefined;
 let userDataLoadedFromBackup = false;
+let userDataPrimaryStorageEmpty = false;
 
 export function isUserDataReadOnly(): boolean {
   return userDataReadOnly;
@@ -77,9 +78,21 @@ function formatErrorMessage(error: unknown): string {
 
 function tryLoadFromBackups(): { loaded: boolean; error?: string } {
   const backups = getUserDataBackups();
+  if (!Array.isArray(backups)) {
+    return { loaded: false, error: '本地备份数据格式无效' };
+  }
   let firstError: string | undefined;
   for (const backup of backups) {
     try {
+      if (
+        backup === null ||
+        typeof backup !== 'object' ||
+        backup.data === null ||
+        typeof backup.data !== 'object' ||
+        Array.isArray(backup.data)
+      ) {
+        throw new Error('本地备份数据格式无效');
+      }
       const migrated = migrateUserData(cloneUserData(backup.data));
       applyUserData(migrated);
       return { loaded: true };
@@ -93,17 +106,23 @@ function tryLoadFromBackups(): { loaded: boolean; error?: string } {
   return { loaded: false, error: firstError };
 }
 
-function enterReadOnlyMode(reason: string, loadedFromBackup: boolean) {
+function enterReadOnlyMode(
+  reason: string,
+  loadedFromBackup: boolean,
+  primaryStorageEmpty: boolean = false,
+) {
   userDataReadOnly = true;
   userDataLoadFailureReason = reason;
   userDataLoadedFromBackup = loadedFromBackup;
-  showStorageLoadError(reason, { loadedFromBackup });
+  userDataPrimaryStorageEmpty = primaryStorageEmpty;
+  showStorageLoadError(reason, { loadedFromBackup, primaryStorageEmpty });
 }
 
 export function loadUserData() {
   userDataReadOnly = false;
   userDataLoadFailureReason = undefined;
   userDataLoadedFromBackup = false;
+  userDataPrimaryStorageEmpty = false;
   clearStorageLoadError();
 
   // Primary storage read failed at startup: try localStorage backups for a
@@ -151,7 +170,7 @@ export function loadUserData() {
   // Primary storage read succeeded and the key was absent. Restore from a
   // localStorage backup if one exists; otherwise initialize a fresh install.
   const backups = getUserDataBackups();
-  if (backups.length > 0) {
+  if (Array.isArray(backups) && backups.length > 0) {
     const backupResult = tryLoadFromBackups();
     if (backupResult.loaded) {
       pageHoldsSecrets = hasAnyApiKey(userData);
@@ -159,7 +178,7 @@ export function loadUserData() {
       return;
     }
     pageHoldsSecrets = false;
-    enterReadOnlyMode(`本地备份迁移失败：${backupResult.error ?? '未知错误'}`, false);
+    enterReadOnlyMode(`本地备份迁移失败：${backupResult.error ?? '未知错误'}`, false, true);
     return;
   }
 
@@ -310,6 +329,7 @@ async function persistUserDataSnapshot(
     );
     showStorageLoadError(userDataLoadFailureReason ?? '启动时加载或迁移用户数据失败', {
       loadedFromBackup: userDataLoadedFromBackup,
+      primaryStorageEmpty: userDataPrimaryStorageEmpty,
     });
     return false;
   }
@@ -365,6 +385,7 @@ async function persistUserDataSnapshot(
       userDataReadOnly = false;
       userDataLoadFailureReason = undefined;
       userDataLoadedFromBackup = false;
+      userDataPrimaryStorageEmpty = false;
       clearStorageLoadError();
       watchUserData();
     }

@@ -4,6 +4,7 @@ const LOAD_ERROR_BANNER_ID = 'rp-storage-load-error-banner';
 
 export interface StorageLoadErrorOptions {
   loadedFromBackup?: boolean;
+  primaryStorageEmpty?: boolean;
 }
 
 function getOrCreateContainer(): HTMLElement | null {
@@ -113,10 +114,15 @@ export function clearStorageSaveError() {
 }
 
 export function showStorageLoadError(reason: string, options?: StorageLoadErrorOptions) {
-  const suffix =
-    options?.loadedFromBackup === true
-      ? '（已从本地备份以只读降级模式加载，自动保存已暂停以免覆盖原存储数据；请刷新页面重试，或在 XIT SET 中手动导入/恢复/重置数据）'
-      : '（已进入只读降级模式，自动保存已暂停以免用空白数据覆盖原存储；请刷新页面重试，或在 XIT SET 中手动导入/恢复/重置数据）';
+  let suffix =
+    '（已进入只读降级模式，自动保存已暂停以免用空白数据覆盖原存储；请刷新页面重试，或在 XIT SET 中手动导入/恢复/重置数据）';
+  if (options?.loadedFromBackup === true) {
+    suffix =
+      '（已从本地备份以只读降级模式加载，自动保存已暂停以免覆盖原存储数据；请刷新页面重试，或在 XIT SET 中手动导入/恢复/重置数据）';
+  } else if (options?.primaryStorageEmpty === true) {
+    suffix =
+      '（主存储中暂无数据且现有本地备份均无法迁移，已进入只读降级模式以保留原备份记录；请在 XIT SET 中手动导入/恢复备份或重置数据以恢复自动保存）';
+  }
   showStorageBanner(LOAD_ERROR_BANNER_ID, `Refined PrUn 数据加载失败：${reason}${suffix}`);
 }
 
