@@ -28,6 +28,7 @@ import { showBuffer } from '@src/infrastructure/prun-ui/buffers';
 import { serializeStorage } from '@src/features/XIT/ACT/actions/utils';
 import { withOptionalRareExchanges } from '@src/core/exchange-options';
 import { fitResupplyDays } from '@src/features/XIT/FLEET/supplies-cap';
+import { GreedyResupplyItem, packResupplyGreedy } from '@src/features/XIT/BURN/cargo-greedy';
 
 const parameters = useXitParameters();
 const planetName = computed(() => parameters.join(' '));
@@ -104,6 +105,8 @@ const genUnload = persistedRef('genact-burn-unload', true);
 
 interface LoadResult {
   loadAmounts: Record<string, number>;
+  items: GreedyResupplyItem[];
+  missingMaterials: string[];
   weight: number;
   volume: number;
 }
@@ -111,6 +114,8 @@ interface LoadResult {
 function calcLoadAmounts(targetDays: number): LoadResult {
   const burnData = burn.value?.burn ?? {};
   const loadAmounts: Record<string, number> = {};
+  const items: GreedyResupplyItem[] = [];
+  const missingMaterials: string[] = [];
   let totalWeight = 0;
   let totalVolume = 0;
 
@@ -135,13 +140,23 @@ function calcLoadAmounts(targetDays: number): LoadResult {
     loadAmounts[ticker] = loadAmount;
 
     const mat = materialsStore.getByTicker(ticker);
-    if (mat) {
-      totalWeight += mat.weight * loadAmount;
-      totalVolume += mat.volume * loadAmount;
+    if (mat === undefined) {
+      missingMaterials.push(ticker);
+      continue;
     }
+    totalWeight += mat.weight * loadAmount;
+    totalVolume += mat.volume * loadAmount;
+    items.push({
+      ticker,
+      demand: loadAmount,
+      dailyConsume: -matBurn.dailyAmount,
+      inventory: useBaseInv.value ? matBurn.inventory : 0,
+      unitWeight: mat.weight,
+      unitVolume: mat.volume,
+    });
   }
 
-  return { loadAmounts, weight: totalWeight, volume: totalVolume };
+  return { loadAmounts, items, missingMaterials, weight: totalWeight, volume: totalVolume };
 }
 
 // 卸货目标：星球基地仓库，锁定为 <星球名> Base（执行时不再配置）。
@@ -216,25 +231,125 @@ const eligibleShips = computed<ShipOption[]>(() => {
   return result;
 });
 
+function isShipAtExchangeStation(ship: PrunApi.Ship): boolean {
+  const stationId = exchangeStationNaturalId.value;
+  if (!stationId || !ship.address) {
+    return false;
+  }
+  return getEntityNaturalIdFromAddress(ship.address) === stationId;
+}
+
 // 用户选中的飞船 id。值变更不持久化（每次重新打开面板临时选择）。
 const selectedShipId = ref('');
-const selectedShip = computed(
-  () => eligibleShips.value.find(s => s.id === selectedShipId.value) ?? null,
+const selectedShip = computed(() =>
+  selectedShipId.value !== '' ? shipsStore.getById(selectedShipId.value) : undefined,
+);
+const selectedShipValid = computed(
+  () => selectedShip.value !== undefined && isShipAtExchangeStation(selectedShip.value),
+);
+const selectedShipStore = computed(() =>
+  selectedShipValid.value && selectedShip.value !== undefined
+    ? findShipCargoStore(selectedShip.value)
+    : undefined,
 );
 
-// 切换交易所或标准货箱时清空飞船选择，避免指向已不满足条件的飞船。
-watch([exchange, boxSize], () => {
-  if (selectedShipId.value && !eligibleShips.value.some(s => s.id === selectedShipId.value)) {
-    selectedShipId.value = '';
-  }
-});
+// 切换交易所、标准货箱，或已选飞船位置/容量不再满足条件时清空选择；
+// 仅当飞船位置仍有效但仓储数据暂时缺失时保留选择并等待。
+watch(
+  [
+    exchange,
+    boxSize,
+    selectedShip,
+    selectedShipStore,
+    exchangeStationNaturalId,
+    shipsStore.fetched,
+  ],
+  ([, newBoxSize], [, oldBoxSize]) => {
+    if (selectedShipId.value === '') {
+      return;
+    }
+    const box = newBoxSize ? boxSizes[newBoxSize] : undefined;
+    if (!box || (oldBoxSize !== undefined && newBoxSize !== oldBoxSize)) {
+      selectedShipId.value = '';
+      return;
+    }
+    if (!shipsStore.fetched.value || !exchangeStationNaturalId.value) {
+      return;
+    }
+    const ship = selectedShip.value;
+    if (!ship || !isShipAtExchangeStation(ship)) {
+      selectedShipId.value = '';
+      return;
+    }
+    const cargoStore = selectedShipStore.value;
+    if (
+      cargoStore !== undefined &&
+      (cargoStore.weightCapacity !== box.weight || cargoStore.volumeCapacity !== box.volume)
+    ) {
+      selectedShipId.value = '';
+    }
+  },
+);
 
 const packageName = computed(() => {
   const name = burn.value?.planetName ?? planetName.value;
   return `${name} Resupply ${days.value}d`;
 });
 
-const loadResult = computed(() => calcLoadAmounts(effectiveDays.value ?? 0));
+// 选了具体飞船时按飞船剩余舱容计算（数据缺失时不回退整箱容量）；未选船时按货箱容量计算。
+const cargoCapacity = computed(() => {
+  if (selectedShipId.value !== '') {
+    const shipStore = selectedShipStore.value;
+    if (shipStore === undefined) {
+      return undefined;
+    }
+    return {
+      weight: Math.max(0, shipStore.weightCapacity - shipStore.weightLoad),
+      volume: Math.max(0, shipStore.volumeCapacity - shipStore.volumeLoad),
+      isPartial: shipStore.weightLoad > 0 || shipStore.volumeLoad > 0,
+    };
+  }
+  const box = boxSize.value ? boxSizes[boxSize.value] : undefined;
+  if (box) {
+    return { weight: box.weight, volume: box.volume, isPartial: false };
+  }
+  return undefined;
+});
+
+const shipStoreMissing = computed(
+  () => selectedShipId.value !== '' && selectedShipStore.value === undefined,
+);
+const cargoCapacityEmpty = computed(
+  () =>
+    cargoCapacity.value !== undefined &&
+    (cargoCapacity.value.weight <= 0 || cargoCapacity.value.volume <= 0),
+);
+const materialsMissing = computed(() => !materialsStore.fetched.value);
+const missingMaterialTickers = computed(() => {
+  if (materialsMissing.value || !burn.value || days.value <= 0) {
+    return [];
+  }
+  return calcLoadAmounts(days.value).missingMaterials;
+});
+const hasMissingMaterial = computed(
+  () =>
+    (cargoCapacity.value !== undefined || limitToStorage.value) &&
+    missingMaterialTickers.value.length > 0,
+);
+
+const loadResult = computed(() => {
+  if (materialsMissing.value || hasMissingMaterial.value) {
+    return { loadAmounts: {}, weight: 0, volume: 0, hasDemand: false };
+  }
+  const raw = calcLoadAmounts(effectiveDays.value ?? 0);
+  const hasDemand = raw.items.length > 0;
+  const cap = cargoCapacity.value;
+  if (!cap) {
+    return { loadAmounts: raw.loadAmounts, weight: raw.weight, volume: raw.volume, hasDemand };
+  }
+  const packed = packResupplyGreedy(raw.items, cap);
+  return { loadAmounts: packed.amounts, weight: packed.weight, volume: packed.volume, hasDemand };
+});
 const materialBill = computed(() => {
   if (!burn.value || days.value <= 0) {
     return undefined;
@@ -242,20 +357,30 @@ const materialBill = computed(() => {
   const { loadAmounts } = loadResult.value;
   return Object.keys(loadAmounts).length > 0 ? loadAmounts : undefined;
 });
+const cargoInsufficient = computed(
+  () =>
+    !materialsMissing.value &&
+    !hasMissingMaterial.value &&
+    cargoCapacity.value !== undefined &&
+    days.value > 0 &&
+    loadResult.value.hasDemand &&
+    materialBill.value === undefined,
+);
 
-// 标准货箱只用于筛选飞船和展示占箱情况，补给天数始终取「补充天数」。
 const boxLoad = computed(() => {
-  const box = boxSize.value ? boxSizes[boxSize.value] : undefined;
-  if (!box || !materialBill.value) {
+  const cap = cargoCapacity.value;
+  if (
+    !cap ||
+    !burn.value ||
+    days.value <= 0 ||
+    materialsMissing.value ||
+    hasMissingMaterial.value
+  ) {
     return undefined;
   }
   const { weight, volume } = loadResult.value;
-  const over = weight > box.weight || volume > box.volume;
-  const text =
-    `${over ? '超出货箱容量：' : '货箱占用：'}` +
-    `${fixed01(weight)}/${fixed01(box.weight)} t · ` +
-    `${fixed01(volume)}/${fixed01(box.volume)} m³`;
-  return { over, text };
+  const label = cap.isPartial ? '剩余舱容占用：' : '货箱占用：';
+  return `${label}${fixed01(weight)}/${fixed01(cap.weight)} t · ${fixed01(volume)}/${fixed01(cap.volume)} m³`;
 });
 
 // Preview: total volume and weight.
@@ -285,7 +410,14 @@ function onPreviewClick() {
 }
 
 function onGenerateClick() {
-  if (effectiveDays.value === undefined) {
+  if (
+    effectiveDays.value === undefined ||
+    shipStoreMissing.value ||
+    cargoCapacityEmpty.value ||
+    cargoInsufficient.value ||
+    materialsMissing.value ||
+    hasMissingMaterial.value
+  ) {
     return;
   }
   if (days.value <= 0) {
@@ -299,11 +431,8 @@ function onGenerateClick() {
 
   // 选中飞船时把 MTRA 终点预填为该飞船货仓；否则保留 configurableValue 由执行时配置。
   let transferDest: string = configurableValue;
-  if (selectedShip.value) {
-    const shipStore = storagesStore.getById(selectedShip.value.storeId);
-    if (shipStore) {
-      transferDest = serializeStorage(shipStore);
-    }
+  if (selectedShipStore.value !== undefined) {
+    transferDest = serializeStorage(selectedShipStore.value);
   }
 
   const pkg: UserData.ActionPackageData = {
@@ -316,6 +445,12 @@ function onGenerateClick() {
         planet: name,
         days: days.value,
         limitToStorage: limitToStorage.value,
+        ...(cargoCapacity.value !== undefined
+          ? {
+              cargoWeight: cargoCapacity.value.weight,
+              cargoVolume: cargoCapacity.value.volume,
+            }
+          : {}),
         useBaseInv: useBaseInv.value,
         consumablesOnly,
         includeConsumables: includeConsumables.value,
@@ -438,10 +573,10 @@ function onGenerateClick() {
       </Active>
       <Active
         label="标准货箱"
-        tooltip="按箱容量筛选飞船，并显示本次补给占箱情况（跟随「按限仓购买」后的实际补给量）；天数仍按「补充天数」计算。再次点击取消选择。">
+        tooltip="按箱容量筛选飞船；超出舱容时按飞船剩余舱容（未选船按货箱容量）贪心填满，不超过设定天数需求。再次点击取消选择。">
         <ExchangeSelector v-model="boxSize" :options="boxSizeOptions" deselectable />
-        <span v-if="boxLoad" :class="boxLoad.over ? $style.overCapacity : $style.shipHint">
-          {{ boxLoad.text }}
+        <span v-if="boxLoad" :class="$style.shipHint">
+          {{ boxLoad }}
         </span>
       </Active>
       <Active
@@ -458,7 +593,14 @@ function onGenerateClick() {
             {{ s.registration }} {{ s.name }} ({{ s.weightCapacity }}t/{{ s.volumeCapacity }}m³)
           </option>
         </select>
-        <span v-if="boxSize && eligibleShips.length === 0" :class="$style.shipHint">
+        <span v-if="shipStoreMissing" :class="$style.shipHint">等待飞船仓储数据</span>
+        <span v-else-if="cargoCapacityEmpty" :class="$style.shipHintError">
+          所选飞船已无剩余舱容，请换船或清理货舱
+        </span>
+        <span v-else-if="cargoInsufficient" :class="$style.shipHintError">
+          当前舱容不足以装下任何所需物料，请换船或调整货箱
+        </span>
+        <span v-else-if="boxSize && eligibleShips.length === 0" :class="$style.shipHint">
           没有符合条件的飞船
         </span>
       </Active>
@@ -480,12 +622,26 @@ function onGenerateClick() {
         <span>{{ packageName }}</span>
       </Active>
       <Commands>
-        <PrunButton primary :disabled="effectiveDays === undefined" @click="onGenerateClick"
+        <PrunButton
+          primary
+          :disabled="
+            effectiveDays === undefined ||
+            shipStoreMissing ||
+            cargoCapacityEmpty ||
+            cargoInsufficient ||
+            materialsMissing ||
+            hasMissingMaterial
+          "
+          @click="onGenerateClick"
           >生成</PrunButton
         >
         <PrunButton primary @click="onPreviewClick">
           {{ showPreview ? '隐藏预览' : '预览' }}
         </PrunButton>
+        <span v-if="materialsMissing" :class="$style.shipHint">等待材料目录数据</span>
+        <span v-else-if="hasMissingMaterial" :class="$style.shipHintError">
+          材料 {{ missingMaterialTickers.join(', ') }} 数据缺失，无法按舱容或限仓计算
+        </span>
       </Commands>
     </form>
     <template v-if="showPreview && materialBill">
@@ -537,7 +693,7 @@ function onGenerateClick() {
   font-size: 12px;
 }
 
-.overCapacity {
+.shipHintError {
   padding-left: 8px;
   color: rgb(217, 83, 79);
   font-size: 12px;

@@ -6,9 +6,11 @@ import { sitesStore } from '@src/infrastructure/prun-api/data/sites';
 import { workforcesStore } from '@src/infrastructure/prun-api/data/workforces';
 import { productionStore } from '@src/infrastructure/prun-api/data/production';
 import { storagesStore } from '@src/infrastructure/prun-api/data/storage';
+import { materialsStore } from '@src/infrastructure/prun-api/data/materials';
 import { configurableValue } from '@src/features/XIT/ACT/shared-types';
 import { calculatePlanetBurn, computeNeed } from '@src/core/burn';
 import { fitResupplyDays } from '@src/features/XIT/FLEET/supplies-cap';
+import { GreedyResupplyItem, packResupplyGreedy } from '@src/features/XIT/BURN/cargo-greedy';
 import { watchWhile } from '@src/utils/watch';
 import {
   getEntityNameFromAddress,
@@ -23,7 +25,9 @@ act.addMaterialGroup<Config>({
     }
 
     const storageLimit = data.limitToStorage === true ? '（按限仓计算）' : '';
-    return `为 ${data.planet} 补给 ${data.days} 天的物资${storageLimit}`;
+    const cargoLimit =
+      data.cargoWeight !== undefined && data.cargoVolume !== undefined ? '（按舱容填满）' : '';
+    return `为 ${data.planet} 补给 ${data.days} 天的物资${storageLimit}${cargoLimit}`;
   },
   editComponent: Edit,
   configureComponent: Configure,
@@ -96,12 +100,57 @@ act.addMaterialGroup<Config>({
       return bill;
     }
 
+    const hasCargoLimit = data.cargoWeight !== undefined && data.cargoVolume !== undefined;
+    const rawBill = billForDays(days);
+    if ((data.limitToStorage === true || hasCargoLimit) && Object.keys(rawBill).length > 0) {
+      if (!materialsStore.fetched.value) {
+        log.error('材料目录数据未就绪，无法按舱容或限仓计算');
+        return undefined;
+      }
+      for (const ticker of Object.keys(rawBill)) {
+        if (materialsStore.getByTicker(ticker) === undefined) {
+          log.error(`材料 ${ticker} 数据缺失，无法按舱容或限仓计算`);
+          return undefined;
+        }
+      }
+    }
+
     const targetDays =
       data.limitToStorage === true ? fitResupplyDays(site, days, billForDays) : days;
     if (targetDays === undefined) {
       log.error('基地仓储数据未就绪，无法按限仓计算');
       return undefined;
     }
-    return billForDays(targetDays);
+    const bill = data.limitToStorage === true ? billForDays(targetDays) : rawBill;
+    if (!hasCargoLimit) {
+      return bill;
+    }
+
+    const items: GreedyResupplyItem[] = [];
+    for (const [ticker, demand] of Object.entries(bill)) {
+      const matBurn = planetBurn[ticker];
+      const mat = materialsStore.getByTicker(ticker);
+      if (mat === undefined) {
+        log.error(`材料 ${ticker} 数据缺失，无法按舱容计算`);
+        return undefined;
+      }
+      items.push({
+        ticker,
+        demand,
+        dailyConsume: -matBurn.dailyAmount,
+        inventory: useBaseInv ? matBurn.inventory : 0,
+        unitWeight: mat.weight,
+        unitVolume: mat.volume,
+      });
+    }
+    const packed = packResupplyGreedy(items, {
+      weight: data.cargoWeight!,
+      volume: data.cargoVolume!,
+    });
+    if (items.length > 0 && Object.keys(packed.amounts).length === 0) {
+      log.error('当前舱容上限不足以装下任何所需物料');
+      return undefined;
+    }
+    return packed.amounts;
   },
 });
