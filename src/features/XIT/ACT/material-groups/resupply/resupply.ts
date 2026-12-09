@@ -111,6 +111,11 @@ act.addMaterialGroup<Config>({
       return bill;
     }
 
+    if (!materialsStore.fetched.value) {
+      setStatus('Loading materials data...');
+      await watchWhile(toRef(() => !materialsStore.fetched.value));
+    }
+
     const items: GreedyResupplyItem[] = [];
     for (const [ticker, demand] of Object.entries(bill)) {
       const matBurn = planetBurn[ticker];

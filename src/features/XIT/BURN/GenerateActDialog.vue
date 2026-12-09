@@ -227,21 +227,65 @@ const eligibleShips = computed<ShipOption[]>(() => {
   return result;
 });
 
+function isShipAtExchangeStation(ship: PrunApi.Ship): boolean {
+  const stationId = exchangeStationNaturalId.value;
+  if (!stationId || !ship.address) {
+    return false;
+  }
+  return getEntityNaturalIdFromAddress(ship.address) === stationId;
+}
+
 // 用户选中的飞船 id。值变更不持久化（每次重新打开面板临时选择）。
 const selectedShipId = ref('');
 const selectedShip = computed(() =>
   selectedShipId.value !== '' ? shipsStore.getById(selectedShipId.value) : undefined,
 );
+const selectedShipValid = computed(
+  () => selectedShip.value !== undefined && isShipAtExchangeStation(selectedShip.value),
+);
 const selectedShipStore = computed(() =>
-  selectedShip.value !== undefined ? findShipCargoStore(selectedShip.value) : undefined,
+  selectedShipValid.value && selectedShip.value !== undefined
+    ? findShipCargoStore(selectedShip.value)
+    : undefined,
 );
 
-// 切换交易所或标准货箱时清空飞船选择，避免指向已不满足条件的飞船。
-watch([exchange, boxSize], () => {
-  if (selectedShipId.value && !eligibleShips.value.some(s => s.id === selectedShipId.value)) {
-    selectedShipId.value = '';
-  }
-});
+// 切换交易所、标准货箱，或已选飞船位置/容量不再满足条件时清空选择；
+// 仅当飞船位置仍有效但仓储数据暂时缺失时保留选择并等待。
+watch(
+  [
+    exchange,
+    boxSize,
+    selectedShip,
+    selectedShipStore,
+    exchangeStationNaturalId,
+    shipsStore.fetched,
+  ],
+  ([, newBoxSize], [, oldBoxSize]) => {
+    if (selectedShipId.value === '') {
+      return;
+    }
+    const box = newBoxSize ? boxSizes[newBoxSize] : undefined;
+    if (!box || (oldBoxSize !== undefined && newBoxSize !== oldBoxSize)) {
+      selectedShipId.value = '';
+      return;
+    }
+    if (!shipsStore.fetched.value || !exchangeStationNaturalId.value) {
+      return;
+    }
+    const ship = selectedShip.value;
+    if (!ship || !isShipAtExchangeStation(ship)) {
+      selectedShipId.value = '';
+      return;
+    }
+    const cargoStore = selectedShipStore.value;
+    if (
+      cargoStore !== undefined &&
+      (cargoStore.weightCapacity !== box.weight || cargoStore.volumeCapacity !== box.volume)
+    ) {
+      selectedShipId.value = '';
+    }
+  },
+);
 
 const packageName = computed(() => {
   const name = burn.value?.planetName ?? planetName.value;
@@ -271,8 +315,17 @@ const cargoCapacity = computed(() => {
 const shipStoreMissing = computed(
   () => selectedShipId.value !== '' && selectedShipStore.value === undefined,
 );
+const cargoCapacityEmpty = computed(
+  () =>
+    cargoCapacity.value !== undefined &&
+    (cargoCapacity.value.weight <= 0 || cargoCapacity.value.volume <= 0),
+);
+const materialsMissing = computed(() => !materialsStore.fetched.value);
 
 const loadResult = computed(() => {
+  if (materialsMissing.value) {
+    return { loadAmounts: {}, weight: 0, volume: 0 };
+  }
   const raw = calcLoadAmounts(effectiveDays.value ?? 0);
   const cap = cargoCapacity.value;
   if (!cap) {
@@ -291,7 +344,7 @@ const materialBill = computed(() => {
 
 const boxLoad = computed(() => {
   const cap = cargoCapacity.value;
-  if (!cap || !burn.value || days.value <= 0) {
+  if (!cap || !burn.value || days.value <= 0 || materialsMissing.value) {
     return undefined;
   }
   const { weight, volume } = loadResult.value;
@@ -326,7 +379,12 @@ function onPreviewClick() {
 }
 
 function onGenerateClick() {
-  if (effectiveDays.value === undefined || shipStoreMissing.value) {
+  if (
+    effectiveDays.value === undefined ||
+    shipStoreMissing.value ||
+    cargoCapacityEmpty.value ||
+    materialsMissing.value
+  ) {
     return;
   }
   if (days.value <= 0) {
@@ -503,6 +561,9 @@ function onGenerateClick() {
           </option>
         </select>
         <span v-if="shipStoreMissing" :class="$style.shipHint">等待飞船仓储数据</span>
+        <span v-else-if="cargoCapacityEmpty" :class="$style.shipHintError">
+          所选飞船已无剩余舱容，请换船或清理货舱
+        </span>
         <span v-else-if="boxSize && eligibleShips.length === 0" :class="$style.shipHint">
           没有符合条件的飞船
         </span>
@@ -527,13 +588,19 @@ function onGenerateClick() {
       <Commands>
         <PrunButton
           primary
-          :disabled="effectiveDays === undefined || shipStoreMissing"
+          :disabled="
+            effectiveDays === undefined ||
+            shipStoreMissing ||
+            cargoCapacityEmpty ||
+            materialsMissing
+          "
           @click="onGenerateClick"
           >生成</PrunButton
         >
         <PrunButton primary @click="onPreviewClick">
           {{ showPreview ? '隐藏预览' : '预览' }}
         </PrunButton>
+        <span v-if="materialsMissing" :class="$style.shipHint">等待材料目录数据</span>
       </Commands>
     </form>
     <template v-if="showPreview && materialBill">
@@ -582,6 +649,12 @@ function onGenerateClick() {
 .shipHint {
   padding-left: 8px;
   color: rgb(167, 176, 183);
+  font-size: 12px;
+}
+
+.shipHintError {
+  padding-left: 8px;
+  color: rgb(217, 83, 79);
   font-size: 12px;
 }
 </style>
