@@ -120,18 +120,27 @@ act.addMaterialGroup<Config>({
     for (const [ticker, demand] of Object.entries(bill)) {
       const matBurn = planetBurn[ticker];
       const mat = materialsStore.getByTicker(ticker);
+      if (mat === undefined) {
+        log.error(`材料 ${ticker} 数据缺失，无法按舱容计算`);
+        return undefined;
+      }
       items.push({
         ticker,
         demand,
         dailyConsume: -matBurn.dailyAmount,
         inventory: useBaseInv ? matBurn.inventory : 0,
-        unitWeight: mat?.weight ?? 0,
-        unitVolume: mat?.volume ?? 0,
+        unitWeight: mat.weight,
+        unitVolume: mat.volume,
       });
     }
-    return packResupplyGreedy(items, {
+    const packed = packResupplyGreedy(items, {
       weight: data.cargoWeight,
       volume: data.cargoVolume,
-    }).amounts;
+    });
+    if (items.length > 0 && Object.keys(packed.amounts).length === 0) {
+      log.error('当前舱容上限不足以装下任何所需物料');
+      return undefined;
+    }
+    return packed.amounts;
   },
 });
