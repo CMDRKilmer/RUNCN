@@ -106,6 +106,7 @@ const genUnload = persistedRef('genact-burn-unload', true);
 interface LoadResult {
   loadAmounts: Record<string, number>;
   items: GreedyResupplyItem[];
+  missingMaterials: string[];
   weight: number;
   volume: number;
 }
@@ -114,6 +115,7 @@ function calcLoadAmounts(targetDays: number): LoadResult {
   const burnData = burn.value?.burn ?? {};
   const loadAmounts: Record<string, number> = {};
   const items: GreedyResupplyItem[] = [];
+  const missingMaterials: string[] = [];
   let totalWeight = 0;
   let totalVolume = 0;
 
@@ -138,21 +140,23 @@ function calcLoadAmounts(targetDays: number): LoadResult {
     loadAmounts[ticker] = loadAmount;
 
     const mat = materialsStore.getByTicker(ticker);
-    const unitWeight = mat?.weight ?? 0;
-    const unitVolume = mat?.volume ?? 0;
-    totalWeight += unitWeight * loadAmount;
-    totalVolume += unitVolume * loadAmount;
+    if (mat === undefined) {
+      missingMaterials.push(ticker);
+      continue;
+    }
+    totalWeight += mat.weight * loadAmount;
+    totalVolume += mat.volume * loadAmount;
     items.push({
       ticker,
       demand: loadAmount,
       dailyConsume: -matBurn.dailyAmount,
       inventory: useBaseInv.value ? matBurn.inventory : 0,
-      unitWeight,
-      unitVolume,
+      unitWeight: mat.weight,
+      unitVolume: mat.volume,
     });
   }
 
-  return { loadAmounts, items, weight: totalWeight, volume: totalVolume };
+  return { loadAmounts, items, missingMaterials, weight: totalWeight, volume: totalVolume };
 }
 
 // 卸货目标：星球基地仓库，锁定为 <星球名> Base（执行时不再配置）。
@@ -321,9 +325,20 @@ const cargoCapacityEmpty = computed(
     (cargoCapacity.value.weight <= 0 || cargoCapacity.value.volume <= 0),
 );
 const materialsMissing = computed(() => !materialsStore.fetched.value);
+const missingMaterialTickers = computed(() => {
+  if (materialsMissing.value || !burn.value || days.value <= 0) {
+    return [];
+  }
+  return calcLoadAmounts(days.value).missingMaterials;
+});
+const hasMissingMaterial = computed(
+  () =>
+    (cargoCapacity.value !== undefined || limitToStorage.value) &&
+    missingMaterialTickers.value.length > 0,
+);
 
 const loadResult = computed(() => {
-  if (materialsMissing.value) {
+  if (materialsMissing.value || hasMissingMaterial.value) {
     return { loadAmounts: {}, weight: 0, volume: 0, hasDemand: false };
   }
   const raw = calcLoadAmounts(effectiveDays.value ?? 0);
@@ -345,6 +360,7 @@ const materialBill = computed(() => {
 const cargoInsufficient = computed(
   () =>
     !materialsMissing.value &&
+    !hasMissingMaterial.value &&
     cargoCapacity.value !== undefined &&
     days.value > 0 &&
     loadResult.value.hasDemand &&
@@ -353,7 +369,13 @@ const cargoInsufficient = computed(
 
 const boxLoad = computed(() => {
   const cap = cargoCapacity.value;
-  if (!cap || !burn.value || days.value <= 0 || materialsMissing.value) {
+  if (
+    !cap ||
+    !burn.value ||
+    days.value <= 0 ||
+    materialsMissing.value ||
+    hasMissingMaterial.value
+  ) {
     return undefined;
   }
   const { weight, volume } = loadResult.value;
@@ -393,7 +415,8 @@ function onGenerateClick() {
     shipStoreMissing.value ||
     cargoCapacityEmpty.value ||
     cargoInsufficient.value ||
-    materialsMissing.value
+    materialsMissing.value ||
+    hasMissingMaterial.value
   ) {
     return;
   }
@@ -606,7 +629,8 @@ function onGenerateClick() {
             shipStoreMissing ||
             cargoCapacityEmpty ||
             cargoInsufficient ||
-            materialsMissing
+            materialsMissing ||
+            hasMissingMaterial
           "
           @click="onGenerateClick"
           >生成</PrunButton
@@ -615,6 +639,9 @@ function onGenerateClick() {
           {{ showPreview ? '隐藏预览' : '预览' }}
         </PrunButton>
         <span v-if="materialsMissing" :class="$style.shipHint">等待材料目录数据</span>
+        <span v-else-if="hasMissingMaterial" :class="$style.shipHintError">
+          材料 {{ missingMaterialTickers.join(', ') }} 数据缺失，无法按舱容或限仓计算
+        </span>
       </Commands>
     </form>
     <template v-if="showPreview && materialBill">

@@ -100,20 +100,30 @@ act.addMaterialGroup<Config>({
       return bill;
     }
 
+    const hasCargoLimit = data.cargoWeight !== undefined && data.cargoVolume !== undefined;
+    const rawBill = billForDays(days);
+    if ((data.limitToStorage === true || hasCargoLimit) && Object.keys(rawBill).length > 0) {
+      if (!materialsStore.fetched.value) {
+        log.error('材料目录数据未就绪，无法按舱容或限仓计算');
+        return undefined;
+      }
+      for (const ticker of Object.keys(rawBill)) {
+        if (materialsStore.getByTicker(ticker) === undefined) {
+          log.error(`材料 ${ticker} 数据缺失，无法按舱容或限仓计算`);
+          return undefined;
+        }
+      }
+    }
+
     const targetDays =
       data.limitToStorage === true ? fitResupplyDays(site, days, billForDays) : days;
     if (targetDays === undefined) {
       log.error('基地仓储数据未就绪，无法按限仓计算');
       return undefined;
     }
-    const bill = billForDays(targetDays);
-    if (data.cargoWeight === undefined || data.cargoVolume === undefined) {
+    const bill = data.limitToStorage === true ? billForDays(targetDays) : rawBill;
+    if (!hasCargoLimit) {
       return bill;
-    }
-
-    if (!materialsStore.fetched.value) {
-      log.error('材料目录数据未就绪，无法按舱容计算');
-      return undefined;
     }
 
     const items: GreedyResupplyItem[] = [];
@@ -134,8 +144,8 @@ act.addMaterialGroup<Config>({
       });
     }
     const packed = packResupplyGreedy(items, {
-      weight: data.cargoWeight,
-      volume: data.cargoVolume,
+      weight: data.cargoWeight!,
+      volume: data.cargoVolume!,
     });
     if (items.length > 0 && Object.keys(packed.amounts).length === 0) {
       log.error('当前舱容上限不足以装下任何所需物料');
