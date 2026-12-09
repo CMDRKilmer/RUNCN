@@ -2573,6 +2573,7 @@ await check(
     assert.equal(sent.contextId, 'CTX');
     assert.deepEqual(sent.payload.minimum, { type: 'ABSOLUTE', units: 42 });
     assert.deepEqual(sent.payload.maximum, { type: 'ABSOLUTE', units: 42 });
+    assert.equal(sent.payload.stores, 'BASE_AND_WAREHOUSE');
     assert.equal(sent.payload.retain, 0);
     dispatchForce({
       type: 'SHIP_ROUTES_ROUTE',

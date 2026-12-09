@@ -24,6 +24,7 @@ export interface RouteStepData {
   minimum?: { type?: string; units?: number };
   maximum?: { type?: string; units?: number };
   retain?: number;
+  stores?: string;
 }
 
 export interface RouteWaypointData {
@@ -700,6 +701,7 @@ function editStepPayload(
     material: materialId,
     minimum: { type: 'ABSOLUTE', units: minimum },
     maximum: { type: 'ABSOLUTE', units },
+    stores: 'BASE_AND_WAREHOUSE',
     retain: 0,
   };
 }
@@ -948,6 +950,10 @@ function matchesStepRetain(step: RouteStepData, type: 'LOAD' | 'UNLOAD') {
   return type === 'LOAD' ? step.retain === 0 : step.retain === undefined || step.retain === 0;
 }
 
+function matchesStepStores(step: RouteStepData) {
+  return step.stores === undefined || step.stores === 'BASE_AND_WAREHOUSE';
+}
+
 function matchesMaterialStep(
   step: RouteStepData,
   type: 'LOAD' | 'UNLOAD',
@@ -962,6 +968,7 @@ function matchesMaterialStep(
     step.minimum.units === minimum &&
     step.maximum?.type === 'ABSOLUTE' &&
     step.maximum.units === units &&
+    matchesStepStores(step) &&
     matchesStepRetain(step, type)
   );
 }
@@ -1027,6 +1034,7 @@ export function planNativeRouteCargoUpdate(
         actual.type !== type ||
         materialId === undefined ||
         actual.material?.id !== materialId ||
+        !matchesStepStores(actual) ||
         !matchesStepRetain(actual, type) ||
         actual.minimum?.type !== 'ABSOLUTE' ||
         actual.maximum?.type !== 'ABSOLUTE' ||
