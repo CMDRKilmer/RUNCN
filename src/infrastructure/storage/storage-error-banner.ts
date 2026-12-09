@@ -38,7 +38,7 @@ function cleanupEmptyContainer() {
   }
 }
 
-function showStorageBanner(id: string, text: string) {
+function showStorageBanner(id: string, text: string, dismissible = true) {
   const container = getOrCreateContainer();
   if (container === null) {
     return;
@@ -73,22 +73,24 @@ function showStorageBanner(id: string, text: string) {
   messageEl.textContent = text;
   banner.appendChild(messageEl);
 
-  const closeButton = document.createElement('button');
-  closeButton.type = 'button';
-  closeButton.textContent = '×';
-  closeButton.setAttribute('aria-label', '关闭');
-  closeButton.style.background = 'transparent';
-  closeButton.style.border = '0';
-  closeButton.style.color = 'inherit';
-  closeButton.style.cursor = 'pointer';
-  closeButton.style.fontSize = '16px';
-  closeButton.style.lineHeight = '1';
-  closeButton.style.padding = '0 2px';
-  closeButton.addEventListener('click', () => {
-    banner.remove();
-    cleanupEmptyContainer();
-  });
-  banner.appendChild(closeButton);
+  if (dismissible) {
+    const closeButton = document.createElement('button');
+    closeButton.type = 'button';
+    closeButton.textContent = '×';
+    closeButton.setAttribute('aria-label', '关闭');
+    closeButton.style.background = 'transparent';
+    closeButton.style.border = '0';
+    closeButton.style.color = 'inherit';
+    closeButton.style.cursor = 'pointer';
+    closeButton.style.fontSize = '16px';
+    closeButton.style.lineHeight = '1';
+    closeButton.style.padding = '0 2px';
+    closeButton.addEventListener('click', () => {
+      banner.remove();
+      cleanupEmptyContainer();
+    });
+    banner.appendChild(closeButton);
+  }
 
   container.appendChild(banner);
 }
@@ -123,7 +125,7 @@ export function showStorageLoadError(reason: string, options?: StorageLoadErrorO
     suffix =
       '（主存储中暂无数据且现有本地备份均无法迁移，已进入只读降级模式以保留原备份记录；请在 XIT SET 中手动导入/恢复备份或重置数据以恢复自动保存）';
   }
-  showStorageBanner(LOAD_ERROR_BANNER_ID, `Refined PrUn 数据加载失败：${reason}${suffix}`);
+  showStorageBanner(LOAD_ERROR_BANNER_ID, `Refined PrUn 数据加载失败：${reason}${suffix}`, false);
 }
 
 export function clearStorageLoadError() {
