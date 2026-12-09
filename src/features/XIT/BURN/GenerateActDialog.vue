@@ -345,7 +345,7 @@ const loadResult = computed(() => {
       volume: 0,
       hasDemand: false,
       clipped: false,
-      minDays: undefined as number | undefined,
+      minDays: undefined,
     };
   }
   const raw = calcLoadAmounts(effectiveDays.value ?? 0);
@@ -358,7 +358,7 @@ const loadResult = computed(() => {
       volume: raw.volume,
       hasDemand,
       clipped: false,
-      minDays: undefined as number | undefined,
+      minDays: undefined,
     };
   }
   const packed = packResupplyGreedy(raw.items, cap);
