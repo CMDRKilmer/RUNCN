@@ -183,10 +183,10 @@ async function saveAndReload(
   try {
     const saved = await saveUserData(
       section === 'reset'
-        ? { allowSecretKeysOverwrite: true }
+        ? { allowSecretKeysOverwrite: true, allowOverwriteOnLoadFailure: true }
         : options?.skipSecretKeysSave
-          ? { skipSecretKeysSave: true }
-          : undefined,
+          ? { skipSecretKeysSave: true, allowOverwriteOnLoadFailure: true }
+          : { allowOverwriteOnLoadFailure: true },
     );
     if (!saved || !(await flushUserDataSaves())) {
       saveError.value = SAVE_ERROR_MESSAGE;

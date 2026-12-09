@@ -11,7 +11,12 @@ import {
   postSaveUserData,
   resolveApiKey,
 } from './api-key-gateway';
-import { clearStorageSaveError, showStorageSaveError } from './storage-error-banner';
+import {
+  clearStorageLoadError,
+  clearStorageSaveError,
+  showStorageLoadError,
+  showStorageSaveError,
+} from './storage-error-banner';
 
 const fileType = 'rp-user-data';
 const SAVE_TIMEOUT_MS = 10_000;
@@ -20,6 +25,15 @@ let saveQueue: Promise<boolean> = Promise.resolve(true);
 let userDataMutationEpoch = 0;
 let secretsRecovered = false;
 let pageHoldsSecrets = false;
+let watchingUserData = false;
+let userDataReadOnly = false;
+let userDataLoadFailureReason: string | undefined;
+let userDataLoadedFromBackup = false;
+let userDataPrimaryStorageEmpty = false;
+
+export function isUserDataReadOnly(): boolean {
+  return userDataReadOnly;
+}
 
 function isSecretsLoadFailed(): boolean {
   return !secretsRecovered && config.secretsLoadFailed === true;
@@ -58,31 +72,124 @@ function hasAnyApiKey(data: unknown): boolean {
   return false;
 }
 
-export function loadUserData() {
-  let loaded = false;
-  let userDataToLoad = config.userData;
-  if (!userDataToLoad) {
-    const backups = getUserDataBackups();
-    if (backups.length > 0) {
-      userDataToLoad = backups[0].data;
+function formatErrorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function tryLoadFromBackups(): { loaded: boolean; error?: string } {
+  const backups = getUserDataBackups();
+  if (!Array.isArray(backups)) {
+    return { loaded: false, error: '本地备份数据格式无效' };
+  }
+  let firstError: string | undefined;
+  for (const backup of backups) {
+    try {
+      if (
+        backup === null ||
+        typeof backup !== 'object' ||
+        backup.data === null ||
+        typeof backup.data !== 'object' ||
+        Array.isArray(backup.data)
+      ) {
+        throw new Error('本地备份数据格式无效');
+      }
+      const migrated = migrateUserData(cloneUserData(backup.data));
+      applyUserData(migrated);
+      return { loaded: true };
+    } catch (e) {
+      console.error('Error loading user data backup', e);
+      if (firstError === undefined) {
+        firstError = formatErrorMessage(e);
+      }
     }
   }
-  if (userDataToLoad) {
+  return { loaded: false, error: firstError };
+}
+
+function enterReadOnlyMode(
+  reason: string,
+  loadedFromBackup: boolean,
+  primaryStorageEmpty: boolean = false,
+) {
+  userDataReadOnly = true;
+  userDataLoadFailureReason = reason;
+  userDataLoadedFromBackup = loadedFromBackup;
+  userDataPrimaryStorageEmpty = primaryStorageEmpty;
+  showStorageLoadError(reason, { loadedFromBackup, primaryStorageEmpty });
+}
+
+export function loadUserData() {
+  userDataReadOnly = false;
+  userDataLoadFailureReason = undefined;
+  userDataLoadedFromBackup = false;
+  userDataPrimaryStorageEmpty = false;
+  clearStorageLoadError();
+
+  // Primary storage read failed at startup: try localStorage backups for a
+  // usable read-only session, but never enable auto-save so stale or blank
+  // state cannot overwrite real chrome.storage.local data.
+  if (config.userDataLoadFailed === true) {
+    const reason =
+      typeof config.userDataLoadError === 'string' && config.userDataLoadError.length > 0
+        ? config.userDataLoadError
+        : '无法读取浏览器存储';
+    const backupResult = tryLoadFromBackups();
+    pageHoldsSecrets = backupResult.loaded ? hasAnyApiKey(userData) : false;
+    enterReadOnlyMode(reason, backupResult.loaded);
+    return;
+  }
+
+  // Primary storage read succeeded and returned a stored value.
+  if (config.userData !== undefined) {
+    if (
+      config.userData === null ||
+      typeof config.userData !== 'object' ||
+      Array.isArray(config.userData)
+    ) {
+      const backupResult = tryLoadFromBackups();
+      pageHoldsSecrets = backupResult.loaded ? hasAnyApiKey(userData) : false;
+      enterReadOnlyMode('存储中的用户数据格式无效', backupResult.loaded);
+      return;
+    }
     try {
-      const userData = migrateUserData(cloneUserData(userDataToLoad));
-      applyUserData(userData);
-      loaded = true;
+      const migrated = migrateUserData(cloneUserData(config.userData));
+      applyUserData(migrated);
+      pageHoldsSecrets = hasAnyApiKey(userData);
+      watchUserData();
+      return;
     } catch (e) {
       console.error('Error loading user data', e);
-      loaded = false;
+      const reason = `用户数据迁移失败：${formatErrorMessage(e)}`;
+      const backupResult = tryLoadFromBackups();
+      pageHoldsSecrets = backupResult.loaded ? hasAnyApiKey(userData) : false;
+      enterReadOnlyMode(reason, backupResult.loaded);
+      return;
     }
   }
-  if (loaded) {
-    pageHoldsSecrets = hasAnyApiKey(userData);
-  } else {
+
+  // Primary storage read succeeded and the key was absent. Restore from a
+  // localStorage backup if one exists; otherwise initialize a fresh install.
+  const backups = getUserDataBackups();
+  if (Array.isArray(backups) && backups.length > 0) {
+    const backupResult = tryLoadFromBackups();
+    if (backupResult.loaded) {
+      pageHoldsSecrets = hasAnyApiKey(userData);
+      watchUserData();
+      return;
+    }
     pageHoldsSecrets = false;
+    enterReadOnlyMode(`本地备份迁移失败：${backupResult.error ?? '未知错误'}`, false, true);
+    return;
+  }
+
+  pageHoldsSecrets = false;
+  try {
     migrateUserData(userData);
     disableFullEquityModeForNewUsers();
+  } catch (e) {
+    console.error('Error initializing fresh user data', e);
+    enterReadOnlyMode(`初始化默认用户数据失败：${formatErrorMessage(e)}`, false);
+    return;
   }
   watchUserData();
 }
@@ -93,11 +200,18 @@ function disableFullEquityModeForNewUsers() {
 }
 
 function watchUserData() {
+  if (watchingUserData) {
+    return;
+  }
+  watchingUserData = true;
   let saveQueued = false;
 
   watch(
     userData,
     () => {
+      if (userDataReadOnly) {
+        return;
+      }
       if (import.meta.env.DEV) {
         // Never log the live object: providerConfigs[*].apiKey holds
         // either an encrypted-at-rest wrapper or (transiently) a
@@ -129,6 +243,7 @@ function watchUserData() {
 export interface SaveUserDataOptions {
   skipSecretKeysSave?: boolean;
   allowSecretKeysOverwrite?: boolean;
+  allowOverwriteOnLoadFailure?: boolean;
 }
 
 export interface ImportUserDataResult {
@@ -207,6 +322,17 @@ async function persistUserDataSnapshot(
   // written to rp-user-data. Startup rehydrates apiKey from rp-secret-keys.
   const skipSecretKeysSave = options?.skipSecretKeysSave === true;
   const allowSecretKeysOverwrite = options?.allowSecretKeysOverwrite === true;
+  const allowOverwriteOnLoadFailure = options?.allowOverwriteOnLoadFailure === true;
+  if (userDataReadOnly && !allowOverwriteOnLoadFailure) {
+    console.warn(
+      'refined-prun: Skipping user data save because user data is in read-only degraded mode',
+    );
+    showStorageLoadError(userDataLoadFailureReason ?? '启动时加载或迁移用户数据失败', {
+      loadedFromBackup: userDataLoadedFromBackup,
+      primaryStorageEmpty: userDataPrimaryStorageEmpty,
+    });
+    return false;
+  }
   const secretsLoadUnrecovered = isSecretsLoadFailed() && !allowSecretKeysOverwrite;
   const configs = (data as { settings?: { translation?: { providerConfigs?: unknown } } })?.settings
     ?.translation?.providerConfigs;
@@ -248,10 +374,20 @@ async function persistUserDataSnapshot(
       }
     }
     const persistedData = stripApiKeysForStorage(data);
-    const userDataResult = await postSaveUserData(persistedData, SAVE_TIMEOUT_MS);
+    const userDataResult = await postSaveUserData(persistedData, SAVE_TIMEOUT_MS, {
+      allowOverwrite: allowOverwriteOnLoadFailure,
+    });
     if (!userDataResult.ok) {
       showStorageSaveError(userDataResult.error ?? 'Unknown storage error');
       return false;
+    }
+    if (userDataReadOnly && allowOverwriteOnLoadFailure) {
+      userDataReadOnly = false;
+      userDataLoadFailureReason = undefined;
+      userDataLoadedFromBackup = false;
+      userDataPrimaryStorageEmpty = false;
+      clearStorageLoadError();
+      watchUserData();
     }
     if (!skipSecretKeysSave) {
       if (secretsLoadUnrecovered) {

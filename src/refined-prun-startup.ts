@@ -32,14 +32,20 @@ async function startup() {
   }
   const ipcNonce = generateIpcNonce();
   let userData: unknown;
+  let userDataLoadFailed = false;
+  let userDataLoadError: string | undefined;
   let secretsLoadFailed = false;
   try {
     const loaded = await loadUserData(ipcNonce);
     userData = loaded.userData;
+    userDataLoadFailed = loaded.userDataLoadFailed;
+    userDataLoadError = loaded.userDataLoadError;
     secretsLoadFailed = loaded.secretsLoadFailed;
-  } catch {
-    console.warn('refined-prun: Failed to load user data from storage');
+  } catch (error) {
+    console.warn('refined-prun: Failed to load user data from storage', error);
     userData = undefined;
+    userDataLoadFailed = true;
+    userDataLoadError = error instanceof Error ? error.message : String(error);
     secretsLoadFailed = true;
   }
   await waitDocumentReady();
@@ -92,6 +98,8 @@ async function startup() {
   // fix can carry.
   const config: RefinedPrunConfig & { ipcNonce: string } = {
     userData,
+    userDataLoadFailed,
+    userDataLoadError,
     secretsLoadFailed,
     ipcNonce,
     version: chrome.runtime.getManifest().version,
@@ -126,6 +134,8 @@ async function startup() {
 
 interface StartupLoadResult {
   userData: unknown;
+  userDataLoadFailed: boolean;
+  userDataLoadError?: string;
   secretsLoadFailed: boolean;
 }
 
@@ -134,6 +144,8 @@ async function loadUserData(ipcNonce: string): Promise<StartupLoadResult> {
   const secretKeysKey = 'rp-secret-keys';
   const extensionId = chrome.runtime.id;
   let userData: unknown;
+  let userDataLoadFailed = false;
+  let userDataLoadError: string | undefined;
   let secretsLoadFailed = true;
   try {
     try {
@@ -172,13 +184,21 @@ async function loadUserData(ipcNonce: string): Promise<StartupLoadResult> {
         }
       }
     }
-  } catch {
-    console.warn('refined-prun: Failed to load data from storage');
+  } catch (error) {
+    console.warn('refined-prun: Failed to load data from storage', error);
     userData = undefined;
+    userDataLoadFailed = true;
+    userDataLoadError = error instanceof Error ? error.message : String(error);
     secretsLoadFailed = true;
   }
-  installStorageIpcHost({ ipcNonce, userDataKey, secretKeysKey, secretsLoadFailed });
-  return { userData, secretsLoadFailed };
+  installStorageIpcHost({
+    ipcNonce,
+    userDataKey,
+    secretKeysKey,
+    userDataLoadFailed,
+    secretsLoadFailed,
+  });
+  return { userData, userDataLoadFailed, userDataLoadError, secretsLoadFailed };
 }
 
 async function waitDocumentReady() {

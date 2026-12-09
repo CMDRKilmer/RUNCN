@@ -178,6 +178,7 @@ export interface StorageIpcHostOptions {
   ipcNonce: string;
   userDataKey: string;
   secretKeysKey: string;
+  userDataLoadFailed?: boolean;
   secretsLoadFailed?: boolean;
 }
 
@@ -187,6 +188,7 @@ export interface StorageIpcHost {
 
 export function installStorageIpcHost(options: StorageIpcHostOptions): StorageIpcHost {
   const { ipcNonce, userDataKey, secretKeysKey } = options;
+  let userDataLoadFailed = options.userDataLoadFailed === true;
   let secretsLoadFailed = options.secretsLoadFailed === true;
   let authenticatedPort: MessagePort | null = null;
   let disposed = false;
@@ -212,11 +214,24 @@ export function installStorageIpcHost(options: StorageIpcHostOptions): StorageIp
     const type = data.type;
 
     if (type === 'rp-save-user-data') {
+      const allowOverwrite = data.allowOverwrite === true;
+      if (userDataLoadFailed && !allowOverwrite) {
+        port.postMessage({
+          type: 'rp-user-data-saved',
+          requestId,
+          ok: false,
+          error: 'User data failed to load at startup; refusing to overwrite stored user data',
+        });
+        return;
+      }
       const userData = data.userData;
       let ok = true;
       let errorMessage: string | undefined;
       try {
         await chrome.storage.local.set({ [userDataKey]: userData });
+        if (allowOverwrite) {
+          userDataLoadFailed = false;
+        }
       } catch (error) {
         ok = false;
         errorMessage = error instanceof Error ? error.message : String(error);

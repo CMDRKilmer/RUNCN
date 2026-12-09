@@ -26,7 +26,7 @@ function loadBackups() {
       return [];
     }
     const backups = JSON.parse(json);
-    if (!backups?.backups) {
+    if (!Array.isArray(backups?.backups)) {
       return [];
     }
     return (backups as Backups).backups;
