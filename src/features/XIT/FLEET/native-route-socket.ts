@@ -14,6 +14,15 @@ import { editableNativeSteps, type NativeWaypoint } from './native-route-plan';
 // 原生 RT 的 socket 写入（协议来自游戏实采：SHIP_ROUTES_* 一组 action 消息）。
 // 每次变更下发一份完整的 SHIP_ROUTES_ROUTE，据此按依赖分层并发写入并核对终态。
 
+export type RouteStepStores = 'BASE' | 'WAREHOUSE' | 'BASE_AND_WAREHOUSE';
+
+const DEFAULT_STEP_STORES: RouteStepStores = 'BASE_AND_WAREHOUSE';
+const VALID_STEP_STORES: ReadonlySet<string> = new Set<RouteStepStores>([
+  'BASE',
+  'WAREHOUSE',
+  'BASE_AND_WAREHOUSE',
+]);
+
 export interface RouteStepData {
   id: string;
   type: string;
@@ -24,6 +33,7 @@ export interface RouteStepData {
   minimum?: { type?: string; units?: number };
   maximum?: { type?: string; units?: number };
   retain?: number;
+  stores?: RouteStepStores;
 }
 
 export interface RouteWaypointData {
@@ -692,6 +702,7 @@ function editStepPayload(
   materialId: string,
   units: number,
   minimum = units,
+  stores: RouteStepStores = DEFAULT_STEP_STORES,
 ) {
   return {
     routeId,
@@ -700,6 +711,7 @@ function editStepPayload(
     material: materialId,
     minimum: { type: 'ABSOLUTE', units: minimum },
     maximum: { type: 'ABSOLUTE', units },
+    stores,
     retain: 0,
   };
 }
@@ -948,12 +960,21 @@ function matchesStepRetain(step: RouteStepData, type: 'LOAD' | 'UNLOAD') {
   return type === 'LOAD' ? step.retain === 0 : step.retain === undefined || step.retain === 0;
 }
 
+function isSupportedStepStores(stores: string | undefined): stores is RouteStepStores | undefined {
+  return stores === undefined || VALID_STEP_STORES.has(stores);
+}
+
+function matchesStepStores(step: RouteStepData, expected: RouteStepStores = DEFAULT_STEP_STORES) {
+  return step.stores === undefined || step.stores === expected;
+}
+
 function matchesMaterialStep(
   step: RouteStepData,
   type: 'LOAD' | 'UNLOAD',
   materialId: string,
   units: number,
   minimum: number,
+  stores: RouteStepStores = DEFAULT_STEP_STORES,
 ) {
   return (
     step.type === type &&
@@ -962,6 +983,7 @@ function matchesMaterialStep(
     step.minimum.units === minimum &&
     step.maximum?.type === 'ABSOLUTE' &&
     step.maximum.units === units &&
+    matchesStepStores(step, stores) &&
     matchesStepRetain(step, type)
   );
 }
@@ -972,7 +994,14 @@ function matchesCargoChange(route: RouteData, change: NativeRouteCargoChange) {
     ?.steps.find(x => x.id === change.stepId);
   return (
     step !== undefined &&
-    matchesMaterialStep(step, change.type, change.materialId, change.amount, change.minimum)
+    matchesMaterialStep(
+      step,
+      change.type,
+      change.materialId,
+      change.amount,
+      change.minimum,
+      change.stores,
+    )
   );
 }
 
@@ -986,6 +1015,7 @@ export interface NativeRouteCargoChange {
   before: number;
   amount: number;
   minimum: number;
+  stores: RouteStepStores;
 }
 
 export function planNativeRouteCargoUpdate(
@@ -1027,6 +1057,7 @@ export function planNativeRouteCargoUpdate(
         actual.type !== type ||
         materialId === undefined ||
         actual.material?.id !== materialId ||
+        !isSupportedStepStores(actual.stores) ||
         !matchesStepRetain(actual, type) ||
         actual.minimum?.type !== 'ABSOLUTE' ||
         actual.maximum?.type !== 'ABSOLUTE' ||
@@ -1046,6 +1077,7 @@ export function planNativeRouteCargoUpdate(
           before,
           amount: step.amount,
           minimum: step.minimum ?? step.amount,
+          stores: actual.stores ?? DEFAULT_STEP_STORES,
         });
       }
     }
@@ -1095,6 +1127,7 @@ export async function updateNativeRouteCargo(
             x.materialId,
             x.amount,
             x.minimum,
+            x.stores,
           ),
         })),
         r => chunk.every(x => matchesCargoChange(r, x)),
@@ -1117,6 +1150,7 @@ export async function updateNativeRouteCargo(
               change.materialId,
               change.amount,
               change.minimum,
+              change.stores,
             ),
             routeId,
             response => response.kind === 'route' && matchesCargoChange(response.route, change),

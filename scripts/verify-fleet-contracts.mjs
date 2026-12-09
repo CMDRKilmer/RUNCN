@@ -2573,6 +2573,7 @@ await check(
     assert.equal(sent.contextId, 'CTX');
     assert.deepEqual(sent.payload.minimum, { type: 'ABSOLUTE', units: 42 });
     assert.deepEqual(sent.payload.maximum, { type: 'ABSOLUTE', units: 42 });
+    assert.equal(sent.payload.stores, 'BASE_AND_WAREHOUSE');
     assert.equal(sent.payload.retain, 0);
     dispatchForce({
       type: 'SHIP_ROUTES_ROUTE',
@@ -3334,6 +3335,23 @@ await check('RT cargo preview rejects different steps and different flight setti
   different.waypoints[0].steps[0].minimum.units = 0;
   different.waypoints[0].steps.reverse();
   assert.equal(planNativeRouteCargoUpdate(different, plan), undefined);
+  const unknownStores = structuredClone(route);
+  unknownStores.waypoints[0].steps[0].stores = 'UNKNOWN_SCOPE';
+  assert.equal(planNativeRouteCargoUpdate(unknownStores, plan), undefined);
+
+  // 保留用户显式设置的 BASE / WAREHOUSE stores，不拦截也不静默改写为 BASE_AND_WAREHOUSE。
+  const scoped = structuredClone(route);
+  scoped.waypoints[0].steps[0].stores = 'WAREHOUSE';
+  scoped.waypoints[1].steps[0].stores = 'BASE';
+  scoped.waypoints[1].steps[1].stores = 'BASE';
+  const scopedChanges = planNativeRouteCargoUpdate(scoped, plan);
+  assert.deepEqual(
+    scopedChanges.map(x => [x.stepId, x.stores]),
+    [
+      ['return', 'WAREHOUSE'],
+      ['base-load', 'BASE'],
+    ],
+  );
 });
 
 await check(
