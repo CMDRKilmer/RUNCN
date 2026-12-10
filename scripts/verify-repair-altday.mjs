@@ -7,46 +7,21 @@
 // 真实案例（APF @ IA-158b，2026-12-10 实测）：
 //   54 天最优 77144.86；72 天 73066.86；90 天 73277.85。
 //   旧口径（取利润最高的峰）给出 90；新口径应给 72。
+//
+// 选择逻辑直接 import 生产模块（Node ≥22.16 原生类型擦除），断言驱动的就是
+// repair-plan.ts 实际调用的那两个函数——改生产口径若漏改这里，回归会失败。
 
-const OPTIMAL_DAY_CAP = 90;
+import { pickOptimalDay, pickAltDay, OPTIMAL_DAY_CAP } from '../src/core/repair-plan-curve.ts';
 
 function pickOptimal(curve) {
-  let bestDay = 0;
-  let bestProfit = -Infinity;
-  for (const { day, profit } of curve) {
-    if (day > OPTIMAL_DAY_CAP) {
-      break;
-    }
-    if (Number.isFinite(profit) && profit > bestProfit) {
-      bestProfit = profit;
-      bestDay = day;
-    }
-  }
-  return { bestDay, bestProfit };
+  const optimal = pickOptimalDay(curve);
+  return optimal === undefined
+    ? { bestDay: undefined, bestProfit: undefined }
+    : { bestDay: optimal.day, bestProfit: optimal.profit };
 }
 
 function pickAlt(curve, bestDay) {
-  let altDay;
-  for (let i = bestDay + 1; i < curve.length - 1; i++) {
-    const { day, profit } = curve[i];
-    if (!Number.isFinite(profit)) {
-      continue;
-    }
-    if (day > OPTIMAL_DAY_CAP) {
-      break;
-    }
-    const prev = curve[i - 1].profit;
-    const next = curve[i + 1].profit;
-    if (!Number.isFinite(prev) || !Number.isFinite(next)) {
-      continue;
-    }
-    if (profit < prev || profit < next) {
-      continue;
-    }
-    altDay = day;
-    break;
-  }
-  return altDay;
+  return pickAltDay(curve, bestDay);
 }
 
 let pass = 0;

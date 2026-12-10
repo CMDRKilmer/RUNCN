@@ -11,6 +11,7 @@ import { userData } from '@src/store/user-data';
 import { workforcesStore } from '@src/infrastructure/prun-api/data/workforces';
 import { timestampEachMinute } from '@src/utils/dayjs';
 import { sitesStore } from '@src/infrastructure/prun-api/data/sites';
+import { pickOptimalDay, pickAltDay } from './repair-plan-curve';
 
 const MS_PER_DAY = 86400000;
 
@@ -23,12 +24,7 @@ const DAY_MAX = 180;
 // 默认口径，作为「没收益就按常规周期修」的人工兜底更好理解。
 const NON_PROFIT_DAY = 90;
 
-// 维修间隔的硬上限：任何计算方式算出的最优日都不得超过 90 天。
-// 效率在 90 天附近已经降到很平缓，再往后拖的边际收益远小于风险（一次忘修就从
-// 90% 掉到 33%），所以 90 天之后的日子一律不参与最优评选。
-// sweep 仍扫到 DAY_MAX，是为了让次优日能落在 90 天之后（玩家错过后还有更晚的
-// 补救时点），但最优本身被这道闸卡住。
-const OPTIMAL_DAY_CAP = 90;
+// 最优/次优的选取口径与 90 天上限见 ./repair-plan-curve（含对应回归脚本共用）。
 
 // Sigmoid 效率公式来自 MoonSugarTravels 退化研究,被 PRUNplanner 采用。
 // η(D) = 0.33 + 0.67 / (1 + e^((1789/25000) × (D − 100.87)))
@@ -171,54 +167,11 @@ export function calculateOptimalRepair(units: RepairUnit[]): OptimalRepair | und
   }
   // 修正第 0 天的 profit,用第 1 天的值代替(与 PRUNplanner 一致)。
   profitCurve[0].profit = profitCurve[1].profit;
-  let bestDay = 0;
-  let bestProfit = -Infinity;
-  for (const { day, profit } of profitCurve) {
-    // 硬上限：超过 OPTIMAL_DAY_CAP 的日子不参与最优评选。
-    if (day > OPTIMAL_DAY_CAP) {
-      break;
-    }
-    if (Number.isFinite(profit) && profit > bestProfit) {
-      bestProfit = profit;
-      bestDay = day;
-    }
-  }
-  if (!isFinite(bestProfit)) {
+  const optimal = pickOptimalDay(profitCurve);
+  if (optimal === undefined) {
     return undefined;
   }
-  // 次优：最优之后**第一个**局部峰。
-  //
-  // 「第一个」而不是「利润最高的」：玩家错过最优后，关心的是「最近一次还划算的
-  // 机会」，不是历史上利润第二高的那天。取利润最高会跳到很晚的大峰（实测 APF 在
-  // IA-158b：72 天处 73066.86，90 天处 73277.85，取最高会显示 90，而玩家早就该在
-  // 72 修了）。
-  //
-  // 局部峰 = 比左右邻居都不低的点（含平台顶端）。曲线是台阶状，逐点取最大只会
-  // 落在下降段的锯齿上，必须按峰判定；但不能取「最高的峰」，按天序取第一个即可。
-  //
-  // 次优同样受 OPTIMAL_DAY_CAP 约束：超过 90 天效率已跌破 79%，把更晚的峰当成
-  // 「还能等」的时机没有意义，玩家早该在那个窗口之前动手了。
-  let altDay: number | undefined;
-  for (let i = bestDay + 1; i < profitCurve.length - 1; i++) {
-    const { day, profit } = profitCurve[i];
-    if (!Number.isFinite(profit)) {
-      continue;
-    }
-    if (day > OPTIMAL_DAY_CAP) {
-      break;
-    }
-    const prev = profitCurve[i - 1].profit;
-    const next = profitCurve[i + 1].profit;
-    if (!Number.isFinite(prev) || !Number.isFinite(next)) {
-      continue;
-    }
-    if (profit < prev || profit < next) {
-      continue;
-    }
-    altDay = day;
-    break;
-  }
-  return { optimalDay: bestDay, altDay };
+  return { optimalDay: optimal.day, altDay: pickAltDay(profitCurve, optimal.day) };
 }
 
 export interface OptimalDayInfo {
