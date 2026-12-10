@@ -157,12 +157,49 @@ function targetLabel(target: {
   return target.targetNonProfit ? `${fixed0(target.targetDay)}（兜底）` : fixed0(target.targetDay);
 }
 
-/** 剩余天数文本：错过最优的按次优天数显示，前缀标注「（次优）」。 */
+/**
+ * 剩余天数文本：只给数字，不加「（次优）」字样。
+ * 按次优显示的语义由 remainingTip 的悬浮说明承担——列宽紧张，文字前缀会把
+ * 数字挤到看不见，而且「次优」两个字每行都重复，扫读时反而是噪音。
+ */
 function remainingLabel(dueIn: number, altDueIn?: number) {
   if (altDueIn !== undefined) {
-    return `（次优）${Math.floor(altDueIn)}`;
+    return String(Math.floor(altDueIn));
   }
   return String(Math.floor(dueIn));
+}
+
+/**
+ * 剩余列的悬浮说明：把「最优 / 次优 / 当前年龄」摆在一起，讲清这个数字怎么来的。
+ *
+ * 列里只显示纯数字，所以「这次是按次优算的」「次优已经过了」都必须靠这里说清：
+ * - 按次优显示：`按次优：距 60 天还有 13 天`
+ * - 次优也过了：`次优 36 天（已过）· 已超过最优 17 天`
+ */
+function remainingTip(type: RepairBoardType): string | undefined {
+  if (type.targetPending || !Number.isFinite(type.dueIn)) {
+    return undefined;
+  }
+  const age = `当前年龄 ${fixed1(type.ageDays)} 天`;
+  const optimal = `最优 ${fixed0(type.targetDay)} 天${type.targetIsOptimal ? '' : '（固定）'}`;
+  if (type.altActive && type.altDueIn !== undefined && type.altTargetDay !== undefined) {
+    return [
+      `按次优计算：距 ${fixed0(type.altTargetDay)} 天还有 ${Math.floor(type.altDueIn)} 天`,
+      `最优 ${fixed0(type.targetDay)} 天已过`,
+      age,
+    ].join(' · ');
+  }
+  if (type.altTargetDay !== undefined && type.dueIn < 0) {
+    return [
+      `次优 ${fixed0(type.altTargetDay)} 天（已过）`,
+      `已超过最优 ${Math.floor(-type.dueIn)} 天`,
+      age,
+    ].join(' · ');
+  }
+  if (type.dueIn < 0) {
+    return [`已超过最优 ${Math.floor(-type.dueIn)} 天`, age].join(' · ');
+  }
+  return [optimal, `距最优还有 ${Math.floor(type.dueIn)} 天`, age].join(' · ');
 }
 
 function formatCost(value?: number) {
@@ -182,6 +219,22 @@ function targetText(base: RepairBoardBase) {
 
 function typeStatus(type: RepairBoardType) {
   return repairStatus(type.dueIn, settings.value.dueSoonDays);
+}
+
+/**
+ * 左侧基地行的剩余列悬浮说明。基地级只保留「最早到期那一类」的结果，
+ * 拿不到次优目标日，所以只说清当前这个数字是按哪条口径算的。
+ */
+function baseTip(base: RepairBoardBase): string | undefined {
+  if (base.siteTargetPending || !Number.isFinite(base.dueIn)) {
+    return undefined;
+  }
+  const head = base.altActive
+    ? `按次优计算：还有 ${Math.floor(base.altDueIn ?? 0)} 天`
+    : base.dueIn < 0
+      ? `已超过目标 ${Math.floor(-base.dueIn)} 天`
+      : `距目标还有 ${Math.floor(base.dueIn)} 天`;
+  return `${head} · 取最早到期的建筑类型`;
 }
 
 // ── 明细勾选：只把勾中的建筑类型计入购物清单 ────────────────────────────
@@ -639,7 +692,17 @@ const repairMaterials = computed<{ ticker: string; need: number; have: number; m
               </td>
               <td :class="$style.numeric">{{ targetLabel(base) }}</td>
               <td :class="$style.numeric" :style="statusStyle(base.status, base.altActive)">
-                {{ base.targetPending ? '—' : remainingLabel(base.dueIn, base.altDueIn) }}
+                <Tooltip
+                  v-if="baseTip(base)"
+                  position="top"
+                  no-icon
+                  :max-width="240"
+                  :tooltip="baseTip(base)">
+                  {{ base.targetPending ? '—' : remainingLabel(base.dueIn, base.altDueIn) }}
+                </Tooltip>
+                <template v-else>
+                  {{ base.targetPending ? '—' : remainingLabel(base.dueIn, base.altDueIn) }}
+                </template>
               </td>
               <td :class="$style.numeric">{{ percent1(base.condition) }}</td>
               <td :class="$style.numeric">{{ formatCost(base.billCost) }}</td>
@@ -720,7 +783,17 @@ const repairMaterials = computed<{ ticker: string; need: number; have: number; m
                 <td :class="$style.numeric">{{ percent1(type.condition) }}</td>
                 <td :class="$style.numeric">{{ fixed1(type.ageDays) }}</td>
                 <td :class="$style.numeric" :style="statusStyle(typeStatus(type), type.altActive)">
-                  {{ type.targetPending ? '—' : remainingLabel(type.dueIn, type.altDueIn) }}
+                  <Tooltip
+                    v-if="remainingTip(type)"
+                    position="top"
+                    no-icon
+                    :max-width="240"
+                    :tooltip="remainingTip(type)">
+                    {{ type.targetPending ? '—' : remainingLabel(type.dueIn, type.altDueIn) }}
+                  </Tooltip>
+                  <template v-else>
+                    {{ type.targetPending ? '—' : remainingLabel(type.dueIn, type.altDueIn) }}
+                  </template>
                 </td>
               </tr>
             </tbody>
