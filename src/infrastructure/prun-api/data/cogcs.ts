@@ -13,8 +13,17 @@ const state = store.state;
 const planetIdsByKey = shallowReactive(new Map<string, string>());
 const requestedAt = new Map<string, number>();
 
-function isPlanetNames(body: unknown): body is { naturalId?: string; name?: string } {
-  return typeof body === 'object' && body !== null;
+function recordPlanetId(planetId: string, body: unknown) {
+  if (planetId === '' || typeof body !== 'object' || body === null) {
+    return;
+  }
+  const { naturalId, name } = body as { naturalId?: unknown; name?: unknown };
+  if (typeof naturalId === 'string' && naturalId !== '') {
+    planetIdsByKey.set(naturalId.toLowerCase(), planetId);
+  }
+  if (typeof name === 'string' && name !== '') {
+    planetIdsByKey.set(name.toLowerCase(), planetId);
+  }
 }
 
 onApiMessage({
@@ -23,18 +32,8 @@ onApiMessage({
     requestedAt.clear();
   },
   DATA_DATA(data: { body: unknown; path: string[] }) {
-    if (data.path.length === 2 && data.path[0] === 'planets' && isPlanetNames(data.body)) {
-      const planetId = data.path[1];
-      if (planetId === '') {
-        return;
-      }
-      const { naturalId, name } = data.body;
-      if (naturalId !== undefined && naturalId !== '') {
-        planetIdsByKey.set(naturalId.toLowerCase(), planetId);
-      }
-      if (name !== undefined && name !== '') {
-        planetIdsByKey.set(name.toLowerCase(), planetId);
-      }
+    if (data.path.length === 2 && data.path[0] === 'planets') {
+      recordPlanetId(data.path[1], data.body);
       return;
     }
     if (data.path.length !== 4 || data.path[0] !== 'planets' || data.path[2] !== 'cogc') {
