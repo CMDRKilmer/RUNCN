@@ -10,17 +10,11 @@ const COGC_ENTITY_ID = '00000000000000000000000000000000';
 const store = createEntityStore<PrunApi.Cogc>({ selectId: x => x.planet.id });
 const state = store.state;
 
-const planetIdsByKey = new Map<string, string>();
+const planetIdsByKey = shallowReactive(new Map<string, string>());
 const requestedAt = new Map<string, number>();
 
-function isPlanetSummary(
-  body: unknown,
-): body is { planetId: string; naturalId?: string; name?: string } {
-  return (
-    typeof body === 'object' &&
-    body !== null &&
-    typeof (body as { planetId?: unknown }).planetId === 'string'
-  );
+function isPlanetNames(body: unknown): body is { naturalId?: string; name?: string } {
+  return typeof body === 'object' && body !== null;
 }
 
 onApiMessage({
@@ -29,8 +23,12 @@ onApiMessage({
     requestedAt.clear();
   },
   DATA_DATA(data: { body: unknown; path: string[] }) {
-    if (data.path.length === 2 && data.path[0] === 'planets' && isPlanetSummary(data.body)) {
-      const { planetId, naturalId, name } = data.body;
+    if (data.path.length === 2 && data.path[0] === 'planets' && isPlanetNames(data.body)) {
+      const planetId = data.path[1];
+      if (planetId === '') {
+        return;
+      }
+      const { naturalId, name } = data.body;
       if (naturalId !== undefined && naturalId !== '') {
         planetIdsByKey.set(naturalId.toLowerCase(), planetId);
       }
