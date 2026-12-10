@@ -6,6 +6,7 @@ import SourceDot from './parts/SourceDot.vue';
 import StackBar, { type StackSegment } from './parts/StackBar.vue';
 import StatCard from './parts/StatCard.vue';
 import fin from './fin.module.css';
+import { useTier } from './fin-context';
 import { money } from './format';
 import { formatChange } from './balance-sheet/utils';
 import { cash, ratios } from '@src/core/finance/model';
@@ -23,8 +24,10 @@ import {
 } from '@src/core/balance/balance-sheet-summary';
 import { lastBalance } from '@src/store/user-data-balance';
 import { userData } from '@src/store/user-data';
-import { vFloatingTip } from '@src/utils/floating-tooltip';
 import { fixed0, fixed1, fixed2, percent0, percent1, percent2 } from '@src/utils/format';
+
+const tier = useTier();
+const narrow = computed(() => tier.value === 'xs');
 
 const values = computed(() => ratios());
 const cashReport = computed(() => cash());
@@ -296,27 +299,37 @@ const loading = computed(
 
         <div :class="fin.section">
           <FinHeader>资产按地点</FinHeader>
-          <table v-if="locations.length > 0" :class="fin.table">
-            <thead>
-              <tr>
-                <th>地点</th>
-                <th :class="fin.num">总资产</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr v-for="location in shownLocations" :key="location.name">
-                <td
-                  v-floating-tip="
-                    `流动 ${money(location.current)} · 非流动 ${money(location.nonCurrent)}`
-                  ">
-                  {{ location.name }}
-                </td>
-                <td :class="[fin.num, fin.dataBar]" :style="{ '--share': share(location.total) }">
-                  {{ money(location.total) }}
-                </td>
-              </tr>
-            </tbody>
-          </table>
+          <div v-if="locations.length > 0" :class="fin.tableWrap">
+            <table :class="fin.table">
+              <thead>
+                <tr>
+                  <th>地点</th>
+                  <template v-if="!narrow">
+                    <th :class="fin.num">流动资产</th>
+                    <th :class="fin.num">固定资产</th>
+                  </template>
+                  <th :class="fin.num">总资产</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="location in shownLocations" :key="location.name">
+                  <td>
+                    <div>{{ location.name }}</div>
+                    <div v-if="narrow" :class="$style.locSub">
+                      流动 {{ money(location.current) }} · 固定 {{ money(location.nonCurrent) }}
+                    </div>
+                  </td>
+                  <template v-if="!narrow">
+                    <td :class="fin.num">{{ money(location.current) }}</td>
+                    <td :class="fin.num">{{ money(location.nonCurrent) }}</td>
+                  </template>
+                  <td :class="[fin.num, fin.dataBar]" :style="{ '--share': share(location.total) }">
+                    {{ money(location.total) }}
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
           <EmptyState v-else>暂无地点资产数据。</EmptyState>
           <button
             v-if="locations.length > LOCATION_LIMIT"
@@ -330,3 +343,11 @@ const loading = computed(
     </template>
   </div>
 </template>
+
+<style module>
+.locSub {
+  font-size: 0.85em;
+  opacity: 0.8;
+  font-variant-numeric: tabular-nums;
+}
+</style>
