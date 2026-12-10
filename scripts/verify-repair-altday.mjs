@@ -32,6 +32,9 @@ function pickAlt(curve, bestDay) {
     if (!Number.isFinite(profit)) {
       continue;
     }
+    if (day > OPTIMAL_DAY_CAP) {
+      break;
+    }
     const prev = curve[i - 1].profit;
     const next = curve[i + 1].profit;
     if (!Number.isFinite(prev) || !Number.isFinite(next)) {
@@ -186,6 +189,57 @@ for (let d = 0; d <= 180; d++) {
 check('NaN 点附近跳过，选出 57 之后的有效峰', pickAlt(withNaN, 54) !== undefined, {
   alt: pickAlt(withNaN, 54),
 });
+
+// ── 规则 3：次优同样不超过 90 天 ────────────────────────────────────
+// 最优 54 之后一路平缓，第一个峰出现在 120 天：超过上限，应视为没有次优。
+const lateFirstPeak = [];
+for (let d = 0; d <= 180; d++) {
+  let p;
+  if (d <= 54) { p = 1000; }
+  else if (d < 120) { p = 500 + d; }        // 缓慢上升，无局部峰
+  else if (d === 120) { p = 700; }          // 120 处的峰
+  else { p = 400; }
+  lateFirstPeak.push({ day: d, profit: p });
+}
+check('首个峰在 120 天：被 90 上限挡掉，无次优', pickAlt(lateFirstPeak, 54) === undefined, {
+  alt: pickAlt(lateFirstPeak, 54),
+});
+
+// 峰在 88 天：在上限内，应选中。
+const peak88 = [];
+for (let d = 0; d <= 180; d++) {
+  let p;
+  if (d <= 54) { p = 1000; }
+  else if (d < 88) { p = 500 + d * 0.2; }
+  else if (d === 88) { p = 800; }
+  else { p = 400; }
+  peak88.push({ day: d, profit: p });
+}
+check('峰在 88 天：上限内，选中 88', pickAlt(peak88, 54) === 88, { alt: pickAlt(peak88, 54) });
+
+// 峰恰在 90：应选中。
+const peak90alt = [];
+for (let d = 0; d <= 180; d++) {
+  let p;
+  if (d <= 54) { p = 1000; }
+  else if (d < 90) { p = 500 + d * 0.2; }
+  else if (d === 90) { p = 800; }
+  else { p = 400; }
+  peak90alt.push({ day: d, profit: p });
+}
+check('峰恰在 90：选中 90', pickAlt(peak90alt, 54) === 90, { alt: pickAlt(peak90alt, 54) });
+
+// 峰在 91：超出上限，不选。
+const peak91 = [];
+for (let d = 0; d <= 180; d++) {
+  let p;
+  if (d <= 54) { p = 1000; }
+  else if (d < 91) { p = 500 + d * 0.2; }
+  else if (d === 91) { p = 800; }
+  else { p = 400; }
+  peak91.push({ day: d, profit: p });
+}
+check('峰在 91 天：超上限，无次优', pickAlt(peak91, 54) === undefined, { alt: pickAlt(peak91, 54) });
 
 console.log(`\n${pass} 通过, ${fail} 失败`);
 process.exit(fail === 0 ? 0 : 1);

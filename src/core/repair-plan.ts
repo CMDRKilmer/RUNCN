@@ -120,8 +120,9 @@ import { getBuildingLastRepair } from '@src/infrastructure/prun-api/data/sites';
 export interface OptimalRepair {
   optimalDay: number;
   /**
-   * 次优日：最优日之后**第一个**局部峰（错过最优后最近的可修时机）。
-   * 不是「利润第二高」——那样会跳到很晚的大峰，对玩家没有指导意义。
+   * 次优日：最优日之后**第一个**局部峰（错过最优后最近的可修时机），
+   * 同样不超过 OPTIMAL_DAY_CAP。不是「利润第二高」——那样会跳到很晚的大峰，
+   * 对玩家没有指导意义。
    */
   altDay?: number;
 }
@@ -194,11 +195,17 @@ export function calculateOptimalRepair(units: RepairUnit[]): OptimalRepair | und
   //
   // 局部峰 = 比左右邻居都不低的点（含平台顶端）。曲线是台阶状，逐点取最大只会
   // 落在下降段的锯齿上，必须按峰判定；但不能取「最高的峰」，按天序取第一个即可。
+  //
+  // 次优同样受 OPTIMAL_DAY_CAP 约束：超过 90 天效率已跌破 79%，把更晚的峰当成
+  // 「还能等」的时机没有意义，玩家早该在那个窗口之前动手了。
   let altDay: number | undefined;
   for (let i = bestDay + 1; i < profitCurve.length - 1; i++) {
     const { day, profit } = profitCurve[i];
     if (!Number.isFinite(profit)) {
       continue;
+    }
+    if (day > OPTIMAL_DAY_CAP) {
+      break;
     }
     const prev = profitCurve[i - 1].profit;
     const next = profitCurve[i + 1].profit;
