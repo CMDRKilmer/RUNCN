@@ -688,6 +688,15 @@ const repairMaterials = computed<{ ticker: string; need: number; have: number; m
                   </Tooltip>
                 </th>
                 <th :class="$style.numeric">数量</th>
+                <th :class="$style.numeric">
+                  <Tooltip
+                    position="top"
+                    no-icon
+                    :max-width="240"
+                    tooltip="该类型中最老那一栋的状况（0~100%），决定产线当前的实际产能">
+                    状况
+                  </Tooltip>
+                </th>
                 <th :class="$style.numeric">年龄</th>
                 <th :class="$style.numeric">剩余</th>
               </tr>
@@ -708,6 +717,7 @@ const repairMaterials = computed<{ ticker: string; need: number; have: number; m
                 <td>{{ type.ticker }}</td>
                 <td :class="$style.numeric">{{ targetLabel(type) }}</td>
                 <td :class="$style.numeric">{{ type.count }}</td>
+                <td :class="$style.numeric">{{ percent1(type.condition) }}</td>
                 <td :class="$style.numeric">{{ fixed1(type.ageDays) }}</td>
                 <td :class="$style.numeric" :style="statusStyle(typeStatus(type), type.altActive)">
                   {{ type.targetPending ? '—' : remainingLabel(type.dueIn, type.altDueIn) }}
