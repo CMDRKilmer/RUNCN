@@ -266,8 +266,6 @@ Every action that triggers server communication must require a user click, subje
 
 Project exception for `XIT FTC`: the panel preloads the gateway snapshot when it opens. Gateway-enabled calculations and scans can share the in-flight request. There is no server polling.
 
-Project exception for `pli-cogc-label`: on `PLI` tile render, it fetches read-only FIO `/planet/{planetId}` (10-minute in-memory cache, in-flight deduplication, no polling, no game-server requests) to display the planet's active CoGC program status.
-
 Project exception for `XIT NEWS`: on panel mount (including the one-shot auto-popup after an extension version update), it fetches read-only GitHub Releases (`api.github.com/repos/CMDRKilmer/RUNCN/releases`, 15-minute cache, in-flight deduplication, no polling, no game-server requests) to display extension release notes.
 
 Developer-approved exceptions (known ToS violations — do not extend this list without discussion):
@@ -277,6 +275,7 @@ Developer-approved exceptions (known ToS violations — do not extend this list 
 - CX BURN, BURNGEN and CBUY share the company route list. Opening one of these panels reads the list once if it is missing, deferring the read during RT writes. Later route messages update the list passively.
 - `XIT FLEET`「运行中」calibrates once when the panel opens with that tab active (or when the chain view is switched back to): `SHIP_ROUTES_GET_ROUTES` plus a hidden `RTE` read. Tab clicks and wizard writes still calibrate on demand; there is no polling. See `feature-patterns.md` (Chain Planner → 校准触发) for the data flow.
 - `XIT GOVH` opens hidden buffers once on panel open / planet switch when cached data is missing (`POPR`, `LR`/`POPI`, `POPID`, `COMG`, `CXOB`, plus `WAR` and `PLI` on the build tab). All reads are read-only with no server polling; writes and purchases still require explicit user clicks.
+- `pli-cogc-label`: on `PLI` tile render, if `cogcsStore` does not yet hold the planet's CoGC record, it sends a single read-only `DATA_GET_DATA` (`planets/<planetId>/cogc/...`) with a 10-minute per-planet cooldown and no polling.
 
 ---
 

@@ -1,26 +1,38 @@
 import { formatPliCogcLabel } from '@src/core/cogc-programs';
-import { fetchPlanetCogc } from '@src/infrastructure/fio/planet-cogc';
-import { planetsStore } from '@src/infrastructure/prun-api/data/planets';
+import { cogcsStore, requestPlanetCogc } from '@src/infrastructure/prun-api/data/cogcs';
 import { getI18nValue } from '@src/infrastructure/prun-ui/i18n';
 
 function onTileReady(tile: PrunTile) {
+  const planetParam = tile.parameter;
+  if (planetParam === undefined || planetParam === '') {
+    return;
+  }
   const localizedLabel = getI18nValue('PlanetaryProjects.COGC', 'Chamber of Global Commerce');
   subscribe($$(tile.anchor, C.PlanetaryProjectsList.row), async row => {
     const link = await $(row, C.Link.link);
     if (link.textContent !== localizedLabel) {
       return;
     }
-    const planetId = planetsStore.find(tile.parameter)?.naturalId ?? tile.parameter;
-    if (planetId === undefined || planetId === '') {
-      return;
+
+    const cogc = computed(() => cogcsStore.findByPlanet(planetParam));
+    if (cogc.value === undefined) {
+      requestPlanetCogc(planetParam);
     }
 
-    const cogc = await fetchPlanetCogc(planetId);
-    if (cogc === undefined || !link.isConnected) {
-      return;
-    }
-
-    link.textContent = formatPliCogcLabel(cogc, Date.now(), x => getI18nValue(x));
+    const stop = watch(
+      cogc,
+      info => {
+        if (!link.isConnected) {
+          stop();
+          return;
+        }
+        if (info === undefined) {
+          return;
+        }
+        link.textContent = formatPliCogcLabel(info, Date.now(), x => getI18nValue(x));
+      },
+      { immediate: true },
+    );
   });
 }
 
