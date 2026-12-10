@@ -3,7 +3,14 @@ declare namespace PrunApi {
     id: string;
     planet: AddressEntity;
     status: string;
+    programs: CogcProgram[];
     upkeep: CogcUpkeep | null;
+  }
+
+  interface CogcProgram {
+    type: string | null;
+    start: DateTime;
+    end: DateTime;
   }
 
   interface CogcUpkeep {
