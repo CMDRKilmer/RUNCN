@@ -11,6 +11,7 @@ interface RefinedPrunConfig {
     planetsOrbit: string;
     starMasses: string;
     starConnections: string;
+    gateways?: string;
     planetEnv: string;
     stationData: string;
     stlSegments: string;

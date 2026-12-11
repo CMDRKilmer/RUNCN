@@ -43,6 +43,8 @@ const bundledEdges = new Set<string>();
 const gateways = new Map<string, GatewayInfo[]>();
 const gatewayVolumeLimits = new Map<string, number>();
 let bundledLoaded = false;
+let bundledGateways: GatewayInfo[] = [];
+let onlineGatewaysLoaded = false;
 
 // 一条已观测的网关跃迁连接（网关两端星系），来自 JUMP_GATEWAY 段。
 // fromSystem/toSystem 为字典序归一化的星系 naturalId（无向）。
@@ -347,6 +349,59 @@ async function loadBundledConnections() {
 }
 void loadBundledConnections();
 
+function seedBundledGateways() {
+  if (bundledGateways.length === 0 || onlineGatewaysLoaded) {
+    return;
+  }
+  for (const gate of bundledGateways) {
+    if (!gate.naturalId || !gate.systemId) {
+      continue;
+    }
+    const key = gate.systemId.toUpperCase();
+    const list = gateways.get(key) ?? [];
+    if (!list.some(x => x.naturalId === gate.naturalId)) {
+      list.push({
+        naturalId: gate.naturalId,
+        name: gate.name ?? gate.naturalId,
+        systemId: key,
+        planetId: gate.planetId,
+        operational: gate.operational,
+      });
+      gateways.set(key, list);
+    }
+    if (
+      gate.maxShipVolume !== undefined &&
+      Number.isFinite(gate.maxShipVolume) &&
+      gate.maxShipVolume > 0 &&
+      !gatewayVolumeLimits.has(gate.naturalId)
+    ) {
+      gatewayVolumeLimits.set(gate.naturalId, gate.maxShipVolume);
+    }
+  }
+  pairGatewayConnections();
+  restoreGatewayNeighbors();
+  routesVersion.value++;
+}
+
+// 启动时加载内置网关快照（离线/未收到 DATA_DATA["gateways"] 前可用）。
+async function loadBundledGateways() {
+  if (!config.url.gateways) {
+    return;
+  }
+  try {
+    const resp = await fetch(config.url.gateways);
+    const data = (await resp.json()) as GatewayInfo[];
+    if (!Array.isArray(data)) {
+      return;
+    }
+    bundledGateways = data;
+    seedBundledGateways();
+  } catch {
+    // 内置网关加载失败：仅靠在线数据。
+  }
+}
+void loadBundledGateways();
+
 // 在线读取网关。
 interface GatewayRaw {
   naturalId?: string;
@@ -360,10 +415,12 @@ interface GatewayRaw {
 
 onApiMessage({
   CLIENT_CONNECTION_OPENED() {
+    onlineGatewaysLoaded = false;
     removeGatewayNeighbors();
     gatewayConnections.clear();
     gateways.clear();
     gatewayVolumeLimits.clear();
+    seedBundledGateways();
     routesVersion.value++;
   },
   DATA_DATA(data: { path?: string[]; body?: unknown }) {
@@ -394,6 +451,7 @@ onApiMessage({
       }
       return;
     }
+    onlineGatewaysLoaded = true;
     removeGatewayNeighbors();
     gateways.clear();
     for (const g of data.body as GatewayRaw[]) {

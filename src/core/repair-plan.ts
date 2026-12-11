@@ -11,6 +11,7 @@ import { userData } from '@src/store/user-data';
 import { workforcesStore } from '@src/infrastructure/prun-api/data/workforces';
 import { timestampEachMinute } from '@src/utils/dayjs';
 import { sitesStore } from '@src/infrastructure/prun-api/data/sites';
+import { pickOptimalDay, pickAltDay } from './repair-plan-curve';
 
 const MS_PER_DAY = 86400000;
 
@@ -22,6 +23,8 @@ const DAY_MAX = 180;
 // 不取 DAY_MAX：满折旧 180 天离玩家直觉太远，看起来像算错；90 天是维修设置里的
 // 默认口径，作为「没收益就按常规周期修」的人工兜底更好理解。
 const NON_PROFIT_DAY = 90;
+
+// 最优/次优的选取口径与 90 天上限见 ./repair-plan-curve（含对应回归脚本共用）。
 
 // Sigmoid 效率公式来自 MoonSugarTravels 退化研究,被 PRUNplanner 采用。
 // η(D) = 0.33 + 0.67 / (1 + e^((1789/25000) × (D − 100.87)))
@@ -113,9 +116,9 @@ import { getBuildingLastRepair } from '@src/infrastructure/prun-api/data/sites';
 export interface OptimalRepair {
   optimalDay: number;
   /**
-   * 次优日：整条利润曲线上**第二高**的日点（排除最优日前后 5 天的邻域）。
-   * 曲线是台阶状（维修成本按天取整），所以不用再平滑，排除邻域后的全局最大
-   * 就是玩家眼里的「第二高的那个小高峰」。
+   * 次优日：最优日之后**第一个**局部峰（错过最优后最近的可修时机），
+   * 同样不超过 OPTIMAL_DAY_CAP。不是「利润第二高」——那样会跳到很晚的大峰，
+   * 对玩家没有指导意义。
    */
   altDay?: number;
 }
@@ -164,41 +167,11 @@ export function calculateOptimalRepair(units: RepairUnit[]): OptimalRepair | und
   }
   // 修正第 0 天的 profit,用第 1 天的值代替(与 PRUNplanner 一致)。
   profitCurve[0].profit = profitCurve[1].profit;
-  let bestDay = 0;
-  let bestProfit = -Infinity;
-  for (const { day, profit } of profitCurve) {
-    if (Number.isFinite(profit) && profit > bestProfit) {
-      bestProfit = profit;
-      bestDay = day;
-    }
-  }
-  if (!isFinite(bestProfit)) {
+  const optimal = pickOptimalDay(profitCurve);
+  if (optimal === undefined) {
     return undefined;
   }
-  // 次优只在最优**之后**找：玩家不会提前修，所以"下一次机会"必须是更晚的日期。
-  // 取最优之后各局部峰的利润最高者（曲线有台阶抖动，逐点取最大会落在下降段的
-  // 锯齿上，只有局部极大才是真正的"小高峰"）。
-  let altDay: number | undefined;
-  let altProfit = -Infinity;
-  for (let i = 1; i < profitCurve.length - 1; i++) {
-    const { day, profit } = profitCurve[i];
-    if (!Number.isFinite(profit) || day <= bestDay) {
-      continue;
-    }
-    const prev = profitCurve[i - 1].profit;
-    const next = profitCurve[i + 1].profit;
-    if (!Number.isFinite(prev) || !Number.isFinite(next)) {
-      continue;
-    }
-    if (profit < prev || profit < next) {
-      continue;
-    }
-    if (profit > altProfit) {
-      altProfit = profit;
-      altDay = day;
-    }
-  }
-  return { optimalDay: bestDay, altDay };
+  return { optimalDay: optimal.day, altDay: pickAltDay(profitCurve, optimal.day) };
 }
 
 export interface OptimalDayInfo {

@@ -109,6 +109,7 @@ async function startup() {
       planetsOrbit: chrome.runtime.getURL('json/planets-orbit.json'),
       starMasses: chrome.runtime.getURL('json/star-masses.json'),
       starConnections: chrome.runtime.getURL('json/star-connections.json'),
+      gateways: chrome.runtime.getURL('json/gateways.json'),
       planetEnv: chrome.runtime.getURL('json/planet-env.json'),
       stationData: chrome.runtime.getURL('json/stations.json'),
       stlSegments: chrome.runtime.getURL('json/stl-segments.json'),
