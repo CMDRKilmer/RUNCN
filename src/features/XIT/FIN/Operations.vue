@@ -32,12 +32,12 @@ const totalsAvailable = computed(() => entries.value.length > 0);
 
 const selectedSiteId = useTileState<string | undefined>('opsSite', undefined);
 
-// 支持 `XIT FIN OPS <星球ID/名称>` 直达对应基地明细；匹配后只触发一次，不阻止用户点「返回列表」。
-let appliedSubParam: string | undefined;
+// 支持 `XIT FIN OPS <星球ID/名称>` 直达对应基地明细；已消费参数存于 tile state，避免切页签重挂载时覆盖用户选择。
+const appliedSubParam = useTileState<string | undefined>('opsAppliedParam', undefined);
 watch(
   [() => context.subParameter.value, entries],
   ([param, list]) => {
-    if (!param || param === appliedSubParam || list.length === 0) {
+    if (!param || param === appliedSubParam.value || list.length === 0) {
       return;
     }
     const target = param.trim().toLowerCase();
@@ -49,7 +49,7 @@ watch(
     );
     if (match) {
       selectedSiteId.value = match.siteId;
-      appliedSubParam = param;
+      appliedSubParam.value = param;
     }
   },
   { immediate: true },

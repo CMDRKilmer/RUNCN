@@ -254,7 +254,9 @@ function signedMoney(value: number) {
     <FinHeader>
       生产线贡献
       <template #right>
-        <span :class="fin.note">贡献毛利 = 收入 − 原料 − 该类建筑维修（不含共用劳动力）</span>
+        <span :class="fin.note">
+          产线贡献 = 收入 − 原料 − 该类建筑维修；配方行仅计收入 − 原料（均不含共用劳动力）
+        </span>
       </template>
     </FinHeader>
     <EmptyState v-if="detail.lines.length === 0">该基地暂无生产线。</EmptyState>
@@ -318,7 +320,7 @@ function signedMoney(value: number) {
             </tr>
             <template v-if="isLineExpanded(line.id)">
               <tr v-for="recipe in line.recipes" :key="recipe.id" :class="$style.recipeRow">
-                <td :colspan="wide ? 2 : 2" :class="fin.indent">
+                <td colspan="2" :class="fin.indent">
                   <div :class="$style.recipeDesc">
                     <span :class="$style.recipeOut">{{ formatRecipeSide(recipe.outputs) }}</span>
                     <span :class="fin.note">← {{ formatRecipeSide(recipe.inputs) }}</span>

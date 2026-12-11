@@ -10,6 +10,7 @@ import {
 import {
   calcBuildingCondition,
   calcBuildingMarketValue,
+  getBuildingBuildMaterials,
   isRepairableBuilding,
 } from '@src/core/buildings';
 import { getBuildingLastRepair } from '@src/infrastructure/prun-api/data/sites';
@@ -55,6 +56,7 @@ export interface RecipeProfitDetail {
   inputs: MaterialFlowDetail[];
   revenue: number;
   materialCost: number;
+  /** 配方贡献 = 收入 − 原料成本（建筑维修按产线整体扣除，不分摊到配方）。 */
   contribution: number;
 }
 
@@ -169,6 +171,13 @@ export function calculateSiteProfitabilityDetail(
   }
 
   const unpriced = new Set<string>();
+  function recordUnpriced(amounts: PrunApi.MaterialAmount[]) {
+    for (const item of amounts) {
+      if (item.amount > 0 && getPrice(item.material.ticker) === 0) {
+        unpriced.add(item.material.ticker);
+      }
+    }
+  }
   const workforceInputs: PrunApi.MaterialAmount[] = [];
   const productionInputs: PrunApi.MaterialAmount[] = [];
   const outputs: PrunApi.MaterialAmount[] = [];
@@ -245,8 +254,12 @@ export function calculateSiteProfitabilityDetail(
     if (marketValue === undefined) {
       marketValue = calcBuildingMarketValue(building, site);
       if (marketValue === undefined) {
+        if (!isRepairableBuilding(building) || building.condition <= 0) {
+          continue;
+        }
         return undefined;
       }
+      recordUnpriced(getBuildingBuildMaterials(building, site));
       calculatedMarketValue.set(ticker, marketValue);
     }
 
@@ -260,6 +273,7 @@ export function calculateSiteProfitabilityDetail(
 
     const dailyRepair = building.condition > 0 ? marketValue * ONE_DAY_DEGRADATION : 0;
     repairs += dailyRepair;
+    recordUnpriced(building.repairMaterials);
     const currentRepairCost = sumMaterialAmountPrice(building.repairMaterials) ?? 0;
 
     let bucket = repairBuckets.get(ticker);
