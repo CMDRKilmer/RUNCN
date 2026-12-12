@@ -4,7 +4,7 @@
 // 切换 ticker 走游戏原生命令、方向由面板自带按钮决定，这里不重写下单、不重复渲染按钮。
 //
 // 关键点（之前搬移失败的根因）：
-//   1) 不能用 tiles.find('FXPO')——它按完整命令精确匹配，找不到 'FXPO ICA/NCC'；
+//   1) 不能用 tiles.find('FXPO')——它按完整命令精确匹配，找不到 'FXPO NCC/ICA'；
 //      直接从 showBuffer 返回的窗口里按 C.Tile.tile 取磁贴节点即可。
 //   2) 不能用 autoClose——它会在搬移前就关掉磁贴。改为「开窗 → 搬走磁贴 → 隐藏空壳窗口」；
 //      空壳窗口必须保留（不能点 x 关闭），因为 6 按钮切 ticker 走按窗口 id 的游戏命令。
@@ -24,13 +24,13 @@ let observer: MutationObserver | undefined;
 let shellWindow: HTMLElement | null = null;
 
 /**
- * 入口参数里的货币对（`XIT FX AIC/CIS`）：只有 6 个受支持的对子才采用，
- * 否则回退默认对。参数是激活时的快照，只用于决定初始打开哪一对。
+ * 入口参数里的货币对（`XIT FX CIS/AIC`）：只有受支持的对子才采用，否则回退默认对。
+ * 参数是激活时的快照，只用于决定初始打开哪一对。
  */
 function initialPair(): string {
   const parameters = useXitParameters();
   const candidate = parameters.join('/').toUpperCase().trim();
-  return (PAIRS as readonly string[]).includes(candidate) ? candidate : 'ICA/NCC';
+  return (PAIRS as readonly string[]).includes(candidate) ? candidate : 'NCC/ICA';
 }
 
 /**
@@ -68,7 +68,7 @@ async function mountFxpo() {
   const expectedCommand = `FXPO ${initialPair()}`;
   try {
     // force：开全新窗口，绝不复用玩家固定的 FXPO 窗口；priority：插队减少等待。
-    // 用入口参数带上货币对（`XIT FX AIC/CIS`），内容与窗口标题中的方向保持一致。
+    // 用入口参数带上货币对（`XIT FX CIS/AIC`），内容与窗口标题中的方向保持一致。
     const windowEl = await showBuffer(expectedCommand, { force: true, priority: true });
     const body = windowEl.querySelector<HTMLElement>(`.${C.Window.body}`);
     const tileEl = body?.querySelector<HTMLElement>(`.${C.Tile.tile}`);
