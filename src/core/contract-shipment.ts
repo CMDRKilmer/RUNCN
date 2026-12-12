@@ -4,6 +4,7 @@ import {
   getDestinationFullName,
   getEntityNameFromAddress,
   getEntityNaturalIdFromAddress,
+  isSameAddress,
 } from '@src/infrastructure/prun-api/data/addresses';
 import { sitesStore } from '@src/infrastructure/prun-api/data/sites';
 import { warehousesStore } from '@src/infrastructure/prun-api/data/warehouses';
@@ -125,9 +126,10 @@ function describeStore(store: PrunApi.Store): string {
 }
 
 /** 船是否已经停在指定地址。地址缺失（数据未同步）时按「未到达」处理。 */
-function isShipAt(ship: PrunApi.Ship, naturalId: string): boolean {
-  const current = getEntityNaturalIdFromAddress(ship.address ?? undefined);
-  return current !== undefined && current === naturalId;
+function isShipAt(ship: PrunApi.Ship, destination: PrunApi.Address): boolean {
+  // 逐行比对而不是只比行星 naturalId：船停在行星轨道上时地址多一行 ORBIT，
+  // 那是「还没着陆」，仍要允许玩家通过 SFC 发起着陆。
+  return isSameAddress(ship.address, destination);
 }
 
 /** 算出该合同当前可以起飞的目标（每条我方负责、未完成的交付条款一条）。 */
@@ -195,8 +197,8 @@ export function getDepartTargets(
       // 货已装船且船在飞：不能再起飞，按钮文案也要跟着改，否则看着像还没起飞。
       state = 'inFlight';
       hint = `${shipLabel} 已在途 → ${destinationLabel}`;
-    } else if (isShipAt(ship, destinationId)) {
-      // 船已停在目的地，货还在舱里等卸：飞行结束会让 flightId 变 null，
+    } else if (isShipAt(ship, destination)) {
+      // 船已着陆在目的地，货还在舱里等卸：飞行结束会让 flightId 变 null，
       // 只看「不在飞」会把这里误判成可以起飞。
       state = 'arrived';
       hint = `${shipLabel} 已到达 ${destinationLabel}，等待卸货`;
