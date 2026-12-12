@@ -160,6 +160,11 @@ html[data-rp-theme='amber-crt'] {
   --rp-cc-chart-axis: #b39a76;
   --rp-cc-chart-label: #c4aa84;
   --rp-cc-accent-line: #e59a2e;
+
+  --rp-inv-cat-inputs-rgb: 229, 154, 46;
+  --rp-inv-cat-outputs-rgb: 123, 201, 126;
+  --rp-inv-cat-consumables-rgb: 224, 97, 82;
+  --rp-inv-cat-other-rgb: 120, 98, 68;
 }
 
 /* 首屏防闪：theme.ts 尚未注入覆盖表时，先把整页底色与正文色定下来。 */

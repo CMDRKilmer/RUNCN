@@ -160,6 +160,11 @@ html[data-rp-theme='obsidian-gold'] {
   --rp-cc-chart-axis: #a39f96;
   --rp-cc-chart-label: #b3afa6;
   --rp-cc-accent-line: #d4a84f;
+
+  --rp-inv-cat-inputs-rgb: 212, 168, 79;
+  --rp-inv-cat-outputs-rgb: 104, 196, 148;
+  --rp-inv-cat-consumables-rgb: 224, 101, 96;
+  --rp-inv-cat-other-rgb: 103, 101, 112;
 }
 
 /* 首屏防闪：theme.ts 尚未注入覆盖表时，先把整页底色与正文色定下来。 */
