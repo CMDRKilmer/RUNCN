@@ -13,7 +13,7 @@ import { ref, onMounted, onUnmounted } from 'vue';
 import { showBuffer } from '@src/infrastructure/prun-ui/buffers';
 import { closePrunWindow } from '@src/infrastructure/prun-ui/utils/close-prun-window';
 import { useXitParameters } from '@src/hooks/use-xit-parameters';
-import { PAIRS } from '@src/features/basic/fxpo-order-book/pairs';
+import { resolvePair } from '@src/features/basic/fxpo-order-book/pairs';
 import css from '@src/utils/css-utils.module.css';
 
 const host = ref<HTMLElement | null>(null);
@@ -24,13 +24,12 @@ let observer: MutationObserver | undefined;
 let shellWindow: HTMLElement | null = null;
 
 /**
- * 入口参数里的货币对（`XIT FX CIS/AIC`）：只有受支持的对子才采用，否则回退默认对。
- * 参数是激活时的快照，只用于决定初始打开哪一对。
+ * 入口参数对应的货币对（`XIT FX CIS/AIC`、旧写法 `XIT FX AIC/CIS`、余额入口的
+ * 单币种 `XIT FX CIS`）。解析规则见 resolvePair，标题与这里必须同源，
+ * 否则窗口标题会和实际加载的市场不一致。
  */
 function initialPair(): string {
-  const parameters = useXitParameters();
-  const candidate = parameters.join('/').toUpperCase().trim();
-  return (PAIRS as readonly string[]).includes(candidate) ? candidate : 'NCC/ICA';
+  return resolvePair(useXitParameters());
 }
 
 /**
