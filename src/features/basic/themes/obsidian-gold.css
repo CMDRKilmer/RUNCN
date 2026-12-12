@@ -1,0 +1,176 @@
+/* token 主题的色板按「一主题一文件」拆分。src/refined-prun.ts 在 src/refined-prun.css
+   之后按主题顺序引入，构建时合并成同一个 dist/refined-prun.css：首屏时序、特异性和
+   theme.ts 里 TOKEN_RULE_RE 的跳过行为都不变。颜色字面量只写在本主题的精确块内。 */
+
+/* ── 黑曜鎏金（obsidian-gold）：token 模式，纯中性黑曜炭底 + 香槟鎏金强调 ──
+   画布 #111114、面板 #19191e / #23232a，中性灰零偏移 [0, 0, 0]；
+   正文象牙白 #eceae4 / #b3afa6 / #a39f96（在 #23232a 上仍 ≥4.5:1），
+   香槟鎏金 #d4a84f 作主强调（主按钮深字反色、焦点环、装饰线），
+   危险用赤红 #b8423e，告警走亮珊瑚橙 #f2825a 拉开色相。
+   8 个色相带为克制金融终端亮彩，正文 ≥4.5:1、控件与图形 ≥3:1
+   由 `pnpm run verify:themes` 逐项校验。 */
+html[data-rp-theme='obsidian-gold'] {
+  color-scheme: dark;
+
+  /* 中性灰重映射偏移：纯中性炭黑，不带冷蓝或暖棕偏色。 */
+  --rp-cc-neutral-shift: 0 0 0;
+
+  /* 背景 */
+  --rp-cc-canvas: #111114;
+  --rp-cc-surface: #19191e;
+  --rp-cc-surface-alt: #23232a;
+  --rp-cc-overlay: rgba(8, 8, 10, 0.76);
+  --rp-cc-shadow-card: 0 1px 2px rgba(0, 0, 0, 0.5), 0 4px 16px rgba(0, 0, 0, 0.45);
+  --rp-cc-shadow-popover: 0 12px 32px rgba(0, 0, 0, 0.65);
+
+  /* 文字 */
+  --rp-cc-text-primary: #eceae4;
+  --rp-cc-text-secondary: #b3afa6;
+  --rp-cc-text-muted: #a39f96;
+  --rp-cc-text-inverse: #14120d;
+  --rp-cc-text-link: #e0b863;
+  --rp-cc-chosen-bg: #d4a84f;
+  --rp-cc-chosen-fg: #14120d;
+  --rp-cc-text-disabled: #85827a;
+  /* 「临近阈值」告警字色（R45）：主色是香槟金，告警用亮珊瑚橙拉开。 */
+  --rp-cc-warn-accent: #f2825a;
+
+  /* 呼吸灯三档：翡翠绿 / 香槟金 / 赤红 */
+  --rp-cc-pulse-success: #68c494;
+  --rp-cc-pulse-secondary: #d4a84f;
+  --rp-cc-pulse-danger: #e06560;
+
+  /* 边框 / 焦点 */
+  --rp-cc-border-subtle: #303038;
+  --rp-cc-border-default: #676570;
+  --rp-cc-border-strong: #7e7b87;
+  --rp-cc-border-focus: #d4a84f;
+  --rp-cc-ring: #d4a84f;
+  --rp-cc-ring-width: 2px;
+  --rp-cc-ring-offset: 1px;
+  --rp-cc-ring-halo: rgba(212, 168, 79, 0.28);
+
+  /* 按钮：主按钮鎏金实心深字，其余深底细线 */
+  --rp-cc-btn-primary-bg: #d4a84f;
+  --rp-cc-btn-primary-text: #14120d;
+  --rp-cc-btn-primary-border: #b88f3d;
+  --rp-cc-btn-primary-hover: #e3b964;
+  --rp-cc-btn-primary-active: #bf9440;
+  --rp-cc-btn-secondary-bg: #19191e;
+  --rp-cc-btn-secondary-text: #eceae4;
+  --rp-cc-btn-secondary-border: #676570;
+  --rp-cc-btn-secondary-hover: #23232a;
+  --rp-cc-btn-secondary-active: #141418;
+  --rp-cc-btn-danger-bg: #b8423e;
+  --rp-cc-btn-danger-text: #fff7f6;
+  --rp-cc-btn-danger-border: #e07975;
+  --rp-cc-btn-danger-hover: #a33834;
+  --rp-cc-btn-danger-active: #8c2e2b;
+  --rp-cc-btn-ghost-bg: transparent;
+  --rp-cc-btn-ghost-text: #e0b863;
+  --rp-cc-btn-ghost-border: transparent;
+  --rp-cc-btn-ghost-hover: rgba(212, 168, 79, 0.14);
+  --rp-cc-btn-ghost-active: rgba(212, 168, 79, 0.22);
+  --rp-cc-btn-link-bg: transparent;
+  --rp-cc-btn-link-text: #e0b863;
+  --rp-cc-btn-link-border: transparent;
+  --rp-cc-btn-link-hover: rgba(224, 184, 99, 0.14);
+  --rp-cc-btn-link-active: rgba(224, 184, 99, 0.22);
+  --rp-cc-btn-disabled-bg: #16161a;
+  --rp-cc-btn-disabled-text: #85827a;
+  --rp-cc-btn-disabled-border: #303038;
+
+  /* 控件 */
+  --rp-cc-control-bg: #141418;
+  --rp-cc-control-alt-bg: #1e1e24;
+  --rp-cc-control-text: #eceae4;
+  --rp-cc-control-placeholder: #99958c;
+  --rp-cc-control-border: #676570;
+  --rp-cc-control-border-strong: #7e7b87;
+  --rp-cc-control-focus: #d4a84f;
+  --rp-cc-control-checked: #d4a84f;
+  --rp-cc-control-track: #27272f;
+  --rp-cc-control-thumb: #d4a84f;
+  --rp-cc-control-disabled-bg: #141418;
+  --rp-cc-control-disabled-text: #85827a;
+  --rp-cc-tooltip-bg: #0d0d10;
+  --rp-cc-tooltip-text: #eceae4;
+  --rp-cc-tooltip-border: #676570;
+
+  /* 表格 */
+  --rp-cc-table-head-bg: #1e1e24;
+  --rp-cc-table-head-text: #dbd7ce;
+  --rp-cc-table-row: #111114;
+  --rp-cc-table-row-alt: #17171c;
+  --rp-cc-table-row-hover: #212128;
+  --rp-cc-table-row-selected: rgba(212, 168, 79, 0.2);
+  --rp-cc-table-border: #303038;
+  --rp-cc-table-text: #eceae4;
+
+  /* 状态：暗彩底 + 亮彩字 + 彩描边 */
+  --rp-cc-status-success-bg: rgba(104, 196, 148, 0.14);
+  --rp-cc-status-success-text: #9de0bd;
+  --rp-cc-status-success-border: #4d9972;
+  --rp-cc-status-warning-bg: rgba(212, 168, 79, 0.16);
+  --rp-cc-status-warning-text: #f0cf88;
+  --rp-cc-status-warning-border: #a3803c;
+  --rp-cc-status-danger-bg: rgba(224, 101, 96, 0.16);
+  --rp-cc-status-danger-text: #f5a6a3;
+  --rp-cc-status-danger-border: #ad514e;
+  --rp-cc-status-info-bg: rgba(94, 164, 201, 0.15);
+  --rp-cc-status-info-text: #a3d2eb;
+  --rp-cc-status-info-border: #4982a1;
+
+  /* 分类 1..8：暗彩底 + 亮彩字 + 实色图形 */
+  --rp-cc-cat-1-bg: rgba(94, 164, 201, 0.16);
+  --rp-cc-cat-1-text: #a3d2eb;
+  --rp-cc-cat-1-border: #5ea4c9;
+  --rp-cc-cat-1-chart: #5ea4c9;
+  --rp-cc-cat-2-bg: rgba(104, 196, 148, 0.16);
+  --rp-cc-cat-2-text: #9de0bd;
+  --rp-cc-cat-2-border: #68c494;
+  --rp-cc-cat-2-chart: #68c494;
+  --rp-cc-progress-primary: #a88642;
+  --rp-cc-progress-secondary: #4d829e;
+  --rp-cc-cat-3-bg: rgba(181, 194, 96, 0.16);
+  --rp-cc-cat-3-text: #dae39d;
+  --rp-cc-cat-3-border: #b5c260;
+  --rp-cc-cat-3-chart: #b5c260;
+  --rp-cc-cat-4-bg: rgba(212, 168, 79, 0.16);
+  --rp-cc-cat-4-text: #f0cf88;
+  --rp-cc-cat-4-border: #d4a84f;
+  --rp-cc-cat-4-chart: #d4a84f;
+  --rp-cc-cat-5-bg: rgba(224, 118, 108, 0.16);
+  --rp-cc-cat-5-text: #f5b1ab;
+  --rp-cc-cat-5-border: #e0766c;
+  --rp-cc-cat-5-chart: #e0766c;
+  --rp-cc-cat-6-bg: rgba(167, 136, 207, 0.16);
+  --rp-cc-cat-6-text: #cebaeb;
+  --rp-cc-cat-6-border: #a788cf;
+  --rp-cc-cat-6-chart: #a788cf;
+  --rp-cc-cat-7-bg: rgba(118, 158, 214, 0.16);
+  --rp-cc-cat-7-text: #acc8eb;
+  --rp-cc-cat-7-border: #769ed6;
+  --rp-cc-cat-7-chart: #769ed6;
+  --rp-cc-cat-8-bg: rgba(214, 130, 158, 0.16);
+  --rp-cc-cat-8-text: #edb2c6;
+  --rp-cc-cat-8-border: #d6829e;
+  --rp-cc-cat-8-chart: #d6829e;
+  --rp-cc-chart-grid: #303038;
+  --rp-cc-chart-axis: #a39f96;
+  --rp-cc-chart-label: #b3afa6;
+  --rp-cc-accent-line: #d4a84f;
+}
+
+/* 首屏防闪：theme.ts 尚未注入覆盖表时，先把整页底色与正文色定下来。 */
+html[data-rp-theme='obsidian-gold'] body {
+  background-color: var(--rp-cc-canvas);
+  color: var(--rp-cc-text-primary);
+}
+
+/* 选中态表单 label 套用香槟金主按钮底色，游戏写死的白字对比不足，改走反色深字。 */
+html[data-rp-theme='obsidian-gold'][data-rp-theme][data-rp-theme]
+  :is([class*='FormComponent__containerActive'], [class*='forms__active'])
+  label {
+  color: var(--rp-cc-text-inverse) !important;
+}

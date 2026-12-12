@@ -1,0 +1,185 @@
+/* token 主题的色板按「一主题一文件」拆分。src/refined-prun.ts 在 src/refined-prun.css
+   之后按主题顺序引入，构建时合并成同一个 dist/refined-prun.css：首屏时序、特异性和
+   theme.ts 里 TOKEN_RULE_RE 的跳过行为都不变。颜色字面量只写在本主题的精确块内。 */
+
+/* ── 羊皮纸（parchment）：token 模式，做旧古卷羊皮底 + 铁胆墨水 + 鞣革古铜 ──
+   与暖米纸（paper）的淡米白现代纸张拉开层次：画布 #ebe0c6、纸面卡片 #f4ebd6、
+   做旧表头/次级面 #dfd1b1，叠一层柔和纸面高光与边缘微暗角（--rp-cc-bg-image）；
+   正文走铁胆深褐墨水（#2b2015 / #4d3c29 / #564532），主强调取深胡桃鞣革棕
+   （#6b3e1b）配古铜装饰线（#7d4e21），危险与告警用封蜡暗红（#8e322c）及冷绛紫
+   （#8c2748）拉开色相。8 个色相带收敛为复古矿石/植物颜料低饱和色带，
+   正文 ≥4.5:1、控件与图形 ≥3:1 由 `pnpm run verify:themes` 逐项校验。 */
+html[data-rp-theme='parchment'] {
+  color-scheme: light;
+
+  /* 中性灰重映射偏移：底色偏暖黄褐，原生灰按 [6, 2, -10] 拉向古旧羊皮暖调。 */
+  --rp-cc-neutral-shift: 6 2 -10;
+  /* 画布装饰层：右上淡纸面高光叠加极轻四周做旧暗角。 */
+  --rp-cc-bg-image:
+    radial-gradient(circle at 88% 6%, rgba(255, 250, 236, 0.72) 0%, rgba(255, 250, 236, 0) 52%),
+    radial-gradient(ellipse at 50% 50%, rgba(120, 88, 46, 0) 58%, rgba(120, 88, 46, 0.1) 100%);
+
+  /* 背景 */
+  --rp-cc-canvas: #ebe0c6;
+  --rp-cc-surface: #f4ebd6;
+  --rp-cc-surface-alt: #dfd1b1;
+  --rp-cc-overlay: rgba(48, 36, 22, 0.55);
+  --rp-cc-shadow-card: 0 1px 2px rgba(72, 52, 26, 0.12), 0 4px 12px rgba(72, 52, 26, 0.08);
+  --rp-cc-shadow-popover: 0 8px 24px rgba(62, 44, 22, 0.24);
+
+  /* 文字 */
+  --rp-cc-text-primary: #2b2015;
+  --rp-cc-text-secondary: #4d3c29;
+  --rp-cc-text-muted: #564532;
+  --rp-cc-text-inverse: #faf4e4;
+  --rp-cc-text-link: #6b3e1b;
+  /* 「已指定」徽章：深鞣革底 + 象牙纸面字，对比度充足且贴合羊皮纸主调。 */
+  --rp-cc-chosen-bg: #5a3316;
+  --rp-cc-chosen-fg: #faf4e4;
+  --rp-cc-text-disabled: #6d5c47;
+  /* 「临近阈值」告警字色（R45）：整屏暖棕黄，改用冷绛紫拉开。 */
+  --rp-cc-warn-accent: #8c2748;
+
+  /* 边框 / 焦点 */
+  --rp-cc-border-subtle: #cfc09e;
+  --rp-cc-border-default: #856f4d;
+  --rp-cc-border-strong: #6b5638;
+  --rp-cc-border-focus: #6b3e1b;
+  --rp-cc-ring: #6b3e1b;
+  --rp-cc-ring-width: 2px;
+  --rp-cc-ring-offset: 2px;
+  --rp-cc-ring-halo: rgba(125, 78, 33, 0.26);
+
+  /* 按钮：按类型统一，跨页面同色 */
+  --rp-cc-btn-primary-bg: #6b3e1b;
+  --rp-cc-btn-primary-text: #faf4e4;
+  --rp-cc-btn-primary-border: #522e13;
+  --rp-cc-btn-primary-hover: #5c3416;
+  --rp-cc-btn-primary-active: #4c2a11;
+  --rp-cc-btn-secondary-bg: #f4ebd6;
+  --rp-cc-btn-secondary-text: #2b2015;
+  --rp-cc-btn-secondary-border: #856f4d;
+  --rp-cc-btn-secondary-hover: #e8dcc0;
+  --rp-cc-btn-secondary-active: #ddd0ae;
+  --rp-cc-btn-danger-bg: #8e322c;
+  --rp-cc-btn-danger-text: #faf4e4;
+  --rp-cc-btn-danger-border: #6f2420;
+  --rp-cc-btn-danger-hover: #7c2a25;
+  --rp-cc-btn-danger-active: #69221e;
+  --rp-cc-btn-ghost-bg: transparent;
+  --rp-cc-btn-ghost-text: #6b3e1b;
+  --rp-cc-btn-ghost-border: transparent;
+  --rp-cc-btn-ghost-hover: #e2d5b7;
+  --rp-cc-btn-ghost-active: #d6c6a2;
+  --rp-cc-btn-link-bg: transparent;
+  --rp-cc-btn-link-text: #6b3e1b;
+  --rp-cc-btn-link-border: transparent;
+  --rp-cc-btn-link-hover: #e5d8bc;
+  --rp-cc-btn-link-active: #d9c9a6;
+  --rp-cc-btn-disabled-bg: #e3d6b9;
+  --rp-cc-btn-disabled-text: #6d5c47;
+  --rp-cc-btn-disabled-border: #cbbca0;
+
+  /* 控件：输入/下拉/复选/单选/开关/滑块共用 */
+  --rp-cc-control-bg: #f9f2e1;
+  --rp-cc-control-alt-bg: #e7dbc0;
+  --rp-cc-control-text: #2b2015;
+  --rp-cc-control-placeholder: #635340;
+  --rp-cc-control-border: #856f4d;
+  --rp-cc-control-border-strong: #6b5638;
+  --rp-cc-control-focus: #6b3e1b;
+  --rp-cc-control-checked: #6b3e1b;
+  --rp-cc-control-track: #d9cca9;
+  --rp-cc-control-thumb: #6b3e1b;
+  --rp-cc-control-disabled-bg: #e3d6b9;
+  --rp-cc-control-disabled-text: #6d5c47;
+  --rp-cc-tooltip-bg: #322518;
+  --rp-cc-tooltip-text: #f7eedb;
+  --rp-cc-tooltip-border: #5e4b35;
+
+  /* 表格 */
+  --rp-cc-table-head-bg: #dfd1b1;
+  --rp-cc-table-head-text: #2b2015;
+  --rp-cc-table-row: #f4ebd6;
+  --rp-cc-table-row-alt: #ede2c9;
+  --rp-cc-table-row-hover: #e4d7b9;
+  --rp-cc-table-row-selected: #dfd0ae;
+  --rp-cc-table-border: #cfc09e;
+  --rp-cc-table-text: #2b2015;
+
+  /* 状态：底色 + 深字 + 边框；不单靠颜色，界面自带文字/图标 */
+  --rp-cc-status-success-bg: #dfe6d4;
+  --rp-cc-status-success-text: #2e5232;
+  --rp-cc-status-success-border: #7f9c78;
+  --rp-cc-status-warning-bg: #f0dfb4;
+  --rp-cc-status-warning-text: #61400b;
+  --rp-cc-status-warning-border: #b88b35;
+  --rp-cc-status-danger-bg: #eed5cc;
+  --rp-cc-status-danger-text: #7d2c24;
+  --rp-cc-status-danger-border: #b87062;
+  --rp-cc-status-info-bg: #dce2e6;
+  --rp-cc-status-info-text: #28465e;
+  --rp-cc-status-info-border: #8199b0;
+  /* 呼吸灯三档：古铜主色系配封蜡红，贴合羊皮纸调性。 */
+  --rp-cc-pulse-success: #6b3e1b;
+  --rp-cc-pulse-secondary: #8c5c26;
+  --rp-cc-pulse-danger: #8e322c;
+  /* 可选 token：指示点光晕与柔线沿用古铜半透明档。 */
+  --rp-cc-indicator-glow: rgba(125, 78, 33, 0.38);
+  --rp-cc-indicator-line-soft: rgba(125, 78, 33, 0.62);
+
+  /* 分类 1..8 / 图表同序号同色：浅底深字 + 复古矿石/植物颜料图形色 */
+  --rp-cc-cat-1-bg: #dce6e4;
+  --rp-cc-cat-1-text: #234c54;
+  --rp-cc-cat-1-border: #769ea4;
+  --rp-cc-cat-1-chart: #2d6570;
+  --rp-cc-cat-2-bg: #dfe6d8;
+  --rp-cc-cat-2-text: #2c5234;
+  --rp-cc-cat-2-border: #7e9e77;
+  --rp-cc-cat-2-chart: #396942;
+  --rp-cc-cat-3-bg: #e9e5c6;
+  --rp-cc-cat-3-text: #4c491a;
+  --rp-cc-cat-3-border: #9e9952;
+  --rp-cc-cat-3-chart: #646121;
+  --rp-cc-cat-4-bg: #f0dfc0;
+  --rp-cc-cat-4-text: #603b10;
+  --rp-cc-cat-4-border: #ba9154;
+  --rp-cc-cat-4-chart: #7d4e18;
+  --rp-cc-cat-5-bg: #efd9d0;
+  --rp-cc-cat-5-text: #7a2d25;
+  --rp-cc-cat-5-border: #ba7e72;
+  --rp-cc-cat-5-chart: #8e362d;
+  --rp-cc-cat-6-bg: #e6dde8;
+  --rp-cc-cat-6-text: #4a335a;
+  --rp-cc-cat-6-border: #9d88ad;
+  --rp-cc-cat-6-chart: #614475;
+  /* 进度条主/次填充：燃料条专用减半深度色（R33），与图表 cat-1 / cat-2 实色分离。 */
+  --rp-cc-progress-primary: #b59872;
+  --rp-cc-progress-secondary: #8ea6a2;
+  --rp-cc-cat-7-bg: #dce2e8;
+  --rp-cc-cat-7-text: #2b4360;
+  --rp-cc-cat-7-border: #7e96b0;
+  --rp-cc-cat-7-chart: #365478;
+  --rp-cc-cat-8-bg: #eedbe0;
+  --rp-cc-cat-8-text: #6b2f42;
+  --rp-cc-cat-8-border: #b88292;
+  --rp-cc-cat-8-chart: #823c52;
+  --rp-cc-chart-grid: #cfc09e;
+  --rp-cc-chart-axis: #564532;
+  --rp-cc-chart-label: #4d3c29;
+  --rp-cc-accent-line: #7d4e21;
+
+  /* INV / SHPI 分类头反色徽标用的 RGB 三元组：纯三元组不是颜色字面量，
+     取值与古铜 / 松绿 / 封蜡红 / 褐灰四条语义带同源。 */
+  --rp-inv-cat-inputs-rgb: 125, 78, 33;
+  --rp-inv-cat-outputs-rgb: 57, 105, 66;
+  --rp-inv-cat-consumables-rgb: 142, 50, 44;
+  --rp-inv-cat-other-rgb: 109, 92, 71;
+}
+
+/* 首屏防闪：theme.ts 尚未注入覆盖表时，先把整页羊皮纸底色、纹理高光与正文色定下来。 */
+html[data-rp-theme='parchment'] body {
+  background-color: var(--rp-cc-canvas);
+  background-image: var(--rp-cc-bg-image);
+  color: var(--rp-cc-text-primary);
+}
