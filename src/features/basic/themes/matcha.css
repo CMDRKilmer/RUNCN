@@ -1,0 +1,171 @@
+/* token 主题的色板按「一主题一文件」拆分。src/refined-prun.ts 在 src/refined-prun.css
+   之后按主题顺序引入，构建时合并成同一个 dist/refined-prun.css：首屏时序、特异性和
+   theme.ts 里 TOKEN_RULE_RE 的跳过行为都不变。颜色字面量只写在本主题的精确块内。 */
+
+/* ── 青瓷茶韵（matcha）：token 模式，宋瓷天青素宣底 + 竹青墨绿强调 ────────
+   画布 #edf2ec、卡片 #f6faf5、表头/次级面 #dfe8dd，中性灰略偏青绿 [-3, 2, -2]；
+   正文深松墨 #1f2e24 / #3f5446 / #4c6153，主强调走竹青墨绿 #2a6346 配青瓷
+   装饰线 #347353；危险用朱砂暗红 #9c3a35，告警走冷绛紫 #8c2d5e 拉开色相。
+   8 个色相带收敛为清润矿石与茶染低饱和色带，正文 ≥4.5:1、控件与图形 ≥3:1
+   由 `pnpm run verify:themes` 逐项校验。 */
+html[data-rp-theme='matcha'] {
+  color-scheme: light;
+
+  /* 中性灰重映射偏移：轻偏青绿，贴合青瓷素宣画布。 */
+  --rp-cc-neutral-shift: -3 2 -2;
+
+  /* 背景 */
+  --rp-cc-canvas: #edf2ec;
+  --rp-cc-surface: #f6faf5;
+  --rp-cc-surface-alt: #dfe8dd;
+  --rp-cc-overlay: rgba(24, 38, 29, 0.52);
+  --rp-cc-shadow-card: 0 1px 2px rgba(31, 46, 36, 0.08), 0 4px 12px rgba(31, 46, 36, 0.06);
+  --rp-cc-shadow-popover: 0 8px 24px rgba(31, 46, 36, 0.2);
+
+  /* 文字 */
+  --rp-cc-text-primary: #1f2e24;
+  --rp-cc-text-secondary: #3f5446;
+  --rp-cc-text-muted: #4c6153;
+  --rp-cc-text-inverse: #f7fbf6;
+  --rp-cc-text-link: #255a3f;
+  --rp-cc-chosen-bg: #204f37;
+  --rp-cc-chosen-fg: #f7fbf6;
+  --rp-cc-text-disabled: #65786b;
+  /* 「临近阈值」告警字色（R45）：整屏青绿，改用暖赭橙拉开。 */
+  --rp-cc-warn-accent: #9a4a12;
+
+  /* 边框 / 焦点 */
+  --rp-cc-border-subtle: #cad8c7;
+  --rp-cc-border-default: #788f79;
+  --rp-cc-border-strong: #5c735d;
+  --rp-cc-border-focus: #2a6346;
+  --rp-cc-ring: #2a6346;
+  --rp-cc-ring-width: 2px;
+  --rp-cc-ring-offset: 2px;
+  --rp-cc-ring-halo: rgba(42, 99, 70, 0.22);
+
+  /* 按钮：按类型统一，跨页面同色 */
+  --rp-cc-btn-primary-bg: #2a6346;
+  --rp-cc-btn-primary-text: #f7fbf6;
+  --rp-cc-btn-primary-border: #1e4b34;
+  --rp-cc-btn-primary-hover: #22543b;
+  --rp-cc-btn-primary-active: #1a442f;
+  --rp-cc-btn-secondary-bg: #f6faf5;
+  --rp-cc-btn-secondary-text: #1f2e24;
+  --rp-cc-btn-secondary-border: #788f79;
+  --rp-cc-btn-secondary-hover: #e6efe4;
+  --rp-cc-btn-secondary-active: #dae6d7;
+  --rp-cc-btn-danger-bg: #9c3a35;
+  --rp-cc-btn-danger-text: #fdf8f7;
+  --rp-cc-btn-danger-border: #7d2d29;
+  --rp-cc-btn-danger-hover: #87312c;
+  --rp-cc-btn-danger-active: #732925;
+  --rp-cc-btn-ghost-bg: transparent;
+  --rp-cc-btn-ghost-text: #255a3f;
+  --rp-cc-btn-ghost-border: transparent;
+  --rp-cc-btn-ghost-hover: #e1ece0;
+  --rp-cc-btn-ghost-active: #d3e3d2;
+  --rp-cc-btn-link-bg: transparent;
+  --rp-cc-btn-link-text: #255a3f;
+  --rp-cc-btn-link-border: transparent;
+  --rp-cc-btn-link-hover: #e3eee2;
+  --rp-cc-btn-link-active: #d5e5d4;
+  --rp-cc-btn-disabled-bg: #e3ebe1;
+  --rp-cc-btn-disabled-text: #65786b;
+  --rp-cc-btn-disabled-border: #cad8c7;
+
+  /* 控件：输入/下拉/复选/单选/开关/滑块共用 */
+  --rp-cc-control-bg: #fbfefb;
+  --rp-cc-control-alt-bg: #e6efe4;
+  --rp-cc-control-text: #1f2e24;
+  --rp-cc-control-placeholder: #5a6e60;
+  --rp-cc-control-border: #788f79;
+  --rp-cc-control-border-strong: #5c735d;
+  --rp-cc-control-focus: #2a6346;
+  --rp-cc-control-checked: #2a6346;
+  --rp-cc-control-track: #d4e0d2;
+  --rp-cc-control-thumb: #2a6346;
+  --rp-cc-control-disabled-bg: #e3ebe1;
+  --rp-cc-control-disabled-text: #65786b;
+  --rp-cc-tooltip-bg: #223026;
+  --rp-cc-tooltip-text: #f3f9f2;
+  --rp-cc-tooltip-border: #485e4f;
+
+  /* 表格 */
+  --rp-cc-table-head-bg: #dfe8dd;
+  --rp-cc-table-head-text: #1f2e24;
+  --rp-cc-table-row: #f6faf5;
+  --rp-cc-table-row-alt: #edf4ec;
+  --rp-cc-table-row-hover: #e2ece0;
+  --rp-cc-table-row-selected: #d5e7d9;
+  --rp-cc-table-border: #cad8c7;
+  --rp-cc-table-text: #1f2e24;
+
+  /* 状态：底色 + 深字 + 边框 */
+  --rp-cc-status-success-bg: #dcece0;
+  --rp-cc-status-success-text: #225439;
+  --rp-cc-status-success-border: #7ead8d;
+  --rp-cc-status-warning-bg: #f5ead0;
+  --rp-cc-status-warning-text: #69480b;
+  --rp-cc-status-warning-border: #c9a252;
+  --rp-cc-status-danger-bg: #f3dfdc;
+  --rp-cc-status-danger-text: #852e29;
+  --rp-cc-status-danger-border: #c98982;
+  --rp-cc-status-info-bg: #dfecf0;
+  --rp-cc-status-info-text: #214e61;
+  --rp-cc-status-info-border: #82aebf;
+  --rp-cc-pulse-success: #2a6346;
+  --rp-cc-pulse-secondary: #5d7f3b;
+  --rp-cc-pulse-danger: #9c3a35;
+
+  /* 分类 1..8 / 图表同序号同色 */
+  --rp-cc-cat-1-bg: #dfeef0;
+  --rp-cc-cat-1-text: #21515c;
+  --rp-cc-cat-1-border: #7eb0ba;
+  --rp-cc-cat-1-chart: #2d6d7a;
+  --rp-cc-cat-2-bg: #dcece2;
+  --rp-cc-cat-2-text: #22543a;
+  --rp-cc-cat-2-border: #7ead92;
+  --rp-cc-cat-2-chart: #2f7351;
+  --rp-cc-cat-3-bg: #ebf0d8;
+  --rp-cc-cat-3-text: #4a521f;
+  --rp-cc-cat-3-border: #a8b56c;
+  --rp-cc-cat-3-chart: #68732a;
+  --rp-cc-cat-4-bg: #f5ead4;
+  --rp-cc-cat-4-text: #6b4712;
+  --rp-cc-cat-4-border: #cca45c;
+  --rp-cc-cat-4-chart: #8f5f19;
+  --rp-cc-cat-5-bg: #f4e2dc;
+  --rp-cc-cat-5-text: #7d322a;
+  --rp-cc-cat-5-border: #c98e82;
+  --rp-cc-cat-5-chart: #993e34;
+  --rp-cc-cat-6-bg: #ebe4f2;
+  --rp-cc-cat-6-text: #4c3a66;
+  --rp-cc-cat-6-border: #ab98c4;
+  --rp-cc-cat-6-chart: #69508c;
+  --rp-cc-progress-primary: #8ab8a0;
+  --rp-cc-progress-secondary: #98b8c2;
+  --rp-cc-cat-7-bg: #e2eaf2;
+  --rp-cc-cat-7-text: #2c4866;
+  --rp-cc-cat-7-border: #8ba6c4;
+  --rp-cc-cat-7-chart: #3b5f87;
+  --rp-cc-cat-8-bg: #f3e4ea;
+  --rp-cc-cat-8-text: #6e344b;
+  --rp-cc-cat-8-border: #c790a5;
+  --rp-cc-cat-8-chart: #8c4260;
+  --rp-cc-chart-grid: #cedbc9;
+  --rp-cc-chart-axis: #4c6153;
+  --rp-cc-chart-label: #3f5446;
+  --rp-cc-accent-line: #347353;
+
+  --rp-inv-cat-inputs-rgb: 42, 99, 70;
+  --rp-inv-cat-outputs-rgb: 45, 109, 122;
+  --rp-inv-cat-consumables-rgb: 156, 58, 53;
+  --rp-inv-cat-other-rgb: 92, 115, 93;
+}
+
+/* 首屏防闪：theme.ts 尚未注入覆盖表时，先把整页底色与正文色定下来。 */
+html[data-rp-theme='matcha'] body {
+  background-color: var(--rp-cc-canvas);
+  color: var(--rp-cc-text-primary);
+}

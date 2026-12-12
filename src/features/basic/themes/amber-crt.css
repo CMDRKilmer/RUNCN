@@ -1,0 +1,181 @@
+/* token 主题的色板按「一主题一文件」拆分。src/refined-prun.ts 在 src/refined-prun.css
+   之后按主题顺序引入，构建时合并成同一个 dist/refined-prun.css：首屏时序、特异性和
+   theme.ts 里 TOKEN_RULE_RE 的跳过行为都不变。颜色字面量只写在本主题的精确块内。 */
+
+/* ── 琥珀终端（amber-crt）：token 模式，深棕黑货船 CRT + 荧光琥珀强调 ────
+   画布 #14100b、面板 #1d1710 / #282016，中性灰暖偏 [8, 3, -8]；
+   正文暖米 #f0d9b5 / #c4aa84 / #b39a76（在 #282016 上仍 ≥4.5:1），
+   荧光琥珀 #e59a2e 作主强调（主按钮深字反色、焦点环、装饰线），
+   危险用烧红 #c9493b，告警走冷青绿 #56c2b6 拉开色相。
+   8 个色相带为复古显像管低眩光亮彩，正文 ≥4.5:1、控件与图形 ≥3:1
+   由 `pnpm run verify:themes` 逐项校验。 */
+html[data-rp-theme='amber-crt'] {
+  color-scheme: dark;
+
+  /* 中性灰重映射偏移：偏暖棕，避免出现冷蓝灰底。 */
+  --rp-cc-neutral-shift: 8 3 -8;
+
+  /* 背景 */
+  --rp-cc-canvas: #14100b;
+  --rp-cc-surface: #1d1710;
+  --rp-cc-surface-alt: #282016;
+  --rp-cc-overlay: rgba(12, 9, 5, 0.76);
+  --rp-cc-shadow-card: 0 1px 2px rgba(0, 0, 0, 0.5), 0 4px 16px rgba(0, 0, 0, 0.45);
+  --rp-cc-shadow-popover: 0 12px 32px rgba(0, 0, 0, 0.65);
+
+  /* 文字 */
+  --rp-cc-text-primary: #f0d9b5;
+  --rp-cc-text-secondary: #c4aa84;
+  --rp-cc-text-muted: #b39a76;
+  --rp-cc-text-inverse: #14100b;
+  --rp-cc-text-link: #f0ae4a;
+  --rp-cc-chosen-bg: #e59a2e;
+  --rp-cc-chosen-fg: #14100b;
+  --rp-cc-text-disabled: #8f7a5c;
+  /* 「临近阈值」告警字色（R45）：整屏暖琥珀，改用亮珊瑚红拉开。 */
+  --rp-cc-warn-accent: #ff7a6b;
+
+  /* 呼吸灯三档：青绿 / 荧光琥珀 / 烧红 */
+  --rp-cc-pulse-success: #7bc97e;
+  --rp-cc-pulse-secondary: #e59a2e;
+  --rp-cc-pulse-danger: #e06152;
+
+  /* 边框 / 焦点 */
+  --rp-cc-border-subtle: #382d1f;
+  --rp-cc-border-default: #786244;
+  --rp-cc-border-strong: #8f7654;
+  --rp-cc-border-focus: #e59a2e;
+  --rp-cc-ring: #e59a2e;
+  --rp-cc-ring-width: 2px;
+  --rp-cc-ring-offset: 1px;
+  --rp-cc-ring-halo: rgba(229, 154, 46, 0.28);
+
+  /* 按钮：主按钮琥珀实心深字，其余深底细线 */
+  --rp-cc-btn-primary-bg: #e59a2e;
+  --rp-cc-btn-primary-text: #14100b;
+  --rp-cc-btn-primary-border: #c9831e;
+  --rp-cc-btn-primary-hover: #f2ab42;
+  --rp-cc-btn-primary-active: #cc8620;
+  --rp-cc-btn-secondary-bg: #1d1710;
+  --rp-cc-btn-secondary-text: #f0d9b5;
+  --rp-cc-btn-secondary-border: #786244;
+  --rp-cc-btn-secondary-hover: #282016;
+  --rp-cc-btn-secondary-active: #18130d;
+  --rp-cc-btn-danger-bg: #b84135;
+  --rp-cc-btn-danger-text: #fff7f2;
+  --rp-cc-btn-danger-border: #e0766a;
+  --rp-cc-btn-danger-hover: #a3382d;
+  --rp-cc-btn-danger-active: #8c2e25;
+  --rp-cc-btn-ghost-bg: transparent;
+  --rp-cc-btn-ghost-text: #f0ae4a;
+  --rp-cc-btn-ghost-border: transparent;
+  --rp-cc-btn-ghost-hover: rgba(229, 154, 46, 0.14);
+  --rp-cc-btn-ghost-active: rgba(229, 154, 46, 0.22);
+  --rp-cc-btn-link-bg: transparent;
+  --rp-cc-btn-link-text: #f0ae4a;
+  --rp-cc-btn-link-border: transparent;
+  --rp-cc-btn-link-hover: rgba(240, 174, 74, 0.14);
+  --rp-cc-btn-link-active: rgba(240, 174, 74, 0.22);
+  --rp-cc-btn-disabled-bg: #1a150e;
+  --rp-cc-btn-disabled-text: #8f7a5c;
+  --rp-cc-btn-disabled-border: #382d1f;
+
+  /* 控件 */
+  --rp-cc-control-bg: #17120c;
+  --rp-cc-control-alt-bg: #221b12;
+  --rp-cc-control-text: #f0d9b5;
+  --rp-cc-control-placeholder: #a8906d;
+  --rp-cc-control-border: #786244;
+  --rp-cc-control-border-strong: #8f7654;
+  --rp-cc-control-focus: #e59a2e;
+  --rp-cc-control-checked: #e59a2e;
+  --rp-cc-control-track: #2b2217;
+  --rp-cc-control-thumb: #e59a2e;
+  --rp-cc-control-disabled-bg: #17120c;
+  --rp-cc-control-disabled-text: #8f7a5c;
+  --rp-cc-tooltip-bg: #120e09;
+  --rp-cc-tooltip-text: #f0d9b5;
+  --rp-cc-tooltip-border: #786244;
+
+  /* 表格 */
+  --rp-cc-table-head-bg: #241c13;
+  --rp-cc-table-head-text: #e3c99f;
+  --rp-cc-table-row: #14100b;
+  --rp-cc-table-row-alt: #1b150f;
+  --rp-cc-table-row-hover: #261e15;
+  --rp-cc-table-row-selected: rgba(229, 154, 46, 0.2);
+  --rp-cc-table-border: #382d1f;
+  --rp-cc-table-text: #f0d9b5;
+
+  /* 状态：暗彩底 + 亮彩字 + 彩描边 */
+  --rp-cc-status-success-bg: rgba(123, 201, 126, 0.14);
+  --rp-cc-status-success-text: #a5e0a8;
+  --rp-cc-status-success-border: #599c5c;
+  --rp-cc-status-warning-bg: rgba(229, 154, 46, 0.16);
+  --rp-cc-status-warning-text: #f7c779;
+  --rp-cc-status-warning-border: #ad7624;
+  --rp-cc-status-danger-bg: rgba(224, 97, 82, 0.16);
+  --rp-cc-status-danger-text: #f5a49a;
+  --rp-cc-status-danger-border: #ad5147;
+  --rp-cc-status-info-bg: rgba(114, 179, 199, 0.15);
+  --rp-cc-status-info-text: #a6d7e6;
+  --rp-cc-status-info-border: #538a9c;
+
+  /* 分类 1..8：暗彩底 + 亮彩字 + 实色图形 */
+  --rp-cc-cat-1-bg: rgba(93, 179, 168, 0.16);
+  --rp-cc-cat-1-text: #9ee0d7;
+  --rp-cc-cat-1-border: #5db3a8;
+  --rp-cc-cat-1-chart: #5db3a8;
+  --rp-cc-cat-2-bg: rgba(123, 201, 126, 0.16);
+  --rp-cc-cat-2-text: #a8e3aa;
+  --rp-cc-cat-2-border: #7bc97e;
+  --rp-cc-cat-2-chart: #7bc97e;
+  --rp-cc-progress-primary: #b87d28;
+  --rp-cc-progress-secondary: #4e8c84;
+  --rp-cc-cat-3-bg: rgba(196, 191, 96, 0.16);
+  --rp-cc-cat-3-text: #e0dc90;
+  --rp-cc-cat-3-border: #c4bf60;
+  --rp-cc-cat-3-chart: #c4bf60;
+  --rp-cc-cat-4-bg: rgba(229, 154, 46, 0.16);
+  --rp-cc-cat-4-text: #f7c779;
+  --rp-cc-cat-4-border: #e59a2e;
+  --rp-cc-cat-4-chart: #e59a2e;
+  --rp-cc-cat-5-bg: rgba(224, 118, 99, 0.16);
+  --rp-cc-cat-5-text: #f5ada0;
+  --rp-cc-cat-5-border: #e07663;
+  --rp-cc-cat-5-chart: #e07663;
+  --rp-cc-cat-6-bg: rgba(179, 140, 214, 0.16);
+  --rp-cc-cat-6-text: #d5baeb;
+  --rp-cc-cat-6-border: #b38cd6;
+  --rp-cc-cat-6-chart: #b38cd6;
+  --rp-cc-cat-7-bg: rgba(120, 168, 214, 0.16);
+  --rp-cc-cat-7-text: #accfeb;
+  --rp-cc-cat-7-border: #78a8d6;
+  --rp-cc-cat-7-chart: #78a8d6;
+  --rp-cc-cat-8-bg: rgba(219, 132, 158, 0.16);
+  --rp-cc-cat-8-text: #f0b1c4;
+  --rp-cc-cat-8-border: #db849e;
+  --rp-cc-cat-8-chart: #db849e;
+  --rp-cc-chart-grid: #382d1f;
+  --rp-cc-chart-axis: #b39a76;
+  --rp-cc-chart-label: #c4aa84;
+  --rp-cc-accent-line: #e59a2e;
+
+  --rp-inv-cat-inputs-rgb: 229, 154, 46;
+  --rp-inv-cat-outputs-rgb: 123, 201, 126;
+  --rp-inv-cat-consumables-rgb: 224, 97, 82;
+  --rp-inv-cat-other-rgb: 120, 98, 68;
+}
+
+/* 首屏防闪：theme.ts 尚未注入覆盖表时，先把整页底色与正文色定下来。 */
+html[data-rp-theme='amber-crt'] body {
+  background-color: var(--rp-cc-canvas);
+  color: var(--rp-cc-text-primary);
+}
+
+/* 选中态表单 label 套用亮琥珀主按钮底色，游戏写死的白字对比不足，改走反色深字。 */
+html[data-rp-theme='amber-crt'][data-rp-theme][data-rp-theme]
+  :is([class*='FormComponent__containerActive'], [class*='forms__active'])
+  label {
+  color: var(--rp-cc-text-inverse) !important;
+}

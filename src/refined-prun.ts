@@ -4,11 +4,18 @@ import '@src/refined-prun.css';
 // 合并为同一个 dist/refined-prun.css，首屏时序和各主题内部的规则次序都不变。
 import '@src/features/basic/themes/light.css';
 import '@src/features/basic/themes/paper.css';
+import '@src/features/basic/themes/parchment.css';
 import '@src/features/basic/themes/ceramic-colorful.css';
 import '@src/features/basic/themes/claude.css';
+import '@src/features/basic/themes/matcha.css';
+import '@src/features/basic/themes/blueprint.css';
+import '@src/features/basic/themes/sakura-ink.css';
 import '@src/features/basic/themes/nebula.css';
 import '@src/features/basic/themes/starforge.css';
 import '@src/features/basic/themes/htb.css';
+import '@src/features/basic/themes/amber-crt.css';
+import '@src/features/basic/themes/forest-ops.css';
+import '@src/features/basic/themes/obsidian-gold.css';
 
 import '@src/infrastructure/shell';
 
