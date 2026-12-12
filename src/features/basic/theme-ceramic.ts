@@ -86,9 +86,6 @@ export function buildCeramicSkin(themeId: string): Skin {
       '--rp-skin-disabled': 'var(--rp-cc-text-disabled)',
       '--rp-skin-disabled-bg': 'var(--rp-cc-btn-disabled-bg)',
       '--rp-skin-disabled-border': 'var(--rp-cc-btn-disabled-border)',
-      '--rp-skin-icon-a': 'var(--rp-cc-surface)',
-      '--rp-skin-icon-b': 'var(--rp-cc-cat-1-bg)',
-      '--rp-skin-icon-border': 'var(--rp-cc-border-default)',
       '--rp-skin-input-bg': 'var(--rp-cc-control-bg)',
       '--rp-skin-indicator-bg': 'var(--rp-cc-surface)',
       '--rp-skin-active-bg': 'var(--rp-cc-table-row-selected)',
@@ -729,15 +726,10 @@ ${P} canvas {
   border-radius: 3px;
 }
 
-/* ── 图标 / 角标：小面积彩色，不做每卡片随机底色 ────────────────────── */
+/* ── 数量角标：小面积彩色；物料 / 建筑图标本身保留游戏与插件原色 ──────── */
 ${P} [class*='MaterialIcon__indicator'] {
   color: var(--rp-cc-cat-4-text) !important;
   background-color: var(--rp-cc-cat-4-bg) !important;
-}
-${P} [class*='ColoredIcon__container'] {
-  background: linear-gradient(135deg, var(--rp-cc-surface), var(--rp-cc-cat-1-bg)) !important;
-  border: 1px solid var(--rp-cc-border-default) !important;
-  color: var(--rp-cc-text-primary) !important;
 }
 
 /* ── 装饰线 / 分隔：单一分类蓝，不用随机渐变 ──────────────────────────

@@ -8,7 +8,8 @@ import { CUSTOM_THEME_ID_SET, DEFAULT_THEME_ID, isDarkTheme, THEMES } from './th
 // 扫描页面样式表，把每条声明里的颜色按「角色」重映射到一套低饱和浅色皮肤：
 //   · 中性色 / 低饱和深色（含游戏原本的深蓝灰面板、深棕输入框）→ 浅底深字；
 //   · 鲜艳彩色 → 收敛成「石板蓝 / muted 红 / muted 绿」三类，文字用深色、背景用淡色；
-//   · 运行时 inline style 上色的物料图标、表单控件、按钮，用 CONTROL_CSS 兜底。
+//   · 运行时 inline style 上色的表单控件、按钮，用 CONTROL_CSS 兜底；
+//   · 物料 / 建筑图标（ColoredIcon / BuildingIcon / .rp-category-*）保留游戏与插件原色，不被主题覆盖。
 // 每套皮肤只换一组色彩 token，图片 / canvas / 数据本身完全不受影响。
 
 const STYLE_ID = 'rprun-theme';
@@ -172,20 +173,6 @@ html[data-rp-theme] option {
 html[data-rp-theme] [class*="FormComponent__containerActive"],
 html[data-rp-theme] [class*="forms__active"] {
   background-color: var(--rp-skin-active-bg) !important;
-}
-html[data-rp-theme] [class*="ColoredIcon__container"],
-html[data-rp-theme] [class*="BuildingIcon__container"] {
-  background: linear-gradient(135deg, var(--rp-skin-icon-a), var(--rp-skin-icon-b)) !important;
-  color: var(--rp-skin-ink) !important;
-  border: 1px solid var(--rp-skin-icon-border) !important;
-  text-shadow: none !important;
-}
-html[data-rp-theme] [class*="ColoredIcon__label"],
-html[data-rp-theme] [class*="ColoredIcon__labelContainer"],
-html[data-rp-theme] [class*="BuildingIcon__ticker"],
-html[data-rp-theme] [class*="BuildingIcon__tickerContainer"] {
-  color: var(--rp-skin-ink) !important;
-  text-shadow: none !important;
 }
 html[data-rp-theme] [class*="MaterialIcon__indicator"] {
   color: var(--rp-skin-ink) !important;
@@ -813,6 +800,8 @@ function semanticOverride(
 // 存的是皮肤色值本身，不能被当成「游戏原生颜色」重新映射，否则整张色板会被压成中性灰。
 // 只跳过精确的 token 规则，组件映射规则照常参与扫描。
 const TOKEN_RULE_RE = /^html\[data-rp-theme=[^\]]+\](?:\s+body)?$/;
+// 物料 / 建筑图标及 better-item-colors 分类规则：保留图标自身的识别配色，不参与主题重映射。
+const PRESERVE_ICON_RULE_RE = /(?:ColoredIcon__|BuildingIcon__|\.rp-category-)/;
 
 // 遍历所有同源样式表。@media / @supports 内的规则按其原始前缀单独归档，
 // 保证覆盖规则和原规则处在相同的媒体条件下。
@@ -825,7 +814,11 @@ function collect(
 ) {
   for (let i = 0; i < rules.length; i++) {
     const rule = rules[i] as CSSStyleRule & CSSGroupingRule;
-    if (typeof rule.selectorText === 'string' && !TOKEN_RULE_RE.test(rule.selectorText)) {
+    if (
+      typeof rule.selectorText === 'string' &&
+      !TOKEN_RULE_RE.test(rule.selectorText) &&
+      !PRESERVE_ICON_RULE_RE.test(rule.selectorText)
+    ) {
       const bucket = prefix ? (grouped.get(prefix) ?? new Map()) : plain;
       if (prefix) {
         grouped.set(prefix, bucket);
