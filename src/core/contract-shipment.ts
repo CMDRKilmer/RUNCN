@@ -30,12 +30,15 @@ const ACTIVE_STATUSES = new Set<PrunApi.ContractStatus>([
  * ready    —— 装完货、船停着，可以起飞
  * loading  —— 取货条款没完成，按钮灰着
  * inFlight —— 货已经上船且船在途：按钮显示「在途」，避免误以为还没起飞
+ * arrived  —— 货在船上，但船已经停在目的地：再点起飞只会把 SFC 目的地填成当前所在地
  * noShip   —— 装完了但没找到载货的飞船（可能刚卸货 / 数据未同步）
  */
 export type DepartState =
   | 'ready'
   | 'loading'
   | 'inFlight'
+  /** 船已经停在目的地，等卸货 / 等交付结算 */
+  | 'arrived'
   /** 货装完了，但不在船上：落到了某个地面仓库 */
   | 'inStore'
   /** 到处都找不到这批货（已交付 / 数据未同步） */
@@ -121,6 +124,12 @@ function describeStore(store: PrunApi.Store): string {
   return name ? `${name} 仓库` : '基地仓库';
 }
 
+/** 船是否已经停在指定地址。地址缺失（数据未同步）时按「未到达」处理。 */
+function isShipAt(ship: PrunApi.Ship, naturalId: string): boolean {
+  const current = getEntityNaturalIdFromAddress(ship.address ?? undefined);
+  return current !== undefined && current === naturalId;
+}
+
 /** 算出该合同当前可以起飞的目标（每条我方负责、未完成的交付条款一条）。 */
 export function getDepartTargets(
   contract: PrunApi.Contract,
@@ -186,6 +195,11 @@ export function getDepartTargets(
       // 货已装船且船在飞：不能再起飞，按钮文案也要跟着改，否则看着像还没起飞。
       state = 'inFlight';
       hint = `${shipLabel} 已在途 → ${destinationLabel}`;
+    } else if (isShipAt(ship, destinationId)) {
+      // 船已停在目的地，货还在舱里等卸：飞行结束会让 flightId 变 null，
+      // 只看「不在飞」会把这里误判成可以起飞。
+      state = 'arrived';
+      hint = `${shipLabel} 已到达 ${destinationLabel}，等待卸货`;
     } else {
       state = 'ready';
       hint = `${shipLabel} 起飞 → ${destinationLabel}`;
@@ -199,7 +213,7 @@ export function getDepartTargets(
       destinationLabel,
       ready: state === 'ready',
       state,
-      label: state === 'inFlight' ? '在途' : '起飞',
+      label: state === 'inFlight' ? '在途' : state === 'arrived' ? '已到达' : '起飞',
       hint,
       pickupIds: [...condition.dependencies],
     });
