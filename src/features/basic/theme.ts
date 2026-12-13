@@ -9,8 +9,8 @@ import { CUSTOM_THEME_ID_SET, DEFAULT_THEME_ID, isDarkTheme, THEMES } from './th
 //   · 中性色 / 低饱和深色（含游戏原本的深蓝灰面板、深棕输入框）→ 浅底深字；
 //   · 鲜艳彩色 → 收敛成「石板蓝 / muted 红 / muted 绿」三类，文字用深色、背景用淡色；
 //   · 运行时 inline style 上色的表单控件、按钮，用 CONTROL_CSS 兜底；
-//   · 物料 / 建筑图标（ColoredIcon / BuildingIcon / .rp-category-*）保留游戏与插件原色，不被主题覆盖。
-// 每套皮肤只换一组色彩 token，canvas / 数据本身不受影响；页面图片（<img>）滤镜由 themeImageFilter 开关控制。
+//   · 物料 / 建筑图标（ColoredIcon / BuildingIcon / .rp-category-*）与页面图片（<img>）默认跟随主题重配色/滤镜，可在 XIT SET THEME 中关闭以保留原色。
+// 每套皮肤只换一组色彩 token，canvas / 数据本身完全不受影响。
 
 const STYLE_ID = 'rprun-theme';
 const COLOR_RE =
@@ -173,6 +173,23 @@ html[data-rp-theme] option {
 html[data-rp-theme] [class*="FormComponent__containerActive"],
 html[data-rp-theme] [class*="forms__active"] {
   background-color: var(--rp-skin-active-bg) !important;
+}
+/* 物料 / 建筑图标：由 XIT SET THEME「图标与图片跟随主题」开关控制（默认开启）。
+   关闭时打上 data-rp-image-filter="off"，配合 collect() 里的 PRESERVE_ICON_RULE_RE
+   即可即时还原游戏与 better-item-colors 原色，无需重算样式表。 */
+html[data-rp-theme]:not([data-rp-image-filter='off']) [class*="ColoredIcon__container"],
+html[data-rp-theme]:not([data-rp-image-filter='off']) [class*="BuildingIcon__container"] {
+  background: linear-gradient(135deg, var(--rp-skin-icon-a), var(--rp-skin-icon-b)) !important;
+  color: var(--rp-skin-ink) !important;
+  border: 1px solid var(--rp-skin-icon-border) !important;
+  text-shadow: none !important;
+}
+html[data-rp-theme]:not([data-rp-image-filter='off']) [class*="ColoredIcon__label"],
+html[data-rp-theme]:not([data-rp-image-filter='off']) [class*="ColoredIcon__labelContainer"],
+html[data-rp-theme]:not([data-rp-image-filter='off']) [class*="BuildingIcon__ticker"],
+html[data-rp-theme]:not([data-rp-image-filter='off']) [class*="BuildingIcon__tickerContainer"] {
+  color: var(--rp-skin-ink) !important;
+  text-shadow: none !important;
 }
 html[data-rp-theme] [class*="MaterialIcon__indicator"] {
   color: var(--rp-skin-ink) !important;
