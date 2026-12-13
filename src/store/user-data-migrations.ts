@@ -161,7 +161,7 @@ const migrations: MigrationEntry[] = [
     userData => {
       // 存量数据没有该字段，默认开启：自定义主题下图片叠加主题滤镜。
       const settings = userData.settings;
-      if (!settings) {
+      if (settings === undefined || settings === null) {
         return;
       }
       settings.themeImageFilter ??= true;

@@ -101,7 +101,7 @@ function reset() {
     </Active>
     <Active
       label="图标与图片"
-      tooltip="开启后，自定义主题会重配色物料/建筑图标并对页面图片叠加色调滤镜；关闭时保持原色。">
+      tooltip="开启后，自定义主题会对物料/建筑图标与页面图片叠加色调滤镜（保留分类区分）；关闭时保持原色。">
       <RadioItem v-model="themeImageFilter">受主题影响</RadioItem>
     </Active>
     <Commands>

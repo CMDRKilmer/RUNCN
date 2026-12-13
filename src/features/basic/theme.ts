@@ -9,7 +9,7 @@ import { CUSTOM_THEME_ID_SET, DEFAULT_THEME_ID, isDarkTheme, THEMES } from './th
 //   · 中性色 / 低饱和深色（含游戏原本的深蓝灰面板、深棕输入框）→ 浅底深字；
 //   · 鲜艳彩色 → 收敛成「石板蓝 / muted 红 / muted 绿」三类，文字用深色、背景用淡色；
 //   · 运行时 inline style 上色的表单控件、按钮，用 CONTROL_CSS 兜底；
-//   · 物料 / 建筑图标（ColoredIcon / BuildingIcon / .rp-category-*）与页面图片（<img>）默认跟随主题重配色/滤镜，可在 XIT SET THEME 中关闭以保留原色。
+//   · 物料 / 建筑图标（ColoredIcon / BuildingIcon / .rp-category-*）保留分类色相区分，默认与页面图片（<img>）一同叠加主题滤镜，可在 XIT SET THEME 中关闭以还原原色。
 // 每套皮肤只换一组色彩 token，canvas / 数据本身完全不受影响。
 
 const STYLE_ID = 'rprun-theme';
@@ -174,23 +174,6 @@ html[data-rp-theme] [class*="FormComponent__containerActive"],
 html[data-rp-theme] [class*="forms__active"] {
   background-color: var(--rp-skin-active-bg) !important;
 }
-/* 物料 / 建筑图标：由 XIT SET THEME「图标与图片跟随主题」开关控制（默认开启）。
-   关闭时打上 data-rp-image-filter="off"，配合 collect() 里的 PRESERVE_ICON_RULE_RE
-   即可即时还原游戏与 better-item-colors 原色，无需重算样式表。 */
-html[data-rp-theme]:not([data-rp-image-filter='off']) [class*="ColoredIcon__container"],
-html[data-rp-theme]:not([data-rp-image-filter='off']) [class*="BuildingIcon__container"] {
-  background: linear-gradient(135deg, var(--rp-skin-icon-a), var(--rp-skin-icon-b)) !important;
-  color: var(--rp-skin-ink) !important;
-  border: 1px solid var(--rp-skin-icon-border) !important;
-  text-shadow: none !important;
-}
-html[data-rp-theme]:not([data-rp-image-filter='off']) [class*="ColoredIcon__label"],
-html[data-rp-theme]:not([data-rp-image-filter='off']) [class*="ColoredIcon__labelContainer"],
-html[data-rp-theme]:not([data-rp-image-filter='off']) [class*="BuildingIcon__ticker"],
-html[data-rp-theme]:not([data-rp-image-filter='off']) [class*="BuildingIcon__tickerContainer"] {
-  color: var(--rp-skin-ink) !important;
-  text-shadow: none !important;
-}
 html[data-rp-theme] [class*="MaterialIcon__indicator"] {
   color: var(--rp-skin-ink) !important;
   background-color: var(--rp-skin-indicator-bg) !important;
@@ -326,14 +309,14 @@ html[data-rp-theme] [class*='rp-PSEARCH__chipOn'] {
   font-weight: 600 !important;
 }
 html[data-rp-theme] * { scrollbar-color: var(--rp-skin-scroll-thumb) var(--rp-skin-bg); }
-/* 页面图片（<img>）色调滤镜：由 XIT SET THEME「图片跟随主题」开关控制（默认开启）。
-   主题可在自身色板块声明 --rp-cc-image-filter 定制滤镜（如旧报纸的灰褐铅印感）；
-   未声明时浅色主题轻微降饱和、深色主题轻微压亮，关闭开关时还原图片原色。 */
-html[data-rp-theme]:not([data-rp-image-filter='off']) img {
-  filter: var(--rp-cc-image-filter, saturate(0.84) contrast(0.96));
+/* 物料/建筑图标与页面图片（<img>）色调滤镜：由 XIT SET THEME「图标与图片」开关控制（默认开启）。
+   使用滤镜而非覆盖统一底色，既能让图标融入当前主题（如旧报纸的灰褐铅印感），又能保留
+   better-item-colors 及原生分类的颜色区分；关闭开关时立即还原原色。 */
+html[data-rp-theme]:not([data-rp-image-filter='off']) :is(img, [class*="ColoredIcon__container"], [class*="BuildingIcon__container"]) {
+  filter: var(--rp-cc-image-filter, saturate(0.48) contrast(0.94) brightness(1.06));
 }
-html[data-rp-theme][data-rp-dark='on']:not([data-rp-image-filter='off']) img {
-  filter: var(--rp-cc-image-filter, saturate(0.9) brightness(0.92) contrast(1.03));
+html[data-rp-theme][data-rp-dark='on']:not([data-rp-image-filter='off']) :is(img, [class*="ColoredIcon__container"], [class*="BuildingIcon__container"]) {
+  filter: var(--rp-cc-image-filter, saturate(0.72) brightness(0.9) contrast(1.04));
 }
 `;
 

@@ -86,9 +86,6 @@ export function buildCeramicSkin(themeId: string): Skin {
       '--rp-skin-disabled': 'var(--rp-cc-text-disabled)',
       '--rp-skin-disabled-bg': 'var(--rp-cc-btn-disabled-bg)',
       '--rp-skin-disabled-border': 'var(--rp-cc-btn-disabled-border)',
-      '--rp-skin-icon-a': 'var(--rp-cc-surface)',
-      '--rp-skin-icon-b': 'var(--rp-cc-cat-1-bg)',
-      '--rp-skin-icon-border': 'var(--rp-cc-border-default)',
       '--rp-skin-input-bg': 'var(--rp-cc-control-bg)',
       '--rp-skin-indicator-bg': 'var(--rp-cc-surface)',
       '--rp-skin-active-bg': 'var(--rp-cc-table-row-selected)',
@@ -257,7 +254,8 @@ ${P} :is([class*='Button__success'], [data-rp-btn='success']) {
   border-color: var(--rp-cc-status-success-border) !important;
 }
 ${P} :is([class*='Button__success'], [data-rp-btn='success']):hover {
-  background-color: var(--rp-cc-status-success-border) !important;
+  background-color: var(--rp-cc-status-success-bg) !important;
+  border-color: var(--rp-cc-status-success-text) !important;
 }
 /* 按下态把底色换成状态字色，字就要反过来用主题的 text-inverse：
    浅色主题它是纸白（与原先写死的 #fffdf8 同值），深色主题它是深底，
@@ -272,7 +270,8 @@ ${P} :is([class*='Button__danger'], [class*='Button__delete'], [data-rp-btn='dan
   border-color: var(--rp-cc-status-danger-border) !important;
 }
 ${P} :is([class*='Button__danger'], [class*='Button__delete'], [data-rp-btn='danger']):hover {
-  background-color: var(--rp-cc-status-danger-border) !important;
+  background-color: var(--rp-cc-status-danger-bg) !important;
+  border-color: var(--rp-cc-status-danger-text) !important;
 }
 ${P} :is([class*='Button__danger'], [class*='Button__delete'], [data-rp-btn='danger']):active {
   color: var(--rp-cc-text-inverse) !important;
@@ -729,16 +728,10 @@ ${P} canvas {
   border-radius: 3px;
 }
 
-/* ── 数量角标与图标：角标小面积彩色；物料 / 建筑图标按 themeImageFilter 开关决定是否跟随主题 ── */
+/* ── 数量角标：小面积彩色；物料 / 建筑图标通过 theme.ts 的滤镜规则跟随主题开关，保留分类色区分 ── */
 ${P} [class*='MaterialIcon__indicator'] {
   color: var(--rp-cc-cat-4-text) !important;
   background-color: var(--rp-cc-cat-4-bg) !important;
-}
-${P}:not([data-rp-image-filter='off']) [class*='ColoredIcon__container'],
-${P}:not([data-rp-image-filter='off']) [class*='BuildingIcon__container'] {
-  background: linear-gradient(135deg, var(--rp-cc-surface), var(--rp-cc-cat-1-bg)) !important;
-  border: 1px solid var(--rp-cc-border-default) !important;
-  color: var(--rp-cc-text-primary) !important;
 }
 
 /* ── 装饰线 / 分隔：单一分类蓝，不用随机渐变 ──────────────────────────
