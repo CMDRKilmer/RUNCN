@@ -13,7 +13,7 @@ const tabs: Tab[] = [
   { id: 'EXCHANGE', label: '交易所换汇', component: ExchangeSwap },
 ];
 
-// `FX ICA/NCC` 这类带参数的入口（右下角余额点进来）默认停到交易所换汇。
+// `FX NCC/ICA` 这类带参数的入口（右下角余额点进来）默认停到交易所换汇。
 const parameters = useXitParameters();
 const activeTab = shallowRef(parameters.length > 0 ? tabs[1] : tabs[0]);
 </script>
