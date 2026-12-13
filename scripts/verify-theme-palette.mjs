@@ -18,6 +18,7 @@ const CARD_VUE = 'src/features/XIT/SET/THEME.vue';
 // 可选 token：主题不写就用引擎的默认值，不参与「与 ceramic 同名齐全」的比较。
 const OPTIONAL = new Set([
   '--rp-cc-bg-image',
+  '--rp-cc-image-filter',
   '--rp-cc-neutral-shift',
   '--rp-cc-indicator-glow',
   '--rp-cc-indicator-line-soft',

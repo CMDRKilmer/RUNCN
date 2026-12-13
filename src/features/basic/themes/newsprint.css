@@ -1,0 +1,187 @@
+/* token 主题的色板按「一主题一文件」拆分。src/refined-prun.ts 在 src/refined-prun.css
+   之后按主题顺序引入，构建时合并成同一个 dist/refined-prun.css：首屏时序、特异性和
+   theme.ts 里 TOKEN_RULE_RE 的跳过行为都不变。颜色字面量只写在本主题的精确块内。 */
+
+/* ── 旧报纸（newsprint）：token 模式，泛灰新闻纸底 + 铅印炭黑油墨 + 报刊暗红 ──
+   区别于暖米纸（paper）与羊皮纸（parchment）：画布走灰调泛黄新闻纸（#e4dfd2）、
+   素纸卡片（#eeeadf）、做旧报头/次级面（#d6d0c0），叠一层极淡纸面颗粒光影与暗角
+   （--rp-cc-bg-image）；正文采用铅印炭黑（#1e1d1a / #434039 / #545047），主强调与
+   主按钮收敛为铅字深墨（#35332d / #3c3932），危险与临近阈值用报刊印泥红（#8a2c24）
+   拉开视觉焦点；8 个色相带收敛为低饱和复古印刷油墨色带，图片滤镜默认走灰褐报刊感
+   （--rp-cc-image-filter）。正文 ≥4.5:1、控件与图形 ≥3:1 由 `pnpm run verify:themes` 校验。 */
+html[data-rp-theme='newsprint'] {
+  color-scheme: light;
+
+  /* 中性灰重映射偏移：轻微泛黄灰调，把原生中性灰拉向新闻纸纤维底色。 */
+  --rp-cc-neutral-shift: 2 1 -5;
+  /* 画布装饰层：轻微斜向纸面漫反射叠加四周极轻做旧暗角。 */
+  --rp-cc-bg-image:
+    radial-gradient(circle at 86% 8%, rgba(252, 249, 240, 0.65) 0%, rgba(252, 249, 240, 0) 54%),
+    radial-gradient(ellipse at 50% 50%, rgba(78, 72, 58, 0) 60%, rgba(78, 72, 58, 0.1) 100%);
+  /* 图片滤镜：开启「图片颜色受主题影响」时赋予旧报纸灰褐铅印观感。 */
+  --rp-cc-image-filter: grayscale(0.85) sepia(0.28) contrast(1.04) brightness(0.96);
+
+  /* 背景 */
+  --rp-cc-canvas: #e4dfd2;
+  --rp-cc-surface: #eeeadf;
+  --rp-cc-surface-alt: #d6d0c0;
+  --rp-cc-overlay: rgba(34, 32, 28, 0.56);
+  --rp-cc-shadow-card: 0 1px 2px rgba(42, 39, 32, 0.12), 0 4px 12px rgba(42, 39, 32, 0.08);
+  --rp-cc-shadow-popover: 0 8px 24px rgba(38, 35, 29, 0.24);
+
+  /* 文字 */
+  --rp-cc-text-primary: #1e1d1a;
+  --rp-cc-text-secondary: #434039;
+  --rp-cc-text-muted: #545047;
+  --rp-cc-text-inverse: #f5f2e9;
+  --rp-cc-text-link: #33302a;
+  /* 「已指定」徽章：铅字黑底 + 素纸字，贴合报刊排版反白栏头。 */
+  --rp-cc-chosen-bg: #2e2c27;
+  --rp-cc-chosen-fg: #f5f2e9;
+  --rp-cc-text-disabled: #5f5b52;
+  /* 「临近阈值」告警字色（R45）：整屏灰墨基调，用报刊印泥红一眼拉开。 */
+  --rp-cc-warn-accent: #8a2c24;
+
+  /* 边框 / 焦点 */
+  --rp-cc-border-subtle: #c5bfb0;
+  --rp-cc-border-default: #777164;
+  --rp-cc-border-strong: #565147;
+  --rp-cc-border-focus: #2c2a25;
+  --rp-cc-ring: #2c2a25;
+  --rp-cc-ring-width: 2px;
+  --rp-cc-ring-offset: 2px;
+  --rp-cc-ring-halo: rgba(53, 51, 45, 0.24);
+
+  /* 按钮：按类型统一，跨页面同色 */
+  --rp-cc-btn-primary-bg: #35332d;
+  --rp-cc-btn-primary-text: #f5f2e9;
+  --rp-cc-btn-primary-border: #23211d;
+  --rp-cc-btn-primary-hover: #292722;
+  --rp-cc-btn-primary-active: #1e1c18;
+  --rp-cc-btn-secondary-bg: #eeeadf;
+  --rp-cc-btn-secondary-text: #1e1d1a;
+  --rp-cc-btn-secondary-border: #777164;
+  --rp-cc-btn-secondary-hover: #e1dcd0;
+  --rp-cc-btn-secondary-active: #d5cfc0;
+  --rp-cc-btn-danger-bg: #8a2c24;
+  --rp-cc-btn-danger-text: #f5f2e9;
+  --rp-cc-btn-danger-border: #6c201a;
+  --rp-cc-btn-danger-hover: #77241e;
+  --rp-cc-btn-danger-active: #641e18;
+  --rp-cc-btn-ghost-bg: transparent;
+  --rp-cc-btn-ghost-text: #33302a;
+  --rp-cc-btn-ghost-border: transparent;
+  --rp-cc-btn-ghost-hover: #dad4c5;
+  --rp-cc-btn-ghost-active: #cdc6b5;
+  --rp-cc-btn-link-bg: transparent;
+  --rp-cc-btn-link-text: #33302a;
+  --rp-cc-btn-link-border: transparent;
+  --rp-cc-btn-link-hover: #ddd7c8;
+  --rp-cc-btn-link-active: #d0c9b8;
+  --rp-cc-btn-disabled-bg: #dcd7c9;
+  --rp-cc-btn-disabled-text: #5f5b52;
+  --rp-cc-btn-disabled-border: #c2bcb0;
+
+  /* 控件：输入/下拉/复选/单选/开关/滑块共用 */
+  --rp-cc-control-bg: #f4f0e6;
+  --rp-cc-control-alt-bg: #dfd9ca;
+  --rp-cc-control-text: #1e1d1a;
+  --rp-cc-control-placeholder: #5a564d;
+  --rp-cc-control-border: #777164;
+  --rp-cc-control-border-strong: #565147;
+  --rp-cc-control-focus: #2c2a25;
+  --rp-cc-control-checked: #35332d;
+  --rp-cc-control-track: #cfc8b8;
+  --rp-cc-control-thumb: #35332d;
+  --rp-cc-control-disabled-bg: #dcd7c9;
+  --rp-cc-control-disabled-text: #5f5b52;
+  --rp-cc-tooltip-bg: #262521;
+  --rp-cc-tooltip-text: #f2eee4;
+  --rp-cc-tooltip-border: #524e45;
+
+  /* 表格 */
+  --rp-cc-table-head-bg: #d6d0c0;
+  --rp-cc-table-head-text: #1e1d1a;
+  --rp-cc-table-row: #eeeadf;
+  --rp-cc-table-row-alt: #e7e2d5;
+  --rp-cc-table-row-hover: #ddd7c8;
+  --rp-cc-table-row-selected: #d4cebe;
+  --rp-cc-table-border: #c5bfb0;
+  --rp-cc-table-text: #1e1d1a;
+
+  /* 状态：底色 + 深字 + 边框；不单靠颜色，界面自带文字/图标 */
+  --rp-cc-status-success-bg: #dce2d6;
+  --rp-cc-status-success-text: #2c4a32;
+  --rp-cc-status-success-border: #728c74;
+  --rp-cc-status-warning-bg: #eadec0;
+  --rp-cc-status-warning-text: #5c4110;
+  --rp-cc-status-warning-border: #a68642;
+  --rp-cc-status-danger-bg: #ead6d0;
+  --rp-cc-status-danger-text: #7a2922;
+  --rp-cc-status-danger-border: #b06e64;
+  --rp-cc-status-info-bg: #dadfe3;
+  --rp-cc-status-info-text: #2a4356;
+  --rp-cc-status-info-border: #758a9c;
+  /* 呼吸灯三档：铅墨深灰配报刊暗红，保持报刊克制感。 */
+  --rp-cc-pulse-success: #35332d;
+  --rp-cc-pulse-secondary: #5c574c;
+  --rp-cc-pulse-danger: #8a2c24;
+  /* 可选 token：指示点光晕与柔线沿用铅墨半透明档。 */
+  --rp-cc-indicator-glow: rgba(53, 51, 45, 0.36);
+  --rp-cc-indicator-line-soft: rgba(53, 51, 45, 0.58);
+
+  /* 分类 1..8 / 图表同序号同色：浅底深字 + 低饱和复古印刷油墨图形色 */
+  --rp-cc-cat-1-bg: #d9e1df;
+  --rp-cc-cat-1-text: #24474e;
+  --rp-cc-cat-1-border: #6f8f95;
+  --rp-cc-cat-1-chart: #2f5e68;
+  --rp-cc-cat-2-bg: #dce2d7;
+  --rp-cc-cat-2-text: #2c4b33;
+  --rp-cc-cat-2-border: #738e74;
+  --rp-cc-cat-2-chart: #396141;
+  --rp-cc-cat-3-bg: #e4e1cb;
+  --rp-cc-cat-3-text: #48461e;
+  --rp-cc-cat-3-border: #908c57;
+  --rp-cc-cat-3-chart: #5f5d27;
+  --rp-cc-cat-4-bg: #e9dec7;
+  --rp-cc-cat-4-text: #5a3c16;
+  --rp-cc-cat-4-border: #a88757;
+  --rp-cc-cat-4-chart: #734d1d;
+  --rp-cc-cat-5-bg: #ead7d2;
+  --rp-cc-cat-5-text: #752c25;
+  --rp-cc-cat-5-border: #ad766c;
+  --rp-cc-cat-5-chart: #8a362d;
+  --rp-cc-cat-6-bg: #e1dce4;
+  --rp-cc-cat-6-text: #453452;
+  --rp-cc-cat-6-border: #8d7f9c;
+  --rp-cc-cat-6-chart: #5b456c;
+  /* 进度条主/次填充：燃料条专用减半深度色（R33），与图表 cat-1 / cat-2 实色分离。 */
+  --rp-cc-progress-primary: #9e9684;
+  --rp-cc-progress-secondary: #839798;
+  --rp-cc-cat-7-bg: #dadfe4;
+  --rp-cc-cat-7-text: #2b4159;
+  --rp-cc-cat-7-border: #74899f;
+  --rp-cc-cat-7-chart: #375372;
+  --rp-cc-cat-8-bg: #e7d9dc;
+  --rp-cc-cat-8-text: #653140;
+  --rp-cc-cat-8-border: #a87b88;
+  --rp-cc-cat-8-chart: #7c3d50;
+  --rp-cc-chart-grid: #c5bfb0;
+  --rp-cc-chart-axis: #545047;
+  --rp-cc-chart-label: #434039;
+  --rp-cc-accent-line: #3c3932;
+
+  /* INV / SHPI 分类头反色徽标用的 RGB 三元组：纯三元组不是颜色字面量，
+     取值与铅墨 / 苔绿 / 印泥红 / 灰褐四条语义带同源。 */
+  --rp-inv-cat-inputs-rgb: 60, 57, 50;
+  --rp-inv-cat-outputs-rgb: 57, 97, 65;
+  --rp-inv-cat-consumables-rgb: 138, 44, 36;
+  --rp-inv-cat-other-rgb: 95, 91, 82;
+}
+
+/* 首屏防闪：theme.ts 尚未注入覆盖表时，先把整页旧报纸底色、纹理高光与正文色定下来。 */
+html[data-rp-theme='newsprint'] body {
+  background-color: var(--rp-cc-canvas);
+  background-image: var(--rp-cc-bg-image);
+  color: var(--rp-cc-text-primary);
+}

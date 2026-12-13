@@ -254,7 +254,8 @@ ${P} :is([class*='Button__success'], [data-rp-btn='success']) {
   border-color: var(--rp-cc-status-success-border) !important;
 }
 ${P} :is([class*='Button__success'], [data-rp-btn='success']):hover {
-  background-color: var(--rp-cc-status-success-border) !important;
+  background-color: var(--rp-cc-status-success-bg) !important;
+  border-color: var(--rp-cc-status-success-text) !important;
 }
 /* 按下态把底色换成状态字色，字就要反过来用主题的 text-inverse：
    浅色主题它是纸白（与原先写死的 #fffdf8 同值），深色主题它是深底，
@@ -269,7 +270,8 @@ ${P} :is([class*='Button__danger'], [class*='Button__delete'], [data-rp-btn='dan
   border-color: var(--rp-cc-status-danger-border) !important;
 }
 ${P} :is([class*='Button__danger'], [class*='Button__delete'], [data-rp-btn='danger']):hover {
-  background-color: var(--rp-cc-status-danger-border) !important;
+  background-color: var(--rp-cc-status-danger-bg) !important;
+  border-color: var(--rp-cc-status-danger-text) !important;
 }
 ${P} :is([class*='Button__danger'], [class*='Button__delete'], [data-rp-btn='danger']):active {
   color: var(--rp-cc-text-inverse) !important;
@@ -726,7 +728,7 @@ ${P} canvas {
   border-radius: 3px;
 }
 
-/* ── 数量角标：小面积彩色；物料 / 建筑图标本身保留游戏与插件原色 ──────── */
+/* ── 数量角标：小面积彩色；物料 / 建筑图标通过 theme.ts 的滤镜规则跟随主题开关，保留分类色区分 ── */
 ${P} [class*='MaterialIcon__indicator'] {
   color: var(--rp-cc-cat-4-text) !important;
   background-color: var(--rp-cc-cat-4-bg) !important;

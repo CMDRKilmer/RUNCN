@@ -5,6 +5,7 @@ import '@src/refined-prun.css';
 import '@src/features/basic/themes/light.css';
 import '@src/features/basic/themes/paper.css';
 import '@src/features/basic/themes/parchment.css';
+import '@src/features/basic/themes/newsprint.css';
 import '@src/features/basic/themes/ceramic-colorful.css';
 import '@src/features/basic/themes/claude.css';
 import '@src/features/basic/themes/matcha.css';

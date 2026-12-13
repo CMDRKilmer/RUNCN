@@ -9,8 +9,8 @@ import { CUSTOM_THEME_ID_SET, DEFAULT_THEME_ID, isDarkTheme, THEMES } from './th
 //   · 中性色 / 低饱和深色（含游戏原本的深蓝灰面板、深棕输入框）→ 浅底深字；
 //   · 鲜艳彩色 → 收敛成「石板蓝 / muted 红 / muted 绿」三类，文字用深色、背景用淡色；
 //   · 运行时 inline style 上色的表单控件、按钮，用 CONTROL_CSS 兜底；
-//   · 物料 / 建筑图标（ColoredIcon / BuildingIcon / .rp-category-*）保留游戏与插件原色，不被主题覆盖。
-// 每套皮肤只换一组色彩 token，图片 / canvas / 数据本身完全不受影响。
+//   · 物料 / 建筑图标（ColoredIcon / BuildingIcon / .rp-category-*）保留分类色相区分，默认与页面图片（<img>）一同叠加主题滤镜，可在 XIT SET THEME 中关闭以还原原色。
+// 每套皮肤只换一组色彩 token，canvas / 数据本身完全不受影响。
 
 const STYLE_ID = 'rprun-theme';
 const COLOR_RE =
@@ -309,6 +309,15 @@ html[data-rp-theme] [class*='rp-PSEARCH__chipOn'] {
   font-weight: 600 !important;
 }
 html[data-rp-theme] * { scrollbar-color: var(--rp-skin-scroll-thumb) var(--rp-skin-bg); }
+/* 物料/建筑图标与页面图片（<img>）色调滤镜：由 XIT SET THEME「图标与图片」开关控制（默认开启）。
+   使用滤镜而非覆盖统一底色，既能让图标融入当前主题（如旧报纸的灰褐铅印感），又能保留
+   better-item-colors 及原生分类的颜色区分；关闭开关时立即还原原色。 */
+html[data-rp-theme]:not([data-rp-image-filter='off']) :is(img, [class*="ColoredIcon__container"], [class*="BuildingIcon__container"]) {
+  filter: var(--rp-cc-image-filter, saturate(0.48) contrast(0.94) brightness(1.06));
+}
+html[data-rp-theme][data-rp-dark='on']:not([data-rp-image-filter='off']) :is(img, [class*="ColoredIcon__container"], [class*="BuildingIcon__container"]) {
+  filter: var(--rp-cc-image-filter, saturate(0.72) brightness(0.9) contrast(1.04));
+}
 `;
 
 function tokensFor(theme: string, skin: Skin): string {

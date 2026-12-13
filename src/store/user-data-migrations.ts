@@ -157,6 +157,17 @@ function disableLegacyFleetRouteTriggers(data: {
 // 日期仅供参考，不影响迁移顺序。
 const migrations: MigrationEntry[] = [
   [
+    '13.12.2026 Add theme image filter setting',
+    userData => {
+      // 存量数据没有该字段，默认开启：自定义主题下图片叠加主题滤镜。
+      const settings = userData.settings;
+      if (settings === undefined || settings === null) {
+        return;
+      }
+      settings.themeImageFilter ??= true;
+    },
+  ],
+  [
     '08.12.2026 Add opt-in startup user report setting',
     userData => {
       // 存量数据没有该字段，回填 false：启动在线上报改为显式 opt-in，
