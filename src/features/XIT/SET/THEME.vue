@@ -3,6 +3,7 @@ import SectionHeader from '@src/components/SectionHeader.vue';
 import PrunButton from '@src/components/PrunButton.vue';
 import Commands from '@src/components/forms/Commands.vue';
 import Active from '@src/components/forms/Active.vue';
+import RadioItem from '@src/components/forms/RadioItem.vue';
 import SelectInput from '@src/components/forms/SelectInput.vue';
 import { initialUserData, userData } from '@src/store/user-data';
 import { DEFAULT_THEME_ID, THEMES, type ThemeId } from '@src/features/basic/theme-registry';
@@ -22,6 +23,11 @@ const borderModes = [
   { value: 'off', label: '关闭' },
 ];
 
+const themeImageFilter = computed({
+  get: () => userData.settings.themeImageFilter ?? true,
+  set: value => (userData.settings.themeImageFilter = value),
+});
+
 function pick(id: ThemeId) {
   userData.settings.theme = id;
 }
@@ -30,6 +36,7 @@ function reset() {
   userData.settings.theme = DEFAULT_THEME_ID;
   userData.settings.themeFontSize = initialUserData.settings.themeFontSize;
   userData.settings.themeBorders = initialUserData.settings.themeBorders;
+  userData.settings.themeImageFilter = initialUserData.settings.themeImageFilter;
 }
 </script>
 
@@ -91,6 +98,11 @@ function reset() {
     </Active>
     <Active label="增强边框" tooltip="控制额外添加的表格分隔线和浮窗描边。">
       <SelectInput v-model="userData.settings.themeBorders" :options="borderModes" />
+    </Active>
+    <Active
+      label="图片跟随主题"
+      tooltip="开启后，自定义主题会对页面图片（<img>）叠加对应色调滤镜；关闭时保持图片原色。">
+      <RadioItem v-model="themeImageFilter">受主题影响</RadioItem>
     </Active>
     <Commands>
       <PrunButton primary @click="reset">恢复默认</PrunButton>

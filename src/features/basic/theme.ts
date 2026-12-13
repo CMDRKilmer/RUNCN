@@ -10,7 +10,7 @@ import { CUSTOM_THEME_ID_SET, DEFAULT_THEME_ID, isDarkTheme, THEMES } from './th
 //   · 鲜艳彩色 → 收敛成「石板蓝 / muted 红 / muted 绿」三类，文字用深色、背景用淡色；
 //   · 运行时 inline style 上色的表单控件、按钮，用 CONTROL_CSS 兜底；
 //   · 物料 / 建筑图标（ColoredIcon / BuildingIcon / .rp-category-*）保留游戏与插件原色，不被主题覆盖。
-// 每套皮肤只换一组色彩 token，图片 / canvas / 数据本身完全不受影响。
+// 每套皮肤只换一组色彩 token，canvas / 数据本身不受影响；页面图片（<img>）滤镜由 themeImageFilter 开关控制。
 
 const STYLE_ID = 'rprun-theme';
 const COLOR_RE =
@@ -309,6 +309,15 @@ html[data-rp-theme] [class*='rp-PSEARCH__chipOn'] {
   font-weight: 600 !important;
 }
 html[data-rp-theme] * { scrollbar-color: var(--rp-skin-scroll-thumb) var(--rp-skin-bg); }
+/* 页面图片（<img>）色调滤镜：由 XIT SET THEME「图片跟随主题」开关控制（默认开启）。
+   主题可在自身色板块声明 --rp-cc-image-filter 定制滤镜（如旧报纸的灰褐铅印感）；
+   未声明时浅色主题轻微降饱和、深色主题轻微压亮，关闭开关时还原图片原色。 */
+html[data-rp-theme]:not([data-rp-image-filter='off']) img {
+  filter: var(--rp-cc-image-filter, saturate(0.84) contrast(0.96));
+}
+html[data-rp-theme][data-rp-dark='on']:not([data-rp-image-filter='off']) img {
+  filter: var(--rp-cc-image-filter, saturate(0.9) brightness(0.92) contrast(1.03));
+}
 `;
 
 function tokensFor(theme: string, skin: Skin): string {

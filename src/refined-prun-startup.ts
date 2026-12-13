@@ -58,7 +58,12 @@ async function startup() {
     userData && typeof userData === 'object' && 'settings' in userData
       ? (
           userData as {
-            settings?: { theme?: unknown; themeFontSize?: unknown; themeBorders?: unknown };
+            settings?: {
+              theme?: unknown;
+              themeFontSize?: unknown;
+              themeBorders?: unknown;
+              themeImageFilter?: unknown;
+            };
           }
         ).settings
       : undefined;
