@@ -9,7 +9,12 @@
 // 与旧实现的差别：不再需要服务器原生 STL 段记录 —— 几何由轨道数据推出，这是 SFC 联动最主要的
 // 可用性改善。代价：结果尚未经「同一艘船连续两程不补油」的真机验证（仅单程实船对照，
 // 见 scripts/verify-real-flight.mjs）。
-import { ftcRouteKey, setFtcFuelSlider, setFtcReactorUsage } from './ftc-fuel-settings';
+import {
+  clearFtcReactorUsage,
+  ftcRouteKey,
+  setFtcFuelSlider,
+  setFtcReactorUsage,
+} from './ftc-fuel-settings';
 import { lastFtcCompute } from './ftc-compute';
 import { planFormulaFlightForRegistration, type FormulaPlan } from './formula-plan';
 
@@ -76,7 +81,11 @@ export async function computeFormulaFtcPlan(
   const shareable = complete && best !== undefined && input.publish !== false;
   if (shareable) {
     setFtcFuelSlider(routeKey, best.fuel);
-    setFtcReactorUsage(routeKey, best.reactor);
+    if (plan.reactorRelevant) {
+      setFtcReactorUsage(routeKey, best.reactor);
+    } else {
+      clearFtcReactorUsage(routeKey);
+    }
   }
   if (input.publish !== false) {
     lastFtcCompute.value = { key: routeKey, at: Date.now(), complete: shareable };

@@ -103,7 +103,10 @@ assert.throws(
   /轨道/,
 );
 const scan = calculate(same.request, { stl: 10, time: 1000 }, true);
-assert.equal(scan.options.length, 20);
+assert.equal(scan.options.length, 96);
+assert.equal(scan.options[0].fuel, 0.05);
+assert.equal(scan.options.at(-1).fuel, 1);
+assert(scan.options.every((x, i) => i === 0 || x.fuel > scan.options[i - 1].fuel));
 assert(scan.options.every(x => x.reactor === same.request.reactorUsageFactor));
 assert(scan.best.feasible);
 assert.equal(
@@ -114,6 +117,38 @@ const unpriced = calculate(same.request, { time: 1000 }, true);
 assert(!unpriced.costBased);
 assert.equal(unpriced.best.totalCost, undefined);
 const natural = fixtures.find(x => x.actual.ftlFuel > 0 && x.request.destination.includes('|STA,'));
+const naturalScan = calculateFormulaOptions(
+  natural.request,
+  natural.blueprint,
+  natural.flightInputs,
+  natural.gameTimeMs,
+  { stl: 10, ftl: 50, time: 5000 },
+  true,
+);
+assert(naturalScan.best.feasible);
+assert.equal(
+  naturalScan.options.filter(x => x.reactor === naturalScan.best.reactor).length,
+  96,
+  'Winning reactor should include the full 1% fuel curve (0.05..1.00)',
+);
+const bestReactorCurve = naturalScan.options.filter(x => x.reactor === naturalScan.best.reactor);
+assert(bestReactorCurve.every((x, i) => i === 0 || x.fuel > bestReactorCurve[i - 1].fuel));
+// FTL cap between two 5% ticks: 1‰ reactor refinement should find a feasible non-5% reactor.
+const naturalCapped = calculateFormulaOptions(
+  { ...natural.request, ftlFuel: 600 },
+  natural.blueprint,
+  natural.flightInputs,
+  natural.gameTimeMs,
+  { stl: 10, ftl: 50, time: 50000 },
+  true,
+);
+assert(naturalCapped.best.feasible);
+assert(naturalCapped.best.ftlFuel <= 600);
+assert(
+  naturalCapped.best.reactor > 0.5 && naturalCapped.best.reactor < 0.55,
+  `Expected 1‰ reactor refinement between 0.50 and 0.55, got ${naturalCapped.best.reactor}`,
+);
+assert.equal(Math.round(naturalCapped.best.reactor * 1000) / 1000, naturalCapped.best.reactor);
 const noFtl = predictFormulaFlight(
   { ...natural.request, ftlFuel: 0 },
   natural.blueprint,
