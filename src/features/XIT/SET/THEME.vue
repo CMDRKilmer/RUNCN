@@ -3,7 +3,6 @@ import SectionHeader from '@src/components/SectionHeader.vue';
 import PrunButton from '@src/components/PrunButton.vue';
 import Commands from '@src/components/forms/Commands.vue';
 import Active from '@src/components/forms/Active.vue';
-import RadioItem from '@src/components/forms/RadioItem.vue';
 import SelectInput from '@src/components/forms/SelectInput.vue';
 import { initialUserData, userData } from '@src/store/user-data';
 import { DEFAULT_THEME_ID, THEMES, type ThemeId } from '@src/features/basic/theme-registry';
@@ -22,11 +21,11 @@ const borderModes = [
   { value: 'on', label: '显示' },
   { value: 'off', label: '关闭' },
 ];
-
-const themeImageFilter = computed({
-  get: () => userData.settings.themeImageFilter ?? true,
-  set: value => (userData.settings.themeImageFilter = value),
-});
+// 两种模式都叠主题滤镜：彩色保留分类色相，纯色统一成主题的单一实色。
+const iconStyles = [
+  { value: 'color', label: '彩色' },
+  { value: 'solid', label: '纯色' },
+];
 
 function pick(id: ThemeId) {
   userData.settings.theme = id;
@@ -36,7 +35,7 @@ function reset() {
   userData.settings.theme = DEFAULT_THEME_ID;
   userData.settings.themeFontSize = initialUserData.settings.themeFontSize;
   userData.settings.themeBorders = initialUserData.settings.themeBorders;
-  userData.settings.themeImageFilter = initialUserData.settings.themeImageFilter;
+  userData.settings.themeIconStyle = initialUserData.settings.themeIconStyle;
 }
 </script>
 
@@ -100,9 +99,9 @@ function reset() {
       <SelectInput v-model="userData.settings.themeBorders" :options="borderModes" />
     </Active>
     <Active
-      label="图标与图片"
-      tooltip="开启后，自定义主题会对物料/建筑图标与页面图片叠加色调滤镜（保留分类区分）；关闭时保持原色。">
-      <RadioItem v-model="themeImageFilter">受主题影响</RadioItem>
+      label="图标颜色"
+      tooltip="彩色：保留物料 / 建筑图标的分类色相，统一叠主题滤镜；纯色：把图标压成主题的单一实色，同样叠主题滤镜。页面图片在两种模式下都叠主题滤镜。">
+      <SelectInput v-model="userData.settings.themeIconStyle" :options="iconStyles" />
     </Active>
     <Commands>
       <PrunButton primary @click="reset">恢复默认</PrunButton>

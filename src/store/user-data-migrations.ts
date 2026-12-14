@@ -157,6 +157,19 @@ function disableLegacyFleetRouteTriggers(data: {
 // 日期仅供参考，不影响迁移顺序。
 const migrations: MigrationEntry[] = [
   [
+    '14.12.2026 Replace theme image filter toggle with icon color mode',
+    userData => {
+      // 旧开关只有「是否叠滤镜」两态，新设置是「彩色 / 纯色」两种都叠滤镜的呈现
+      // 方式；旧的关闭状态无法推断成纯色，统一归入默认的彩色模式。
+      const settings = userData.settings;
+      if (!settings) {
+        return;
+      }
+      settings.themeIconStyle ??= 'color';
+      delete settings.themeImageFilter;
+    },
+  ],
+  [
     '13.12.2026 Add theme image filter setting',
     userData => {
       // 存量数据没有该字段，默认开启：自定义主题下图片叠加主题滤镜。
