@@ -10,7 +10,7 @@ import { CUSTOM_THEME_ID_SET, DEFAULT_THEME_ID, isDarkTheme, THEMES } from './th
 //   · 鲜艳彩色 → 收敛成「石板蓝 / muted 红 / muted 绿」三类，文字用深色、背景用淡色；
 //   · 运行时 inline style 上色的表单控件、按钮，用 CONTROL_CSS 兜底；
 //   · 物料 / 建筑图标（ColoredIcon / BuildingIcon / .rp-category-*）按 XIT SET THEME
-//     的「图标颜色」呈现：彩色保留分类色相、纯色压成主题单一实色，两者都叠主题滤镜；
+//     的「图标颜色」呈现：彩色保留分类色相并叠主题滤镜，纯色压成主题单一实色；
 //     页面图片（<img>）始终叠主题滤镜。
 // 每套皮肤只换一组色彩 token，canvas / 数据本身完全不受影响。
 
@@ -311,9 +311,9 @@ html[data-rp-theme] [class*='rp-PSEARCH__chipOn'] {
   font-weight: 600 !important;
 }
 html[data-rp-theme] * { scrollbar-color: var(--rp-skin-scroll-thumb) var(--rp-skin-bg); }
-/* 物料/建筑图标与页面图片（<img>）色调滤镜：两种图标模式都叠加，让整体融入当前主题
-   （如旧报纸的灰褐铅印感），并保留 better-item-colors 及原生分类的颜色区分。
-   「纯色」模式在此之上再把图标压成主题的单一实色（见下一条）。 */
+/* 物料/建筑图标与页面图片（<img>）色调滤镜：彩色模式叠滤镜让图标融入主题
+   （如旧报纸的灰褐铅印感），并保留 better-item-colors 及原生分类的颜色区分；
+   纯色模式直接使用主题自身 token，不再叠加滤镜（见下一条）。 */
 html[data-rp-theme] :is(img, [class*="ColoredIcon__container"], [class*="BuildingIcon__container"]) {
   filter: var(--rp-cc-image-filter, saturate(0.48) contrast(0.94) brightness(1.06));
 }
@@ -321,19 +321,22 @@ html[data-rp-theme][data-rp-dark='on'] :is(img, [class*="ColoredIcon__container"
   filter: var(--rp-cc-image-filter, saturate(0.72) brightness(0.9) contrast(1.04));
 }
 /* 纯色模式：不再按物料分类着色，物料 / 建筑图标统一成主题的单一实色
-   （实底 + 反色字），分类交给图标上的字母与图标本身；上面的滤镜照常叠加。 */
+   （深一档底色 + 清晰边框 + 深墨字，不叠滤镜以免被 brightness 洗浅，
+   同时清掉 item-ticker-shadow 的 text-shadow 避免浅色主题下深字重影）。 */
 html[data-rp-theme][data-rp-icon-style='solid'] :is([class*="ColoredIcon__container"], [class*="BuildingIcon__container"]) {
-  background-color: var(--rp-skin-panel-strong) !important;
+  background-color: color-mix(in srgb, var(--rp-cc-surface-alt) 78%, var(--rp-cc-border-strong)) !important;
   background-image: none !important;
-  border-color: var(--rp-skin-border) !important;
+  border-color: var(--rp-skin-border-strong) !important;
   color: var(--rp-skin-ink) !important;
   -webkit-text-fill-color: var(--rp-skin-ink) !important;
+  filter: none !important;
 }
 html[data-rp-theme][data-rp-icon-style='solid'] [class*="ColoredIcon__label"],
 html[data-rp-theme][data-rp-icon-style='solid'] [class*="BuildingIcon__tickerContainer"],
 html[data-rp-theme][data-rp-icon-style='solid'] [class*="BuildingIcon__ticker"] {
   color: var(--rp-skin-ink) !important;
   -webkit-text-fill-color: var(--rp-skin-ink) !important;
+  text-shadow: none !important;
 }
 `;
 

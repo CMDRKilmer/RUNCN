@@ -21,7 +21,7 @@ const borderModes = [
   { value: 'on', label: '显示' },
   { value: 'off', label: '关闭' },
 ];
-// 两种模式都叠主题滤镜：彩色保留分类色相，纯色统一成主题的单一实色。
+// 彩色保留分类色相并叠主题滤镜，纯色统一成主题的单一实色。
 const iconStyles = [
   { value: 'color', label: '彩色' },
   { value: 'solid', label: '纯色' },
@@ -100,7 +100,7 @@ function reset() {
     </Active>
     <Active
       label="图标颜色"
-      tooltip="彩色：保留物料 / 建筑图标的分类色相，统一叠主题滤镜；纯色：把图标压成主题的单一实色，同样叠主题滤镜。页面图片在两种模式下都叠主题滤镜。">
+      tooltip="彩色：保留物料 / 建筑图标的分类色相，统一叠主题滤镜；纯色：把图标压成主题的单一实色。页面图片在两种模式下都叠主题滤镜。">
       <SelectInput v-model="userData.settings.themeIconStyle" :options="iconStyles" />
     </Active>
     <Commands>
