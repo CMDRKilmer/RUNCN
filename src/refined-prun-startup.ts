@@ -62,7 +62,7 @@ async function startup() {
               theme?: unknown;
               themeFontSize?: unknown;
               themeBorders?: unknown;
-              themeImageFilter?: unknown;
+              themeIconStyle?: unknown;
             };
           }
         ).settings

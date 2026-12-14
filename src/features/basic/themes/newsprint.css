@@ -18,7 +18,7 @@ html[data-rp-theme='newsprint'] {
   --rp-cc-bg-image:
     radial-gradient(circle at 86% 8%, rgba(252, 249, 240, 0.65) 0%, rgba(252, 249, 240, 0) 54%),
     radial-gradient(ellipse at 50% 50%, rgba(78, 72, 58, 0) 60%, rgba(78, 72, 58, 0.1) 100%);
-  /* 图片滤镜：开启「图片颜色受主题影响」时赋予旧报纸灰褐铅印观感。 */
+  /* 图片滤镜：自定义主题下赋予旧报纸灰褐铅印观感。 */
   --rp-cc-image-filter: grayscale(0.85) sepia(0.28) contrast(1.04) brightness(0.96);
 
   /* 背景 */

@@ -6,7 +6,7 @@ export function applyThemeAppearance(
     theme?: unknown;
     themeFontSize?: unknown;
     themeBorders?: unknown;
-    themeImageFilter?: unknown;
+    themeIconStyle?: unknown;
   },
 ) {
   // 深色标记：CSS 里共享的「染深」覆盖只认 html[data-rp-dark]。首屏与引擎都
@@ -30,10 +30,10 @@ export function applyThemeAppearance(
     delete root.dataset.rpBorders;
   }
 
-  // 图片颜色受主题影响开关默认开启；仅显式关闭时打上 off 标记，避免未迁移的老数据首屏闪烁。
-  if (settings?.themeImageFilter === false) {
-    root.dataset.rpImageFilter = 'off';
+  // 图标纯色模式：仅显式选择纯色时打标记，默认（彩色）不加属性。
+  if (settings?.themeIconStyle === 'solid') {
+    root.dataset.rpIconStyle = 'solid';
   } else {
-    delete root.dataset.rpImageFilter;
+    delete root.dataset.rpIconStyle;
   }
 }

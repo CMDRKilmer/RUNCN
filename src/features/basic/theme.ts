@@ -9,7 +9,9 @@ import { CUSTOM_THEME_ID_SET, DEFAULT_THEME_ID, isDarkTheme, THEMES } from './th
 //   · 中性色 / 低饱和深色（含游戏原本的深蓝灰面板、深棕输入框）→ 浅底深字；
 //   · 鲜艳彩色 → 收敛成「石板蓝 / muted 红 / muted 绿」三类，文字用深色、背景用淡色；
 //   · 运行时 inline style 上色的表单控件、按钮，用 CONTROL_CSS 兜底；
-//   · 物料 / 建筑图标（ColoredIcon / BuildingIcon / .rp-category-*）保留分类色相区分，默认与页面图片（<img>）一同叠加主题滤镜，可在 XIT SET THEME 中关闭以还原原色。
+//   · 物料 / 建筑图标（ColoredIcon / BuildingIcon / .rp-category-*）按 XIT SET THEME
+//     的「图标颜色」呈现：彩色保留分类色相、纯色压成主题单一实色，两者都叠主题滤镜；
+//     页面图片（<img>）始终叠主题滤镜。
 // 每套皮肤只换一组色彩 token，canvas / 数据本身完全不受影响。
 
 const STYLE_ID = 'rprun-theme';
@@ -309,14 +311,29 @@ html[data-rp-theme] [class*='rp-PSEARCH__chipOn'] {
   font-weight: 600 !important;
 }
 html[data-rp-theme] * { scrollbar-color: var(--rp-skin-scroll-thumb) var(--rp-skin-bg); }
-/* 物料/建筑图标与页面图片（<img>）色调滤镜：由 XIT SET THEME「图标与图片」开关控制（默认开启）。
-   使用滤镜而非覆盖统一底色，既能让图标融入当前主题（如旧报纸的灰褐铅印感），又能保留
-   better-item-colors 及原生分类的颜色区分；关闭开关时立即还原原色。 */
-html[data-rp-theme]:not([data-rp-image-filter='off']) :is(img, [class*="ColoredIcon__container"], [class*="BuildingIcon__container"]) {
+/* 物料/建筑图标与页面图片（<img>）色调滤镜：两种图标模式都叠加，让整体融入当前主题
+   （如旧报纸的灰褐铅印感），并保留 better-item-colors 及原生分类的颜色区分。
+   「纯色」模式在此之上再把图标压成主题的单一实色（见下一条）。 */
+html[data-rp-theme] :is(img, [class*="ColoredIcon__container"], [class*="BuildingIcon__container"]) {
   filter: var(--rp-cc-image-filter, saturate(0.48) contrast(0.94) brightness(1.06));
 }
-html[data-rp-theme][data-rp-dark='on']:not([data-rp-image-filter='off']) :is(img, [class*="ColoredIcon__container"], [class*="BuildingIcon__container"]) {
+html[data-rp-theme][data-rp-dark='on'] :is(img, [class*="ColoredIcon__container"], [class*="BuildingIcon__container"]) {
   filter: var(--rp-cc-image-filter, saturate(0.72) brightness(0.9) contrast(1.04));
+}
+/* 纯色模式：不再按物料分类着色，物料 / 建筑图标统一成主题的单一实色
+   （实底 + 反色字），分类交给图标上的字母与图标本身；上面的滤镜照常叠加。 */
+html[data-rp-theme][data-rp-icon-style='solid'] :is([class*="ColoredIcon__container"], [class*="BuildingIcon__container"]) {
+  background-color: var(--rp-skin-panel-strong) !important;
+  background-image: none !important;
+  border-color: var(--rp-skin-border) !important;
+  color: var(--rp-skin-ink) !important;
+  -webkit-text-fill-color: var(--rp-skin-ink) !important;
+}
+html[data-rp-theme][data-rp-icon-style='solid'] [class*="ColoredIcon__label"],
+html[data-rp-theme][data-rp-icon-style='solid'] [class*="BuildingIcon__tickerContainer"],
+html[data-rp-theme][data-rp-icon-style='solid'] [class*="BuildingIcon__ticker"] {
+  color: var(--rp-skin-ink) !important;
+  -webkit-text-fill-color: var(--rp-skin-ink) !important;
 }
 `;
 
@@ -971,5 +988,5 @@ function init() {
 features.add(
   import.meta.url,
   init,
-  `界面主题：切换整套界面配色（${THEMES.map(t => t.label).join(' / ')}），直接改颜色，保留期限告警的黄红标记，不影响图片与数据状态色。`,
+  `界面主题：切换整套界面配色（${THEMES.map(t => t.label).join(' / ')}），直接改颜色，保留期限告警的黄红标记，不影响数据状态色。`,
 );
