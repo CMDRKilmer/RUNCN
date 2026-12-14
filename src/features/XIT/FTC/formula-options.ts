@@ -281,12 +281,16 @@ export function calculateFormulaOptions(
       }
     }
 
-    const finalPick = selectBest([...evaluated.values()]);
-    const bestReactor = finalPick.best?.reactor;
-    // Ensure the winning reactor has a complete 1% fuel curve for UI comparison.
-    if (bestReactor !== undefined) {
-      evaluateGrid(FINE_FUEL_GRID, [bestReactor]);
+    const completedReactors = new Set<number>();
+    let finalPick = selectBest([...evaluated.values()]);
+    // Ensure the winning reactor has a complete 1% fuel curve, re-selecting if new points win.
+    while (finalPick.best !== undefined && !completedReactors.has(finalPick.best.reactor)) {
+      const reactor = finalPick.best.reactor;
+      completedReactors.add(reactor);
+      evaluateGrid(FINE_FUEL_GRID, [reactor]);
+      finalPick = selectBest([...evaluated.values()]);
     }
+    const bestReactor = finalPick.best?.reactor;
     const keptReactors = new Set(coarseReactors);
     if (bestReactor !== undefined) {
       keptReactors.add(bestReactor);
@@ -298,11 +302,7 @@ export function calculateFormulaOptions(
           (x.reactor === bestReactor || coarseFuels.includes(x.fuel)),
       )
       .sort((a, b) => (a.fuel !== b.fuel ? a.fuel - b.fuel : a.reactor - b.reactor));
-    picked = {
-      best: finalPick.best,
-      costBased: finalPick.costBased,
-      feasibleCount: options.filter(x => x.feasible).length,
-    };
+    picked = selectBest(options);
   }
 
   if (picked.best === undefined) {
