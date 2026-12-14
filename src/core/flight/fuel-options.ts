@@ -83,6 +83,9 @@ export function findBalanceOption<T extends FuelTradeoff>(options: T[]): T | und
   const paretoFuels = pareto.map(totalFuelOf);
   const fMin = Math.min(...paretoFuels);
   const fSpan = Math.max(...paretoFuels) - fMin;
+  if (!(tSpan > BALANCE_TIE_EPS) || !(fSpan > BALANCE_TIE_EPS)) {
+    return cheapestFuelOption(pareto) ?? pareto[0];
+  }
   let best = fastest;
   let bestDist = -1;
   for (const o of pareto) {

@@ -95,6 +95,9 @@ export function stlTransferDuration(
   acceleration: number,
   flow: number,
 ) {
+  if (distanceKm <= 0) {
+    return 0;
+  }
   const burn = Math.min((0.03 * fuel) / flow, Math.sqrt(distanceKm / acceleration));
   return distanceKm / (acceleration * burn) + burn;
 }
