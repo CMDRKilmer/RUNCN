@@ -260,10 +260,9 @@ export function calculateFormulaOptions(
     let currentBest = selectBest(coarseOptions).best;
 
     if (currentBest !== undefined) {
+      const visited = new Set<string>([optionKey(currentBest.fuel, currentBest.reactor)]);
       for (let pass = 0; pass < 3; pass++) {
-        const prevFuel = currentBest.fuel;
-        const prevReactor = currentBest.reactor;
-        evaluateGrid(FINE_FUEL_GRID, [prevReactor]);
+        evaluateGrid(FINE_FUEL_GRID, [currentBest.reactor]);
         const afterFuel = selectBest([...evaluated.values()]).best;
         if (afterFuel === undefined) {
           break;
@@ -273,17 +272,18 @@ export function calculateFormulaOptions(
         if (afterReactor === undefined) {
           break;
         }
+        const nextKey = optionKey(afterReactor.fuel, afterReactor.reactor);
         currentBest = afterReactor;
-        if (currentBest.fuel === prevFuel && currentBest.reactor === prevReactor) {
+        if (visited.has(nextKey)) {
           break;
         }
+        visited.add(nextKey);
       }
-      // Ensure the winning reactor has a complete 1% fuel curve for UI comparison.
-      evaluateGrid(FINE_FUEL_GRID, [currentBest.reactor]);
     }
 
     const finalPick = selectBest([...evaluated.values()]);
     const bestReactor = finalPick.best?.reactor;
+    // Ensure the winning reactor has a complete 1% fuel curve for UI comparison.
     if (bestReactor !== undefined) {
       evaluateGrid(FINE_FUEL_GRID, [bestReactor]);
     }

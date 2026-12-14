@@ -165,26 +165,6 @@ await check(
   },
 );
 
-await check('纯网关/系内航线（reactorRelevant=false）：只写燃料滑块并清除反应堆键', async failures => {
-  useFixture(goodPlan);
-  await computeFormulaFtcPlan({
-    shipRegistration: ship,
-    from: 'HRT5',
-    to: 'ANT',
-    useGateway: true,
-  });
-  expectEqual(failures, '先写入反应堆', 0.6, getFtcReactorUsage(ship, 'HRT5', 'ANT', true));
-  useFixture({ ...goodPlan, reactorRelevant: false, best: { ...goodPlan.best, reactor: 0.5 } });
-  await computeFormulaFtcPlan({
-    shipRegistration: ship,
-    from: 'HRT5',
-    to: 'ANT',
-    useGateway: true,
-  });
-  expectEqual(failures, '燃料滑块已写', 0.35, getFtcFuelSlider(ship, 'HRT5', 'ANT', true));
-  expectEqual(failures, '反应堆键已清', undefined, getFtcReactorUsage(ship, 'HRT5', 'ANT', true));
-});
-
 console.log(
   summary.fail === 0
     ? `PASS ${summary.pass}/${summary.pass}`

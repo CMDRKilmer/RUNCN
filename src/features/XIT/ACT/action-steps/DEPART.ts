@@ -3,7 +3,7 @@ import { AssertFn } from '@src/features/XIT/ACT/shared-types';
 import { clickElement } from '@src/utils/dom';
 import { sleep } from '@src/utils/sleep';
 import { getEntityNaturalIdFromAddress } from '@src/infrastructure/prun-api/data/addresses';
-import { getSliderValue } from '@src/infrastructure/prun-ui/utils/set-slider-value';
+import { getSliderValue, SLIDER_EPSILON } from '@src/infrastructure/prun-ui/utils/set-slider-value';
 import { shipsStore } from '@src/infrastructure/prun-api/data/ships';
 import { getFtcFuelSlider } from '@src/features/XIT/FTC/ftc-fuel-settings';
 import { waitForFtcCompute } from '@src/features/XIT/FTC/ftc-compute';
@@ -96,7 +96,7 @@ function waitForFtcFuelSlider(
   return poll(() => {
     const slider = findSliderByLabel(tile, '燃料消耗');
     const value = slider ? getSliderValue(slider) : undefined;
-    if (value !== undefined && Math.abs(value - target) < 0.01) {
+    if (value !== undefined && Math.abs(value - target) < SLIDER_EPSILON) {
       return true;
     }
     return undefined;
