@@ -11,7 +11,7 @@ describe('sfc-route-push-gate', () => {
 
     const keyArb = fc.constantFrom('K1', 'K2', 'K3');
     const sigArb = fc.constantFrom('S1', 'S2', 'S3');
-    const opArb = fc.oneof<Op[]>(
+    const opArb: fc.Arbitrary<Op> = fc.oneof(
       fc.record({ type: fc.constant('begin' as const), key: keyArb, sig: sigArb }),
       fc.record({
         type: fc.constant('finish' as const),

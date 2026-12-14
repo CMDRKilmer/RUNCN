@@ -209,12 +209,19 @@ export function gatewayRouteAvailable(q: FlightRequest, bp: FlightBlueprint, inp
   }
 }
 
+export interface FormulaFlightPrecomputed {
+  route: ReturnType<typeof selectFormulaRoute>;
+  starPositions?: ReadonlyMap<string, Vector>;
+  gatewayAvailable?: boolean;
+}
+
 // Consumes preflight inputs only. A missing mission UUID uses the parking-altitude midpoint.
 export function predictFormulaFlight(
   q: FlightRequest,
   bp: FlightBlueprint,
   input: FlightInputs,
   timeMs: number,
+  precomputed?: FormulaFlightPrecomputed,
 ) {
   const p = bp.performance;
   requireInput(Number.isFinite(timeMs), '出发时间无效');
@@ -291,7 +298,7 @@ export function predictFormulaFlight(
   const down = lands ? surface(false) : { seconds: 0, fuel: 0 };
   const surfaceFuel = up.fuel + down.fuel;
   requireFuel(q.stlFuel >= surfaceFuel, `STL 余油不足以覆盖起降耗油（${surfaceFuel} u）`);
-  const route = selectFormulaRoute(q, bp, input);
+  const route = precomputed?.route ?? selectFormulaRoute(q, bp, input);
   const hasNatural = route.some(x => x.gate === undefined);
   let mixedNeedsBlindTest = false;
   let mixedUnsampled = false;
@@ -465,7 +472,8 @@ export function predictFormulaFlight(
         lastFuel = 0;
       }
     }
-    const stars = new Map(input.stars.map(x => [x.naturalId, x.position]));
+    const stars =
+      precomputed?.starPositions ?? new Map(input.stars.map(x => [x.naturalId, x.position]));
     const vector = (from: string, to: string) => {
       const u = stars.get(from);
       const v = stars.get(to);
@@ -547,7 +555,7 @@ export function predictFormulaFlight(
     warnings.push(
       input.gatewayConnections.length === 0
         ? `已勾选网关，但本地没有网关连接数据（网关实体 ${input.gateways.length} 个）：请点 FTC 面板的「网关」按钮获取网关快照后重试`
-        : gatewayRouteAvailable(q, bp, input)
+        : (precomputed?.gatewayAvailable ?? gatewayRouteAvailable(q, bp, input))
           ? '已勾选网关，但按当前跃迁偏好（最少跳数/最短 FTL）自然航线更优，所以没走网关'
           : '已勾选网关，但此航线按当前偏好不需要网关；当前按纯自然跃迁计算',
     );

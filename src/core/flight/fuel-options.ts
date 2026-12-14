@@ -12,18 +12,39 @@ export function totalFuelOf(o: FuelTradeoff): number {
 }
 
 export function paretoFrontier<T extends FuelTradeoff>(options: T[]): T[] {
-  return options
-    .filter(
-      o =>
-        !options.some(
-          p =>
-            p !== o &&
-            p.totalHours <= o.totalHours &&
-            totalFuelOf(p) <= totalFuelOf(o) &&
-            (p.totalHours < o.totalHours || totalFuelOf(p) < totalFuelOf(o)),
-        ),
-    )
-    .sort((a, b) => a.totalHours - b.totalHours);
+  if (options.length <= 1) {
+    return options.slice();
+  }
+  const finite: T[] = [];
+  const nonFinite: T[] = [];
+  for (const o of options) {
+    if (Number.isNaN(o.totalHours) || Number.isNaN(totalFuelOf(o))) {
+      nonFinite.push(o);
+    } else {
+      finite.push(o);
+    }
+  }
+  finite.sort((a, b) => {
+    const dt = a.totalHours - b.totalHours;
+    return dt !== 0 ? dt : totalFuelOf(a) - totalFuelOf(b);
+  });
+  const frontier: T[] = [];
+  let minFuel = Infinity;
+  let lastHours = NaN;
+  let lastFuel = NaN;
+  for (const o of finite) {
+    const f = totalFuelOf(o);
+    if (f < minFuel || (o.totalHours === lastHours && f === lastFuel)) {
+      frontier.push(o);
+      minFuel = f;
+      lastHours = o.totalHours;
+      lastFuel = f;
+    }
+  }
+  if (nonFinite.length > 0) {
+    frontier.push(...nonFinite);
+  }
+  return frontier;
 }
 
 const BALANCE_TIE_EPS = 1e-9;

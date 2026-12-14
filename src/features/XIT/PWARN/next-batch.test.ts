@@ -35,12 +35,24 @@ describe('XIT/PWARN/next-batch', () => {
             {
               started: { timestamp: 1000 },
               completion: { timestamp: 2000 },
-              outputs: [{ material: { ticker: 'RAT' } as PrunApi.Material, amount: outputAmt }],
+              outputs: [
+                {
+                  material: { ticker: 'RAT' } as PrunApi.Material,
+                  amount: outputAmt,
+                  value: { amount: 0, currency: 'CIS' },
+                },
+              ],
               inputs: [],
             },
             {
               started: null,
-              inputs: [{ material: { ticker: 'RAT' } as PrunApi.Material, amount: neededAmt }],
+              inputs: [
+                {
+                  material: { ticker: 'RAT' } as PrunApi.Material,
+                  amount: neededAmt,
+                  value: { amount: 0, currency: 'CIS' },
+                },
+              ],
               outputs: [],
             },
           ]);

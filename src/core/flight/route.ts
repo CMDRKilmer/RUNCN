@@ -16,7 +16,19 @@ interface FlightRouteCandidate<Gateway> {
   hops: number;
   gatewayHops: number;
   distance: number;
-  legs: FlightRouteLeg<Gateway>[];
+  parent?: FlightRouteCandidate<Gateway>;
+  leg?: FlightRouteLeg<Gateway>;
+}
+
+function reconstructLegs<Gateway>(goal: FlightRouteCandidate<Gateway>): FlightRouteLeg<Gateway>[] {
+  const legs: FlightRouteLeg<Gateway>[] = [];
+  let cursor: FlightRouteCandidate<Gateway> | undefined = goal;
+  while (cursor?.leg !== undefined) {
+    legs.push(cursor.leg);
+    cursor = cursor.parent;
+  }
+  legs.reverse();
+  return legs;
 }
 
 export function findFlightRoute<Gateway>(
@@ -37,8 +49,12 @@ export function findFlightRoute<Gateway>(
     }
     return a.distance - b.distance;
   };
-  const starsByName = new Map(stars.map(x => [x.naturalId, x]));
-  const namesById = new Map(stars.map(x => [x.systemId, x.naturalId]));
+  const starsByName = new Map<string, FlightRouteStar>();
+  const namesById = new Map<string, string>();
+  for (const star of stars) {
+    starsByName.set(star.naturalId, star);
+    namesById.set(star.systemId, star.naturalId);
+  }
   const gatewaysByOrigin = new Map<string, FlightRouteLeg<Gateway>[]>();
   for (const leg of gatewayLegs) {
     const group = gatewaysByOrigin.get(leg.from);
@@ -54,35 +70,69 @@ export function findFlightRoute<Gateway>(
     hops: 0,
     gatewayHops: 0,
     distance: 0,
-    legs: [],
   };
-  const queue = [departure];
+  const heap: FlightRouteCandidate<Gateway>[] = [departure];
+  const pushHeap = (item: FlightRouteCandidate<Gateway>) => {
+    heap.push(item);
+    let idx = heap.length - 1;
+    while (idx > 0) {
+      const parentIdx = (idx - 1) >> 1;
+      if (compare(heap[idx], heap[parentIdx]) >= 0) {
+        break;
+      }
+      const tmp = heap[parentIdx];
+      heap[parentIdx] = heap[idx];
+      heap[idx] = tmp;
+      idx = parentIdx;
+    }
+  };
+  const popHeap = () => {
+    const top = heap[0];
+    const last = heap.pop()!;
+    if (heap.length > 0) {
+      heap[0] = last;
+      let idx = 0;
+      const len = heap.length;
+      while (true) {
+        const left = (idx << 1) + 1;
+        const right = left + 1;
+        let smallest = idx;
+        if (left < len && compare(heap[left], heap[smallest]) < 0) {
+          smallest = left;
+        }
+        if (right < len && compare(heap[right], heap[smallest]) < 0) {
+          smallest = right;
+        }
+        if (smallest === idx) {
+          break;
+        }
+        const tmp = heap[idx];
+        heap[idx] = heap[smallest];
+        heap[smallest] = tmp;
+        idx = smallest;
+      }
+    }
+    return top;
+  };
+
   const best = new Map([[from, departure]]);
-  while (queue.length > 0) {
-    queue.sort(compare);
-    const current = queue.shift()!;
-    const { id, legs } = current;
+  while (heap.length > 0) {
+    const current = popHeap();
+    const { id } = current;
     if (current !== best.get(id)) {
       continue;
     }
     if (id === to) {
-      return legs;
+      return reconstructLegs(current);
     }
     const star = starsByName.get(id);
     if (star === undefined) {
       continue;
     }
-    const natural: FlightRouteLeg<Gateway>[] = [];
-    for (const systemId of star.connections ?? []) {
-      const name = namesById.get(systemId);
-      if (name !== undefined) {
-        natural.push({ from: id, to: name });
-      }
-    }
-    for (const leg of [...natural, ...(gatewaysByOrigin.get(id) ?? [])]) {
+    const relax = (leg: FlightRouteLeg<Gateway>) => {
       const next = starsByName.get(leg.to);
       if (next === undefined) {
-        continue;
+        return;
       }
       const a = star.position;
       const b = next.position;
@@ -95,12 +145,27 @@ export function findFlightRoute<Gateway>(
         hops: current.hops + 1,
         gatewayHops: current.gatewayHops + Number(leg.gate !== undefined),
         distance: current.distance + distance,
-        legs: [...legs, leg],
+        parent: current,
+        leg,
       };
       const earlier = best.get(leg.to);
       if (earlier === undefined || compare(candidate, earlier) < 0) {
         best.set(leg.to, candidate);
-        queue.push(candidate);
+        pushHeap(candidate);
+      }
+    };
+    if (star.connections !== undefined) {
+      for (const systemId of star.connections) {
+        const name = namesById.get(systemId);
+        if (name !== undefined) {
+          relax({ from: id, to: name });
+        }
+      }
+    }
+    const gates = gatewaysByOrigin.get(id);
+    if (gates !== undefined) {
+      for (const leg of gates) {
+        relax(leg);
       }
     }
   }
