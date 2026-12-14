@@ -88,6 +88,7 @@ export default ts.config(
       '**/dist-firefox/**/*',
       '.tmp/**/*',
       '.tools/**/*',
+      '.worktrees/**/*',
       'eslint.config.mjs',
       'src/types/unimport.d.ts',
       'scripts/**',
