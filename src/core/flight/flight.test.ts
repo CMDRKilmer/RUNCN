@@ -288,6 +288,13 @@ describe('core/flight/fuel-options', () => {
     };
     expect(findBalanceOption([optA, optB, dom])).toEqual(optB);
     expect(findBalanceOption([optB, optA, dom])).toEqual(optB);
+
+    // Counterexample regression (PR #200): equal normalized distance ties break deterministically.
+    const tA: FuelTradeoff = { fuel: 1, reactor: 0.1, stlFuel: 2, ftlFuel: 0, totalHours: 0.1 };
+    const tB: FuelTradeoff = { fuel: 1, reactor: 0.2, stlFuel: 2, ftlFuel: 0, totalHours: 0.1 };
+    const tC: FuelTradeoff = { fuel: 1, reactor: 0.3, stlFuel: 1, ftlFuel: 0, totalHours: 0.2 };
+    expect(pickBestValueOption([tA, tB, tC])).toEqual(tC);
+    expect(pickBestValueOption([tC, tB, tA])).toEqual(tC);
   });
 
   it('stlTransferDuration handles zero distance without NaN', () => {

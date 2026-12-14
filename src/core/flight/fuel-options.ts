@@ -49,30 +49,28 @@ export function paretoFrontier<T extends FuelTradeoff>(options: T[]): T[] {
 
 const BALANCE_TIE_EPS = 1e-9;
 
+function isCheaperTieBreak<T extends FuelTradeoff>(a: T, b: T): boolean {
+  const fuelDelta = totalFuelOf(a) - totalFuelOf(b);
+  if (fuelDelta < -BALANCE_TIE_EPS) {
+    return true;
+  }
+  if (fuelDelta > BALANCE_TIE_EPS) {
+    return false;
+  }
+  const reactorDelta = a.reactor - b.reactor;
+  if (reactorDelta < -BALANCE_TIE_EPS) {
+    return true;
+  }
+  if (reactorDelta > BALANCE_TIE_EPS) {
+    return false;
+  }
+  return a.fuel < b.fuel;
+}
+
 function cheapestFuelOption<T extends FuelTradeoff>(options: T[]): T | undefined {
   let best: T | undefined;
   for (const o of options) {
-    if (best === undefined) {
-      best = o;
-      continue;
-    }
-    const fuelDelta = totalFuelOf(o) - totalFuelOf(best);
-    if (fuelDelta < -BALANCE_TIE_EPS) {
-      best = o;
-      continue;
-    }
-    if (fuelDelta > BALANCE_TIE_EPS) {
-      continue;
-    }
-    const reactorDelta = o.reactor - best.reactor;
-    if (reactorDelta < -BALANCE_TIE_EPS) {
-      best = o;
-      continue;
-    }
-    if (reactorDelta > BALANCE_TIE_EPS) {
-      continue;
-    }
-    if (o.fuel < best.fuel) {
+    if (best === undefined || isCheaperTieBreak(o, best)) {
       best = o;
     }
   }
@@ -113,7 +111,10 @@ export function findBalanceOption<T extends FuelTradeoff>(options: T[]): T | und
     const x = (o.totalHours - fastest.totalHours) / tSpan;
     const y = (totalFuelOf(o) - fMin) / fSpan;
     const dist = Math.abs(x + y - 1);
-    if (dist > bestDist) {
+    if (
+      dist > bestDist + BALANCE_TIE_EPS ||
+      (Math.abs(dist - bestDist) <= BALANCE_TIE_EPS && isCheaperTieBreak(o, best))
+    ) {
       bestDist = dist;
       best = o;
     }

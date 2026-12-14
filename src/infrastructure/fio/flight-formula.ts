@@ -551,10 +551,11 @@ export function predictFormulaFlight(
       const to = last ? destination : blocks[index + 1].start!;
       const vectors = block.legs.map(x => vector(x.from, x.to));
       const atNow = now();
-      const depCache = precomputed?.departureDistanceCache;
+      // Only the first block's departure time (timeMs + takeoff) is invariant across fuel/reactor tiers.
+      const depCache = first ? precomputed?.departureDistanceCache : undefined;
       const depKey =
         depCache !== undefined
-          ? `${from.naturalId}:${atNow}:${first && kind(q.origin) === 'STA' ? 1 : 0}:${index}`
+          ? `${from.naturalId}:${kind(q.origin) === 'STA' ? 1 : 0}`
           : undefined;
       let distance = depKey !== undefined ? depCache!.get(depKey) : undefined;
       if (distance === undefined) {

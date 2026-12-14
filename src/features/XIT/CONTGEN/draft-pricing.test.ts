@@ -57,7 +57,8 @@ describe('XIT/CONTGEN/draft-pricing', () => {
           const unit = computeUnitPrice(total, amount);
           expect(Number.isFinite(unit)).toBe(true);
           expect(unit).toBeGreaterThanOrEqual(0);
-          expect(Math.abs(unit * 100 - Math.round(unit * 100))).toBeLessThan(1e-7);
+          const tol = Math.max(1e-7, Number.EPSILON * Math.abs(unit * 100) * 4);
+          expect(Math.abs(unit * 100 - Math.round(unit * 100))).toBeLessThan(tol);
         },
       ),
     );

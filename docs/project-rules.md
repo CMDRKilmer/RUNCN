@@ -27,7 +27,8 @@ Remove:
 - comments that restate the next line of code;
 - duplicated documentation and historical sample values.
 
-Regression scripts should start with a short current contract, usage, exit status, and limitations. Assertions should explain only the invariant they protect.
+Regression scripts (`scripts/verify-*.mjs`) should start with a short current contract, usage, exit status, and limitations. Assertions should explain only the invariant they protect.
+Pure-logic unit and property tests (`src/**/*.test.ts`, driven by `pnpm test` via Vitest + fast-check) complement regression scripts for deterministic calculations and boundary invariants.
 
 ## Change workflow
 
