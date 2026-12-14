@@ -65,34 +65,31 @@ function solveKepler(meanAnomaly: number, e: number) {
   return E;
 }
 
-function trueAnomalyFromEccentric(E: number, e: number) {
-  return Math.atan2(Math.sqrt(1 - e * e) * Math.sin(E), Math.cos(E) - e);
-}
-
 // 游戏 forward 旋转（轨道面 → 世界）：R3(-per)·R1(+inc)·R3(-ra)。
 // 注意：旧 FTC 的 orbitalToWorld 用了正角（等价逆旋转），方向与游戏相反，是旧相位
 // 标定不准的根源。
 // inclination 的正负号由 BTF 样本（起飞时刻戳）验证：需**正向**旋转 R1(+i)，否则 z 分量
 // 符号相反（反推恒星位置误差 5~10M km，翻转后 <1.7M）。FIO 与 DATA_DATA 的 inclination
 // 约定一致（可为负），配合 R1(+i) 后与服务器坐标完全对齐。
-function gameOrbitalToWorld(
-  p: { x: number; y: number; z: number },
-  orbit: PlanetOrbit,
-): PrunApi.Position {
+function gameOrbitalToWorld(x0: number, y0: number, orbit: PlanetOrbit): PrunApi.Position {
   const { inclination: i, rightAscension: o, periapsis: w } = orbit;
-  const rotZ = (v: { x: number; y: number; z: number }, th: number) => {
-    const c = Math.cos(th);
-    const s = Math.sin(th);
-    return { x: c * v.x - s * v.y, y: s * v.x + c * v.y, z: v.z };
+  const cw = Math.cos(-w);
+  const sw = Math.sin(-w);
+  const x1 = cw * x0 - sw * y0;
+  const y1 = sw * x0 + cw * y0;
+
+  const ci = Math.cos(i);
+  const si = Math.sin(i);
+  const y2 = ci * y1;
+  const z2 = si * y1;
+
+  const co = Math.cos(-o);
+  const so = Math.sin(-o);
+  return {
+    x: co * x1 - so * y2,
+    y: so * x1 + co * y2,
+    z: z2,
   };
-  const rotX = (v: { x: number; y: number; z: number }, th: number) => {
-    const c = Math.cos(th);
-    const s = Math.sin(th);
-    return { x: v.x, y: c * v.y - s * v.z, z: s * v.y + c * v.z };
-  };
-  let v = rotZ(p, -w);
-  v = rotX(v, i);
-  return rotZ(v, -o);
 }
 
 // ---- 游戏轨道模型预测 ----
@@ -109,16 +106,16 @@ export function predictWithGameModel(
 ): PrunApi.Position {
   const t_s = timestampMs / 1000;
   const worldTime = GAME_REF + (t_s - GAME_REF) * (simulationIntervalS / 86400) * motionFactor;
-  const n = Math.sqrt((GAME_G * parentMassKg) / Math.pow(orbit.semiMajorAxis, 3));
+  const a = orbit.semiMajorAxis;
+  const n = Math.sqrt((GAME_G * parentMassKg) / (a * a * a));
   const M = n * worldTime;
   const e = orbit.eccentricity;
   const E = solveKepler(M, e);
-  const nu = trueAnomalyFromEccentric(E, e);
-  const radiusM = orbit.semiMajorAxis * (1 - e * Math.cos(E));
-  const offset = gameOrbitalToWorld(
-    { x: radiusM * Math.cos(nu), y: radiusM * Math.sin(nu), z: 0 },
-    orbit,
-  );
+  const cosE = Math.cos(E);
+  const sinE = Math.sin(E);
+  const xOrb = a * (cosE - e);
+  const yOrb = a * Math.sqrt(1 - e * e) * sinE;
+  const offset = gameOrbitalToWorld(xOrb, yOrb, orbit);
   // 游戏输出：x/y 交换 + /1e3（米 → 千米）。
   return {
     x: offset.y / 1e3,
