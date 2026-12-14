@@ -1,5 +1,5 @@
 // Helper that drives the "create a new contract draft and auto-fill
-// it" flow end-to-end. Shared between CONTGEN.vue (form-driven
+// it" flow end-to-end. Shared between CONTS/tabs/DraftTab.vue (form-driven
 // generation) and ORG/utils.ts (task-driven generation): both
 // produce a contract JSON, both want the same UX — a fresh draft
 // opened in CONTD with the fields pre-filled.
