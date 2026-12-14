@@ -209,12 +209,22 @@ export function gatewayRouteAvailable(q: FlightRequest, bp: FlightBlueprint, inp
   }
 }
 
+export interface FormulaFlightPrecomputed {
+  route: ReturnType<typeof selectFormulaRoute>;
+  starPositions?: ReadonlyMap<string, Vector>;
+  gatewayAvailable?: boolean;
+  minimumCache?: Map<string, number>;
+  vectorCache?: Map<string, Vector & { length: number }>;
+  departureDistanceCache?: Map<string, number>;
+}
+
 // Consumes preflight inputs only. A missing mission UUID uses the parking-altitude midpoint.
 export function predictFormulaFlight(
   q: FlightRequest,
   bp: FlightBlueprint,
   input: FlightInputs,
   timeMs: number,
+  precomputed?: FormulaFlightPrecomputed,
 ) {
   const p = bp.performance;
   requireInput(Number.isFinite(timeMs), '出发时间无效');
@@ -291,7 +301,7 @@ export function predictFormulaFlight(
   const down = lands ? surface(false) : { seconds: 0, fuel: 0 };
   const surfaceFuel = up.fuel + down.fuel;
   requireFuel(q.stlFuel >= surfaceFuel, `STL 余油不足以覆盖起降耗油（${surfaceFuel} u）`);
-  const route = selectFormulaRoute(q, bp, input);
+  const route = precomputed?.route ?? selectFormulaRoute(q, bp, input);
   const hasNatural = route.some(x => x.gate === undefined);
   let mixedNeedsBlindTest = false;
   let mixedUnsampled = false;
@@ -321,6 +331,21 @@ export function predictFormulaFlight(
     return predictWithGameModel(el, mass, at, orbit.motionFactor, orbit.simulationIntervalS);
   };
   const minimum = (endpoint: FlightEndpoint, circular = false) => {
+    const cache = precomputed?.minimumCache;
+    if (cache !== undefined) {
+      const key = `${endpoint.naturalId}:${circular ? 1 : 0}`;
+      const hit = cache.get(key);
+      if (hit !== undefined) {
+        return hit;
+      }
+      const { orbit: el, mass } = elements(endpoint);
+      const speed = circular
+        ? gameCircularOrbitSpeedKmS(el, mass, orbit.motionFactor, orbit.simulationIntervalS)
+        : gameOrbitalSpeedKmS(el, mass, timeMs, orbit.motionFactor, orbit.simulationIntervalS);
+      const value = stlMinimumTransferFuel(speed, a, flow);
+      cache.set(key, value);
+      return value;
+    }
     const { orbit: el, mass } = elements(endpoint);
     const speed = circular
       ? gameCircularOrbitSpeedKmS(el, mass, orbit.motionFactor, orbit.simulationIntervalS)
@@ -465,8 +490,30 @@ export function predictFormulaFlight(
         lastFuel = 0;
       }
     }
-    const stars = new Map(input.stars.map(x => [x.naturalId, x.position]));
+    const stars =
+      precomputed?.starPositions ?? new Map(input.stars.map(x => [x.naturalId, x.position]));
     const vector = (from: string, to: string) => {
+      const cache = precomputed?.vectorCache;
+      if (cache !== undefined) {
+        const key = `${from}>${to}`;
+        const hit = cache.get(key);
+        if (hit !== undefined) {
+          return hit;
+        }
+        const u = stars.get(from);
+        const v = stars.get(to);
+        requireInput(u !== undefined && v !== undefined, '星图缺少跃迁端点坐标');
+        const length = Math.hypot(v.x - u.x, v.y - u.y, v.z - u.z);
+        requireInput(length > 0 && Number.isFinite(length), '跃迁距离无效');
+        const res = {
+          x: (v.x - u.x) / length,
+          y: (v.y - u.y) / length,
+          z: (v.z - u.z) / length,
+          length,
+        };
+        cache.set(key, res);
+        return res;
+      }
       const u = stars.get(from);
       const v = stars.get(to);
       requireInput(u !== undefined && v !== undefined, '星图缺少跃迁端点坐标');
@@ -503,11 +550,24 @@ export function predictFormulaFlight(
       const from = first ? origin : blocks[index - 1].end!;
       const to = last ? destination : blocks[index + 1].start!;
       const vectors = block.legs.map(x => vector(x.from, x.to));
-      const point = position(from, now());
-      const distance = ellipseBetween(
-        point,
-        offset(point, vectors[0], 1, first && kind(q.origin) === 'STA'),
-      ).length;
+      const atNow = now();
+      // Only the first block's departure time (timeMs + takeoff) is invariant across fuel/reactor tiers.
+      const depCache = first ? precomputed?.departureDistanceCache : undefined;
+      const depKey =
+        depCache !== undefined
+          ? `${from.naturalId}:${kind(q.origin) === 'STA' ? 1 : 0}`
+          : undefined;
+      let distance = depKey !== undefined ? depCache!.get(depKey) : undefined;
+      if (distance === undefined) {
+        const point = position(from, atNow);
+        distance = ellipseBetween(
+          point,
+          offset(point, vectors[0], 1, first && kind(q.origin) === 'STA'),
+        ).length;
+        if (depKey !== undefined) {
+          depCache!.set(depKey, distance);
+        }
+      }
       const burn = Math.min(departureFuel, stlSaturationFuel(distance, a, flow));
       requireFuel(burn > 0 && approachFuel > 0, 'STL 余油不足以分配离港与进近段');
       const speed =
@@ -547,7 +607,7 @@ export function predictFormulaFlight(
     warnings.push(
       input.gatewayConnections.length === 0
         ? `已勾选网关，但本地没有网关连接数据（网关实体 ${input.gateways.length} 个）：请点 FTC 面板的「网关」按钮获取网关快照后重试`
-        : gatewayRouteAvailable(q, bp, input)
+        : (precomputed?.gatewayAvailable ?? gatewayRouteAvailable(q, bp, input))
           ? '已勾选网关，但按当前跃迁偏好（最少跳数/最短 FTL）自然航线更优，所以没走网关'
           : '已勾选网关，但此航线按当前偏好不需要网关；当前按纯自然跃迁计算',
     );

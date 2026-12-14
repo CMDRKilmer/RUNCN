@@ -2,12 +2,14 @@ import { findBalanceOption, pickBestValueOption } from '@src/core/flight/fuel-op
 import {
   FlightFuelError,
   FlightInputError,
+  gatewayRouteAvailable,
   predictFormulaFlight,
   selectFormulaRoute,
   type FlightBlueprint,
   type FlightInputs,
   type FlightRequest,
   type FormulaFlight,
+  type FormulaFlightPrecomputed,
 } from '@src/infrastructure/fio/flight-formula';
 
 export interface FormulaPrices {
@@ -43,6 +45,19 @@ export function calculateFormulaOptions(
     throw new Error('燃料单价与时间价值须为非负数');
   }
   const route = selectFormulaRoute(request, blueprint, input);
+  const precomputed: FormulaFlightPrecomputed = {
+    route,
+    starPositions: new Map(input.stars.map(x => [x.naturalId, x.position])),
+    gatewayAvailable:
+      request.preferences.useGateways &&
+      !route.some(x => x.gate !== undefined) &&
+      input.gatewayConnections.length > 0
+        ? gatewayRouteAvailable(request, blueprint, input)
+        : undefined,
+    minimumCache: new Map(),
+    vectorCache: new Map(),
+    departureDistanceCache: new Map(),
+  };
   const natural = route.some(x => x.gate === undefined);
   const fuelGrid = optimize
     ? Array.from({ length: 20 }, (_, i) => (i + 1) / 20)
@@ -68,6 +83,7 @@ export function calculateFormulaOptions(
           blueprint,
           input,
           timeMs,
+          precomputed,
         );
       } catch (error) {
         if (selection !== 'value' || !(error instanceof FlightFuelError)) {

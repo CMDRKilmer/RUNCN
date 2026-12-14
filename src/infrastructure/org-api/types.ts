@@ -29,7 +29,7 @@ export interface OrgUser {
   lastSeenAt?: string;
 }
 
-// 合同 JSON（与 CONTGEN.vue 第 13-39 行 ContractJson 对齐）
+// 合同 JSON（与 CONTS/tabs/DraftTab.vue 的 ContractJson 对齐）
 export interface TaskContractItem {
   commodity: string;
   amount: number;

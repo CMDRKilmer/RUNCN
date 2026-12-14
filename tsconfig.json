@@ -34,6 +34,7 @@
     "src/**/*.d.ts",
     "src/**/*.vue",
     "vite.config.mts",
-    "vite.content.config.mts"
+    "vite.content.config.mts",
+    "vitest.config.mts"
   ]
 }

@@ -1,4 +1,7 @@
 dist
+dist-firefox
+.tmp
+.worktrees
 public
 node_modules
 .gitignore
