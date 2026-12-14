@@ -264,6 +264,14 @@ function money(value?: number) {
     ? '未计价'
     : value.toLocaleString(undefined, { maximumFractionDigits: 2 });
 }
+function formatFuel(value: number) {
+  return value.toFixed(2);
+}
+function formatReactor(value: number) {
+  return Math.abs(value * 1000 - Math.round(value * 1000)) > 1e-6
+    ? value.toFixed(4)
+    : value.toFixed(3);
+}
 function exportResult() {
   if (result.value !== undefined) {
     downloadFile(result.value, 'prun-ftc-formula-result.json', true);
@@ -381,7 +389,7 @@ function exportResult() {
       ></div
     >
     <div :class="$style.hint"
-      >平衡方案扫描全部 STL 档位，有自然跃迁时同时扫描反应堆（FTL）档。燃料按 FIO
+      >平衡方案按 1% 精度扫描 STL 档位，有自然跃迁时按 1‰ 精度扫描反应堆（FTL）档。燃料按 FIO
       四市场均价计价；设了时间价值（&gt;0）时按燃料＋时间成本选优，否则取燃料与时间的平衡点。网关通行费另计。</div
     >
   </fieldset>
@@ -416,8 +424,8 @@ function exportResult() {
         ></thead
       ><tbody
         ><tr
-          ><td>{{ current.fuel }}</td
-          ><td>{{ current.reactorRelevant ? current.reactor.toFixed(4) : '不适用' }}</td
+          ><td>{{ formatFuel(current.fuel) }}</td
+          ><td>{{ current.reactorRelevant ? formatReactor(current.reactor) : '不适用' }}</td
           ><td>{{ duration(current.seconds) }}</td
           ><td>{{ current.stlFuel }} / {{ current.ftlFuel }}</td
           ><td>{{ current.stlRemaining }} / {{ current.ftlRemaining }}</td
@@ -437,7 +445,7 @@ function exportResult() {
         ><span>反应堆（FTL）档位</span
         ><select v-model.number="reactorFilter" :class="$style.select"
           ><option v-for="r in reactorChoices" :key="r" :value="r"
-            >{{ r.toFixed(4) }}{{ r === result.best.reactor ? '（推荐）' : '' }}</option
+            >{{ formatReactor(r) }}{{ r === result.best.reactor ? '（推荐）' : '' }}</option
           ></select
         ></label
       ><table :class="$style.table"
@@ -451,7 +459,7 @@ function exportResult() {
             :key="option.fuel"
             :class="[$style.row, option === current ? $style.best : undefined]"
             @click="selected = result.options.indexOf(option)"
-            ><td>{{ option.fuel }}</td
+            ><td>{{ formatFuel(option.fuel) }}</td
             ><td>{{ duration(option.seconds) }}</td
             ><td>{{ option.stlFuel }} / {{ option.ftlFuel }}</td
             ><td>{{ money(option.totalCost) }}</td

@@ -84,3 +84,13 @@ export function setFtcReactorUsage(routeKey: string, value: number) {
   }
   reactorUsages.value = { ...reactorUsages.value, [routeKey]: value };
 }
+
+// 清除某航线的 FTC 反应堆使用量（系内 / 纯网关航线不适用反应堆，避免写入默认占位值）。
+export function clearFtcReactorUsage(routeKey: string) {
+  if (reactorUsages.value[routeKey] === undefined) {
+    return;
+  }
+  const next = { ...reactorUsages.value };
+  delete next[routeKey];
+  reactorUsages.value = next;
+}

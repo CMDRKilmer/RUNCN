@@ -93,7 +93,8 @@ async function clickSliderMax(slider: Element) {
   );
 }
 
-const SLIDER_EPSILON = 0.01;
+// 略大于 0.5‰：兼容 min + k*0.001 网格的半步误差，同时严格区分相邻 1‰ 档位。
+export const SLIDER_EPSILON = 0.0006;
 // 轨道点击只能落到像素对应的档位，剩余偏差用方向键补齐；上限防止步长不整除时死循环。
 const MAX_ARROW_PRESSES = 20;
 
@@ -128,9 +129,12 @@ async function pressArrow(slider: Element, direction: number) {
   return getSliderValue(slider);
 }
 
-// 用方向键从当前值微调目标值。先按一次量出步长：步长跨过目标（或键事件不生效）就放弃，
-// 绝不来回拉锯——每次键盘事件在游戏里都触发一次服务器重算。
-async function nudgeSliderValue(slider: Element, value: number) {
+// 用方向键从当前值微调目标值。先按一次量出步长：跨过目标时留在更近的一侧并回报实测步长，
+// 避免因滑块步长大于 SLIDER_EPSILON 或起点非整步而误判失败、反复重试。
+async function nudgeSliderValue(
+  slider: Element,
+  value: number,
+): Promise<{ current: number; step?: number } | undefined> {
   let current = getSliderValue(slider);
   if (current === undefined) {
     return undefined;
@@ -138,27 +142,43 @@ async function nudgeSliderValue(slider: Element, value: number) {
   const direction = value > current ? 1 : -1;
   const next = await pressArrow(slider, direction);
   if (next === undefined || next === current) {
-    return current;
-  }
-  if ((value - next) * direction < 0) {
-    return next;
+    return { current };
   }
   const step = Math.abs(next - current);
+  if ((value - next) * direction < 0) {
+    if (Math.abs(current - value) < Math.abs(next - value)) {
+      const back = await pressArrow(slider, -direction);
+      return { current: back ?? next, step };
+    }
+    return { current: next, step };
+  }
+  const tolerance = Math.max(SLIDER_EPSILON, step / 2 + 1e-6);
   const remaining = Math.min(MAX_ARROW_PRESSES, Math.ceil(Math.abs(value - next) / step));
   current = next;
-  for (let i = 0; i < remaining && Math.abs(current - value) >= SLIDER_EPSILON; i++) {
+  for (let i = 0; i < remaining && Math.abs(current - value) >= tolerance; i++) {
     const after = await pressArrow(slider, direction);
-    if (after === undefined || after === current || (value - after) * direction < 0) {
-      return after ?? current;
+    if (after === undefined || after === current) {
+      return { current: after ?? current, step };
+    }
+    if ((value - after) * direction < 0) {
+      if (Math.abs(current - value) < Math.abs(after - value)) {
+        const back = await pressArrow(slider, -direction);
+        return { current: back ?? after, step };
+      }
+      return { current: after, step };
     }
     current = after;
   }
-  return current;
+  return { current, step };
 }
 
-// 写入滑块并返回实际读到的值（无法交互时 undefined）。
+// 写入滑块并返回实际读到的值与实测步长（无法交互时 undefined）。
 // 顺序：点击轨道定位 → 边界值用 Home/End 补齐 → 方向键消除剩余档位偏差。
-async function writeSliderValue(slider: Element, value: number, exactMaximum: boolean) {
+async function writeSliderValue(
+  slider: Element,
+  value: number,
+  exactMaximum: boolean,
+): Promise<{ current: number; step?: number } | undefined> {
   const range = getSliderRange(slider);
   if (!range) {
     return undefined;
@@ -175,7 +195,7 @@ async function writeSliderValue(slider: Element, value: number, exactMaximum: bo
     return undefined;
   }
   if (Math.abs(current - value) < SLIDER_EPSILON) {
-    return current;
+    return { current };
   }
   // 边界档：轨道端点点击常落在相邻档（窄轨道点最右端会得到 99%），Home/End 才是精确端值。
   const atMax = value >= range.max;
@@ -185,16 +205,19 @@ async function writeSliderValue(slider: Element, value: number, exactMaximum: bo
     if (handle !== undefined) {
       pressSliderKey(handle, atMax ? 'End' : 'Home', atMax ? 35 : 36);
       await sleep(0);
-      current = getSliderValue(slider);
-      if (current !== undefined && Math.abs(current - value) < SLIDER_EPSILON) {
-        return current;
+      const afterEdge = getSliderValue(slider);
+      if (afterEdge !== undefined) {
+        current = afterEdge;
+        if (Math.abs(current - value) < SLIDER_EPSILON) {
+          return { current };
+        }
       }
     }
   }
-  return (await nudgeSliderValue(slider, value)) ?? current;
+  return (await nudgeSliderValue(slider, value)) ?? { current };
 }
 
-// 设置 rc-slider 滑块的值并校验写入结果（容差 0.01）。
+// 设置 rc-slider 滑块的值并校验写入结果（默认容差 SLIDER_EPSILON，若实测步长更大则按半步容忍）。
 // 注意：滑块交互依赖 getBoundingClientRect，目标窗口不能处于 display:none
 // （矩形为 0 会导致百分比计算错误），查询引擎应把窗口移出屏幕而非隐藏。
 export async function setSliderValue(
@@ -205,8 +228,13 @@ export async function setSliderValue(
   if (slider.classList.contains('rc-slider-disabled')) {
     return false;
   }
-  const current = await writeSliderValue(slider, value, exactMaximum);
-  return current !== undefined && Math.abs(current - value) < SLIDER_EPSILON;
+  const result = await writeSliderValue(slider, value, exactMaximum);
+  if (result === undefined) {
+    return false;
+  }
+  const tolerance =
+    result.step !== undefined ? Math.max(SLIDER_EPSILON, result.step / 2 + 1e-6) : SLIDER_EPSILON;
+  return Math.abs(result.current - value) <= tolerance;
 }
 
 // 读取滑块当前值。

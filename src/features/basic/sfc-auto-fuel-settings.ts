@@ -7,6 +7,7 @@ import {
   isTileReserved,
   setSliderValue,
   getSliderValue,
+  SLIDER_EPSILON,
 } from '@src/infrastructure/prun-ui/utils/set-slider-value';
 import { shipsStore } from '@src/infrastructure/prun-api/data/ships';
 import { blueprintsStore } from '@src/infrastructure/prun-api/data/blueprints';
@@ -98,8 +99,8 @@ async function configureSlider(tile: PrunTile, slider: Element) {
   if (isTileReserved(tile.anchor)) {
     return;
   }
-  // React 已重建/卸载的旧节点：跳过（避免对 detached 元素重复点击）。
-  if (!slider.isConnected) {
+  // React 已重建/卸载的旧节点或禁用滑块（如纯网关航线的反应堆滑块）：直接跳过，不重试。
+  if (!slider.isConnected || slider.classList.contains('rc-slider-disabled')) {
     return;
   }
   // 星系内飞行时“反应堆使用量”不是轨道条（显示为 --），不会触发写入；燃料消耗仍会调整。
@@ -121,7 +122,7 @@ async function configureSlider(tile: PrunTile, slider: Element) {
 
   // 滑块已是目标值：无需点击（避免重复触发游戏重算/确认弹窗），直接标记已配置。
   const current = getSliderValue(slider);
-  if (current !== undefined && Math.abs(current - value) < 0.01) {
+  if (current !== undefined && Math.abs(current - value) < SLIDER_EPSILON) {
     labelMap.set(label, 'done');
     console.log(`[sfc-auto-fuel-settings] ${label} 已是目标值 ${value}`);
     return;
