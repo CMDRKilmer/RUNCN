@@ -54,6 +54,9 @@ export function calculateFormulaOptions(
       input.gatewayConnections.length > 0
         ? gatewayRouteAvailable(request, blueprint, input)
         : undefined,
+    minimumCache: new Map(),
+    vectorCache: new Map(),
+    departureDistanceCache: new Map(),
   };
   const natural = route.some(x => x.gate === undefined);
   const fuelGrid = optimize
