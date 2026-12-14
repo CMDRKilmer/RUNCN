@@ -39,6 +39,14 @@ interface ShowBufferOptions {
   autoSubmit?: boolean;
   autoClose?: boolean;
   closeWhen?: Ref<boolean>;
+  /**
+   * 窗口建好后强制设成这个尺寸。
+   *
+   * 命令由本函数代填时，游戏的「新建空窗口」会先按屏幕空位给一个大尺寸，
+   * 之后 tiles.ts 的默认尺寸又因为磁贴已经激活过而不再介入，结果窗口尺寸
+   * 跟玩家手敲同一条命令开出来的不一样。需要与手敲一致时显式传尺寸。
+   */
+  size?: [number, number];
 }
 
 export async function showBuffer(command: string, options?: ShowBufferOptions) {
@@ -200,6 +208,14 @@ async function processWindow(window: HTMLDivElement, command: string, options?: 
   ]);
   if (!options?.autoClose) {
     window.classList.remove(css.hidden);
+    // 尺寸放在解除隐藏之后：窗口隐藏期间游戏不排版，此时设的尺寸会被
+    // 解除隐藏时的那次排版按「新建窗口」默认尺寸覆盖掉。
+    if (options?.size && id) {
+      await new Promise<void>(resolve => {
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+      });
+      setBufferSize(id, options.size[0], options.size[1]);
+    }
     return;
   }
   void closeWhenDone(window, options);
