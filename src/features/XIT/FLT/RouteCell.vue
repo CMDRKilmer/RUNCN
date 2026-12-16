@@ -35,15 +35,13 @@ const rteCommand = computed(() => {
 </template>
 
 <style module>
-/* 航线名在固定 96px 列内与右侧旋转图标同行，自身单行省略，避免折行把行高撑破 28px。 */
+/* 航线名紧贴左侧旋转图标单行显示，避免折行把行高撑破 28px。 */
 .pending,
 .route {
   display: block;
-  flex: 1 1 auto;
+  flex: 0 1 auto;
   min-width: 0;
-  overflow: hidden;
   white-space: nowrap;
-  text-overflow: ellipsis;
   line-height: 1;
 }
 

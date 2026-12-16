@@ -213,7 +213,6 @@ function onFuel(registration: string) {
         </div>
 
         <div :class="[$style.bodyCell, $style.colRoute]">
-          <RouteCell :ship-id="x.ship.id" />
           <svg
             v-if="x.assigned"
             :class="$style.routeSpin"
@@ -232,6 +231,7 @@ function onFuel(registration: string) {
               <path :class="$style.routeSpinWing" d="M16.4 3.4 L10.7 0.4 L10.7 6.4 Z" />
             </g>
           </svg>
+          <RouteCell :ship-id="x.ship.id" />
         </div>
 
         <div :class="[$style.bodyCell, $style.cargoCombinedCell]">
@@ -335,18 +335,16 @@ function onFuel(registration: string) {
   width: 100%;
   border-bottom: 1px solid #2b485a;
   container-type: inline-size;
-  /* 舰名列按最长舰名自适应（右侧额外留白），窗口过窄时才收缩省略；
-     其余弹性列用 minmax(最小宽度, Nfr) 按比例分配剩余空间。
+  /* 舰名列与航线列均按最长内容自适应宽度（右侧预留余白），不被压成省略号；
+     货物与位置列用 minmax(最小宽度, Nfr) 按比例分配剩余空间。
      状态图标已并入位置列内（图标 12px + 间隔 3px + 星球号）。
-     **航线列固定 96px**：含航线名 + 3px 间隔 + 22px 旋转图标 + 左右 6px 内边距，
-     超长航线名在列内单行省略，不随窗口拉伸挤占其它列。
      **ETA 列固定 82px 不参与比例分配**：停靠时放三个 20px 动作按钮（3×20 + 2×4
      间距 = 68px），加左右 6px 内边距 12px、再留 2px 左侧余量；小于 80px 时按钮
      会溢出到位置列右边缘被遮住。
      **燃料列固定 46px**：游戏原生 .ShipFuel__container 宽度写死 34px，列宽再大
      也只会留右侧空白、再小则把条压短；46px = 34 条 + 左右各 6px 内边距，正好贴合。 */
   grid-template-columns:
-    minmax(54px, max-content) 96px minmax(42px, 0.9fr)
+    max-content max-content minmax(42px, 0.9fr)
     minmax(72px, 1fr) 82px 46px;
 }
 
@@ -464,11 +462,12 @@ function onFuel(registration: string) {
   text-overflow: ellipsis;
 }
 
-/* 航线列固定 96px：航线名自身单行省略，右侧放 22px 旋转图标；单元格不设
-   overflow: hidden，避免裁掉旋转图标的原生 data-tooltip。 */
+/* 航线列按内容宽度自适应：旋转图标在航线名左侧紧贴，右侧留 8px 余白；
+   单元格不设 overflow: hidden，避免裁掉旋转图标的原生 data-tooltip。 */
 .colRoute {
   min-width: 0;
   gap: 3px;
+  padding-right: 8px;
 }
 
 .colFuel {
@@ -570,7 +569,7 @@ function onFuel(registration: string) {
   vertical-align: middle;
 }
 
-/* 航线列右侧的旋转箭头圆圈：飞行中整枚图标绕圆心顺时针转，停靠时原地停住。
+/* 航线名左侧的旋转箭头圆圈：飞行中整枚图标绕圆心顺时针转，停靠时原地停住。
    角度由脚本改写 <g> 的 transform 呈现属性（见 script），不走 CSS 合成动画。
    点击打开游戏原生 RTE <船注册号>（玩家点击触发，不做任何自动请求）。
    颜色一律走主题令牌，不写字面色（组件里的字面色会被主题引擎按皮肤重映射）。 */
@@ -578,8 +577,6 @@ function onFuel(registration: string) {
   display: block;
   width: 22px;
   height: 22px;
-  /* 贴航线列最右侧：auto 吃掉航线名右侧剩余空间，图标始终右对齐。 */
-  margin-left: auto;
   flex: none;
   cursor: pointer;
 }
