@@ -152,6 +152,8 @@ async function onUnload() {
 .timeColumn {
   display: flex;
   flex-direction: column;
+  /* 行距收到 1（11px/行），两行合计 22px，配合单元格 3px 上下内边距正好 28px 行高。 */
+  line-height: 1;
 }
 
 .actions {

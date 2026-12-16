@@ -2,8 +2,9 @@
 import { computed } from 'vue';
 import { shipsStore } from '@src/infrastructure/prun-api/data/ships';
 import { flightsStore } from '@src/infrastructure/prun-api/data/flights';
+import { sitesStore } from '@src/infrastructure/prun-api/data/sites';
 import { showBuffer } from '@src/infrastructure/prun-ui/buffers';
-import BaseAlias from '@src/components/BaseAlias.vue';
+import { getBaseAlias } from '@src/core/base-aliases';
 import {
   getEntityNaturalIdFromAddress,
   getLocationLineFromAddress,
@@ -72,10 +73,18 @@ const posData = computed(() => {
   } else if (!naturalId) {
     name = '';
   } else {
-    name = `${naturalId} ${isOrbit ? '(环绕轨道)' : '(着陆)'}`;
+    // 只标「轨道」这个例外：着陆是常态，位置列左侧的状态箭头（LANDING ↓ / 停靠 ⦥）
+    // 已经表达了飞行阶段，再写一遍 (着陆) 只会撑宽列。轨道上的船必须提醒 —— 停靠时
+    // 箭头是 ⦥，不区分表面与轨道，这是唯一只有文字能说明的情况。
+    name = isOrbit ? `${naturalId} 轨道` : naturalId;
   }
+  // 基地别名：位置列把「星球编码」与「别名」拆成两行显示，所以这里只取纯文字，
+  // 不套 BaseAlias 的「（…）」括号 —— 括号是行内后缀用的，分行后就是多余的字符。
+  const site = sitesStore.getByPlanetNaturalId(naturalId);
+  const alias = site ? getBaseAlias(site.siteId) : undefined;
   return {
     name,
+    alias,
     command: naturalId ? `${prefix} ${naturalId}` : '',
     naturalId,
   };
@@ -87,16 +96,51 @@ const posData = computed(() => {
     v-if="posData.command"
     :class="[
       C.Link.link,
+      $style.cell,
       { [$style.destination]: props.mode === 'destination' },
       { [$style.alwaysHighlight]: props.mode === 'location' },
     ]"
     @click.stop="showBuffer(posData.command)">
-    {{ posData.name }}
-    <BaseAlias :natural-id="posData.naturalId" />
+    <span :class="$style.primary">{{ posData.name }}</span>
+    <!-- 别名单独一行，不加括号：两行各 11px、合计 22px，配单元格 3px 内边距正好 28px。 -->
+    <span v-if="posData.alias" :class="$style.alias">{{ posData.alias }}</span>
   </span>
 </template>
 
 <style module>
+/* 位置列两行：星球编码 / 基地别名。line-height 1（11px/行）保证两行合计 22px，
+   加 bodyCell 上下 3px 内边距正好 28px，不改变行高。 */
+.cell {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: flex-start;
+  line-height: 1;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.primary,
+.alias {
+  overflow: hidden;
+  max-width: 100%;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+/* 主行（星球/空间站编码）加粗突出，与次要的别名拉开层级。 */
+.primary {
+  font-weight: bold;
+}
+
+/* 别名弱化：字号比星球编码小一档（10px）、灰色、降低不透明度，形成主次层级。
+   line-height 取 1.1（10×1.1=11px）让两行合计仍 22px，行高维持 28px 不抖。 */
+.alias {
+  color: #888;
+  font-size: 10px;
+  line-height: 1.1;
+  opacity: 0.85;
+}
+
 /* 目的地列文字常亮黄色 */
 .destination {
   color: #f7a600;
