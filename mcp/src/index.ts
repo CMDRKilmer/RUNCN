@@ -61,11 +61,16 @@ async function main(): Promise<void> {
     void shutdown('SIGTERM');
   });
 
-  transport.onclose = () => {
-    void shutdown('stdin closed');
-  };
-
   await mcpServer.connect(transport);
+  mcpServer.server.onclose = () => {
+    void shutdown('transport closed');
+  };
+  process.stdin.once('end', () => {
+    void shutdown('stdin ended');
+  });
+  process.stdin.once('close', () => {
+    void shutdown('stdin closed');
+  });
   console.error('[refined-prun-mcp] MCP stdio server ready.');
 }
 

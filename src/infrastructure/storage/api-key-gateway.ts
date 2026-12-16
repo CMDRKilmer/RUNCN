@@ -353,7 +353,11 @@ export function createApiKeyGateway(
       if (port === null) {
         return false;
       }
-      port.postMessage(payload);
+      try {
+        port.postMessage(payload);
+      } catch {
+        return false;
+      }
       return true;
     },
     onMessage: (handler: (data: Record<string, unknown>) => void) => {

@@ -1115,6 +1115,12 @@ export function createFleetActionTools(): McpToolDefinition[] {
           if (highPriceWarning !== undefined) {
             warnings.push(highPriceWarning);
           }
+          const previewUnknownItems = pricing.items.filter(x => x.premiumPercent === null);
+          if (previewUnknownItems.length > 0) {
+            warnings.push(
+              `以下物料缺少当前卖价或参考均价，无法评估溢价：${previewUnknownItems.map(x => x.ticker).join('、')}。`,
+            );
+          }
           stagedDispatch.value = { pkg: packageData };
           await showBuffer('XIT FLEETACT');
           return sanitizeJson({
@@ -1135,15 +1141,23 @@ export function createFleetActionTools(): McpToolDefinition[] {
         }
 
         // Mode === 'execute' (allowWrite already enforced above).
-        if (pricing.requiresPriceConfirmation && !confirmHighPrice) {
+        const unknownPriceItems = pricing.items.filter(x => x.premiumPercent === null);
+        if (
+          (pricing.requiresPriceConfirmation || unknownPriceItems.length > 0) &&
+          !confirmHighPrice
+        ) {
+          const isHigh = pricing.requiresPriceConfirmation;
           throw new McpBridgeError(
-            'PRICE_TOO_HIGH',
-            '部分补给物料当前价格高于均价过多，请向用户汇报数量、单价、总价并确认后再继续购买或修改 RT',
+            isHigh ? 'PRICE_TOO_HIGH' : 'PRICE_UNKNOWN',
+            isHigh
+              ? '部分补给物料当前价格高于均价过多，请向用户汇报数量、单价、总价并确认后再继续购买或修改 RT'
+              : '部分补给物料缺少当前卖价或参考均价，无法评估溢价幅度，请向用户确认后再继续购买或修改 RT',
             {
               currency: pricing.currency,
               highPriceThresholdPercent: pricing.highPriceThresholdPercent,
               totalEstimatedCost: pricing.totalEstimatedCost,
               highPriceItems: pricing.highPriceItems,
+              unknownPriceItems,
               items: pricing.items,
             },
           );
