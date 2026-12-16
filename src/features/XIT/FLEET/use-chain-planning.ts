@@ -13,7 +13,7 @@ import {
 } from './chain-allocation';
 import { estimateChainFlightTimes, type ChainFlightEstimate } from './chain-flight-time';
 import { legLoadWeight } from './native-route-plan';
-import type { ChainPlannerBase, ChainPlan } from './chain-types';
+import type { ChainPlannerBase, ChainPlan, ChainWaypointSortMode } from './chain-types';
 import type { DispatchShip } from './utils';
 import { fitTargetDays, getSuppliesCap } from '@src/features/XIT/FLEET/supplies-cap';
 import { shipLabel, formatFlightDuration } from './chain-format';
@@ -29,6 +29,7 @@ export function useChainPlanning(input: {
   ships: () => DispatchShip[];
   bases: () => ChainPlannerBase[];
   manualBaseOrder?: () => boolean;
+  waypointSortMode?: () => ChainWaypointSortMode;
   maxSupplyDays?: () => number | undefined;
 }) {
   const selectedShips = computed(input.ships);
@@ -75,6 +76,7 @@ export function useChainPlanning(input: {
     return splitChainPlanAcrossShips(plan, selectedShips.value, bases, arrivalHours, ranges, {
       includeEmptyPlans: true,
       manualBaseOrder: input.manualBaseOrder?.(),
+      waypointSortMode: input.waypointSortMode?.(),
     });
   }
 
@@ -176,6 +178,7 @@ export function useChainPlanning(input: {
       originNaturalId: planOrigin.value,
       capacity,
       manualBaseOrder: input.manualBaseOrder?.(),
+      waypointSortMode: input.waypointSortMode?.(),
       // The combined plan preserves stops supplied by any origin; subplans check actual stock.
       originStock: combinedOriginStock.value,
       arrivalHoursByNaturalId: arrivalHours,

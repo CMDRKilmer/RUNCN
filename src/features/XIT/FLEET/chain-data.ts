@@ -7,16 +7,29 @@ import {
 } from '@src/features/XIT/FLEET/supplies-cap';
 import { comparePlanets } from '@src/core/game-lookups';
 import { getBaseStorageAnalysis } from '@src/core/storage-analysis';
+import { findFlightRoute } from '@src/core/flight/route';
 import { materialsStore } from '@src/infrastructure/prun-api/data/materials';
 import { productionStore } from '@src/infrastructure/prun-api/data/production';
-import { gameNow } from '@src/infrastructure/fio/orbit';
-import { getEntityNaturalIdFromAddress } from '@src/infrastructure/prun-api/data/addresses';
+import { gameNow, getStationSystem } from '@src/infrastructure/fio/orbit';
+import { routesStore } from '@src/infrastructure/fio/routes';
+import {
+  getEntityNaturalIdFromAddress,
+  getSystemLineFromAddress,
+} from '@src/infrastructure/prun-api/data/addresses';
 import { sitesStore } from '@src/infrastructure/prun-api/data/sites';
 import { storagesStore } from '@src/infrastructure/prun-api/data/storage';
+import { starsStore, getStarNaturalId } from '@src/infrastructure/prun-api/data/stars';
+import { stationsStore } from '@src/infrastructure/prun-api/data/stations';
+import { exchangesStore } from '@src/infrastructure/prun-api/data/exchanges';
 import { cxobStore } from '@src/infrastructure/prun-api/data/cxob';
 import { combinedBaseBill } from '@src/features/XIT/FLEET/utils';
 import { cycleDelivery, MIN_LOOP_SUPPLY_DAYS } from './native-route-loop';
-import type { ChainPlannerBase, ChainCapacity } from './chain-types';
+import type {
+  ChainPlannerBase,
+  ChainCapacity,
+  ChainWaypointSortMode,
+  RouteLegCost,
+} from './chain-types';
 import type { ChainPlanningSnapshot, ChainPlanningBase } from './chain-plan-core';
 
 export type ChainRouteInput = {
@@ -24,6 +37,7 @@ export type ChainRouteInput = {
   capacity: ChainCapacity;
   bases: ChainPlannerBase[];
   manualBaseOrder?: boolean;
+  waypointSortMode?: ChainWaypointSortMode;
   // 出发地空间站仓库库存（ticker → 数量），用于以「取货」补足组内产出的缺口。
   originStock?: Record<string, number>;
   // 组内产出 ticker 集合（多船分段时传全局集合，跨段产物在任何段都不纳入采购）。
@@ -268,6 +282,163 @@ export function loopBurnBill(burn: BurnValues, days: number): Record<string, num
   return bill;
 }
 
+function resolveLocationSystem(naturalId: string, address?: PrunApi.Address): string | undefined {
+  const fromAddress = getSystemLineFromAddress(address)?.entity.naturalId;
+  if (fromAddress !== undefined && fromAddress !== '') {
+    return fromAddress.toUpperCase();
+  }
+  const trimmed = naturalId.trim();
+  const upper = trimmed.toUpperCase();
+  if (upper === '') {
+    return undefined;
+  }
+  const star = starsStore.getByNaturalId?.(upper);
+  if (star !== undefined) {
+    return getStarNaturalId(star).toUpperCase();
+  }
+  const bundledStation = getStationSystem(upper);
+  if (bundledStation !== undefined && bundledStation !== '') {
+    return bundledStation.toUpperCase();
+  }
+  const station = stationsStore.getByNaturalId(upper);
+  const stationSystem = getSystemLineFromAddress(station?.address)?.entity.naturalId;
+  if (stationSystem !== undefined && stationSystem !== '') {
+    return stationSystem.toUpperCase();
+  }
+  const exchange = exchangesStore.getByCode?.(upper) ?? exchangesStore.getByNaturalId(upper);
+  const exchangeSystem = getSystemLineFromAddress(exchange?.address)?.entity.naturalId;
+  if (exchangeSystem !== undefined && exchangeSystem !== '') {
+    return exchangeSystem.toUpperCase();
+  }
+  const byPlanet = starsStore.getByPlanetNaturalId?.(trimmed);
+  if (byPlanet !== undefined) {
+    return getStarNaturalId(byPlanet).toUpperCase();
+  }
+  const planetMatch = /^([A-Za-z]{2}-\d{3})[a-z]$/.exec(trimmed);
+  if (planetMatch !== null) {
+    return planetMatch[1]!.toUpperCase();
+  }
+  if (/^[A-Z]{2}-\d{3}$/.test(upper)) {
+    return upper;
+  }
+  return undefined;
+}
+
+function collectDistanceSnapshot(
+  originNaturalId: string,
+  bases: readonly ChainPlannerBase[],
+): {
+  originSystem?: string;
+  baseSystems: Record<string, string>;
+  routeCosts: Record<string, Record<string, RouteLegCost>>;
+} {
+  const originSystem = resolveLocationSystem(originNaturalId);
+  const baseSystems: Record<string, string> = {};
+  const uniqueSet = new Set<string>();
+  if (originSystem !== undefined) {
+    uniqueSet.add(originSystem);
+  }
+  for (const base of bases) {
+    const sys = resolveLocationSystem(base.naturalId, base.site.address);
+    if (sys !== undefined) {
+      baseSystems[base.naturalId] = sys;
+      uniqueSet.add(sys);
+    }
+  }
+  const uniqueSystems = [...uniqueSet];
+  const routeCosts: Record<string, Record<string, RouteLegCost>> = {};
+  if (uniqueSystems.length < 2) {
+    return { originSystem, baseSystems, routeCosts };
+  }
+
+  const stars = (starsStore.all.value ?? []).flatMap(x => {
+    const naturalId = (
+      getSystemLineFromAddress(x.address)?.entity.naturalId ?? getStarNaturalId(x)
+    ).toUpperCase();
+    if (naturalId === '') {
+      return [];
+    }
+    return [
+      {
+        naturalId,
+        systemId: x.systemId,
+        position: { ...x.position },
+        connections: [...x.connections],
+      },
+    ];
+  });
+  const starPositions = new Map(stars.map(x => [x.naturalId, x.position] as const));
+  const activeGateways = new Map(
+    routesStore
+      .getAllGateways()
+      .filter(x => x.operational)
+      .map(x => [x.naturalId, x] as const),
+  );
+  const gatewayLegs = routesStore.getGatewayConnections().flatMap(x => {
+    const hasGateIds = x.fromGatewayId !== undefined && x.toGatewayId !== undefined;
+    if (
+      hasGateIds &&
+      (!activeGateways.has(x.fromGatewayId!) || !activeGateways.has(x.toGatewayId!))
+    ) {
+      return [];
+    }
+    const from = x.fromSystem.toUpperCase();
+    const to = x.toSystem.toUpperCase();
+    return [
+      { from, to, gate: true },
+      { from: to, to: from, gate: true },
+    ];
+  });
+
+  const recordCost = (a: string, b: string, cost: RouteLegCost) => {
+    let mapA = routeCosts[a];
+    if (mapA === undefined) {
+      mapA = {};
+      routeCosts[a] = mapA;
+    }
+    mapA[b] = cost;
+    let mapB = routeCosts[b];
+    if (mapB === undefined) {
+      mapB = {};
+      routeCosts[b] = mapB;
+    }
+    mapB[a] = cost;
+  };
+
+  for (let i = 0; i < uniqueSystems.length; i++) {
+    for (let j = i + 1; j < uniqueSystems.length; j++) {
+      const a = uniqueSystems[i]!;
+      const b = uniqueSystems[j]!;
+      let cost: RouteLegCost | undefined;
+      if (stars.length > 0) {
+        const legs = findFlightRoute(stars, gatewayLegs, a, b, 'LEAST_JUMPS');
+        if (legs !== undefined) {
+          let distance = 0;
+          for (const leg of legs) {
+            const pa = starPositions.get(leg.from);
+            const pb = starPositions.get(leg.to);
+            if (pa !== undefined && pb !== undefined) {
+              distance += Math.hypot(pa.x - pb.x, pa.y - pb.y, pa.z - pb.z) / 12;
+            }
+          }
+          cost = { hops: legs.length, distance };
+        }
+      }
+      if (cost === undefined) {
+        const path = routesStore.findShortestPath(a, b);
+        if (path !== undefined) {
+          cost = { hops: Math.max(0, path.length - 1), distance: 0 };
+        }
+      }
+      if (cost !== undefined) {
+        recordCost(a, b, cost);
+      }
+    }
+  }
+
+  return { originSystem, baseSystems, routeCosts };
+}
+
 export function collectChainPlanningSnapshot(
   input: ChainRouteInput,
 ): ChainPlanningSnapshot | undefined {
@@ -369,6 +540,10 @@ export function collectChainPlanningSnapshot(
     }
     planetRanks[orderedIds[i]] = rank;
   }
+  const distanceSnapshot =
+    !input.manualBaseOrder && input.waypointSortMode === 'distance'
+      ? collectDistanceSnapshot(input.originNaturalId, input.bases)
+      : undefined;
   return {
     originNaturalId: input.originNaturalId,
     capacity: { ...input.capacity },
@@ -377,6 +552,10 @@ export function collectChainPlanningSnapshot(
     materials,
     planetRanks,
     manualBaseOrder: input.manualBaseOrder,
+    waypointSortMode: input.waypointSortMode,
+    originSystem: distanceSnapshot?.originSystem,
+    baseSystems: distanceSnapshot?.baseSystems,
+    routeCosts: distanceSnapshot?.routeCosts,
     originStock: { ...input.originStock },
     purchaseStock,
     groupProducedTickers:

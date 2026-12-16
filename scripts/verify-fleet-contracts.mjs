@@ -18,6 +18,7 @@ const {
   userDataStore,
   sitesStore,
   shipsStore,
+  starsStore,
   flightsStore,
   windows,
   estimation,
@@ -104,10 +105,15 @@ async function check(name, fn) {
     analyses: {},
     materials: {},
     stations: {},
+    stationSystems: {},
     exchanges: {},
     warehouses: {},
     addresses: {},
+    gateways: [],
+    gatewayConnections: [],
+    shortestPaths: {},
   });
+  starsStore.all.value = [];
   storage.clear();
   windows.length = 0;
   estimation.calls = [];
@@ -4214,5 +4220,167 @@ await check('RT writer reads the route back before resending appends after a tim
   dispatchForce({ type: 'SHIP_ROUTES_ROUTE', data: structuredClone(route) });
   assert.equal((await written).routeId, 'r13');
 });
+
+await check('waypointSortMode switches between production chain and shortest-loop distance', () => {
+  // Two branches: O - E1 - E2 and O - W1.
+  // Chain: B_E1 -> B_W1 (FE) -> B_E2 (DW) zigzags across O (8 hops in chain mode).
+  // Shortest loop visits E1 -> E2 -> W1 (6 hops, skipping W1 -> E2).
+  starsStore.all.value = [
+    { systemId: 'O', position: { x: 0, y: 0, z: 0 }, connections: ['E1', 'W1'] },
+    { systemId: 'E1', position: { x: 12, y: 0, z: 0 }, connections: ['O', 'E2'] },
+    { systemId: 'E2', position: { x: 24, y: 0, z: 0 }, connections: ['E1'] },
+    { systemId: 'W1', position: { x: -12, y: 0, z: 0 }, connections: ['O'] },
+  ];
+  fixture.stationSystems.CX = 'O';
+  const makeBase = (id, systemId, burn, bill, products = []) => {
+    const site = { siteId: id, address: { id, systemId } };
+    sitesStore.all.value.push(site);
+    fixture.burns[id] = { burn };
+    fixture.bills[id] = bill;
+    fixture.products[id] = products;
+    return { siteId: id, naturalId: id, planetName: id, site, config: { days: 5, cxBuy: true } };
+  };
+  const group = [
+    makeBase(
+      'B_E2',
+      'E2',
+      {
+        RAT: { input: 1, output: 0, workforce: 0, inventory: 0, daysLeft: 1 },
+        DW: { input: 2, output: 0, workforce: 0, inventory: 0, daysLeft: 1 },
+      },
+      { RAT: 5, DW: 10 },
+    ),
+    makeBase(
+      'B_W1',
+      'W1',
+      {
+        RAT: { input: 1, output: 0, workforce: 0, inventory: 0, daysLeft: 1 },
+        FE: { input: 2, output: 0, workforce: 0, inventory: 0, daysLeft: 1 },
+        DW: { input: 0, output: 4, workforce: 0, inventory: 20, daysLeft: 1000 },
+      },
+      { RAT: 5, FE: 10 },
+      ['DW'],
+    ),
+    makeBase(
+      'B_E1',
+      'E1',
+      {
+        RAT: { input: 1, output: 0, workforce: 0, inventory: 0, daysLeft: 1 },
+        FE: { input: 0, output: 4, workforce: 0, inventory: 20, daysLeft: 1000 },
+      },
+      { RAT: 5 },
+      ['FE'],
+    ),
+  ];
+
+  // Chain mode strictly follows B_E1 -> B_W1 -> B_E2 (8 hops, 0 ignored edges).
+  const chainPlan = planChainRoute({
+    originNaturalId: 'CX',
+    capacity,
+    bases: group,
+    waypointSortMode: 'chain',
+  });
+  assert.deepEqual(
+    chainPlan.stops.map(s => s.naturalId),
+    ['B_E1', 'B_W1', 'B_E2'],
+  );
+
+  // Distance mode picks the 6-hop loop B_E1 -> B_E2 -> B_W1, ignoring W1 -> E2.
+  const distPlan = planChainRoute({
+    originNaturalId: 'CX',
+    capacity,
+    bases: group,
+    waypointSortMode: 'distance',
+  });
+  assert.deepEqual(
+    distPlan.stops.map(s => s.naturalId),
+    ['B_E1', 'B_E2', 'B_W1'],
+  );
+  assert.equal(
+    distPlan.warnings.some(w => w.includes('已忽略 1 条链上输送')),
+    true,
+  );
+});
+
+await check(
+  'distance sort uses operational gateways with starsStore and falls back offline',
+  () => {
+    // Natural graph: O - A - B - C and O - X - D.
+    starsStore.all.value = [
+      { systemId: 'O', position: { x: 0, y: 0, z: 0 }, connections: ['A', 'X'] },
+      { systemId: 'A', position: { x: 12, y: 0, z: 0 }, connections: ['O', 'B'] },
+      { systemId: 'B', position: { x: 24, y: 0, z: 0 }, connections: ['A', 'C'] },
+      { systemId: 'C', position: { x: 36, y: 0, z: 0 }, connections: ['B'] },
+      { systemId: 'X', position: { x: -12, y: 0, z: 0 }, connections: ['O', 'D'] },
+      { systemId: 'D', position: { x: -24, y: 0, z: 0 }, connections: ['X'] },
+    ];
+    fixture.stationSystems.CX = 'O';
+    const makeBase = (id, systemId) => {
+      const site = { siteId: id, address: { id, systemId } };
+      sitesStore.all.value.push(site);
+      fixture.burns[id] = {
+        burn: { RAT: { input: 1, output: 0, workforce: 0, inventory: 0, daysLeft: 1 } },
+      };
+      fixture.bills[id] = { RAT: 5 };
+      return { siteId: id, naturalId: id, planetName: id, site, config: { days: 5, cxBuy: true } };
+    };
+    const group = [makeBase('BASE_D', 'D'), makeBase('BASE_C', 'C'), makeBase('BASE_B', 'B')];
+
+    // Without gateways: O->B(2)->C(1)->D(5)->O(2) = 10 hops (B before C before D).
+    const naturalPlan = planChainRoute({
+      originNaturalId: 'CX',
+      capacity,
+      bases: group,
+      waypointSortMode: 'distance',
+    });
+    assert.deepEqual(
+      naturalPlan.stops.map(s => s.naturalId),
+      ['BASE_B', 'BASE_C', 'BASE_D'],
+    );
+
+    // Operational gateways O<->C and B<->D make O->C(1)->B(1)->D(1)->O(2) = 5 hops optimal.
+    fixture.gateways = [
+      { naturalId: 'G_O', systemId: 'O', operational: true },
+      { naturalId: 'G_C', systemId: 'C', operational: true },
+      { naturalId: 'G_B', systemId: 'B', operational: true },
+      { naturalId: 'G_D', systemId: 'D', operational: true },
+    ];
+    fixture.gatewayConnections = [
+      { fromSystem: 'O', toSystem: 'C', fromGatewayId: 'G_O', toGatewayId: 'G_C', seen: 1 },
+      { fromSystem: 'B', toSystem: 'D', fromGatewayId: 'G_B', toGatewayId: 'G_D', seen: 1 },
+    ];
+    const gwPlan = planChainRoute({
+      originNaturalId: 'CX',
+      capacity,
+      bases: group,
+      waypointSortMode: 'distance',
+    });
+    assert.deepEqual(
+      gwPlan.stops.map(s => s.naturalId),
+      ['BASE_C', 'BASE_B', 'BASE_D'],
+    );
+
+    // Without starsStore loaded, fallback uses routesStore.findShortestPath.
+    starsStore.all.value = [];
+    fixture.shortestPaths = {
+      'O|B': ['O', 'A', 'B'],
+      'O|C': ['O', 'C'],
+      'O|D': ['O', 'X', 'D'],
+      'B|C': ['B', 'C'],
+      'B|D': ['B', 'D'],
+      'C|D': ['C', 'B', 'D'],
+    };
+    const offlinePlan = planChainRoute({
+      originNaturalId: 'CX',
+      capacity,
+      bases: group,
+      waypointSortMode: 'distance',
+    });
+    assert.deepEqual(
+      offlinePlan.stops.map(s => s.naturalId),
+      ['BASE_C', 'BASE_B', 'BASE_D'],
+    );
+  },
+);
 
 console.log(`PASS ${passes}/${passes}`);

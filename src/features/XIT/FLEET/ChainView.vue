@@ -11,7 +11,12 @@ import { useChainPlanning } from './use-chain-planning';
 import { useChainLoopPlanning } from './use-chain-loop-planning';
 import { shipLabel, formatFlightDuration } from './chain-format';
 import type { ShipChainPlan } from './chain-allocation';
-import type { ChainPlannerBase, ChainPlan, ChainStopPlan } from './chain-types';
+import type {
+  ChainPlannerBase,
+  ChainPlan,
+  ChainStopPlan,
+  ChainWaypointSortMode,
+} from './chain-types';
 import {
   chainShipFirstRefill,
   chainShipFuelCaps,
@@ -112,6 +117,11 @@ const chainShipIds = useTileState<string[] | undefined>('chainShipIds', undefine
 // 分组内勾选参与的基地：undefined = 默认全选。
 const chainBaseIds = useTileState<string[] | undefined>('chainBaseIds', undefined);
 const manualWaypointIds = useTileState<string[] | undefined>('chainWaypointOrder', undefined);
+const waypointSortMode = useTileState<ChainWaypointSortMode>('chainWaypointSortMode', 'chain');
+function setWaypointSortMode(mode: ChainWaypointSortMode) {
+  waypointSortMode.value = mode;
+  manualWaypointIds.value = undefined;
+}
 // 循环模式（原生 RT Loop，v1 仅单船）：开启后按飞行周期重算运量，生成时打开游戏 Loop。
 const chainLoopMode = useTileState<boolean>('chainLoopMode', false);
 const allowPartialCargo = useTileState<boolean>('chainAllowPartialCargo', false);
@@ -262,6 +272,7 @@ const {
   ships: () => selectedShips.value,
   bases: () => selectedBases.value,
   manualBaseOrder: () => manualWaypointIds.value !== undefined,
+  waypointSortMode: () => waypointSortMode.value,
   maxSupplyDays: () => chainSupplyDays.value,
 });
 
@@ -297,6 +308,7 @@ const {
   ship: () => loopShip.value,
   bases: () => selectedBases.value,
   manualBaseOrder: () => manualWaypointIds.value !== undefined,
+  waypointSortMode: () => waypointSortMode.value,
   enabled: () => chainLoopMode.value && loopShip.value !== undefined,
 });
 const waypointBases = computed({
@@ -1922,9 +1934,33 @@ function flightTotalText(shipId: string): string {
           </div>
         </div>
 
-        <!-- 航点拖拽顺序 -->
+        <!-- 航点顺序与拖拽 -->
         <div v-if="waypointBases.length > 1" :class="$style.waypointOrder">
           <span :class="$style.pickerLabel">航点</span>
+          <div :class="$style.waypointSortToggle" role="group" aria-label="航点排序方式">
+            <button
+              v-floating-tip="'按产业链上下游拓扑排序（上游先于下游）'"
+              type="button"
+              :class="[
+                $style.chip,
+                manualWaypointIds === undefined && waypointSortMode === 'chain' && $style.chipOn,
+              ]"
+              :aria-pressed="manualWaypointIds === undefined && waypointSortMode === 'chain'"
+              @click="setWaypointSortMode('chain')">
+              按产业链
+            </button>
+            <button
+              v-floating-tip="'按环线闭环最短路程排序（优先少跳数、短距离，同星系内保持上下游）'"
+              type="button"
+              :class="[
+                $style.chip,
+                manualWaypointIds === undefined && waypointSortMode === 'distance' && $style.chipOn,
+              ]"
+              :aria-pressed="manualWaypointIds === undefined && waypointSortMode === 'distance'"
+              @click="setWaypointSortMode('distance')">
+              按距离
+            </button>
+          </div>
           <ol v-draggable="waypointDragBinding" :class="$style.waypointList">
             <li
               v-for="(base, idx) in waypointBases"
@@ -3214,6 +3250,12 @@ function flightTotalText(shipId: string): string {
   gap: 6px;
   padding-top: 6px;
   border-top: 1px solid rgba(148, 163, 184, 0.14);
+}
+
+.waypointSortToggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
 }
 
 .waypointList {
