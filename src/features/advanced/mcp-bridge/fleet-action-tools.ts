@@ -203,9 +203,9 @@ async function computeRouteDraft(input: {
       const arrivalMap = new Map<string, number>();
       const startAtMs = est.legs[0]?.departAtMs ?? gameNow();
       for (let i = 0; i < basePlan.stops.length; i++) {
-        const stop = basePlan.stops[i]!;
+        const stop = basePlan.stops.at(i);
         const leg = est.legs.at(i);
-        if (leg === undefined || !leg.ok) {
+        if (stop === undefined || leg === undefined || !leg.ok) {
           continue;
         }
         const hours = (leg.arriveAtMs - startAtMs) / 3600000;
@@ -600,14 +600,26 @@ export function createFleetActionTools(): McpToolDefinition[] {
           if (isLoop && !repeats) {
             warnings.push('循环尚未开启，已跳过自动分配飞船。');
           } else {
-            const { alreadyAssigned } = validateShipAssignable(
-              ship,
-              writeResult.routeId,
-              writeResult.naturalId,
-            );
-            if (alreadyAssigned) {
+            let alreadyAssigned = false;
+            let assignCheckFailed = false;
+            try {
+              ({ alreadyAssigned } = validateShipAssignable(
+                ship,
+                writeResult.routeId,
+                writeResult.naturalId,
+              ));
+            } catch (err) {
+              assignCheckFailed = true;
+              const message = err instanceof Error ? err.message : String(err);
+              assignBlocked = {
+                code: 'ASSIGN_FAILED',
+                message: `航线已创建（${writeResult.naturalId}），但分配飞船失败：${message}。请勿重复建线，请用 prun_fleet_manage_route(action="assign_ship") 重试分配。`,
+              };
+              warnings.push(assignBlocked.message);
+            }
+            if (!assignCheckFailed && alreadyAssigned) {
               assignedShip = ship.registration;
-            } else {
+            } else if (!assignCheckFailed) {
               const stockCheck = checkRouteOriginStock(createdRecord, ship);
               if (Object.keys(stockCheck.shortfall).length > 0 && !forceAssign) {
                 assignBlocked = {

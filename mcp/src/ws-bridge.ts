@@ -88,7 +88,7 @@ function isAddressInUse(err: unknown): boolean {
     return false;
   }
   const code = (err as NodeJS.ErrnoException).code;
-  return code === 'EADDRINUSE' || code === 'EACCES';
+  return code === 'EADDRINUSE';
 }
 
 export function computeMcpAuthProof(

@@ -351,9 +351,9 @@ export function createFleetQueryTools(): McpToolDefinition[] {
             const arrivalMap = new Map<string, number>();
             const startAtMs = flightEstimate.legs[0]?.departAtMs ?? gameNow();
             for (let i = 0; i < basePlan.stops.length; i++) {
-              const stop = basePlan.stops[i]!;
+              const stop = basePlan.stops.at(i);
               const leg = flightEstimate.legs.at(i);
-              if (leg === undefined || !leg.ok) {
+              if (stop === undefined || leg === undefined || !leg.ok) {
                 continue;
               }
               const hours = (leg.arriveAtMs - startAtMs) / 3600000;
