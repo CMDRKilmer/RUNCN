@@ -1,0 +1,451 @@
+import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import type { CallToolResult, ToolAnnotations } from '@modelcontextprotocol/sdk/types.js';
+import { z } from 'zod';
+import { BridgeRpcError, SERVER_VERSION } from './protocol.js';
+import type { WsBridge } from './ws-bridge.js';
+
+interface ToolSpec {
+  name: string;
+  description: string;
+  inputSchema: Record<string, z.ZodTypeAny>;
+  annotations?: ToolAnnotations;
+}
+
+export const TOOL_SPECS: readonly ToolSpec[] = [
+  {
+    name: 'prun_status',
+    description:
+      'Check Refined PrUn MCP bridge connection status, extension version, company identity, write permission state, and store readiness. Also works when the browser extension is not connected.',
+    inputSchema: {},
+    annotations: { readOnlyHint: true },
+  },
+  {
+    name: 'prun_get_bases',
+    description:
+      'Query player base information: planet metadata, buildings, workforce, production lines and active orders, storage/capacity analysis, produced materials, and BURN days-left.',
+    inputSchema: {
+      siteId: z.string().optional().describe('Exact site ID filter.'),
+      planet: z.string().optional().describe('Planet name or naturalId filter (case-insensitive).'),
+      includeProduction: z
+        .boolean()
+        .optional()
+        .describe('Include production lines and active/recurring orders (default true).'),
+      includeWorkforce: z
+        .boolean()
+        .optional()
+        .describe('Include workforce populations and satisfaction (default true).'),
+      includeBurn: z
+        .boolean()
+        .optional()
+        .describe(
+          'Include daily material burn rates, days left, and base products (default true).',
+        ),
+      includeStorage: z
+        .boolean()
+        .optional()
+        .describe('Include base storage inventory, capacity, and storage analysis (default true).'),
+    },
+    annotations: { readOnlyHint: true },
+  },
+  {
+    name: 'prun_fleet_get_state',
+    description:
+      'Read FLEET overview: dispatch config, base groups, ship-base mappings, fleet ships (location, cargo capacity/used, STL/FTL fuel, active flight), origin station warehouse stock, and registered/live native routes.',
+    inputSchema: {
+      refreshRoutes: z
+        .boolean()
+        .optional()
+        .describe(
+          'When true, refresh native route definitions from the game server before returning.',
+        ),
+      ship: z.string().optional().describe('Optional ship registration, name, or shipId filter.'),
+      routeId: z.string().optional().describe('Optional native route ID or naturalId filter.'),
+    },
+    annotations: { readOnlyHint: true },
+  },
+  {
+    name: 'prun_fleet_plan_chain',
+    description:
+      'Plan a single-trip FLEET chain route: cargo unload/load/purchase bills, origin warehouse readiness gaps, capacity utilization, and optional flight-time and fuel estimate.',
+    inputSchema: {
+      origin: z.string().describe('Origin CX/station/planet name or naturalId.'),
+      planets: z
+        .array(z.string())
+        .optional()
+        .describe('Target planet names or naturalIds. Optional when groupName is provided.'),
+      groupName: z
+        .string()
+        .optional()
+        .describe('FLEET base group name to resolve target planets from.'),
+      ship: z
+        .string()
+        .optional()
+        .describe(
+          'Ship registration, name, or shipId for capacity and optional flight-time estimation.',
+        ),
+      shipCapacityWeight: z
+        .number()
+        .positive()
+        .optional()
+        .describe('Explicit ship cargo weight capacity in tonnes.'),
+      shipCapacityVolume: z
+        .number()
+        .positive()
+        .optional()
+        .describe('Explicit ship cargo volume capacity in m3.'),
+      exchangeCode: z
+        .string()
+        .optional()
+        .describe('Exchange code override for sourcing/pricing (e.g. CI1, NC1, AI1, IC1).'),
+      manualBaseOrder: z
+        .boolean()
+        .optional()
+        .describe('Preserve the provided planet order instead of auto-sorting.'),
+      estimateFlightTime: z
+        .boolean()
+        .optional()
+        .describe('Estimate flight time and fuel usage when ship is provided (default true).'),
+    },
+    annotations: { readOnlyHint: true },
+  },
+  {
+    name: 'prun_fleet_plan_loop',
+    description:
+      'Plan a closed-loop native RT route: converged cycle hours, first-round vs steady-state bills, origin warehouse shortfall, per-leg waypoint fuel/reactor settings, and fuel per round.',
+    inputSchema: {
+      ship: z.string().describe('Ship registration, name, or shipId.'),
+      origin: z.string().describe('Origin CX/station/planet name or naturalId.'),
+      planets: z
+        .array(z.string())
+        .optional()
+        .describe('Target planet names or naturalIds. Optional when groupName is provided.'),
+      groupName: z
+        .string()
+        .optional()
+        .describe('FLEET base group name to resolve target planets from.'),
+      exchangeCode: z
+        .string()
+        .optional()
+        .describe('Exchange code override for sourcing/pricing (e.g. CI1, NC1, AI1, IC1).'),
+      manualBaseOrder: z
+        .boolean()
+        .optional()
+        .describe('Preserve the provided planet order instead of auto-sorting.'),
+    },
+    annotations: { readOnlyHint: true },
+  },
+  {
+    name: 'prun_fleet_create_route',
+    description:
+      'Plan, validate (checkNativeRoute), compute fuel tiers, write a native RT route via FLEET socket, optionally enable loop and assign ship, and register it in FLEET. When assignShip is true, origin warehouse stock is checked first and ship assignment is skipped (assignBlocked: INSUFFICIENT_ORIGIN_STOCK) if stock is insufficient unless forceAssign is true. Requires MCP write permission (allowWrite) enabled in XIT SET -> MCP.',
+    inputSchema: {
+      ship: z.string().describe('Ship registration, name, or shipId.'),
+      origin: z.string().describe('Origin CX/station/planet name or naturalId.'),
+      planets: z
+        .array(z.string())
+        .optional()
+        .describe('Target planet names or naturalIds. Optional when groupName is provided.'),
+      groupName: z
+        .string()
+        .optional()
+        .describe('FLEET base group name to resolve target planets from.'),
+      chainName: z.string().optional().describe('Optional custom name for the route/chain.'),
+      exchangeCode: z
+        .string()
+        .optional()
+        .describe('Exchange code override (e.g. CI1, NC1, AI1, IC1).'),
+      manualBaseOrder: z
+        .boolean()
+        .optional()
+        .describe('Preserve the provided planet order instead of auto-sorting.'),
+      loop: z
+        .boolean()
+        .optional()
+        .describe('Enable closed-loop planning and set route repeats to true.'),
+      assignShip: z
+        .boolean()
+        .optional()
+        .describe(
+          'Assign the ship to the newly created route immediately (skipped with assignBlocked: INSUFFICIENT_ORIGIN_STOCK if origin warehouse stock is insufficient unless forceAssign is true).',
+        ),
+      forceAssign: z
+        .boolean()
+        .optional()
+        .describe(
+          'Bypass the origin warehouse stock check when assignShip is true (default false).',
+        ),
+    },
+    annotations: { readOnlyHint: false },
+  },
+  {
+    name: 'prun_fleet_manage_route',
+    description:
+      'Manage an existing native RT route via FLEET socket: rename, toggle repeats/loop, assign ship, delete route and registry entry, or recompute and update cargo steps. action="assign_ship" checks origin warehouse stock first and rejects with INSUFFICIENT_ORIGIN_STOCK if stock is insufficient unless forceAssign is true. Requires MCP write permission (allowWrite) enabled in XIT SET -> MCP.',
+    inputSchema: {
+      routeId: z.string().describe('Target native route ID or naturalId.'),
+      action: z
+        .enum(['rename', 'set_repeats', 'assign_ship', 'delete', 'update_cargo'])
+        .describe('Action to perform: rename, set_repeats, assign_ship, delete, or update_cargo.'),
+      name: z.string().optional().describe('New route name (for action="rename").'),
+      repeats: z
+        .boolean()
+        .optional()
+        .describe('Whether the route repeats/loops (for action="set_repeats").'),
+      ship: z
+        .string()
+        .optional()
+        .describe(
+          'Ship registration, name, or shipId (for action="assign_ship" or "update_cargo").',
+        ),
+      forceAssign: z
+        .boolean()
+        .optional()
+        .describe(
+          'Bypass the origin warehouse stock check for action="assign_ship" (default false).',
+        ),
+      origin: z.string().optional().describe('Origin override for action="update_cargo".'),
+      planets: z
+        .array(z.string())
+        .optional()
+        .describe('Target planet names or naturalIds override for action="update_cargo".'),
+      groupName: z
+        .string()
+        .optional()
+        .describe('FLEET base group name override for action="update_cargo".'),
+      exchangeCode: z
+        .string()
+        .optional()
+        .describe('Exchange code override for action="update_cargo".'),
+      manualBaseOrder: z
+        .boolean()
+        .optional()
+        .describe('Preserve the provided planet order for action="update_cargo".'),
+      loop: z
+        .boolean()
+        .optional()
+        .describe('Recompute as a closed-loop route for action="update_cargo".'),
+    },
+    annotations: { readOnlyHint: false, destructiveHint: true },
+  },
+  {
+    name: 'prun_fleet_purchase',
+    description:
+      'Calculate origin purchase shortfall for a FLEET route or material bill, evaluate market pricing against reference averages, and build a FLEETACT purchase package. All modes return a pricing breakdown (items, highPriceItems, totalEstimatedCost, requiresPriceConfirmation). mode="plan" (default) returns shortfall, pricing, and package JSON; mode="preview" stages it and opens XIT FLEETACT for confirmation; mode="execute" executes via ACT queue (requires allowWrite in XIT SET -> MCP) and rejects with PRICE_TOO_HIGH (containing quantity, unitPrice, totalPrice, referenceAverage, and premiumPercent) when any item exceeds maxPremiumPercent above reference average unless confirmHighPrice is true.',
+    inputSchema: {
+      mode: z
+        .enum(['plan', 'preview', 'execute'])
+        .optional()
+        .describe('Execution mode: plan (default), preview, or execute (requires allowWrite).'),
+      routeId: z.string().optional().describe('Native route ID to derive origin and bill from.'),
+      naturalId: z
+        .string()
+        .optional()
+        .describe('Native route naturalId to derive origin and bill from.'),
+      rounds: z
+        .number()
+        .int()
+        .positive()
+        .optional()
+        .describe('Number of loop rounds to stock at origin (default 1).'),
+      origin: z
+        .string()
+        .optional()
+        .describe('Origin station/CX naturalId or name (when supplying a manual bill).'),
+      bill: z
+        .record(z.number())
+        .optional()
+        .describe(
+          'Manual material bill mapping ticker to quantity (e.g. { "RAT": 500, "DW": 500 }).',
+        ),
+      exchangeCode: z
+        .string()
+        .optional()
+        .describe('Exchange code override (e.g. CI1, NC1, AI1, IC1).'),
+      maxPremiumPercent: z
+        .number()
+        .min(0)
+        .optional()
+        .describe(
+          'Threshold percentage above reference average price that flags overpriced materials (default 20).',
+        ),
+      confirmHighPrice: z
+        .boolean()
+        .optional()
+        .describe(
+          'Required (true) to proceed with mode="execute" when any item exceeds maxPremiumPercent above reference average; otherwise rejected with PRICE_TOO_HIGH (default false).',
+        ),
+    },
+    annotations: { readOnlyHint: false },
+  },
+  {
+    name: 'prun_fleet_update_config',
+    description:
+      'Update FLEET persisted dispatch configuration: base groups, per-base supply/product config, per-ship dispatch config, or general FLEET dispatch settings. Requires MCP write permission (allowWrite) enabled in XIT SET -> MCP.',
+    inputSchema: {
+      action: z
+        .enum([
+          'set_base_group',
+          'delete_base_group',
+          'set_base_config',
+          'set_ship_config',
+          'set_settings',
+        ])
+        .describe(
+          'Config update action: set_base_group, delete_base_group, set_base_config, set_ship_config, or set_settings.',
+        ),
+      name: z
+        .string()
+        .optional()
+        .describe('Base group name (for set_base_group / delete_base_group).'),
+      planets: z
+        .array(z.string())
+        .optional()
+        .describe('Ordered planet names or naturalIds in the base group (for set_base_group).'),
+      planet: z
+        .string()
+        .optional()
+        .describe('Target planet name or naturalId (for set_base_config).'),
+      ship: z
+        .string()
+        .optional()
+        .describe('Target ship registration, name, or shipId (for set_ship_config).'),
+      config: z
+        .record(z.unknown())
+        .optional()
+        .describe('Configuration object for set_base_config, set_ship_config, or set_settings.'),
+    },
+    annotations: { readOnlyHint: false },
+  },
+];
+
+function formatSuccess(payload: unknown): CallToolResult {
+  const serialized = payload === undefined ? 'null' : JSON.stringify(payload, null, 2);
+  return {
+    content: [
+      {
+        type: 'text',
+        text: serialized,
+      },
+    ],
+  };
+}
+
+function formatError(err: unknown): CallToolResult {
+  if (err instanceof BridgeRpcError) {
+    return {
+      isError: true,
+      content: [
+        {
+          type: 'text',
+          text: JSON.stringify(
+            {
+              error: {
+                code: err.code,
+                message: err.message,
+                ...(err.details !== undefined ? { details: err.details } : {}),
+              },
+            },
+            null,
+            2,
+          ),
+        },
+      ],
+    };
+  }
+
+  const message = err instanceof Error ? err.message : String(err);
+  return {
+    isError: true,
+    content: [
+      {
+        type: 'text',
+        text: JSON.stringify(
+          {
+            error: {
+              code: 'INTERNAL_ERROR',
+              message,
+            },
+          },
+          null,
+          2,
+        ),
+      },
+    ],
+  };
+}
+
+function buildDisconnectedStatus(bridge: WsBridge): Record<string, unknown> {
+  const state = bridge.getConnectionState();
+  const hint = state.tokenConfigured
+    ? `Open Prosperous Universe (https://apex.prosperousuniverse.com), open XIT SET -> MCP, enable MCP bridge, and verify port ${state.port} and token match RPRUN_MCP_TOKEN.`
+    : `RPRUN_MCP_TOKEN is not set. Copy the token from XIT SET -> MCP in Prosperous Universe, set RPRUN_MCP_TOKEN in your MCP client config, and restart this MCP server.`;
+
+  return {
+    connected: false,
+    port: state.port,
+    tokenConfigured: state.tokenConfigured,
+    serverVersion: state.serverVersion,
+    hint,
+  };
+}
+
+export function registerPrunTools(server: McpServer, bridge: WsBridge): void {
+  for (const spec of TOOL_SPECS) {
+    server.registerTool(
+      spec.name,
+      {
+        description: spec.description,
+        inputSchema: spec.inputSchema,
+        annotations: spec.annotations,
+      },
+      async (args: Record<string, unknown>) => {
+        if (spec.name === 'prun_status') {
+          if (!bridge.isConnected()) {
+            return formatSuccess(buildDisconnectedStatus(bridge));
+          }
+          try {
+            const extStatus = await bridge.call('prun_status', {});
+            const state = bridge.getConnectionState();
+            if (typeof extStatus === 'object' && extStatus !== null && !Array.isArray(extStatus)) {
+              return formatSuccess({
+                ...(extStatus as Record<string, unknown>),
+                connected: true,
+                port: state.port,
+                serverVersion: state.serverVersion,
+                activeTabs: state.activeTabs,
+              });
+            }
+            return formatSuccess({
+              connected: true,
+              port: state.port,
+              serverVersion: state.serverVersion,
+              activeTabs: state.activeTabs,
+              status: extStatus,
+            });
+          } catch (err) {
+            if (err instanceof BridgeRpcError && err.code === 'NOT_CONNECTED') {
+              return formatSuccess(buildDisconnectedStatus(bridge));
+            }
+            return formatError(err);
+          }
+        }
+
+        try {
+          const result = await bridge.call(spec.name, args);
+          return formatSuccess(result);
+        } catch (err) {
+          return formatError(err);
+        }
+      },
+    );
+  }
+}
+
+export function createPrunMcpServer(bridge: WsBridge): McpServer {
+  const server = new McpServer({
+    name: 'refined-prun-mcp',
+    version: SERVER_VERSION,
+  });
+  registerPrunTools(server, bridge);
+  return server;
+}
