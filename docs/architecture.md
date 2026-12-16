@@ -52,6 +52,7 @@ src/
 │   ├── prun-api/               # WebSocket interception & reactive data stores
 │   ├── prun-ui/                # DOM interaction (C, tiles, applyCssRule)
 │   ├── storage/                # chrome.storage.local relay (page ↔ content script)
+│   ├── sync/                   # Manual cloud config sync (gzip codec, ORG D1 + S3 SigV4 providers)
 │   ├── fio/                    # FIO REST API (rest.fnar.net) + local fallback
 │   └── shell/                  # Extension bootstrap (config, deserialize)
 ├── store/
@@ -120,6 +121,17 @@ External data source at `rest.fnar.net`. Known limitations:
 ### `storage/` — Persistence
 
 User settings live in `userData` (`src/store/user-data.ts`), a reactive object auto-synced to `chrome.storage.local` via a `postMessage` relay between page and content script contexts.
+
+Sensitive credentials (translation `providerConfigs[*].apiKey` and S3 sync `settings.cloudSync.s3.secretAccessKey`) are enumerated in `storage/secret-fields.ts`, stripped from `rp-user-data`, `localStorage` backups, and cloud sync uploads, and stored exclusively in the encrypted `rp-secret-keys` channel.
+
+#### Cloud Config Sync (`infrastructure/sync/`)
+
+Manual-only full `userData` sync (exposed in `XIT SET → GAME` via `CloudSyncSection.vue`). `config-codec.ts` strips all secrets, wraps `{ type: 'rp-user-data', data }`, compresses with native `CompressionStream('gzip')`, and attaches a SHA-256 checksum. Two `ConfigSyncProvider` implementations share this codec:
+
+- **ORG (`providers/org-provider.ts`)**: reuses `org-api` JWT session against `prun.kilmer.cn` (`GET /user-config/meta`, `PUT/GET/DELETE /user-config` raw gzip stream, D1-chunked on backend). Enforces PrUn username + company code match before any read/write.
+- **S3 (`providers/s3-provider.ts` + `s3-sigv4.ts`)**: zero-dependency WebCrypto AWS Signature V4 (`HEAD/PUT/GET/DELETE`) directly from the page context against any user-configured S3-compatible bucket (requires bucket CORS for `https://apex.prosperousuniverse.com`).
+
+Safety guards: read-only degraded storage blocks upload (allows pull); pull creates a forced local backup (`backupUserData(..., { force: true })`), preserves local `settings.cloudSync` and local secrets via `applyImportedUserData(..., { preserveLocalCloudSync: true })`, and verifies save completion before reload.
 
 #### User Data Migrations
 

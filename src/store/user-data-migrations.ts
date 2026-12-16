@@ -157,6 +157,32 @@ function disableLegacyFleetRouteTriggers(data: {
 // 日期仅供参考，不影响迁移顺序。
 const migrations: MigrationEntry[] = [
   [
+    '16.12.2026 Add cloud sync settings',
+    userData => {
+      const settings = userData.settings;
+      if (settings === undefined || settings === null) {
+        return;
+      }
+      const current = settings.cloudSync;
+      const s3 = current?.s3;
+      settings.cloudSync = {
+        provider: current?.provider === 'S3' ? 'S3' : 'ORG',
+        s3: {
+          endpoint: typeof s3?.endpoint === 'string' ? s3.endpoint : '',
+          region: typeof s3?.region === 'string' && s3.region.length > 0 ? s3.region : 'auto',
+          bucket: typeof s3?.bucket === 'string' ? s3.bucket : '',
+          objectKey:
+            typeof s3?.objectKey === 'string' && s3.objectKey.length > 0
+              ? s3.objectKey
+              : 'refined-prun/user-data.json.gz',
+          forcePathStyle: typeof s3?.forcePathStyle === 'boolean' ? s3.forcePathStyle : true,
+          accessKeyId: typeof s3?.accessKeyId === 'string' ? s3.accessKeyId : '',
+          secretAccessKey: typeof s3?.secretAccessKey === 'string' ? s3.secretAccessKey : '',
+        },
+      };
+    },
+  ],
+  [
     '14.12.2026 Replace theme image filter toggle with icon color mode',
     userData => {
       // 旧开关只有「是否叠滤镜」两态，新设置是「彩色 / 纯色」两种都叠滤镜的呈现

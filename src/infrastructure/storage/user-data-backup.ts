@@ -1,4 +1,5 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
+import { stripSecretsForStorage } from './secret-fields';
 
 const storageKey = 'refined-prun';
 const maxBackups = 5;
@@ -7,6 +8,10 @@ const hoursBetweenBackups = 24;
 export interface UserDataBackup {
   data: any;
   timestamp: number;
+}
+
+export interface BackupUserDataOptions {
+  force?: boolean;
 }
 
 interface Backups {
@@ -53,10 +58,12 @@ function saveBackups(backups: UserDataBackup[]): boolean {
   }
 }
 
-export function backupUserData(data: any): boolean {
+export function backupUserData(data: any, options?: BackupUserDataOptions): boolean {
   const backups = getUserDataBackups();
   const hasRecentBackup =
-    backups.length > 0 && backups[0].timestamp > Date.now() - hoursBetweenBackups * 3600000;
+    options?.force !== true &&
+    backups.length > 0 &&
+    backups[0].timestamp > Date.now() - hoursBetweenBackups * 3600000;
   if (hasRecentBackup) {
     return true;
   }
@@ -67,13 +74,15 @@ export function backupUserData(data: any): boolean {
     console.warn('refined-prun: Failed to sanitize user data for backup', error);
     return false;
   }
+  const prevTimestamp = backups[0]?.timestamp ?? 0;
+  const timestamp = Math.max(Date.now(), prevTimestamp + 1);
   const nextBackups = [
     {
       // Strip credentials before writing to localStorage. Any same-origin
       // script can read localStorage with no effort, so secrets must not live
       // there. Users restoring from backup will need to re-enter API keys.
       data: sanitized,
-      timestamp: Date.now(),
+      timestamp,
     },
     ...backups,
   ].slice(0, maxBackups);
@@ -82,20 +91,7 @@ export function backupUserData(data: any): boolean {
 
 // Returns a deep clone with all credential-bearing fields blanked out.
 function sanitizeForBackup(data: any): any {
-  if (data === null || data === undefined) {
-    return data;
-  }
-  // JSON round-trip gives a plain clone of the already-toRaw'd userData.
-  const clone = JSON.parse(JSON.stringify(data));
-  if (clone?.settings?.translation?.providerConfigs) {
-    for (const id of Object.keys(clone.settings.translation.providerConfigs)) {
-      const config = clone.settings.translation.providerConfigs[id];
-      if (config && typeof config === 'object') {
-        config.apiKey = '';
-      }
-    }
-  }
-  return clone;
+  return stripSecretsForStorage(data);
 }
 
 export function deleteUserDataBackup(backup: UserDataBackup) {

@@ -31,6 +31,7 @@ import dayjs from 'dayjs';
 import { vDraggable } from 'vue-draggable-plus';
 import { grip } from '@src/components/grip';
 import GripChar from '@src/components/grip/GripChar.vue';
+import CloudSyncSection from '@src/features/XIT/SET/CloudSyncSection.vue';
 
 const isDefault24 = computed(() => {
   return hhForXitSet.value(dayjs.duration(12, 'hours').asMilliseconds()) === '13';
@@ -166,6 +167,8 @@ const saveErrorSection = ref<'import' | 'backup' | 'reset' | null>(null);
 const importWarning = ref('');
 const backupWarning = ref('');
 const isSaving = ref(false);
+const isCloudSyncBusy = ref(false);
+const isStorageBusy = computed(() => isSaving.value || isCloudSyncBusy.value);
 
 function reloadPage() {
   window.location.reload();
@@ -209,11 +212,11 @@ async function saveAndReload(
 }
 
 function importUserDataAndReload() {
-  if (isSaving.value) {
+  if (isStorageBusy.value) {
     return;
   }
   importUserData(result => {
-    if (isSaving.value) {
+    if (isStorageBusy.value) {
       return;
     }
     void saveAndReload('import', {
@@ -225,13 +228,13 @@ function importUserDataAndReload() {
 }
 
 async function restoreBackupAndReload(ev: Event, backup: UserDataBackup) {
-  if (isSaving.value) {
+  if (isStorageBusy.value) {
     return;
   }
   showConfirmationOverlay(
     ev,
     async () => {
-      if (isSaving.value) {
+      if (isStorageBusy.value) {
         return;
       }
       const result = await restoreBackup(backup);
@@ -255,11 +258,11 @@ function confirmDeleteBackup(ev: Event, backup: UserDataBackup) {
 }
 
 function confirmResetAllData(ev: Event) {
-  if (isSaving.value) {
+  if (isStorageBusy.value) {
     return;
   }
   showConfirmationOverlay(ev, async () => {
-    if (isSaving.value) {
+    if (isStorageBusy.value) {
       return;
     }
     resetUserData();
@@ -381,10 +384,11 @@ function openDesktopNotifications() {
       <RadioItem v-model="reportUserOnStartup">启用</RadioItem>
     </Active>
   </form>
+  <CloudSyncSection :busy="isSaving" @busy-change="isCloudSyncBusy = $event" />
   <SectionHeader>导入/导出</SectionHeader>
   <form>
     <Commands>
-      <PrunButton primary :disabled="isSaving" @click="importUserDataAndReload">
+      <PrunButton primary :disabled="isStorageBusy" @click="importUserDataAndReload">
         导入用户数据
       </PrunButton>
       <PrunButton primary @click="exportUserData">导出用户数据</PrunButton>
@@ -409,7 +413,7 @@ function openDesktopNotifications() {
         </PrunButton>
         <PrunButton
           primary
-          :disabled="isSaving"
+          :disabled="isStorageBusy"
           @click="restoreBackupAndReload($event, backup.data)">
           恢复
         </PrunButton>
@@ -427,7 +431,9 @@ function openDesktopNotifications() {
   <SectionHeader>危险区域</SectionHeader>
   <form>
     <Commands>
-      <PrunButton danger :disabled="isSaving" @click="confirmResetAllData">重置所有数据</PrunButton>
+      <PrunButton danger :disabled="isStorageBusy" @click="confirmResetAllData"
+        >重置所有数据</PrunButton
+      >
     </Commands>
   </form>
   <div v-if="saveErrorSection === 'reset' && saveError.length > 0" :class="$style.saveError">

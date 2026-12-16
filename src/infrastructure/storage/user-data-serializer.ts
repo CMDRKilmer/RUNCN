@@ -17,6 +17,14 @@ import {
   showStorageLoadError,
   showStorageSaveError,
 } from './storage-error-banner';
+import {
+  S3_SECRET_KEY_ID,
+  collectSecretEntries,
+  formatSecretFieldLabel,
+  hasAnyStoredSecret,
+  hasSecretSlots,
+  stripSecretsForStorage,
+} from './secret-fields';
 
 const fileType = 'rp-user-data';
 const SAVE_TIMEOUT_MS = 10_000;
@@ -51,25 +59,7 @@ function cloneUserData<T>(data: T): T {
 }
 
 function hasAnyApiKey(data: unknown): boolean {
-  if (data === null || typeof data !== 'object') {
-    return false;
-  }
-  const configs = (data as { settings?: { translation?: { providerConfigs?: unknown } } })?.settings
-    ?.translation?.providerConfigs;
-  if (configs === null || typeof configs !== 'object') {
-    return false;
-  }
-  const configMap = configs as Record<string, unknown>;
-  for (const id of Object.keys(configMap)) {
-    const cfg = configMap[id];
-    if (cfg !== null && typeof cfg === 'object') {
-      const apiKey = (cfg as { apiKey?: unknown }).apiKey;
-      if (typeof apiKey === 'string' && apiKey.length > 0) {
-        return true;
-      }
-    }
-  }
-  return false;
+  return hasAnyStoredSecret(data);
 }
 
 function formatErrorMessage(error: unknown): string {
@@ -271,45 +261,16 @@ export async function flushUserDataSaves(): Promise<boolean> {
   return lastOk;
 }
 
-function stripApiKeysForStorage(data: unknown): unknown {
-  if (data === null || typeof data !== 'object') {
-    return data;
-  }
-  const root = data as Record<string, unknown>;
-  const settings = root.settings;
-  if (settings === null || typeof settings !== 'object') {
-    return data;
-  }
-  const settingsObj = settings as Record<string, unknown>;
-  const translation = settingsObj.translation;
-  if (translation === null || typeof translation !== 'object') {
-    return data;
-  }
-  const translationObj = translation as Record<string, unknown>;
-  const providerConfigs = translationObj.providerConfigs;
-  if (providerConfigs === null || typeof providerConfigs !== 'object') {
-    return data;
-  }
-  const configsObj = providerConfigs as Record<string, unknown>;
-  const strippedConfigs: Record<string, unknown> = {};
-  for (const id of Object.keys(configsObj)) {
-    const cfg = configsObj[id];
-    if (cfg !== null && typeof cfg === 'object') {
-      strippedConfigs[id] = { ...(cfg as Record<string, unknown>), apiKey: '' };
-    } else {
-      strippedConfigs[id] = cfg;
-    }
-  }
-  return {
-    ...root,
-    settings: {
-      ...settingsObj,
-      translation: {
-        ...translationObj,
-        providerConfigs: strippedConfigs,
-      },
-    },
-  };
+function stripApiKeysForStorage<T>(data: T): T {
+  return stripSecretsForStorage(data);
+}
+
+export function getSanitizedUserDataSnapshot() {
+  return stripSecretsForStorage(deepToRaw(userData));
+}
+
+export function createForcedLocalBackup(): boolean {
+  return backupUserData(getSanitizedUserDataSnapshot(), { force: true });
 }
 
 async function persistUserDataSnapshot(
@@ -334,14 +295,12 @@ async function persistUserDataSnapshot(
     return false;
   }
   const secretsLoadUnrecovered = isSecretsLoadFailed() && !allowSecretKeysOverwrite;
-  const configs = (data as { settings?: { translation?: { providerConfigs?: unknown } } })?.settings
-    ?.translation?.providerConfigs;
-  const hasConfigs = typeof configs === 'object' && configs !== null;
-  const configMap = hasConfigs ? (configs as Record<string, { apiKey?: string }>) : undefined;
+  const hasSecretsContainer = hasSecretSlots(data);
+  const rawSecretEntries = collectSecretEntries(data);
   const secretKeys: Record<string, string> = {};
   let hasUnresolvedSecret = false;
-  // The page holds secret material as soon as the snapshot carries an API
-  // key (plaintext or session ciphertext), even when the write has not been
+  // The page holds secret material as soon as the snapshot carries any secret
+  // (plaintext or session ciphertext), even when the write has not been
   // confirmed yet. Without this a save that timed out would leave the page
   // believing it never held a key, and the next explicit clear would be
   // skipped instead of removing the stored key.
@@ -349,14 +308,10 @@ async function persistUserDataSnapshot(
     pageHoldsSecrets = true;
   }
   try {
-    if (!skipSecretKeysSave && configMap !== undefined) {
-      for (const id of Object.keys(configMap)) {
-        const config = configMap[id];
-        if (config === undefined || typeof config !== 'object' || config === null) {
-          continue;
-        }
-        const wrapped = config.apiKey;
-        if (typeof wrapped !== 'string' || wrapped.length === 0) {
+    if (!skipSecretKeysSave && hasSecretsContainer) {
+      for (const id of Object.keys(rawSecretEntries)) {
+        const wrapped = rawSecretEntries[id];
+        if (wrapped === undefined || wrapped.length === 0) {
           continue;
         }
         if (!isEncryptedApiKeyValue(wrapped)) {
@@ -405,7 +360,7 @@ async function persistUserDataSnapshot(
         );
         showStorageSaveError('部分加密 API Key 解密失败，已跳过密钥写入');
         return false;
-      } else if (configMap !== undefined) {
+      } else if (hasSecretsContainer) {
         const isClear = Object.keys(secretKeys).length === 0;
         // An empty key table only means "remove the stored keys" when this
         // page held a key before. A page that never loaded one must not
@@ -449,24 +404,46 @@ async function persistUserDataSnapshot(
   }
 }
 
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-export async function restoreBackup(backup: any): Promise<ImportUserDataResult | null> {
-  const restoreEpoch = ++userDataMutationEpoch;
-  // Clone before migrating: reconcileImportedSecrets rewrites the API key
-  // fields in place, and the backup list has to keep its own copy so that
-  // deleting another backup cannot write those values into localStorage.
-  const migrated = migrateUserData(cloneUserData(backup));
-  const currentConfigs = deepToRaw(userData).settings?.translation?.providerConfigs as
+export interface ApplyImportedUserDataOptions {
+  preserveLocalCloudSync?: boolean;
+}
+
+export async function applyImportedUserData(
+  rawData: unknown,
+  options?: ApplyImportedUserDataOptions,
+): Promise<ImportUserDataResult | null> {
+  const mutationEpoch = ++userDataMutationEpoch;
+  // Clone before migrating: reconcileImportedSecrets rewrites secret fields in
+  // place, and external callers (such as the retained backup list) must keep
+  // their own sanitized copy untouched.
+  const migrated = migrateUserData(cloneUserData(rawData));
+  const currentRaw = deepToRaw(userData);
+  const currentConfigs = currentRaw.settings?.translation?.providerConfigs as
     Record<string, { apiKey?: string }> | undefined;
+  const currentS3Secret = currentRaw.settings?.cloudSync?.s3?.secretAccessKey;
   const { skippedSecretProviders, hasValidImportedSecrets } =
     await reconcileImportedSecretsDetailed(migrated, currentConfigs, {
       preserveExistingWhenEmpty: true,
+      currentS3Secret,
     });
-  if (restoreEpoch !== userDataMutationEpoch) {
+  if (mutationEpoch !== userDataMutationEpoch) {
     return null;
+  }
+  if (
+    options?.preserveLocalCloudSync === true &&
+    migrated.settings !== undefined &&
+    migrated.settings !== null &&
+    currentRaw.settings?.cloudSync !== undefined
+  ) {
+    migrated.settings.cloudSync = cloneUserData(currentRaw.settings.cloudSync);
   }
   applyUserData(migrated);
   return { skippedSecretProviders, hasValidImportedSecrets };
+}
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export async function restoreBackup(backup: any): Promise<ImportUserDataResult | null> {
+  return await applyImportedUserData(backup);
 }
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -481,46 +458,79 @@ export function downloadBackup(backup: any, timestamp: number) {
 async function reconcileImportedSecretsDetailed(
   migrated: unknown,
   currentConfigs?: Record<string, { apiKey?: string }>,
-  options?: { preserveExistingWhenEmpty?: boolean },
+  options?: { preserveExistingWhenEmpty?: boolean; currentS3Secret?: string },
 ): Promise<ImportUserDataResult> {
   const importedConfigs = (
     migrated as { settings?: { translation?: { providerConfigs?: unknown } } }
   )?.settings?.translation?.providerConfigs as Record<string, { apiKey?: string }> | undefined;
-  if (importedConfigs === undefined || importedConfigs === null) {
-    return { skippedSecretProviders: [], hasValidImportedSecrets: false };
-  }
   const skippedProviders: string[] = [];
   let hasValidImportedSecrets = false;
-  for (const id of Object.keys(importedConfigs)) {
-    const cfg = importedConfigs[id];
-    if (cfg === undefined || typeof cfg !== 'object' || cfg === null) {
-      continue;
-    }
-    const wrapped = cfg.apiKey;
-    if (typeof wrapped !== 'string' || wrapped.length === 0) {
-      continue;
-    }
-    if (!isEncryptedApiKeyValue(wrapped)) {
-      hasValidImportedSecrets = true;
-      continue;
-    }
-    const plain = await resolveApiKey(wrapped);
-    if (plain.length === 0) {
-      skippedProviders.push(id);
-    } else {
-      hasValidImportedSecrets = true;
-    }
-  }
-  if (skippedProviders.length > 0) {
-    // Only restore existing keys for providers whose imported ciphertext could
-    // not be resolved, keeping any valid plaintext or resolvable imported keys.
-    for (const id of skippedProviders) {
+  let hasValidTranslationSecrets = false;
+
+  if (importedConfigs !== undefined && importedConfigs !== null) {
+    for (const id of Object.keys(importedConfigs)) {
       const cfg = importedConfigs[id];
-      if (cfg !== undefined && typeof cfg === 'object' && cfg !== null) {
-        cfg.apiKey = currentConfigs?.[id]?.apiKey ?? '';
+      if (cfg === undefined || typeof cfg !== 'object' || cfg === null) {
+        continue;
+      }
+      const wrapped = cfg.apiKey;
+      if (typeof wrapped !== 'string' || wrapped.length === 0) {
+        continue;
+      }
+      if (!isEncryptedApiKeyValue(wrapped)) {
+        hasValidTranslationSecrets = true;
+        hasValidImportedSecrets = true;
+        continue;
+      }
+      const plain = await resolveApiKey(wrapped);
+      if (plain.length === 0) {
+        skippedProviders.push(id);
+      } else {
+        hasValidTranslationSecrets = true;
+        hasValidImportedSecrets = true;
       }
     }
-    if (currentConfigs !== undefined) {
+    if (skippedProviders.length > 0) {
+      // Only restore existing keys for providers whose imported ciphertext could
+      // not be resolved, keeping any valid plaintext or resolvable imported keys.
+      for (const id of skippedProviders) {
+        const cfg = importedConfigs[id];
+        if (cfg !== undefined && typeof cfg === 'object' && cfg !== null) {
+          cfg.apiKey = currentConfigs?.[id]?.apiKey ?? '';
+        }
+      }
+      if (currentConfigs !== undefined) {
+        for (const id of Object.keys(currentConfigs)) {
+          const existing = currentConfigs[id];
+          if (
+            existing === undefined ||
+            typeof existing.apiKey !== 'string' ||
+            existing.apiKey.length === 0
+          ) {
+            continue;
+          }
+          const target = importedConfigs[id];
+          if (target === undefined) {
+            importedConfigs[id] = { ...existing };
+          } else if (
+            options?.preserveExistingWhenEmpty === true &&
+            !hasValidTranslationSecrets &&
+            typeof target === 'object' &&
+            target !== null &&
+            (typeof target.apiKey !== 'string' || target.apiKey.length === 0)
+          ) {
+            target.apiKey = existing.apiKey;
+          }
+        }
+      }
+    } else if (
+      options?.preserveExistingWhenEmpty === true &&
+      !hasValidTranslationSecrets &&
+      currentConfigs !== undefined
+    ) {
+      // Sanitized backups / exported backup files have all apiKey fields stripped.
+      // Preserve the current session's credentials so restoring or importing them
+      // does not treat stripped fields as an explicit request to delete stored keys.
       for (const id of Object.keys(currentConfigs)) {
         const existing = currentConfigs[id];
         if (
@@ -531,44 +541,42 @@ async function reconcileImportedSecretsDetailed(
           continue;
         }
         const target = importedConfigs[id];
-        if (target === undefined) {
-          importedConfigs[id] = { ...existing };
-        } else if (
-          options?.preserveExistingWhenEmpty === true &&
-          !hasValidImportedSecrets &&
-          typeof target === 'object' &&
-          target !== null &&
-          (typeof target.apiKey !== 'string' || target.apiKey.length === 0)
-        ) {
+        if (target !== undefined && typeof target === 'object' && target !== null) {
           target.apiKey = existing.apiKey;
+        } else {
+          importedConfigs[id] = { ...existing };
         }
       }
     }
-  } else if (
-    options?.preserveExistingWhenEmpty === true &&
-    !hasValidImportedSecrets &&
-    currentConfigs !== undefined
-  ) {
-    // Sanitized backups / exported backup files have all apiKey fields stripped.
-    // Preserve the current session's credentials so restoring or importing them
-    // does not treat stripped fields as an explicit request to delete stored keys.
-    for (const id of Object.keys(currentConfigs)) {
-      const existing = currentConfigs[id];
-      if (
-        existing === undefined ||
-        typeof existing.apiKey !== 'string' ||
-        existing.apiKey.length === 0
-      ) {
-        continue;
-      }
-      const target = importedConfigs[id];
-      if (target !== undefined && typeof target === 'object' && target !== null) {
-        target.apiKey = existing.apiKey;
+  }
+
+  // Reconcile S3 secret independently so importing translation keys never wipes
+  // a locally configured S3 secret (and vice versa).
+  const importedS3 = (migrated as { settings?: { cloudSync?: { s3?: unknown } } })?.settings
+    ?.cloudSync?.s3 as { secretAccessKey?: string } | undefined;
+  if (importedS3 !== undefined && importedS3 !== null && typeof importedS3 === 'object') {
+    const wrappedS3 = importedS3.secretAccessKey;
+    if (typeof wrappedS3 === 'string' && wrappedS3.length > 0) {
+      if (!isEncryptedApiKeyValue(wrappedS3)) {
+        hasValidImportedSecrets = true;
       } else {
-        importedConfigs[id] = { ...existing };
+        const plain = await resolveApiKey(wrappedS3);
+        if (plain.length === 0) {
+          skippedProviders.push(formatSecretFieldLabel(S3_SECRET_KEY_ID));
+          importedS3.secretAccessKey = options?.currentS3Secret ?? '';
+        } else {
+          hasValidImportedSecrets = true;
+        }
       }
+    } else if (
+      options?.preserveExistingWhenEmpty === true &&
+      typeof options.currentS3Secret === 'string' &&
+      options.currentS3Secret.length > 0
+    ) {
+      importedS3.secretAccessKey = options.currentS3Secret;
     }
   }
+
   return { skippedSecretProviders: skippedProviders, hasValidImportedSecrets };
 }
 
@@ -597,18 +605,11 @@ export function importUserData(onSuccess?: (result: ImportUserDataResult) => voi
     }
     void (async () => {
       try {
-        const migrated = migrateUserData(cloneUserData(json.data));
-        const currentConfigs = deepToRaw(userData).settings?.translation?.providerConfigs as
-          Record<string, { apiKey?: string }> | undefined;
-        const { skippedSecretProviders, hasValidImportedSecrets } =
-          await reconcileImportedSecretsDetailed(migrated, currentConfigs, {
-            preserveExistingWhenEmpty: true,
-          });
-        if (importEpoch !== userDataMutationEpoch) {
+        const result = await applyImportedUserData(json.data);
+        if (result === null) {
           return;
         }
-        applyUserData(migrated);
-        onSuccess?.({ skippedSecretProviders, hasValidImportedSecrets });
+        onSuccess?.(result);
       } catch (error) {
         console.error('Error importing user data', error);
         alert('Invalid JSON file.');
