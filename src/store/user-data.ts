@@ -137,6 +137,13 @@ export const initialUserData = deepFreeze({
     // 启动时向组织看板服务器（prun.kilmer.cn）上报当前登录用户名与公司代码（用于在线统计）。
     // 默认关闭（opt-in），仅用户显式启用后才在扩展启动时发送。
     reportUserOnStartup: false,
+    // 本地 MCP 桥接设置（默认关闭；写操作默认关闭）。
+    mcp: {
+      enabled: false,
+      allowWrite: false,
+      port: 24785,
+      token: '',
+    } as UserData.McpSettings,
     // 手动云端配置同步设置（支持琉璃云 D1 与自定义 S3 兼容存储）。
     // S3 secretAccessKey 经 rp-secret-keys 加密通道独立存储，不会写入明文备份或上传云端。
     cloudSync: {

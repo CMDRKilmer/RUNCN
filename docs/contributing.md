@@ -268,6 +268,8 @@ Project exception for `XIT FTC`: the panel preloads the gateway snapshot when it
 
 Project exception for `XIT NEWS`: on panel mount (including the one-shot auto-popup after an extension version update), it fetches read-only GitHub Releases (`api.github.com/repos/CMDRKilmer/RUNCN/releases`, 15-minute cache, in-flight deduplication, no polling, no game-server requests) to display extension release notes.
 
+Project exception for `MCP` (`src/features/advanced/mcp-bridge/` + `XIT SET → MCP`): disabled by default (`userData.settings.mcp.enabled = false`, `allowWrite = false`). All game-server requests (refreshing server routes, creating/modifying/assigning/deleting native RT routes, and auto-executing `FLEETACT` purchase packages) are strictly gated behind the opt-in `allowWrite` switch with an explicit PrUn ToS and asset-risk warning in `XIT SET → MCP` (same opt-in policy as `userData.settings.triggers.autoEnabled`).
+
 Developer-approved exceptions (known ToS violations — do not extend this list without discussion):
 
 

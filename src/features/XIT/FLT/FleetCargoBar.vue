@@ -219,8 +219,8 @@ function onClick() {
 }
 
 .tall {
-  min-height: 18px;
-  height: 18px;
+  min-height: 14.4px;
+  height: 14.4px;
 }
 
 /* 数据刷新时用极轻的透明度脉冲代替原来的斜纹滚动，保持纯色观感。 */

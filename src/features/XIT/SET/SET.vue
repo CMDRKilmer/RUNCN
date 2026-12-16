@@ -7,6 +7,7 @@ import FIN from '@src/features/XIT/SET/FIN.vue';
 import BFR from '@src/features/XIT/SET/BFR.vue';
 import TRANSLATE from '@src/features/XIT/SET/TRANSLATE.vue';
 import THEME from '@src/features/XIT/SET/THEME.vue';
+import MCP from '@src/features/XIT/SET/MCP.vue';
 
 const tabs: Tab[] = [
   {
@@ -38,6 +39,11 @@ const tabs: Tab[] = [
     id: 'THEME',
     label: '界面主题',
     component: THEME,
+  },
+  {
+    id: 'MCP',
+    label: 'MCP',
+    component: MCP,
   },
 ];
 

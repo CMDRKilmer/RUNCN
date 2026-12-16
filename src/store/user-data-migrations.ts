@@ -153,6 +153,25 @@ function disableLegacyFleetRouteTriggers(data: {
   }
 }
 
+function generateMcpTokenHex(): string {
+  const bytes = new Uint8Array(16);
+  if (
+    typeof globalThis.crypto !== 'undefined' &&
+    typeof globalThis.crypto.getRandomValues === 'function'
+  ) {
+    globalThis.crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < bytes.length; i++) {
+      bytes[i] = Math.floor(Math.random() * 256);
+    }
+  }
+  let hex = '';
+  for (let i = 0; i < bytes.length; i++) {
+    hex += (bytes[i] as number).toString(16).padStart(2, '0');
+  }
+  return hex;
+}
+
 // 新的迁移应添加到列表顶部。
 // 日期仅供参考，不影响迁移顺序。
 const migrations: MigrationEntry[] = [
@@ -180,6 +199,37 @@ const migrations: MigrationEntry[] = [
           secretAccessKey: typeof s3?.secretAccessKey === 'string' ? s3.secretAccessKey : '',
         },
       };
+    },
+  ],
+  [
+    '15.12.2026 Add MCP bridge settings',
+    userData => {
+      const settings = userData.settings;
+      if (settings === undefined || settings === null) {
+        return;
+      }
+      if (settings.mcp === undefined || settings.mcp === null || typeof settings.mcp !== 'object') {
+        settings.mcp = {
+          enabled: false,
+          allowWrite: false,
+          port: 24785,
+          token: generateMcpTokenHex(),
+        };
+        return;
+      }
+      settings.mcp.enabled ??= false;
+      settings.mcp.allowWrite ??= false;
+      if (
+        typeof settings.mcp.port !== 'number' ||
+        !Number.isInteger(settings.mcp.port) ||
+        settings.mcp.port < 1024 ||
+        settings.mcp.port > 65535
+      ) {
+        settings.mcp.port = 24785;
+      }
+      if (typeof settings.mcp.token !== 'string' || settings.mcp.token.length === 0) {
+        settings.mcp.token = generateMcpTokenHex();
+      }
     },
   ],
   [

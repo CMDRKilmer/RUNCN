@@ -92,6 +92,7 @@ export default ts.config(
       'eslint.config.mjs',
       'src/types/unimport.d.ts',
       'scripts/**',
+      'mcp/**',
       '.venv/**',
     ],
   },
