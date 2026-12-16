@@ -190,7 +190,7 @@ export function createMcpWsRelay(
       const hello: WsHelloMessage = {
         type: 'hello',
         protocolVersion: MCP_PROTOCOL_VERSION,
-        token: config.token,
+        token: config.token.trim(),
         extensionVersion: config.extensionVersion,
         companyCode: config.companyCode,
         companyName: config.companyName,

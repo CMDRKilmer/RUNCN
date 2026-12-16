@@ -76,7 +76,7 @@ function buildClientConfigJson(tokenValue: string): string {
 }
 
 const previewConfigJson = computed(() =>
-  buildClientConfigJson(showToken.value ? settings.value.token : maskedToken.value),
+  buildClientConfigJson(showToken.value ? settings.value.token.trim() : maskedToken.value),
 );
 
 async function copyText(text: string): Promise<boolean> {
@@ -104,7 +104,7 @@ async function copyText(text: string): Promise<boolean> {
 }
 
 async function onCopyToken() {
-  const ok = await copyText(settings.value.token);
+  const ok = await copyText(settings.value.token.trim());
   if (!ok) {
     return;
   }
@@ -119,7 +119,7 @@ async function onCopyToken() {
 }
 
 async function onCopyClientConfig() {
-  const ok = await copyText(buildClientConfigJson(settings.value.token));
+  const ok = await copyText(buildClientConfigJson(settings.value.token.trim()));
   if (!ok) {
     return;
   }

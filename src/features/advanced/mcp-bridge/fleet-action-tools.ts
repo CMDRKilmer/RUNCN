@@ -591,6 +591,10 @@ export function createFleetActionTools(): McpToolDefinition[] {
               originStock: Record<string, number>;
               shortfall: Record<string, number>;
             }
+          | {
+              code: 'ASSIGN_FAILED';
+              message: string;
+            }
           | undefined;
         if (assignShip) {
           if (isLoop && !repeats) {
@@ -618,8 +622,17 @@ export function createFleetActionTools(): McpToolDefinition[] {
                   `出发地 ${stockCheck.origin} 库存不足（缺少 ${Object.keys(stockCheck.shortfall).join('、')}），已跳过分配飞船，请先购买补给后再分配。`,
                 );
               } else {
-                await socketAssignRoute(ship.id, writeResult.routeId);
-                assignedShip = ship.registration;
+                try {
+                  await socketAssignRoute(ship.id, writeResult.routeId);
+                  assignedShip = ship.registration;
+                } catch (err) {
+                  const message = err instanceof Error ? err.message : String(err);
+                  assignBlocked = {
+                    code: 'ASSIGN_FAILED',
+                    message: `航线已创建（${writeResult.naturalId}），但分配飞船失败：${message}。请勿重复建线，请用 prun_fleet_manage_route(action="assign_ship") 重试分配。`,
+                  };
+                  warnings.push(assignBlocked.message);
+                }
               }
             }
           }
@@ -1396,13 +1409,19 @@ export function createFleetActionTools(): McpToolDefinition[] {
               throw new McpBridgeError('INVALID_PARAMS', 'config.ship 必须是字符串或 null');
             }
             dispatchPatch.ship =
-              cfg.ship === null || cfg.ship.trim().length === 0 ? undefined : cfg.ship.trim();
+              cfg.ship === null || cfg.ship.trim().length === 0
+                ? undefined
+                : requireShip(cfg.ship).registration;
             hasTileOnlyDispatchPatch = true;
             updatedFields.push('ship');
           }
 
           const hasDispatchPatch = Object.keys(dispatchPatch).length > 0;
-          const fleetTiles = hasDispatchPatch ? getFleetTileStates({ createMissing: true }) : [];
+          const resetTileDays = hasDaysUpdate && nextDays === null;
+          const fleetTiles =
+            hasDispatchPatch || resetTileDays
+              ? getFleetTileStates({ createMissing: hasTileOnlyDispatchPatch })
+              : [];
           if (hasTileOnlyDispatchPatch && fleetTiles.length === 0) {
             throw new McpBridgeError(
               'NO_FLEET_TILE',
@@ -1427,14 +1446,20 @@ export function createFleetActionTools(): McpToolDefinition[] {
               userData.settings.burn.planetResupply[naturalId] = nextDays;
             }
           }
-          if (hasDispatchPatch) {
+          if (hasDispatchPatch || resetTileDays) {
+            const tileDaysReset = resetTileDays
+              ? { days: createDefaultBaseConfig(naturalId).days }
+              : {};
             for (const { state } of fleetTiles) {
               const configs =
                 (state.baseConfigs as Record<string, DispatchBaseConfig> | undefined) ?? {};
+              if (!hasDispatchPatch && configs[naturalId] === undefined) {
+                continue;
+              }
               const existing = configs[naturalId] ?? createDefaultBaseConfig(naturalId);
               state.baseConfigs = {
                 ...configs,
-                [naturalId]: { ...existing, ...dispatchPatch },
+                [naturalId]: { ...existing, ...tileDaysReset, ...dispatchPatch },
               };
             }
           }

@@ -214,17 +214,26 @@ export function resolveOrigin(
     throw new McpBridgeError('INVALID_PARAMS', '出发地 origin 不能为空');
   }
 
+  const upper = trimmed.toUpperCase();
   let originNaturalId: string | undefined;
   let inferredExchange: string | undefined;
 
-  const exByCode = exchangesStore.getByCode(trimmed);
+  const exByCode = exchangesStore.getByCode(upper) ?? exchangesStore.getByCode(trimmed);
   if (exByCode !== undefined) {
     originNaturalId = getEntityNaturalIdFromAddress(exByCode.address);
     inferredExchange = exByCode.code;
   }
 
   if (originNaturalId === undefined) {
-    const exByNat = exchangesStore.getByNaturalId(trimmed);
+    const exByNat =
+      exchangesStore.getByNaturalId(upper) ??
+      exchangesStore.getByNaturalId(trimmed) ??
+      exchangesStore.all.value?.find(
+        x =>
+          sameIdIgnoreCase(getEntityNaturalIdFromAddress(x.address), trimmed) ||
+          sameIdIgnoreCase(x.code, trimmed) ||
+          sameIdIgnoreCase(x.name, trimmed),
+      );
     if (exByNat !== undefined) {
       originNaturalId = getEntityNaturalIdFromAddress(exByNat.address);
       inferredExchange = exByNat.code;
@@ -240,7 +249,15 @@ export function resolveOrigin(
   }
 
   if (originNaturalId === undefined) {
-    const station = stationsStore.getByNaturalId(trimmed);
+    const station =
+      stationsStore.getByNaturalId(upper) ??
+      stationsStore.getByNaturalId(trimmed) ??
+      stationsStore.all.value?.find(
+        x =>
+          sameIdIgnoreCase(x.naturalId, trimmed) ||
+          sameIdIgnoreCase(x.name, trimmed) ||
+          sameIdIgnoreCase(getEntityNaturalIdFromAddress(x.address), trimmed),
+      );
     if (station !== undefined) {
       originNaturalId = getEntityNaturalIdFromAddress(station.address);
       inferredExchange = exchangesStore.getByNaturalId(originNaturalId)?.code;
@@ -248,7 +265,14 @@ export function resolveOrigin(
   }
 
   if (originNaturalId === undefined) {
-    const warehouse = warehousesStore.getByEntityNaturalIdOrName(trimmed);
+    const warehouse =
+      warehousesStore.getByEntityNaturalIdOrName(trimmed) ??
+      warehousesStore.getByEntityNaturalIdOrName(upper) ??
+      warehousesStore.all.value?.find(
+        x =>
+          sameIdIgnoreCase(getEntityNaturalIdFromAddress(x.address), trimmed) ||
+          sameIdIgnoreCase(getEntityNameFromAddress(x.address), trimmed),
+      );
     if (warehouse !== undefined) {
       originNaturalId = getEntityNaturalIdFromAddress(warehouse.address);
       inferredExchange = exchangesStore.getByNaturalId(originNaturalId)?.code;
@@ -263,7 +287,11 @@ export function resolveOrigin(
   }
 
   if (originNaturalId === undefined) {
-    const planet = planetsStore.find(trimmed);
+    const planet =
+      planetsStore.find(trimmed) ??
+      planetsStore.all.value?.find(
+        x => sameIdIgnoreCase(x.naturalId, trimmed) || sameIdIgnoreCase(x.name, trimmed),
+      );
     if (planet !== undefined) {
       originNaturalId = planet.naturalId;
     }
@@ -272,7 +300,10 @@ export function resolveOrigin(
   const finalOrigin = originNaturalId ?? trimmed;
   let finalExchange = exchangeCodeInput?.trim().toUpperCase();
   if (finalExchange === undefined || finalExchange.length === 0) {
-    finalExchange = inferredExchange ?? exchangesStore.getByNaturalId(finalOrigin)?.code;
+    finalExchange =
+      inferredExchange ??
+      exchangesStore.getByNaturalId(finalOrigin)?.code ??
+      exchangesStore.getByNaturalId(finalOrigin.toUpperCase())?.code;
   }
 
   return {
