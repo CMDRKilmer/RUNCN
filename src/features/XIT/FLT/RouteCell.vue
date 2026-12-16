@@ -1,11 +1,10 @@
 <script setup lang="ts">
 // 航线列：把 ship.assignedRoute 的哈希 id 换成玩家认得的航线名。
-// 定义来自 gameRouteDefinitions（SHIP_ROUTES_* 消息被动推送），
-// 玩家还没触发过该数据时显示 --，不主动请求服务端。
+// 优先读当前会话的 gameRouteDefinitions，未到达前先读本地持久化缓存与 FLEET 记录。
 import { computed } from 'vue';
 import { shipsStore } from '@src/infrastructure/prun-api/data/ships';
 import { showBuffer } from '@src/infrastructure/prun-ui/buffers';
-import { gameRouteDefinitions } from '@src/features/XIT/FLEET/native-route-live';
+import { getRouteLabel } from '@src/features/XIT/FLEET/native-route-live';
 
 const { shipId } = defineProps<{ shipId: string }>();
 
@@ -15,16 +14,8 @@ const assignedRoute = computed(() => {
   return id == null || id === '' ? undefined : id;
 });
 
-const route = computed(() => {
-  const id = assignedRoute.value;
-  if (id === undefined) {
-    return undefined;
-  }
-  return gameRouteDefinitions.value?.find(x => x.id === id);
-});
-
 /** 优先玩家起的名字（原生 FLT 也显示这个），退回系统编号 RT-XXXX-NNNN。 */
-const label = computed(() => route.value?.name ?? route.value?.naturalId);
+const label = computed(() => getRouteLabel(assignedRoute.value));
 
 /** 与原生 FLT 一致：点航线名打开该船的航线执行窗口（RTE <注册号>）。 */
 const rteCommand = computed(() => {
@@ -44,12 +35,12 @@ const rteCommand = computed(() => {
 </template>
 
 <style module>
-/* 航线名一律单行省略：窄列（最小 54px）里 VH-PD-OF 这类长名会折成两行，
-   把行高从 28px 撑到 30.2px（12.1×2 + 6 内边距）。line-height: 1 也不给折行
-   留出第二行空间。 */
+/* 航线名在固定 96px 列内与右侧旋转图标同行，自身单行省略，避免折行把行高撑破 28px。 */
 .pending,
 .route {
   display: block;
+  flex: 1 1 auto;
+  min-width: 0;
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;

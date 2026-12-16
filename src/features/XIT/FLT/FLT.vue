@@ -1,8 +1,13 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref } from 'vue';
+import { computed, onBeforeUnmount, ref, watch } from 'vue';
 import { shipsStore } from '@src/infrastructure/prun-api/data/ships';
 import { flightsStore } from '@src/infrastructure/prun-api/data/flights';
 import { storagesStore } from '@src/infrastructure/prun-api/data/storage';
+import { userDataStore } from '@src/infrastructure/prun-api/data/user-data';
+import {
+  ensureGameRouteDefinitions,
+  gameRouteDefinitions,
+} from '@src/features/XIT/FLEET/native-route-live';
 import { getInvStore } from '@src/core/store-id';
 import { showBuffer } from '@src/infrastructure/prun-ui/buffers';
 import LoadingSpinner from '@src/components/LoadingSpinner.vue';
@@ -129,12 +134,25 @@ function openRoute(registration: string) {
   showBuffer(`RTE ${registration}`);
 }
 
-// 航线名只从「已推送到本地」的 gameRouteDefinitions 解析，被动跟随 SHIP_ROUTES_* 消息
-// 更新，不发任何服务端请求：面板只展示 ship.assignedRoute 与已到达的航线定义，
-// 定义尚未推送时航线列显示 --，等其它原生面板（RTE/FLEET/CBURN 等）把消息带过来
-// 后自动补上。这样完全不触发 ToS（服务端通信必须玩家点击）的约束。
+// 航线名优先从当前会话的 gameRouteDefinitions 解析，未到达前先回退到本地持久化缓存；
+// 若存在已分配航线的船且当前会话尚未拉取过航线列表，打开面板时触发一次只读拉取
+// （复用 ensureGameRouteDefinitions 的去重与 RT 写入避让，不做轮询），后续仍被动
+// 跟随 SHIP_ROUTES_* 消息更新。
 // 缺油自动加油已迁移至全局 feature（src/features/basic/auto-refuel.ts）。
 // 此处仅负责 FLT 总览表的展示。
+const hasAssignedRoute = computed(() =>
+  (shipsStore.all.value ?? []).some(x => x.assignedRoute != null && x.assignedRoute !== ''),
+);
+
+watch(
+  [hasAssignedRoute, () => userDataStore.companyId],
+  ([assigned, companyId]) => {
+    if (assigned && companyId && gameRouteDefinitions.value === undefined) {
+      void ensureGameRouteDefinitions();
+    }
+  },
+  { immediate: true },
+);
 
 function getCargoSizeText(inventory: PrunApi.Store | undefined) {
   if (!inventory) {
@@ -192,6 +210,10 @@ function onFuel(registration: string) {
             @click="showBuffer(`SHP ${x.ship.registration}`)">
             {{ x.ship.name || x.ship.registration }}
           </span>
+        </div>
+
+        <div :class="[$style.bodyCell, $style.colRoute]">
+          <RouteCell :ship-id="x.ship.id" />
           <svg
             v-if="x.assigned"
             :class="$style.routeSpin"
@@ -210,10 +232,6 @@ function onFuel(registration: string) {
               <path :class="$style.routeSpinWing" d="M16.4 3.4 L10.7 0.4 L10.7 6.4 Z" />
             </g>
           </svg>
-        </div>
-
-        <div :class="[$style.bodyCell, $style.colRoute]">
-          <RouteCell :ship-id="x.ship.id" />
         </div>
 
         <div :class="[$style.bodyCell, $style.cargoCombinedCell]">
@@ -317,19 +335,18 @@ function onFuel(registration: string) {
   width: 100%;
   border-bottom: 1px solid #2b485a;
   container-type: inline-size;
-  /* 各列用 minmax(最小宽度, Nfr) 按比例分配剩余空间：窗口变宽时整表一起拉伸，
-     变窄时先压到各自最小宽度再溢出。
+  /* 舰名列按最长舰名自适应（右侧额外留白），窗口过窄时才收缩省略；
+     其余弹性列用 minmax(最小宽度, Nfr) 按比例分配剩余空间。
      状态图标已并入位置列内（图标 12px + 间隔 3px + 星球号）。
+     **航线列固定 96px**：含航线名 + 3px 间隔 + 22px 旋转图标 + 左右 6px 内边距，
+     超长航线名在列内单行省略，不随窗口拉伸挤占其它列。
      **ETA 列固定 82px 不参与比例分配**：停靠时放三个 20px 动作按钮（3×20 + 2×4
      间距 = 68px），加左右 6px 内边距 12px、再留 2px 左侧余量；小于 80px 时按钮
      会溢出到位置列右边缘被遮住。
      **燃料列固定 46px**：游戏原生 .ShipFuel__container 宽度写死 34px，列宽再大
-     也只会留右侧空白、再小则把条压短；46px = 34 条 + 左右各 6px 内边距，正好贴合。
-     **船名列最小 78px**：实测最长带框船名（徘徊者框 41px）+ 图标 22px + 左右内边距
-     12px + 间隔 ≈ 77px，低于此值船名会被省略号截断、图标也贴边。78px 保证两者都不被压。
-     最小总宽约 364px。 */
+     也只会留右侧空白、再小则把条压短；46px = 34 条 + 左右各 6px 内边距，正好贴合。 */
   grid-template-columns:
-    minmax(78px, 1.4fr) minmax(44px, 1.1fr) minmax(42px, 0.9fr)
+    minmax(54px, max-content) 96px minmax(42px, 0.9fr)
     minmax(72px, 1fr) 82px 46px;
 }
 
@@ -447,10 +464,11 @@ function onFuel(registration: string) {
   text-overflow: ellipsis;
 }
 
-/* 状态列只放航段箭头，固定窄列，避免被相邻的航线名挤压。 */
+/* 航线列固定 96px：航线名自身单行省略，右侧放 22px 旋转图标；单元格不设
+   overflow: hidden，避免裁掉旋转图标的原生 data-tooltip。 */
 .colRoute {
-  /* 与 grid 的 minmax 最小宽度一致。 */
-  min-width: 44px;
+  min-width: 0;
+  gap: 3px;
 }
 
 .colFuel {
@@ -515,11 +533,11 @@ function onFuel(registration: string) {
   stroke-width: 1.4;
 }
 
-/* 船名按内容宽度显示（flex: 0 1 auto）——**不增长**，虚线框不会随列变宽被拉长；
-   只在窗口收窄放不下时收缩、超出才省略。图标 flex: none 永不收缩，
-   margin-left: auto 把它推到列右缘。 */
+/* 舰名按内容宽度撑开，右侧多留 8px 余白（默认 6px + 8px = 14px），
+   只在窗口极窄放不下时收缩省略。 */
 .colName {
   min-width: 0;
+  padding-right: 14px;
 }
 
 .colName > span:first-child {
@@ -528,10 +546,6 @@ function onFuel(registration: string) {
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
-  /* 收窄到极限时框/文字与右侧转圈图标相切，留 2px 右侧内边距避免贴死。
-     box-sizing 保证这 2px 计入列宽、不额外撑破。 */
-  box-sizing: border-box;
-  padding-right: 2px;
 }
 
 /* 已分配到航线的舰名套虚线框，与未分配航线的普通链接区分。
@@ -539,8 +553,7 @@ function onFuel(registration: string) {
    本地推不出来，主动拉取又违反「服务端通信必须玩家点击」（docs/contributing.md）。 */
 .nameBox {
   /* 必须是 inline-block 而非 inline-flex：flex 容器里的文字是匿名 flex item，
-     text-overflow: ellipsis 不生效，窗口收窄时整个框不缩、直接溢出到右侧转圈
-     图标下面被遮挡。inline-block 里文字是行内内容，省略号正常生效。 */
+     text-overflow: ellipsis 不生效。inline-block 里文字是行内内容，省略号正常生效。 */
   display: inline-block;
   max-width: 100%;
   overflow: hidden;
@@ -552,15 +565,12 @@ function onFuel(registration: string) {
      的舰名左缘对齐（避免加框后文字整体右移）；整体更紧凑。 */
   padding: 0 4px;
   margin-left: -5px;
-  /* 收窄到极限时框右缘与转圈图标相切，留 2px 间隙（padding-right 已被本规则的
-     padding 覆盖，用 margin 补）。 */
-  margin-right: 2px;
   line-height: 1.4;
   box-sizing: border-box;
   vertical-align: middle;
 }
 
-/* 虚线框右侧的旋转箭头圆圈：飞行中整枚图标绕圆心顺时针转，停靠时原地停住。
+/* 航线列右侧的旋转箭头圆圈：飞行中整枚图标绕圆心顺时针转，停靠时原地停住。
    角度由脚本改写 <g> 的 transform 呈现属性（见 script），不走 CSS 合成动画。
    点击打开游戏原生 RTE <船注册号>（玩家点击触发，不做任何自动请求）。
    颜色一律走主题令牌，不写字面色（组件里的字面色会被主题引擎按皮肤重映射）。 */
@@ -568,8 +578,7 @@ function onFuel(registration: string) {
   display: block;
   width: 22px;
   height: 22px;
-  /* 贴船名列最右侧：auto 吃掉船名左侧剩余空间，图标始终右对齐，
-     不随船名长短左右浮动。船名过长时靠船名的省略号让位（见下方 span 规则）。 */
+  /* 贴航线列最右侧：auto 吃掉航线名右侧剩余空间，图标始终右对齐。 */
   margin-left: auto;
   flex: none;
   cursor: pointer;
