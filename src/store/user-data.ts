@@ -144,6 +144,20 @@ export const initialUserData = deepFreeze({
       port: 24785,
       token: '',
     } as UserData.McpSettings,
+    // 手动云端配置同步设置（支持琉璃云 D1 与自定义 S3 兼容存储）。
+    // S3 secretAccessKey 经 rp-secret-keys 加密通道独立存储，不会写入明文备份或上传云端。
+    cloudSync: {
+      provider: 'ORG' as UserData.CloudSyncProviderId,
+      s3: {
+        endpoint: '',
+        region: 'auto',
+        bucket: '',
+        objectKey: 'refined-prun/user-data.json.gz',
+        forcePathStyle: true,
+        accessKeyId: '',
+        secretAccessKey: '',
+      },
+    } as UserData.CloudSyncSettings,
   },
   sorting: {} as Record<string, UserData.StoreSortingData>,
   balanceHistory: {

@@ -40,7 +40,7 @@ function getAccessTokenExp(token: string): number | null {
   }
 }
 
-async function refreshSession(): Promise<AuthSession | null> {
+async function refreshSession(silentUnauthorized?: boolean): Promise<AuthSession | null> {
   if (sessionExpired) {
     return null;
   }
@@ -51,7 +51,9 @@ async function refreshSession(): Promise<AuthSession | null> {
   if (!refreshToken) {
     sessionExpired = true;
     clearSession();
-    onUnauthorized?.();
+    if (silentUnauthorized !== true) {
+      onUnauthorized?.();
+    }
     return null;
   }
   refreshPromise = (async () => {
@@ -64,7 +66,9 @@ async function refreshSession(): Promise<AuthSession | null> {
       if (!res.ok) {
         sessionExpired = true;
         clearSession();
-        onUnauthorized?.();
+        if (silentUnauthorized !== true) {
+          onUnauthorized?.();
+        }
         return null;
       }
       const session = (await res.json()) as AuthSession;
@@ -74,7 +78,9 @@ async function refreshSession(): Promise<AuthSession | null> {
     } catch {
       sessionExpired = true;
       clearSession();
-      onUnauthorized?.();
+      if (silentUnauthorized !== true) {
+        onUnauthorized?.();
+      }
       return null;
     } finally {
       refreshPromise = null;
@@ -93,21 +99,34 @@ export class HttpError extends Error {
   }
 }
 
-interface RequestOptions {
+export interface RequestOptions {
   method?: 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE';
   body?: unknown;
+  headers?: Record<string, string>;
+  timeoutMs?: number;
   // 跳过鉴权（用于 /auth/register /auth/login /auth/refresh）
   skipAuth?: boolean;
-  // 跳过 JSON Content-Type（用于 FormData 等，本计划暂未使用）
+  // 跳过 JSON Content-Type（用于二进制流或原始字符串体）
   rawBody?: boolean;
+  // 401/refresh 失败时不触发 ORG 面板的全局登录弹层
+  silentUnauthorized?: boolean;
 }
+
+export interface BinaryResponse {
+  bytes: Uint8Array;
+  headers: Headers;
+  status: number;
+}
+
+const DEFAULT_TIMEOUT_MS = 10_000;
 
 const doFetch = (
   url: string,
-  init: { method?: string; headers?: Record<string, string>; body?: string | null },
+  init: { method?: string; headers?: Record<string, string>; body?: BodyInit | null },
+  timeoutMs: number = DEFAULT_TIMEOUT_MS,
 ): Promise<Response> => {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 10_000);
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
   return fetch(url, {
     method: init.method ?? 'GET',
     headers: init.headers,
@@ -116,21 +135,34 @@ const doFetch = (
   }).finally(() => clearTimeout(timer));
 };
 
-export async function request<T>(path: string, options: RequestOptions = {}): Promise<T> {
-  const headers: Record<string, string> = {};
-  if (!options.rawBody && options.body !== undefined) {
-    headers['Content-Type'] = 'application/json';
+function toRequestBody(options: RequestOptions): BodyInit | null {
+  if (options.body === undefined) {
+    return null;
+  }
+  if (options.rawBody === true) {
+    if (options.body instanceof Uint8Array) {
+      return new Uint8Array(options.body);
+    }
+    return options.body as BodyInit;
+  }
+  return JSON.stringify(options.body);
+}
+
+async function fetchAuthenticated(path: string, options: RequestOptions = {}): Promise<Response> {
+  const headers: Record<string, string> = { ...(options.headers ?? {}) };
+  if (options.rawBody !== true && options.body !== undefined) {
+    headers['Content-Type'] ??= 'application/json';
   }
 
   // 预刷新：access token 剩余有效期不足阈值时先 refresh，
   // 避免原请求以过期 token 发出 401（浏览器 DevTools 会把 4xx 标红，无法抑制）。
   // 非 JWT / 无 exp / refresh 也失败 → 静默回退到原 401 refresh 逻辑。
-  if (!options.skipAuth) {
+  if (options.skipAuth !== true) {
     const token = getAccessToken();
     if (token) {
       const exp = getAccessTokenExp(token);
       if (exp !== null && exp - Math.floor(Date.now() / 1000) < REFRESH_AHEAD_SECONDS) {
-        const newSession = await refreshSession();
+        const newSession = await refreshSession(options.silentUnauthorized);
         if (newSession) {
           headers['Authorization'] = `Bearer ${newSession.accessToken}`;
         } else {
@@ -142,35 +174,43 @@ export async function request<T>(path: string, options: RequestOptions = {}): Pr
     }
   }
 
-  const body =
-    options.body !== undefined
-      ? options.rawBody
-        ? (options.body as string)
-        : JSON.stringify(options.body)
-      : null;
+  const body = toRequestBody(options);
+  const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
 
-  let res = await doFetch(`${API_BASE}${path}`, {
-    method: options.method ?? 'GET',
-    headers,
-    body,
-  });
+  let res = await doFetch(
+    `${API_BASE}${path}`,
+    {
+      method: options.method ?? 'GET',
+      headers,
+      body,
+    },
+    timeoutMs,
+  );
 
   // 网络抖动重试（最多 2 次，指数退避 500ms / 1500ms）。4xx 不重试（除 401）。
   for (let attempt = 0; attempt < 2 && !res.ok && res.status >= 500; attempt++) {
     await new Promise(r => setTimeout(r, 500 * Math.pow(3, attempt)));
-    res = await doFetch(`${API_BASE}${path}`, { method: options.method ?? 'GET', headers, body });
+    res = await doFetch(
+      `${API_BASE}${path}`,
+      { method: options.method ?? 'GET', headers, body },
+      timeoutMs,
+    );
   }
 
   // 401 自动刷新一次
-  if (res.status === 401 && !options.skipAuth) {
-    const newSession = await refreshSession();
+  if (res.status === 401 && options.skipAuth !== true) {
+    const newSession = await refreshSession(options.silentUnauthorized);
     if (newSession) {
       headers['Authorization'] = `Bearer ${newSession.accessToken}`;
-      res = await doFetch(`${API_BASE}${path}`, {
-        method: options.method ?? 'GET',
-        headers,
-        body,
-      });
+      res = await doFetch(
+        `${API_BASE}${path}`,
+        {
+          method: options.method ?? 'GET',
+          headers,
+          body,
+        },
+        timeoutMs,
+      );
     }
   }
 
@@ -187,10 +227,28 @@ export async function request<T>(path: string, options: RequestOptions = {}): Pr
     throw new HttpError(res.status, code, message);
   }
 
+  return res;
+}
+
+export async function request<T>(path: string, options: RequestOptions = {}): Promise<T> {
+  const res = await fetchAuthenticated(path, options);
   if (res.status === 204) {
     return undefined as T;
   }
   return (await res.json()) as T;
+}
+
+export async function requestBinary(
+  path: string,
+  options: RequestOptions = {},
+): Promise<BinaryResponse> {
+  const res = await fetchAuthenticated(path, options);
+  const bytes = new Uint8Array(await res.arrayBuffer());
+  return {
+    bytes,
+    headers: res.headers,
+    status: res.status,
+  };
 }
 
 // 启动时加载已存会话（用于 ORG.vue 判断是否需要显示 AuthOverlay）

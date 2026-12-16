@@ -253,6 +253,23 @@ declare namespace UserData {
     showOriginal: boolean;
   }
 
+  type CloudSyncProviderId = 'ORG' | 'S3';
+
+  interface CloudSyncS3Config {
+    endpoint: string;
+    region: string;
+    bucket: string;
+    objectKey: string;
+    forcePathStyle: boolean;
+    accessKeyId: string;
+    secretAccessKey: string;
+  }
+
+  interface CloudSyncSettings {
+    provider: CloudSyncProviderId;
+    s3: CloudSyncS3Config;
+  }
+
   // 界面主题：id / 说明的唯一事实源是 src/features/basic/theme-registry.ts。
   // 新增主题只需改注册表，这里自动跟随；不要在别处再手写一份 id 联合。
   type ThemeId = import('@src/features/basic/theme-registry').ThemeId;

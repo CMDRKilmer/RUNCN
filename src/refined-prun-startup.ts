@@ -4,6 +4,7 @@ import {
   installStorageIpcHost,
   loadStoredSecrets,
 } from './infrastructure/storage/ipc-host';
+import { S3_SECRET_KEY_ID } from './infrastructure/storage/secret-fields';
 import { needsStartupMarker } from './features/basic/theme-registry';
 import { applyThemeAppearance } from './features/basic/theme-appearance';
 
@@ -166,7 +167,12 @@ async function loadUserData(ipcNonce: string): Promise<StartupLoadResult> {
     secretsLoadFailed = !secretResult.ok;
     const secretKeys = secretResult.secrets;
     if (userData !== null && typeof userData === 'object') {
-      const data = userData as { settings?: { translation?: { providerConfigs?: unknown } } };
+      const data = userData as {
+        settings?: {
+          translation?: { providerConfigs?: unknown };
+          cloudSync?: { s3?: unknown };
+        };
+      };
       const configs = data?.settings?.translation?.providerConfigs;
       if (typeof configs === 'object' && configs !== null) {
         const configMap = configs as Record<string, { apiKey?: string }>;
@@ -187,6 +193,23 @@ async function loadUserData(ipcNonce: string): Promise<StartupLoadResult> {
               config.apiKey = '';
             }
           }
+        }
+      }
+      const s3 = data?.settings?.cloudSync?.s3;
+      if (typeof s3 === 'object' && s3 !== null) {
+        const s3Config = s3 as { secretAccessKey?: string };
+        const realS3Secret = secretKeys[S3_SECRET_KEY_ID] ?? '';
+        if (realS3Secret.length > 0) {
+          try {
+            const encrypted = await encryptWithSessionKey(realS3Secret);
+            s3Config.secretAccessKey = ENCRYPTED_API_KEY_PREFIX + JSON.stringify(encrypted);
+          } catch {
+            console.warn('refined-prun: Failed to encrypt S3 secret key');
+            s3Config.secretAccessKey = '';
+            secretsLoadFailed = true;
+          }
+        } else {
+          s3Config.secretAccessKey = '';
         }
       }
     }
