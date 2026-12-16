@@ -6,6 +6,9 @@ export const CLOSE_CODE_UNAUTHORIZED = 4001;
 export const CLOSE_CODE_UNSUPPORTED_PROTOCOL = 4002;
 export const DEFAULT_RPC_TIMEOUT_MS = 30_000;
 export const RPC_TIMEOUT_BUFFER_MS = 5_000;
+export const MCP_AUTH_CLIENT_PREFIX = 'rprun-mcp-client:';
+export const MCP_AUTH_SERVER_PREFIX = 'rprun-mcp-server:';
+export const MIN_CLIENT_NONCE_LENGTH = 16;
 
 /**
  * Peer role announced during the hello handshake.
@@ -17,7 +20,8 @@ export type PeerRole = 'extension' | 'client';
 export interface HelloMessage {
   type: 'hello';
   protocolVersion: number;
-  token: string;
+  clientNonce: string;
+  clientProof: string;
   extensionVersion: string;
   companyCode?: string;
   companyName?: string;
@@ -67,6 +71,7 @@ export interface HelloAckMessage {
   type: 'hello_ack';
   ok: true;
   serverVersion: string;
+  serverProof: string;
 }
 
 export interface PongMessage {
@@ -121,7 +126,10 @@ export function parseExtensionMessage(raw: string): ExtensionToServerMessage | u
   if (parsed.type === 'hello') {
     if (
       typeof parsed.protocolVersion !== 'number' ||
-      typeof parsed.token !== 'string' ||
+      typeof parsed.clientNonce !== 'string' ||
+      parsed.clientNonce.length < MIN_CLIENT_NONCE_LENGTH ||
+      typeof parsed.clientProof !== 'string' ||
+      parsed.clientProof.length === 0 ||
       typeof parsed.extensionVersion !== 'string' ||
       typeof parsed.allowWrite !== 'boolean'
     ) {
@@ -131,7 +139,8 @@ export function parseExtensionMessage(raw: string): ExtensionToServerMessage | u
     return {
       type: 'hello',
       protocolVersion: parsed.protocolVersion,
-      token: parsed.token,
+      clientNonce: parsed.clientNonce,
+      clientProof: parsed.clientProof,
       extensionVersion: parsed.extensionVersion,
       companyCode: typeof parsed.companyCode === 'string' ? parsed.companyCode : undefined,
       companyName: typeof parsed.companyName === 'string' ? parsed.companyName : undefined,
@@ -232,13 +241,19 @@ export function parseServerMessage(raw: string): ServerToPeerMessage | undefined
   }
 
   if (parsed.type === 'hello_ack') {
-    if (parsed.ok !== true || typeof parsed.serverVersion !== 'string') {
+    if (
+      parsed.ok !== true ||
+      typeof parsed.serverVersion !== 'string' ||
+      typeof parsed.serverProof !== 'string' ||
+      parsed.serverProof.length === 0
+    ) {
       return undefined;
     }
     return {
       type: 'hello_ack',
       ok: true,
       serverVersion: parsed.serverVersion,
+      serverProof: parsed.serverProof,
     };
   }
 

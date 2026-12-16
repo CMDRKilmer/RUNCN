@@ -1,14 +1,20 @@
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import WebSocket from 'ws';
+import WebSocket, { WebSocketServer } from 'ws';
 import { ALLOWED_ORIGIN, CLOSE_CODE_UNAUTHORIZED, SERVER_VERSION } from '../dist/protocol.js';
 import { createPrunMcpServer } from '../dist/tools.js';
-import { computeRpcTimeoutMs, timingSafeTokenEqual, WsBridge } from '../dist/ws-bridge.js';
+import {
+  computeMcpAuthProof,
+  computeRpcTimeoutMs,
+  timingSafeTokenEqual,
+  WsBridge,
+} from '../dist/ws-bridge.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DIST_INDEX_PATH = path.resolve(__dirname, '..', 'dist', 'index.js');
@@ -77,12 +83,15 @@ async function connectAndAuthenticate(port, token, overrides = {}) {
   const ws = await connectWs(`ws://127.0.0.1:${port}`, {
     Origin: ALLOWED_ORIGIN,
   });
+  const clientNonce = crypto.randomBytes(32).toString('hex');
+  const clientProof = computeMcpAuthProof(token, 'client', clientNonce);
   const ackPromise = nextJsonMessage(ws);
   ws.send(
     JSON.stringify({
       type: 'hello',
       protocolVersion: 1,
-      token,
+      clientNonce,
+      clientProof,
       extensionVersion: '26.12.1',
       companyCode: 'TEST',
       companyName: 'Test Corp',
@@ -91,7 +100,7 @@ async function connectAndAuthenticate(port, token, overrides = {}) {
     }),
   );
   const ack = await ackPromise;
-  return { ws, ack };
+  return { ws, ack, clientNonce };
 }
 
 test('helper utilities: timingSafeTokenEqual and computeRpcTimeoutMs', () => {
@@ -165,23 +174,25 @@ test('Invalid client token (same length and different length) closes with 4001',
   await bridge.start();
 
   try {
-    // Same byte length, wrong value.
+    // Same byte length, wrong proof.
     const ws1 = await connectWs(`ws://127.0.0.1:${bridge.getPort()}`, {
       Origin: ALLOWED_ORIGIN,
     });
     const close1 = waitForClose(ws1);
+    const nonce1 = crypto.randomBytes(32).toString('hex');
     ws1.send(
       JSON.stringify({
         type: 'hello',
         protocolVersion: 1,
-        token: 'abcdef0123456780',
+        clientNonce: nonce1,
+        clientProof: computeMcpAuthProof('abcdef0123456780', 'client', nonce1),
         extensionVersion: '1.0.0',
         allowWrite: false,
       }),
     );
     assert.equal((await close1).code, CLOSE_CODE_UNAUTHORIZED);
 
-    // Different byte length.
+    // Different byte length / short proof.
     const ws2 = await connectWs(`ws://127.0.0.1:${bridge.getPort()}`, {
       Origin: ALLOWED_ORIGIN,
     });
@@ -190,7 +201,8 @@ test('Invalid client token (same length and different length) closes with 4001',
       JSON.stringify({
         type: 'hello',
         protocolVersion: 1,
-        token: 'short',
+        clientNonce: crypto.randomBytes(32).toString('hex'),
+        clientProof: 'short',
         extensionVersion: '1.0.0',
         allowWrite: false,
       }),
@@ -247,6 +259,7 @@ test('Full MCP + WS bridge E2E: handshake, 9 tools, prun_status, RPC roundtrip, 
       type: 'hello_ack',
       ok: true,
       serverVersion: SERVER_VERSION,
+      serverProof: computeMcpAuthProof(token, 'server', conn1.clientNonce),
     });
 
     const pongPromise = nextJsonMessage(extWs1);
@@ -435,17 +448,20 @@ test('RPC timeout rejects with TIMEOUT and allowAnyOrigin allows non-APEX origin
   try {
     ws = await connectWs(`ws://127.0.0.1:${bridge.getPort()}`, { Origin: 'https://test.local' });
     const ackPromise = nextJsonMessage(ws);
+    const clientNonce = crypto.randomBytes(32).toString('hex');
     ws.send(
       JSON.stringify({
         type: 'hello',
         protocolVersion: 1,
-        token,
+        clientNonce,
+        clientProof: computeMcpAuthProof(token, 'client', clientNonce),
         extensionVersion: '1.0.0',
         allowWrite: false,
       }),
     );
     const ack = await ackPromise;
     assert.equal(ack.ok, true);
+    assert.equal(ack.serverProof, computeMcpAuthProof(token, 'server', clientNonce));
 
     await assert.rejects(
       () => bridge.call('prun_get_bases', {}),
@@ -909,5 +925,53 @@ test('FLEET safety guardrails: schema params passthrough and INSUFFICIENT_ORIGIN
     await client.close();
     await mcpServer.close();
     await bridge.close();
+  }
+});
+
+test('Client mode never sends plaintext token and rejects rogue host with invalid serverProof', async () => {
+  const token = 'super-secret-token-for-mutual-auth';
+  let observedHello = null;
+
+  const rogueServer = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+  await new Promise(resolve => rogueServer.once('listening', resolve));
+  const roguePort = rogueServer.address().port;
+
+  rogueServer.on('connection', ws => {
+    ws.once('message', data => {
+      observedHello = JSON.parse(data.toString('utf8'));
+      ws.send(
+        JSON.stringify({
+          type: 'hello_ack',
+          ok: true,
+          serverVersion: SERVER_VERSION,
+          serverProof: 'forged-proof',
+        }),
+      );
+    });
+  });
+
+  const clientBridge = new WsBridge({
+    port: roguePort,
+    token,
+    allowAnyOrigin: true,
+    handshakeTimeoutMs: 1_000,
+    log: () => {},
+  });
+
+  try {
+    await assert.rejects(
+      () => clientBridge.start(),
+      err => err.message.includes('authentication failed'),
+    );
+    assert.notEqual(observedHello, null);
+    assert.equal('token' in observedHello, false);
+    assert.equal(typeof observedHello.clientNonce, 'string');
+    assert.equal(
+      observedHello.clientProof,
+      computeMcpAuthProof(token, 'client', observedHello.clientNonce),
+    );
+  } finally {
+    await clientBridge.close();
+    await new Promise(resolve => rogueServer.close(() => resolve()));
   }
 });

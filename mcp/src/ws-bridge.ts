@@ -9,6 +9,8 @@ import {
   CLOSE_CODE_UNSUPPORTED_PROTOCOL,
   DEFAULT_PORT,
   DEFAULT_RPC_TIMEOUT_MS,
+  MCP_AUTH_CLIENT_PREFIX,
+  MCP_AUTH_SERVER_PREFIX,
   parseExtensionMessage,
   parseServerMessage,
   PROTOCOL_VERSION,
@@ -87,6 +89,15 @@ function isAddressInUse(err: unknown): boolean {
   }
   const code = (err as NodeJS.ErrnoException).code;
   return code === 'EADDRINUSE' || code === 'EACCES';
+}
+
+export function computeMcpAuthProof(
+  token: string,
+  role: 'client' | 'server',
+  clientNonce: string,
+): string {
+  const prefix = role === 'client' ? MCP_AUTH_CLIENT_PREFIX : MCP_AUTH_SERVER_PREFIX;
+  return crypto.createHmac('sha256', token).update(`${prefix}${clientNonce}`).digest('base64');
 }
 
 export function timingSafeTokenEqual(actual: string, expected: string): boolean {
@@ -246,6 +257,8 @@ export class WsBridge {
       this.clientSocket = socket;
 
       let settled = false;
+      const clientNonce = crypto.randomBytes(32).toString('hex');
+      const expectedServerProof = computeMcpAuthProof(this.token, 'server', clientNonce);
       const handshakeTimer = setTimeout(() => {
         if (settled) {
           return;
@@ -257,11 +270,13 @@ export class WsBridge {
 
       socket.on('open', () => {
         try {
+          const clientProof = computeMcpAuthProof(this.token, 'client', clientNonce);
           socket.send(
             JSON.stringify({
               type: 'hello',
               protocolVersion: PROTOCOL_VERSION,
-              token: this.token,
+              clientNonce,
+              clientProof,
               extensionVersion: `mcp-client/${SERVER_VERSION}`,
               allowWrite: false,
               role: 'client',
@@ -275,13 +290,25 @@ export class WsBridge {
 
       socket.on('message', raw => {
         try {
-          this.handleClientMessage(raw.toString('utf8'), resolve, () => {
-            if (!settled) {
-              settled = true;
-              clearTimeout(handshakeTimer);
-              resolve();
-            }
-          });
+          this.handleClientMessage(
+            raw.toString('utf8'),
+            expectedServerProof,
+            () => {
+              if (!settled) {
+                settled = true;
+                clearTimeout(handshakeTimer);
+                resolve();
+              }
+            },
+            err => {
+              if (!settled) {
+                settled = true;
+                clearTimeout(handshakeTimer);
+                socket.terminate();
+                reject(err);
+              }
+            },
+          );
         } catch (err) {
           const message = err instanceof Error ? err.message : String(err);
           this.log(`Failed to process client bridge message: ${message}`);
@@ -315,8 +342,9 @@ export class WsBridge {
 
   private handleClientMessage(
     raw: string,
-    onHandshake: () => void,
+    expectedServerProof: string,
     onHandshakeAck: () => void,
+    onHandshakeFail: (error: Error) => void,
   ): void {
     const msg = parseServerMessage(raw);
     if (msg === undefined) {
@@ -324,9 +352,13 @@ export class WsBridge {
     }
 
     if (msg.type === 'hello_ack') {
+      if (!timingSafeTokenEqual(msg.serverProof, expectedServerProof)) {
+        this.log('Rejected bridge host: server authentication proof mismatch.');
+        onHandshakeFail(new Error('Bridge host authentication failed (invalid server proof).'));
+        return;
+      }
       this.clientReady = true;
       this.log(`Attached to the running bridge on ws://127.0.0.1:${this.boundPort}`);
-      onHandshake();
       onHandshakeAck();
       return;
     }
@@ -686,8 +718,9 @@ export class WsBridge {
         return;
       }
 
-      if (!timingSafeTokenEqual(msg.token, this.token)) {
-        this.log('Rejected extension connection: invalid token.');
+      const expectedClientProof = computeMcpAuthProof(this.token, 'client', msg.clientNonce);
+      if (!timingSafeTokenEqual(msg.clientProof, expectedClientProof)) {
+        this.log('Rejected extension connection: invalid client auth proof.');
         session.ws.close(CLOSE_CODE_UNAUTHORIZED, 'Unauthorized');
         return;
       }
@@ -720,6 +753,7 @@ export class WsBridge {
         type: 'hello_ack',
         ok: true,
         serverVersion: SERVER_VERSION,
+        serverProof: computeMcpAuthProof(this.token, 'server', msg.clientNonce),
       });
 
       this.broadcastExtensionState();

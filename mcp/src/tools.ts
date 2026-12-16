@@ -61,7 +61,7 @@ export const TOOL_SPECS: readonly ToolSpec[] = [
       ship: z.string().optional().describe('Optional ship registration, name, or shipId filter.'),
       routeId: z.string().optional().describe('Optional native route ID or naturalId filter.'),
     },
-    annotations: { readOnlyHint: true },
+    annotations: { readOnlyHint: false },
   },
   {
     name: 'prun_fleet_plan_chain',

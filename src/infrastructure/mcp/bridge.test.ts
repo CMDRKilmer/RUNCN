@@ -13,7 +13,13 @@ vi.mock('@src/infrastructure/storage/api-key-gateway', () => ({
 
 import { createMcpBridge, McpBridgeError, toJsonSafe } from './bridge';
 import { createMcpWsRelay } from './ws-relay';
-import { MCP_WS_AUTH_FAILED_CLOSE_CODE, type IpcMcpRequestMessage } from './protocol';
+import {
+  MCP_AUTH_CLIENT_PREFIX,
+  MCP_AUTH_SERVER_PREFIX,
+  MCP_WS_AUTH_FAILED_CLOSE_CODE,
+  type IpcMcpRequestMessage,
+} from './protocol';
+import { computeIpcAuthProof } from '@src/infrastructure/storage/ipc-auth';
 import { migrateUserData } from '@src/store/user-data-migrations';
 
 class FakeWebSocket {
@@ -350,7 +356,7 @@ describe('createMcpWsRelay', () => {
     vi.useRealTimers();
   });
 
-  it('completes hello handshake, forwards requests/responses, sends state_update and pings', () => {
+  it('completes mutual HMAC hello handshake, forwards requests/responses, sends state_update and pings', async () => {
     vi.useFakeTimers();
     const statuses: { status: string; error?: string }[] = [];
     const requests: IpcMcpRequestMessage[] = [];
@@ -379,17 +385,35 @@ describe('createMcpWsRelay', () => {
     expect(statuses[statuses.length - 1]).toEqual({ status: 'connecting', error: undefined });
 
     ws.emitOpen();
-    expect(JSON.parse(ws.sent[0])).toEqual({
-      type: 'hello',
-      protocolVersion: 1,
-      token: 'secret-token',
-      extensionVersion: '26.12.15',
-      companyCode: 'ABC',
-      companyName: 'Alpha Corp',
-      allowWrite: false,
+    await vi.waitFor(() => {
+      expect(ws.sent).toHaveLength(1);
     });
+    const hello = JSON.parse(ws.sent[0]) as Record<string, unknown>;
+    expect(hello.type).toBe('hello');
+    expect(hello.protocolVersion).toBe(1);
+    expect('token' in hello).toBe(false);
+    expect(typeof hello.clientNonce).toBe('string');
+    const clientNonce = hello.clientNonce as string;
+    const expectedClientProof = await computeIpcAuthProof(
+      'secret-token',
+      `${MCP_AUTH_CLIENT_PREFIX}${clientNonce}`,
+    );
+    expect(hello.clientProof).toBe(expectedClientProof);
+    expect(hello.extensionVersion).toBe('26.12.15');
+    expect(hello.companyCode).toBe('ABC');
+    expect(hello.companyName).toBe('Alpha Corp');
+    expect(hello.allowWrite).toBe(false);
 
-    ws.emitMessage({ type: 'hello_ack', ok: true, serverVersion: '0.1.0' });
+    const validServerProof = await computeIpcAuthProof(
+      'secret-token',
+      `${MCP_AUTH_SERVER_PREFIX}${clientNonce}`,
+    );
+    ws.emitMessage({
+      type: 'hello_ack',
+      ok: true,
+      serverVersion: '0.1.0',
+      serverProof: validServerProof,
+    });
     expect(statuses[statuses.length - 1]).toEqual({ status: 'connected', error: undefined });
 
     // Sends state_update without reconnecting when allowWrite changes.
@@ -428,6 +452,50 @@ describe('createMcpWsRelay', () => {
     vi.advanceTimersByTime(25_000);
     expect(JSON.parse(ws.sent[3])).toEqual({ type: 'ping' });
 
+    relay.dispose();
+  });
+
+  it('rejects rogue server with invalid serverProof and refuses requests', async () => {
+    vi.useFakeTimers();
+    const statuses: { status: string; error?: string }[] = [];
+    const requests: IpcMcpRequestMessage[] = [];
+
+    const relay = createMcpWsRelay(
+      {
+        onStatus: (status, error) => statuses.push({ status, error }),
+        onRequest: req => requests.push(req),
+      },
+      { createWebSocket: url => new FakeWebSocket(url) as unknown as WebSocket },
+    );
+
+    relay.updateConfig({
+      enabled: true,
+      port: 24785,
+      token: 'secret-token',
+      extensionVersion: '26.12.15',
+      allowWrite: true,
+    });
+
+    const ws = FakeWebSocket.instances[0];
+    ws.emitOpen();
+    await vi.waitFor(() => {
+      expect(ws.sent).toHaveLength(1);
+    });
+
+    ws.emitMessage({
+      type: 'hello_ack',
+      ok: true,
+      serverVersion: '0.1.0',
+      serverProof: 'forged-server-proof',
+    });
+    expect(ws.closed).toBe(true);
+    expect(statuses[statuses.length - 1]?.status).toBe('auth_failed');
+
+    ws.emitMessage({ type: 'request', id: 'r-rogue', method: 'prun_status', params: {} });
+    expect(requests).toHaveLength(0);
+
+    vi.advanceTimersByTime(60_000);
+    expect(FakeWebSocket.instances).toHaveLength(1);
     relay.dispose();
   });
 

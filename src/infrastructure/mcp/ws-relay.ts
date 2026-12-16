@@ -1,6 +1,10 @@
+import { computeIpcAuthProof, constantTimeEqual } from '@src/infrastructure/storage/ipc-auth';
 import {
+  MCP_AUTH_CLIENT_PREFIX,
+  MCP_AUTH_SERVER_PREFIX,
   MCP_PROTOCOL_VERSION,
   MCP_WS_AUTH_FAILED_CLOSE_CODE,
+  generateMcpToken,
   isValidMcpPort,
   type IpcMcpRequestMessage,
   type IpcMcpResponseMessage,
@@ -48,6 +52,7 @@ export function createMcpWsRelay(
   let config: McpConfigPayload | null = null;
   let ws: WebSocket | null = null;
   let handshakeComplete = false;
+  let expectedServerProof: string | null = null;
   let authFailed = false;
   let currentStatus: McpConnectionStatus = 'disabled';
   let currentError: string | undefined;
@@ -84,6 +89,7 @@ export function createMcpWsRelay(
     clearReconnectTimer();
     clearPingTimer();
     handshakeComplete = false;
+    expectedServerProof = null;
     if (ws !== null) {
       const socket = ws;
       ws = null;
@@ -187,21 +193,43 @@ export function createMcpWsRelay(
       if (disposed || ws !== socket || config === null) {
         return;
       }
-      const hello: WsHelloMessage = {
-        type: 'hello',
-        protocolVersion: MCP_PROTOCOL_VERSION,
-        token: config.token.trim(),
-        extensionVersion: config.extensionVersion,
-        companyCode: config.companyCode,
-        companyName: config.companyName,
-        allowWrite: config.allowWrite,
-      };
-      try {
-        socket.send(JSON.stringify(hello));
-      } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        setStatus('disconnected', message);
-      }
+      const token = config.token.trim();
+      const extensionVersion = config.extensionVersion;
+      const companyCode = config.companyCode;
+      const companyName = config.companyName;
+      const allowWrite = config.allowWrite;
+      const clientNonce = generateMcpToken();
+      expectedServerProof = null;
+
+      void (async () => {
+        try {
+          const [clientProof, serverProof] = await Promise.all([
+            computeIpcAuthProof(token, `${MCP_AUTH_CLIENT_PREFIX}${clientNonce}`),
+            computeIpcAuthProof(token, `${MCP_AUTH_SERVER_PREFIX}${clientNonce}`),
+          ]);
+          if (disposed || ws !== socket || socket.readyState !== WS_OPEN_READY_STATE) {
+            return;
+          }
+          expectedServerProof = serverProof;
+          const hello: WsHelloMessage = {
+            type: 'hello',
+            protocolVersion: MCP_PROTOCOL_VERSION,
+            clientNonce,
+            clientProof,
+            extensionVersion,
+            companyCode,
+            companyName,
+            allowWrite,
+          };
+          socket.send(JSON.stringify(hello));
+        } catch (error) {
+          if (disposed || ws !== socket) {
+            return;
+          }
+          const message = error instanceof Error ? error.message : String(error);
+          setStatus('disconnected', message);
+        }
+      })();
     };
 
     socket.onmessage = (event: MessageEvent) => {
@@ -222,6 +250,29 @@ export function createMcpWsRelay(
       }
       const type = parsed.type;
       if (type === 'hello_ack' && parsed.ok === true) {
+        const serverProof = parsed.serverProof;
+        if (
+          expectedServerProof === null ||
+          typeof serverProof !== 'string' ||
+          !constantTimeEqual(serverProof, expectedServerProof)
+        ) {
+          expectedServerProof = null;
+          authFailed = true;
+          const reason = '服务端身份校验失败，请确认本机监听端口为可信的 Refined PrUn MCP Server';
+          try {
+            socket.close(MCP_WS_AUTH_FAILED_CLOSE_CODE, 'Server authentication failed');
+          } catch {
+            // Ignore close errors.
+          }
+          if (ws === socket) {
+            clearPingTimer();
+            ws = null;
+            handshakeComplete = false;
+          }
+          setStatus('auth_failed', reason);
+          return;
+        }
+        expectedServerProof = null;
         handshakeComplete = true;
         backoffMs = INITIAL_BACKOFF_MS;
         setStatus('connected');
@@ -261,6 +312,7 @@ export function createMcpWsRelay(
       clearPingTimer();
       ws = null;
       handshakeComplete = false;
+      expectedServerProof = null;
 
       if (config === null || !config.enabled) {
         setStatus('disabled');

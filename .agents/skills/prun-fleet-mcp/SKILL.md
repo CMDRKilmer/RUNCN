@@ -89,7 +89,7 @@ description: 通过 Refined PrUn MCP 查询玩家基地与 XIT FLEET 车队状�
 
 ### 场景 B：闭环原生 RT 规划（`prun_fleet_plan_loop`）
 
-- 传入必填项 `ship`、`origin`，以及 `planets` 或 `groupName` 二选一；按需传 `exchangeCode`、`manualBaseOrder`。
+- 传入必填项 `ship`、`origin`，以及 `planets` 或 `groupName` 二选一；按需传 `manualBaseOrder`。
 - 按以下顺序解读返回值并汇报给用户：
   1. **收敛与阻塞判断**：检查 `ok` 与 `converged`。
      - **若 `ok === false`：** 完整展示 `blockedReason` 与 `reasons`（常见原因：按收敛天数配货超出剩余舱容、飞行估时不完整、配货天数未收敛、某站点某物料每轮缺口、缺少物料重量体积或生产消耗数据），并提出可行方案（换更大货舱飞船、减少单组基地数、改用单趟 `prun_fleet_plan_chain`）。不得继续创建循环航线。

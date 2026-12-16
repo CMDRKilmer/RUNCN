@@ -3,6 +3,8 @@ export const MCP_DEFAULT_PORT = 24785;
 export const MCP_MIN_PORT = 1024;
 export const MCP_MAX_PORT = 65535;
 export const MCP_WS_AUTH_FAILED_CLOSE_CODE = 4001;
+export const MCP_AUTH_CLIENT_PREFIX = 'rprun-mcp-client:';
+export const MCP_AUTH_SERVER_PREFIX = 'rprun-mcp-server:';
 
 export type McpConnectionStatus =
   'disabled' | 'disconnected' | 'connecting' | 'connected' | 'auth_failed';
@@ -63,7 +65,8 @@ export type HostToPageMcpMessage = IpcMcpStatusMessage | IpcMcpRequestMessage;
 export interface WsHelloMessage {
   type: 'hello';
   protocolVersion: typeof MCP_PROTOCOL_VERSION;
-  token: string;
+  clientNonce: string;
+  clientProof: string;
   extensionVersion: string;
   companyCode?: string;
   companyName?: string;
@@ -74,6 +77,7 @@ export interface WsHelloAckMessage {
   type: 'hello_ack';
   ok: true;
   serverVersion?: string;
+  serverProof: string;
 }
 
 export interface WsStateUpdateMessage {
