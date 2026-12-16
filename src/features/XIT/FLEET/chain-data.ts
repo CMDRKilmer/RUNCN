@@ -7,16 +7,33 @@ import {
 } from '@src/features/XIT/FLEET/supplies-cap';
 import { comparePlanets } from '@src/core/game-lookups';
 import { getBaseStorageAnalysis } from '@src/core/storage-analysis';
+import { findFlightRoute } from '@src/core/flight/route';
 import { materialsStore } from '@src/infrastructure/prun-api/data/materials';
 import { productionStore } from '@src/infrastructure/prun-api/data/production';
-import { gameNow } from '@src/infrastructure/fio/orbit';
-import { getEntityNaturalIdFromAddress } from '@src/infrastructure/prun-api/data/addresses';
+import { gameNow, getStationSystem } from '@src/infrastructure/fio/orbit';
+import {
+  routesStore,
+  type GatewayConnection,
+  type GatewayInfo,
+} from '@src/infrastructure/fio/routes';
+import {
+  getEntityNaturalIdFromAddress,
+  getSystemLineFromAddress,
+} from '@src/infrastructure/prun-api/data/addresses';
 import { sitesStore } from '@src/infrastructure/prun-api/data/sites';
 import { storagesStore } from '@src/infrastructure/prun-api/data/storage';
+import { starsStore, getStarNaturalId } from '@src/infrastructure/prun-api/data/stars';
+import { stationsStore } from '@src/infrastructure/prun-api/data/stations';
+import { exchangesStore } from '@src/infrastructure/prun-api/data/exchanges';
 import { cxobStore } from '@src/infrastructure/prun-api/data/cxob';
 import { combinedBaseBill } from '@src/features/XIT/FLEET/utils';
 import { cycleDelivery, MIN_LOOP_SUPPLY_DAYS } from './native-route-loop';
-import type { ChainPlannerBase, ChainCapacity } from './chain-types';
+import type {
+  ChainPlannerBase,
+  ChainCapacity,
+  ChainWaypointSortMode,
+  RouteLegCost,
+} from './chain-types';
 import type { ChainPlanningSnapshot, ChainPlanningBase } from './chain-plan-core';
 
 export type ChainRouteInput = {
@@ -24,6 +41,7 @@ export type ChainRouteInput = {
   capacity: ChainCapacity;
   bases: ChainPlannerBase[];
   manualBaseOrder?: boolean;
+  waypointSortMode?: ChainWaypointSortMode;
   // 出发地空间站仓库库存（ticker → 数量），用于以「取货」补足组内产出的缺口。
   originStock?: Record<string, number>;
   // 组内产出 ticker 集合（多船分段时传全局集合，跨段产物在任何段都不纳入采购）。
@@ -268,6 +286,278 @@ export function loopBurnBill(burn: BurnValues, days: number): Record<string, num
   return bill;
 }
 
+function resolveLocationSystem(naturalId: string, address?: PrunApi.Address): string | undefined {
+  const fromAddress = getSystemLineFromAddress(address)?.entity.naturalId;
+  if (fromAddress !== undefined && fromAddress !== '') {
+    return fromAddress.toUpperCase();
+  }
+  const trimmed = naturalId.trim();
+  const upper = trimmed.toUpperCase();
+  if (upper === '') {
+    return undefined;
+  }
+  const star = starsStore.getByNaturalId?.(upper);
+  if (star !== undefined) {
+    return getStarNaturalId(star).toUpperCase();
+  }
+  const bundledStation = getStationSystem(upper);
+  if (bundledStation !== undefined && bundledStation !== '') {
+    return bundledStation.toUpperCase();
+  }
+  const station = stationsStore.getByNaturalId(upper);
+  const stationSystem = getSystemLineFromAddress(station?.address)?.entity.naturalId;
+  if (stationSystem !== undefined && stationSystem !== '') {
+    return stationSystem.toUpperCase();
+  }
+  const exchange = exchangesStore.getByCode?.(upper) ?? exchangesStore.getByNaturalId(upper);
+  const exchangeSystem = getSystemLineFromAddress(exchange?.address)?.entity.naturalId;
+  if (exchangeSystem !== undefined && exchangeSystem !== '') {
+    return exchangeSystem.toUpperCase();
+  }
+  const byPlanet = starsStore.getByPlanetNaturalId?.(trimmed);
+  if (byPlanet !== undefined) {
+    return getStarNaturalId(byPlanet).toUpperCase();
+  }
+  const planetMatch = /^([A-Za-z]{2}-\d{3})[a-z]$/.exec(trimmed);
+  if (planetMatch !== null) {
+    return planetMatch[1]!.toUpperCase();
+  }
+  if (/^[A-Z]{2}-\d{3}$/.test(upper)) {
+    return upper;
+  }
+  return undefined;
+}
+
+interface RouteGraphCache {
+  starsRef: PrunApi.Star[] | undefined;
+  starsLength: number;
+  routesVersion: number;
+  gatewaySig: string;
+  stars: {
+    naturalId: string;
+    systemId: string;
+    position: { x: number; y: number; z: number };
+    connections: string[];
+  }[];
+  starPositions: Map<string, { x: number; y: number; z: number }>;
+  gatewayLegs: { from: string; to: string; gate: boolean }[];
+  gatewayAdj: Map<string, string[]>;
+  pairs: Map<string, RouteLegCost | null>;
+}
+
+let routeGraphCache: RouteGraphCache | undefined;
+
+function isOperationalGatewayConnection(
+  connection: GatewayConnection,
+  allGatewaysById: ReadonlyMap<string, GatewayInfo>,
+  activeSystems: ReadonlySet<string>,
+): boolean {
+  const { fromGatewayId, toGatewayId } = connection;
+  if (fromGatewayId !== undefined) {
+    const known = allGatewaysById.get(fromGatewayId);
+    if (known !== undefined ? !known.operational : allGatewaysById.size > 0) {
+      return false;
+    }
+  }
+  if (toGatewayId !== undefined) {
+    const known = allGatewaysById.get(toGatewayId);
+    if (known !== undefined ? !known.operational : allGatewaysById.size > 0) {
+      return false;
+    }
+  }
+  if (fromGatewayId === undefined && toGatewayId === undefined && allGatewaysById.size > 0) {
+    return (
+      activeSystems.has(connection.fromSystem.toUpperCase()) &&
+      activeSystems.has(connection.toSystem.toUpperCase())
+    );
+  }
+  return true;
+}
+
+function getRouteGraphCache(): RouteGraphCache {
+  const starsRef = starsStore.all.value;
+  const starsLength = starsRef?.length ?? 0;
+  const routesVersion = routesStore.version;
+  const allGateways = routesStore.getAllGateways();
+  const allGatewaysById = new Map(allGateways.map(x => [x.naturalId, x] as const));
+  const activeGateways = allGateways.filter(x => x.operational);
+  const activeSystems = new Set(activeGateways.map(x => x.systemId.toUpperCase()));
+  const gatewayLegs = routesStore.getGatewayConnections().flatMap(x => {
+    if (!isOperationalGatewayConnection(x, allGatewaysById, activeSystems)) {
+      return [];
+    }
+    const from = x.fromSystem.toUpperCase();
+    const to = x.toSystem.toUpperCase();
+    return [
+      { from, to, gate: true },
+      { from: to, to: from, gate: true },
+    ];
+  });
+  const gatewaySig = `${gatewayLegs.map(x => `${x.from}>${x.to}`).join(',')}|${activeGateways.length}|${allGateways.length}`;
+
+  if (
+    routeGraphCache !== undefined &&
+    routeGraphCache.starsRef === starsRef &&
+    routeGraphCache.starsLength === starsLength &&
+    routeGraphCache.routesVersion === routesVersion &&
+    routeGraphCache.gatewaySig === gatewaySig
+  ) {
+    return routeGraphCache;
+  }
+
+  const stars = (starsRef ?? []).flatMap(x => {
+    const naturalId = (
+      getSystemLineFromAddress(x.address)?.entity.naturalId ?? getStarNaturalId(x)
+    ).toUpperCase();
+    if (naturalId === '') {
+      return [];
+    }
+    return [
+      {
+        naturalId,
+        systemId: x.systemId,
+        position: { ...x.position },
+        connections: [...x.connections],
+      },
+    ];
+  });
+  const starPositions = new Map(stars.map(x => [x.naturalId, x.position] as const));
+  const gatewayAdj = new Map<string, string[]>();
+  for (const leg of gatewayLegs) {
+    const list = gatewayAdj.get(leg.from) ?? [];
+    if (!list.includes(leg.to)) {
+      list.push(leg.to);
+    }
+    gatewayAdj.set(leg.from, list);
+  }
+
+  routeGraphCache = {
+    starsRef,
+    starsLength,
+    routesVersion,
+    gatewaySig,
+    stars,
+    starPositions,
+    gatewayLegs,
+    gatewayAdj,
+    pairs: new Map(),
+  };
+  return routeGraphCache;
+}
+
+// Offline BFS using bundled natural star connections plus the same operational-only gateway filter.
+function findOfflineHops(
+  from: string,
+  to: string,
+  gatewayAdj: ReadonlyMap<string, readonly string[]>,
+): number | undefined {
+  if (from === to) {
+    return 0;
+  }
+  const visited = new Set<string>([from]);
+  const queue: { id: string; hops: number }[] = [{ id: from, hops: 0 }];
+  let head = 0;
+  while (head < queue.length) {
+    const cur = queue[head++]!;
+    const bundled = routesStore.getBundledNeighbors(cur.id);
+    const gates = gatewayAdj.get(cur.id) ?? [];
+    for (const next of [...bundled, ...gates]) {
+      const upper = next.toUpperCase();
+      if (upper === to) {
+        return cur.hops + 1;
+      }
+      if (!visited.has(upper)) {
+        visited.add(upper);
+        queue.push({ id: upper, hops: cur.hops + 1 });
+      }
+    }
+  }
+  return undefined;
+}
+
+function collectDistanceSnapshot(
+  originNaturalId: string,
+  bases: readonly ChainPlannerBase[],
+): {
+  originSystem?: string;
+  baseSystems: Record<string, string>;
+  routeCosts: Record<string, Record<string, RouteLegCost>>;
+} {
+  const originSystem = resolveLocationSystem(originNaturalId);
+  const baseSystems: Record<string, string> = {};
+  const uniqueSet = new Set<string>();
+  if (originSystem !== undefined) {
+    uniqueSet.add(originSystem);
+  }
+  for (const base of bases) {
+    const sys = resolveLocationSystem(base.naturalId, base.site.address);
+    if (sys !== undefined) {
+      baseSystems[base.naturalId] = sys;
+      uniqueSet.add(sys);
+    }
+  }
+  const uniqueSystems = [...uniqueSet];
+  const routeCosts: Record<string, Record<string, RouteLegCost>> = {};
+  if (uniqueSystems.length < 2) {
+    return { originSystem, baseSystems, routeCosts };
+  }
+
+  const graph = getRouteGraphCache();
+
+  const recordCost = (a: string, b: string, cost: RouteLegCost) => {
+    let mapA = routeCosts[a];
+    if (mapA === undefined) {
+      mapA = {};
+      routeCosts[a] = mapA;
+    }
+    mapA[b] = cost;
+    let mapB = routeCosts[b];
+    if (mapB === undefined) {
+      mapB = {};
+      routeCosts[b] = mapB;
+    }
+    mapB[a] = cost;
+  };
+
+  for (let i = 0; i < uniqueSystems.length; i++) {
+    for (let j = i + 1; j < uniqueSystems.length; j++) {
+      const a = uniqueSystems[i]!;
+      const b = uniqueSystems[j]!;
+      const pairKey = a < b ? `${a}|${b}` : `${b}|${a}`;
+      let cached = graph.pairs.get(pairKey);
+      if (cached === undefined) {
+        let computed: RouteLegCost | null = null;
+        if (graph.stars.length > 0 && graph.starPositions.has(a) && graph.starPositions.has(b)) {
+          const legs = findFlightRoute(graph.stars, graph.gatewayLegs, a, b, 'LEAST_JUMPS');
+          if (legs !== undefined) {
+            let distance = 0;
+            for (const leg of legs) {
+              const pa = graph.starPositions.get(leg.from);
+              const pb = graph.starPositions.get(leg.to);
+              if (pa !== undefined && pb !== undefined) {
+                distance += Math.hypot(pa.x - pb.x, pa.y - pb.y, pa.z - pb.z) / 12;
+              }
+            }
+            computed = { hops: legs.length, distance };
+          }
+        } else if (graph.stars.length === 0) {
+          const hops = findOfflineHops(a, b, graph.gatewayAdj);
+          if (hops !== undefined) {
+            computed = { hops, distance: 0 };
+          }
+        }
+        graph.pairs.set(pairKey, computed);
+        cached = computed;
+      }
+      if (cached !== null) {
+        recordCost(a, b, cached);
+      }
+    }
+  }
+
+  return { originSystem, baseSystems, routeCosts };
+}
+
 export function collectChainPlanningSnapshot(
   input: ChainRouteInput,
 ): ChainPlanningSnapshot | undefined {
@@ -369,6 +659,10 @@ export function collectChainPlanningSnapshot(
     }
     planetRanks[orderedIds[i]] = rank;
   }
+  const distanceSnapshot =
+    !input.manualBaseOrder && input.waypointSortMode === 'distance'
+      ? collectDistanceSnapshot(input.originNaturalId, input.bases)
+      : undefined;
   return {
     originNaturalId: input.originNaturalId,
     capacity: { ...input.capacity },
@@ -377,6 +671,10 @@ export function collectChainPlanningSnapshot(
     materials,
     planetRanks,
     manualBaseOrder: input.manualBaseOrder,
+    waypointSortMode: input.waypointSortMode,
+    originSystem: distanceSnapshot?.originSystem,
+    baseSystems: distanceSnapshot?.baseSystems,
+    routeCosts: distanceSnapshot?.routeCosts,
     originStock: { ...input.originStock },
     purchaseStock,
     groupProducedTickers:

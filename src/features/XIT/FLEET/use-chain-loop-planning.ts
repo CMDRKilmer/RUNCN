@@ -16,9 +16,17 @@ import {
   MIN_LOOP_SUPPLY_DAYS,
 } from './native-route-loop';
 import { shipChainCapacity, shipOriginNaturalId } from './chain-allocation';
-import type { ChainPlannerBase, ChainPlan, ChainCapacity } from './chain-types';
+import { orderWaypointsByDistance } from './chain-waypoint-order';
+import type {
+  ChainPlannerBase,
+  ChainPlan,
+  ChainCapacity,
+  ChainWaypointSortMode,
+} from './chain-types';
 import type { DispatchShip } from './utils';
 import { gameNow } from '@src/infrastructure/fio/orbit';
+import { routesStore } from '@src/infrastructure/fio/routes';
+import { starsStore } from '@src/infrastructure/prun-api/data/stars';
 import { fixed0, fixed02 } from '@src/utils/format';
 
 export interface LoopPlanInput {
@@ -26,6 +34,7 @@ export interface LoopPlanInput {
   origin: string;
   bases: ChainPlannerBase[];
   manualBaseOrder?: boolean;
+  waypointSortMode?: ChainWaypointSortMode;
   capacity: ChainCapacity;
 }
 
@@ -93,6 +102,7 @@ export async function computeLoopPlan(
     capacity: input.capacity,
     bases: input.bases,
     manualBaseOrder: input.manualBaseOrder,
+    waypointSortMode: input.waypointSortMode,
     loop: true,
   });
   if (snapshot === undefined) {
@@ -127,7 +137,24 @@ export async function computeLoopPlan(
       : snapshot.bases.filter(base => base.naturalId !== input.origin);
     const stops = plannedStops.map(({ naturalId, planetName }) => ({ naturalId, planetName }));
     if (!hasCargoStops) {
-      stops.sort((a, b) => snapshot.planetRanks[a.naturalId]! - snapshot.planetRanks[b.naturalId]!);
+      if (!snapshot.manualBaseOrder && snapshot.waypointSortMode === 'distance') {
+        const ordered = orderWaypointsByDistance({
+          ids: stops.map(x => x.naturalId),
+          originSystem: snapshot.originSystem,
+          baseSystems: snapshot.baseSystems ?? {},
+          routeCosts: snapshot.routeCosts ?? {},
+          edges: [],
+          comparePlanets: (a, b) => snapshot.planetRanks[a]! - snapshot.planetRanks[b]!,
+        });
+        const pos = new Map(ordered.map((id, i) => [id, i] as const));
+        stops.sort(
+          (a, b) => (pos.get(a.naturalId) ?? stops.length) - (pos.get(b.naturalId) ?? stops.length),
+        );
+      } else {
+        stops.sort(
+          (a, b) => snapshot.planetRanks[a.naturalId]! - snapshot.planetRanks[b.naturalId]!,
+        );
+      }
     }
     const legCount = stops.length + 1;
     const est = await estimate({
@@ -175,6 +202,7 @@ export function useChainLoopPlanning(input: {
   ship: () => DispatchShip | undefined;
   bases: () => ChainPlannerBase[];
   manualBaseOrder?: () => boolean;
+  waypointSortMode?: () => ChainWaypointSortMode;
   enabled: () => boolean;
 }) {
   const result = ref<LoopPlanResult | undefined>(undefined);
@@ -207,6 +235,7 @@ export function useChainLoopPlanning(input: {
         origin: shipOriginNaturalId(ship),
         bases,
         manualBaseOrder: input.manualBaseOrder?.(),
+        waypointSortMode: input.waypointSortMode?.(),
         capacity,
       });
       if (current === token) {
@@ -233,6 +262,9 @@ export function useChainLoopPlanning(input: {
       () => input.ship()?.exchangeCode,
       () => input.bases(),
       () => input.manualBaseOrder?.(),
+      () => input.waypointSortMode?.(),
+      () => (input.waypointSortMode?.() === 'distance' ? starsStore.all.value : undefined),
+      () => (input.waypointSortMode?.() === 'distance' ? routesStore.version : undefined),
     ],
     () => void recompute(),
     { immediate: true },

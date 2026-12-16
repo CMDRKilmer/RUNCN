@@ -10,6 +10,7 @@ const adapters = new Set([
   '@src/core/store-id',
   '@src/infrastructure/prun-api/data/tiles',
   '@src/infrastructure/fio/orbit',
+  '@src/infrastructure/fio/routes',
   '@src/infrastructure/prun-api/data/materials',
   '@src/infrastructure/prun-api/data/production',
   '@src/infrastructure/prun-api/data/addresses',
@@ -44,6 +45,7 @@ export function resolve(specifier, context, nextResolve) {
   }
   if (
     [
+      '@src/core/flight/route',
       '@src/store/user-data-versioned-migrations',
       '@src/utils/remove-array-element',
       '@src/utils/watch',

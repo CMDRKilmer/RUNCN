@@ -1,5 +1,12 @@
 import type { DispatchBaseConfig } from './utils';
 
+export type ChainWaypointSortMode = 'chain' | 'distance';
+
+export interface RouteLegCost {
+  hops: number;
+  distance: number;
+}
+
 export interface ChainPlannerBase {
   siteId: string;
   naturalId: string;

@@ -11,9 +11,14 @@ export const fixture = {
   analyses: {},
   materials: {},
   stations: {},
+  stationSystems: {},
   exchanges: {},
   warehouses: {},
   addresses: {},
+  gateways: [],
+  gatewayConnections: [],
+  bundledNeighbors: {},
+  shortestPaths: {},
 };
 export const userData = reactive({ actionPackages: [], triggers: [] });
 export const sitesStore = {
@@ -30,13 +35,41 @@ export const stationsStore = {
 export const exchangesStore = {
   all: ref([]),
   getByNaturalId: id => fixture.exchanges[id],
+  getByCode: code => fixture.exchanges[code],
 };
-export const starsStore = { all: ref([]) };
+export const starsStore = {
+  all: ref([]),
+  getByNaturalId: id =>
+    starsStore.all.value.find(
+      x =>
+        (x.address?.lines?.[0]?.entity?.naturalId ?? x.systemId)?.toUpperCase() ===
+        id?.toUpperCase(),
+    ),
+  getByPlanetNaturalId: id => {
+    const prefix = id?.slice(0, -1)?.toUpperCase();
+    return starsStore.all.value.find(
+      x => (x.address?.lines?.[0]?.entity?.naturalId ?? x.systemId)?.toUpperCase() === prefix,
+    );
+  },
+};
 export const warehousesStore = {
   all: ref([]),
   getByEntityNaturalId: id => fixture.warehouses[id],
 };
-export const getStarNaturalId = star => star.systemId;
+export const getStarNaturalId = star =>
+  star.address?.lines?.[0]?.entity?.naturalId ?? star.systemId;
+export const getStationSystem = id => fixture.stationSystems[id];
+export const routesVersion = ref(0);
+export const routesStore = {
+  get version() {
+    return routesVersion.value;
+  },
+  getAllGateways: () => fixture.gateways,
+  getGatewayConnections: () => fixture.gatewayConnections,
+  getBundledNeighbors: id => fixture.bundledNeighbors[id.toUpperCase()] ?? [],
+  findShortestPath: (from, to) =>
+    fixture.shortestPaths[`${from}|${to}`] ?? fixture.shortestPaths[`${to}|${from}`],
+};
 export const encodeAddress = address => address?.encoded;
 export const storagesStore = { getByAddressableId: () => [], getById: id => fixture.stores[id] };
 export const productionStore = { getBySiteId: id => fixture.production[id] };
@@ -58,7 +91,9 @@ export const combinedBaseBill = (id, config) => {
 };
 export const getEntityNaturalIdFromAddress = address => address?.id;
 export const getEntityNameFromAddress = address => address?.id;
-export const getSystemLineFromAddress = () => undefined;
+export const getSystemLineFromAddress = address =>
+  address?.lines?.find(line => line.type === 'SYSTEM') ??
+  (address?.systemId ? { type: 'SYSTEM', entity: { naturalId: address.systemId } } : undefined);
 export const gameNow = () => 1_000_000;
 export const windows = [];
 export const showBuffer = async (command, options) => {

@@ -13,7 +13,7 @@ import {
 } from './chain-allocation';
 import { estimateChainFlightTimes, type ChainFlightEstimate } from './chain-flight-time';
 import { legLoadWeight } from './native-route-plan';
-import type { ChainPlannerBase, ChainPlan } from './chain-types';
+import type { ChainPlannerBase, ChainPlan, ChainWaypointSortMode } from './chain-types';
 import type { DispatchShip } from './utils';
 import { fitTargetDays, getSuppliesCap } from '@src/features/XIT/FLEET/supplies-cap';
 import { shipLabel, formatFlightDuration } from './chain-format';
@@ -25,10 +25,28 @@ function fitsChainPlan(plan: ChainPlan) {
   return !plan.overCapacity && plan.hasUnmetChainDemand !== true;
 }
 
+function estimateMatchesPlan(est: ChainFlightEstimate, plan: ChainPlan): boolean {
+  const count = plan.stops.length;
+  if (est.legs.length !== count + 1) {
+    return false;
+  }
+  const origin = plan.originNaturalId.toUpperCase();
+  for (let i = 0; i <= count; i++) {
+    const leg = est.legs[i]!;
+    const expectedFrom = i === 0 ? origin : plan.stops[i - 1]!.naturalId.toUpperCase();
+    const expectedTo = i === count ? origin : plan.stops[i]!.naturalId.toUpperCase();
+    if (leg.from.toUpperCase() !== expectedFrom || leg.to.toUpperCase() !== expectedTo) {
+      return false;
+    }
+  }
+  return true;
+}
+
 export function useChainPlanning(input: {
   ships: () => DispatchShip[];
   bases: () => ChainPlannerBase[];
   manualBaseOrder?: () => boolean;
+  waypointSortMode?: () => ChainWaypointSortMode;
   maxSupplyDays?: () => number | undefined;
 }) {
   const selectedShips = computed(input.ships);
@@ -75,6 +93,7 @@ export function useChainPlanning(input: {
     return splitChainPlanAcrossShips(plan, selectedShips.value, bases, arrivalHours, ranges, {
       includeEmptyPlans: true,
       manualBaseOrder: input.manualBaseOrder?.(),
+      waypointSortMode: input.waypointSortMode?.(),
     });
   }
 
@@ -176,6 +195,7 @@ export function useChainPlanning(input: {
       originNaturalId: planOrigin.value,
       capacity,
       manualBaseOrder: input.manualBaseOrder?.(),
+      waypointSortMode: input.waypointSortMode?.(),
       // The combined plan preserves stops supplied by any origin; subplans check actual stock.
       originStock: combinedOriginStock.value,
       arrivalHoursByNaturalId: arrivalHours,
@@ -458,7 +478,7 @@ export function useChainPlanning(input: {
       // 判缺段不推进累计时长，其后各段的 arriveAtMs 都按「缺的那段 0 小时」算、系统偏早；
       // 而缺段自身那一站，下面的 !leg.ok 只剔除它自己（其余站点的偏早时刻仍会被当成真值）。
       // 偏早的时刻传下去 = 到港产出/消耗被算成更早到货。宁可不算到港产出，也不传偏早值。
-      if (!est.ok) {
+      if (!est.ok || !estimateMatchesPlan(est, sp.plan)) {
         continue;
       }
       const startAtMs = est.legs[0]?.departAtMs ?? gameNow();
@@ -644,6 +664,13 @@ export function useChainPlanning(input: {
           flightEstimates.value = estimates;
         } catch (e) {
           console.warn('[XIT/FLEET] flightTime estimate failed', e);
+          if (token === flightTimeToken) {
+            const cleaned = new Map(flightEstimates.value);
+            for (const shipId of entries.keys()) {
+              cleaned.delete(shipId);
+            }
+            flightEstimates.value = cleaned;
+          }
         } finally {
           if (token === flightTimeToken) {
             flightTimesLoading.value = false;

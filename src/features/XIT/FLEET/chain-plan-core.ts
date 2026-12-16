@@ -11,6 +11,7 @@ import {
   type CargoItem as CargoItemFit,
   type CargoState,
 } from './chain-fit';
+import { orderWaypointsByDistance, topologicalOrder } from './chain-waypoint-order';
 import type {
   ChainCapacity,
   ChainPlan,
@@ -18,6 +19,8 @@ import type {
   CargoItem,
   ChainFlow,
   ChainFilteredStop,
+  ChainWaypointSortMode,
+  RouteLegCost,
 } from './chain-types';
 
 export interface ChainPlanningBase {
@@ -39,6 +42,10 @@ export interface ChainPlanningSnapshot {
   materials: Record<string, { weight: number; volume: number }>;
   planetRanks: Record<string, number>;
   manualBaseOrder?: boolean;
+  waypointSortMode?: ChainWaypointSortMode;
+  originSystem?: string;
+  baseSystems?: Record<string, string>;
+  routeCosts?: Record<string, Record<string, RouteLegCost>>;
   originStock: Record<string, number>;
   purchaseStock: Record<string, number>;
   groupProducedTickers?: Set<string>;
@@ -182,43 +189,26 @@ export function computeChainPlan(
   const order: string[] = [];
   if (input.manualBaseOrder) {
     order.push(...allIds.sort(comparePlanets));
+  } else if (input.waypointSortMode === 'distance') {
+    order.push(
+      ...orderWaypointsByDistance({
+        ids: allIds,
+        originSystem: input.originSystem,
+        baseSystems: input.baseSystems ?? {},
+        routeCosts: input.routeCosts ?? {},
+        edges: rawEdges,
+        comparePlanets,
+      }),
+    );
+    if (rawEdges.length > 0 && topologicalOrder(allIds, rawEdges, comparePlanets).hasCycle) {
+      warnings.push('产业链存在循环依赖，循环部分的输送顺序可能不满足上下游先后。');
+    }
   } else {
     // Kahn 拓扑排序，同层按星球名稳定排序。
-    const adjacency = new Map<string, Set<string>>();
-    const inDegree = new Map<string, number>();
-    for (const id of allIds) {
-      adjacency.set(id, new Set());
-      inDegree.set(id, 0);
-    }
-    for (const edge of rawEdges) {
-      adjacency.get(edge.from)!.add(edge.to);
-    }
-    for (const tos of adjacency.values()) {
-      for (const to of tos) {
-        inDegree.set(to, inDegree.get(to)! + 1);
-      }
-    }
-    const frontier = allIds.filter(x => inDegree.get(x) === 0).sort(comparePlanets);
-    while (frontier.length > 0) {
-      const next = frontier.shift()!;
-      order.push(next);
-      for (const to of adjacency.get(next)!) {
-        const degree = inDegree.get(to)! - 1;
-        inDegree.set(to, degree);
-        if (degree === 0) {
-          frontier.push(to);
-        }
-      }
-      frontier.sort(comparePlanets);
-    }
-    if (order.length < allIds.length) {
+    const topo = topologicalOrder(allIds, rawEdges, comparePlanets);
+    order.push(...topo.order);
+    if (topo.hasCycle) {
       warnings.push('产业链存在循环依赖，循环部分的输送顺序可能不满足上下游先后。');
-      const ordered = new Set(order);
-      for (const id of [...allIds].sort(comparePlanets)) {
-        if (!ordered.has(id)) {
-          order.push(id);
-        }
-      }
     }
   }
 
@@ -972,6 +962,56 @@ export function computeChainPlan(
     });
     return false;
   });
+  if (
+    !input.manualBaseOrder &&
+    input.waypointSortMode === 'distance' &&
+    filteredStops.length > 0 &&
+    plan.stops.length > 1
+  ) {
+    // Re-optimize the closed loop over only active stops so dropped no-op bases do not skew the tour.
+    const activeIds = new Set(plan.stops.map(s => s.naturalId));
+    const droppedIds = new Set(filteredStops.map(s => s.naturalId));
+    const activeConsumers = new Map<string, string[]>();
+    for (const [ticker, ids] of input.consumers) {
+      const kept = ids.filter(id => !droppedIds.has(id));
+      if (kept.length > 0) {
+        activeConsumers.set(ticker, kept);
+      }
+    }
+    const activePlanetRanks = Object.fromEntries(
+      Object.entries(input.planetRanks).filter(([id]) => activeIds.has(id)),
+    );
+    const activeBaseSystems =
+      input.baseSystems === undefined
+        ? undefined
+        : Object.fromEntries(Object.entries(input.baseSystems).filter(([id]) => activeIds.has(id)));
+    const refined = computeChainPlan(
+      {
+        ...input,
+        bases: input.bases.filter(b => activeIds.has(b.naturalId)),
+        consumers: activeConsumers,
+        planetRanks: activePlanetRanks,
+        baseSystems: activeBaseSystems,
+        groupProducedTickers,
+      },
+      formatAmount,
+    );
+    if (refined !== undefined) {
+      const mergedFiltered = [...filteredStops];
+      const seen = new Set(filteredStops.map(x => x.naturalId));
+      for (const extra of refined.filteredStops ?? []) {
+        if (!seen.has(extra.naturalId)) {
+          mergedFiltered.push(extra);
+          seen.add(extra.naturalId);
+        }
+      }
+      refined.filteredStops = mergedFiltered;
+      if (input.loop) {
+        refined.fullLoadUsableDays = fullLoadDays;
+      }
+      return refined;
+    }
+  }
   if (filteredStops.length > 0) {
     plan.filteredStops = filteredStops;
   }
