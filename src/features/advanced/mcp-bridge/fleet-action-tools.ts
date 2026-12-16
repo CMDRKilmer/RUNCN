@@ -1264,6 +1264,8 @@ export function createFleetActionTools(): McpToolDefinition[] {
           const updatedFields: string[] = [];
           const ignoredTickers: string[] = [];
 
+          // Phase 1: validate every field before persisting any change.
+          let nextProducts: string[] | undefined;
           if (cfg.products !== undefined) {
             if (!Array.isArray(cfg.products) || !cfg.products.every(x => typeof x === 'string')) {
               throw new McpBridgeError('INVALID_PARAMS', 'config.products 必须是字符串数组');
@@ -1284,33 +1286,39 @@ export function createFleetActionTools(): McpToolDefinition[] {
                 validProducts.push(ticker);
               }
             }
-            setBaseProducts(site.siteId, validProducts);
+            nextProducts = validProducts;
             updatedFields.push('products');
           }
 
+          let nextAlias: string | undefined;
           if (cfg.alias !== undefined) {
             if (cfg.alias !== null && typeof cfg.alias !== 'string') {
               throw new McpBridgeError('INVALID_PARAMS', 'config.alias 必须是字符串或 null');
             }
-            setBaseAlias(site.siteId, cfg.alias === null ? '' : cfg.alias);
+            nextAlias = cfg.alias === null ? '' : cfg.alias;
             updatedFields.push('alias');
           }
 
+          let nextGroups: string[] | undefined;
           if (cfg.groups !== undefined) {
             if (!Array.isArray(cfg.groups) || !cfg.groups.every(x => typeof x === 'string')) {
               throw new McpBridgeError('INVALID_PARAMS', 'config.groups 必须是字符串数组');
             }
-            setBaseGroups(site.siteId, cfg.groups);
+            nextGroups = cfg.groups;
             updatedFields.push('groups');
           }
 
           const daysVal = cfg.resupplyDays !== undefined ? cfg.resupplyDays : cfg.days;
+          let hasDaysUpdate = false;
+          let nextDays: number | null = null;
           if (daysVal !== undefined) {
             if (daysVal === null) {
-              delete userData.settings.burn.planetResupply[naturalId];
+              hasDaysUpdate = true;
+              nextDays = null;
               updatedFields.push('resupplyDays');
             } else if (typeof daysVal === 'number' && Number.isFinite(daysVal) && daysVal >= 0) {
-              userData.settings.burn.planetResupply[naturalId] = daysVal;
+              hasDaysUpdate = true;
+              nextDays = daysVal;
               updatedFields.push('resupplyDays');
             } else {
               throw new McpBridgeError(
@@ -1321,11 +1329,13 @@ export function createFleetActionTools(): McpToolDefinition[] {
           }
 
           const dispatchPatch: Partial<DispatchBaseConfig> = {};
+          let hasTileOnlyDispatchPatch = false;
           if (cfg.resupply !== undefined) {
             if (typeof cfg.resupply !== 'boolean') {
               throw new McpBridgeError('INVALID_PARAMS', 'config.resupply 必须是布尔值');
             }
             dispatchPatch.resupply = cfg.resupply;
+            hasTileOnlyDispatchPatch = true;
             updatedFields.push('resupply');
           }
           if (cfg.repair !== undefined) {
@@ -1333,10 +1343,11 @@ export function createFleetActionTools(): McpToolDefinition[] {
               throw new McpBridgeError('INVALID_PARAMS', 'config.repair 必须是布尔值');
             }
             dispatchPatch.repair = cfg.repair;
+            hasTileOnlyDispatchPatch = true;
             updatedFields.push('repair');
           }
-          if (typeof daysVal === 'number') {
-            dispatchPatch.days = daysVal;
+          if (typeof nextDays === 'number') {
+            dispatchPatch.days = nextDays;
           }
           if (cfg.repAdvance !== undefined) {
             if (!isValidBraAdvance(cfg.repAdvance)) {
@@ -1346,6 +1357,7 @@ export function createFleetActionTools(): McpToolDefinition[] {
               );
             }
             dispatchPatch.repAdvance = cfg.repAdvance;
+            hasTileOnlyDispatchPatch = true;
             updatedFields.push('repAdvance');
           }
           if (cfg.consumablesOnly !== undefined) {
@@ -1353,6 +1365,7 @@ export function createFleetActionTools(): McpToolDefinition[] {
               throw new McpBridgeError('INVALID_PARAMS', 'config.consumablesOnly 必须是布尔值');
             }
             dispatchPatch.consumablesOnly = cfg.consumablesOnly;
+            hasTileOnlyDispatchPatch = true;
             updatedFields.push('consumablesOnly');
           }
           if (cfg.includeConsumables !== undefined) {
@@ -1360,6 +1373,7 @@ export function createFleetActionTools(): McpToolDefinition[] {
               throw new McpBridgeError('INVALID_PARAMS', 'config.includeConsumables 必须是布尔值');
             }
             dispatchPatch.includeConsumables = cfg.includeConsumables;
+            hasTileOnlyDispatchPatch = true;
             updatedFields.push('includeConsumables');
           }
           if (cfg.cxBuy !== undefined) {
@@ -1367,6 +1381,7 @@ export function createFleetActionTools(): McpToolDefinition[] {
               throw new McpBridgeError('INVALID_PARAMS', 'config.cxBuy 必须是布尔值');
             }
             dispatchPatch.cxBuy = cfg.cxBuy;
+            hasTileOnlyDispatchPatch = true;
             updatedFields.push('cxBuy');
           }
           if (cfg.ship !== undefined) {
@@ -1375,11 +1390,38 @@ export function createFleetActionTools(): McpToolDefinition[] {
             }
             dispatchPatch.ship =
               cfg.ship === null || cfg.ship.trim().length === 0 ? undefined : cfg.ship.trim();
+            hasTileOnlyDispatchPatch = true;
             updatedFields.push('ship');
           }
 
-          if (Object.keys(dispatchPatch).length > 0) {
-            for (const { state } of getFleetTileStates()) {
+          const hasDispatchPatch = Object.keys(dispatchPatch).length > 0;
+          const fleetTiles = hasDispatchPatch ? getFleetTileStates({ createMissing: true }) : [];
+          if (hasTileOnlyDispatchPatch && fleetTiles.length === 0) {
+            throw new McpBridgeError(
+              'NO_FLEET_TILE',
+              '当前没有已打开或已持久化的 XIT FLEET 面板状态，无法写入面板级基地配置，请先在游戏内打开 XIT FLEET 后重试',
+            );
+          }
+
+          // Phase 2: apply all validated mutations atomically.
+          if (nextProducts !== undefined) {
+            setBaseProducts(site.siteId, nextProducts);
+          }
+          if (nextAlias !== undefined) {
+            setBaseAlias(site.siteId, nextAlias);
+          }
+          if (nextGroups !== undefined) {
+            setBaseGroups(site.siteId, nextGroups);
+          }
+          if (hasDaysUpdate) {
+            if (nextDays === null) {
+              delete userData.settings.burn.planetResupply[naturalId];
+            } else {
+              userData.settings.burn.planetResupply[naturalId] = nextDays;
+            }
+          }
+          if (hasDispatchPatch) {
+            for (const { state } of fleetTiles) {
               const configs =
                 (state.baseConfigs as Record<string, DispatchBaseConfig> | undefined) ?? {};
               const existing = configs[naturalId] ?? createDefaultBaseConfig(naturalId);
@@ -1418,11 +1460,15 @@ export function createFleetActionTools(): McpToolDefinition[] {
           const ship = requireShip(shipQuery);
           const updatedFields: string[] = [];
 
+          // Phase 1: validate every field before persisting any change.
           const clearFuelTarget = cfg.clearFuelTarget === true;
           const sfVal = cfg.sf !== undefined ? cfg.sf : cfg.stlTarget;
           const ffVal = cfg.ff !== undefined ? cfg.ff : cfg.ftlTarget;
+          let hasFuelTargetUpdate = false;
+          let nextFuelTarget: { sf: number; ff: number } | null = null;
           if (clearFuelTarget) {
-            delete userData.settings.nx.targets[ship.registration];
+            hasFuelTargetUpdate = true;
+            nextFuelTarget = null;
             updatedFields.push('fuelTarget');
           } else if (sfVal !== undefined || ffVal !== undefined) {
             const existing = userData.settings.nx.targets[ship.registration] ?? { sf: 0, ff: 0 };
@@ -1440,31 +1486,21 @@ export function createFleetActionTools(): McpToolDefinition[] {
               }
               nextFf = Math.round(ffVal);
             }
-            if (nextSf === 0 && nextFf === 0) {
-              delete userData.settings.nx.targets[ship.registration];
-            } else {
-              userData.settings.nx.targets[ship.registration] = { sf: nextSf, ff: nextFf };
-            }
+            hasFuelTargetUpdate = true;
+            nextFuelTarget = nextSf === 0 && nextFf === 0 ? null : { sf: nextSf, ff: nextFf };
             updatedFields.push('fuelTarget');
           }
 
+          let nextSelectedInChain: boolean | undefined;
           if (cfg.selectedInChain !== undefined) {
             if (typeof cfg.selectedInChain !== 'boolean') {
               throw new McpBridgeError('INVALID_PARAMS', 'config.selectedInChain 必须是布尔值');
             }
-            for (const { state } of getFleetTileStates()) {
-              const current = Array.isArray(state.chainShipIds)
-                ? (state.chainShipIds as string[])
-                : [];
-              if (cfg.selectedInChain) {
-                state.chainShipIds = current.includes(ship.id) ? current : [...current, ship.id];
-              } else {
-                state.chainShipIds = current.filter(x => x !== ship.id);
-              }
-            }
+            nextSelectedInChain = cfg.selectedInChain;
             updatedFields.push('selectedInChain');
           }
 
+          let assignedNaturalIds: Set<string> | undefined;
           if (cfg.assignedPlanets !== undefined) {
             if (
               !Array.isArray(cfg.assignedPlanets) ||
@@ -1472,7 +1508,7 @@ export function createFleetActionTools(): McpToolDefinition[] {
             ) {
               throw new McpBridgeError('INVALID_PARAMS', 'config.assignedPlanets 必须是字符串数组');
             }
-            const assignedNaturalIds = new Set<string>();
+            assignedNaturalIds = new Set<string>();
             for (const query of cfg.assignedPlanets) {
               const site = resolveSite(query);
               if (site === undefined) {
@@ -1480,7 +1516,43 @@ export function createFleetActionTools(): McpToolDefinition[] {
               }
               assignedNaturalIds.add(getEntityNaturalIdFromAddress(site.address) ?? site.siteId);
             }
-            for (const { state } of getFleetTileStates()) {
+            updatedFields.push('assignedPlanets');
+          }
+
+          const needsFleetTiles =
+            nextSelectedInChain !== undefined || assignedNaturalIds !== undefined;
+          const fleetTiles = needsFleetTiles ? getFleetTileStates({ createMissing: true }) : [];
+          if (needsFleetTiles && fleetTiles.length === 0) {
+            throw new McpBridgeError(
+              'NO_FLEET_TILE',
+              '当前没有已打开或已持久化的 XIT FLEET 面板状态，无法写入面板级飞船配置，请先在游戏内打开 XIT FLEET 后重试',
+            );
+          }
+
+          // Phase 2: apply all validated mutations atomically.
+          if (hasFuelTargetUpdate) {
+            if (nextFuelTarget === null) {
+              delete userData.settings.nx.targets[ship.registration];
+            } else {
+              userData.settings.nx.targets[ship.registration] = nextFuelTarget;
+            }
+          }
+
+          if (nextSelectedInChain !== undefined) {
+            for (const { state } of fleetTiles) {
+              const current = Array.isArray(state.chainShipIds)
+                ? (state.chainShipIds as string[])
+                : [];
+              if (nextSelectedInChain) {
+                state.chainShipIds = current.includes(ship.id) ? current : [...current, ship.id];
+              } else {
+                state.chainShipIds = current.filter(x => x !== ship.id);
+              }
+            }
+          }
+
+          if (assignedNaturalIds !== undefined) {
+            for (const { state } of fleetTiles) {
               const configs =
                 (state.baseConfigs as Record<string, DispatchBaseConfig> | undefined) ?? {};
               const next: Record<string, DispatchBaseConfig> = { ...configs };
@@ -1495,7 +1567,6 @@ export function createFleetActionTools(): McpToolDefinition[] {
               }
               state.baseConfigs = next;
             }
-            updatedFields.push('assignedPlanets');
           }
 
           return sanitizeJson({
@@ -1514,7 +1585,9 @@ export function createFleetActionTools(): McpToolDefinition[] {
         }
         const updatedFields: string[] = [];
 
+        // Phase 1: validate every field before persisting any change.
         const resupply = cfg.resupply !== undefined ? cfg.resupply : cfg.defaultResupplyDays;
+        let nextResupply: number | undefined;
         if (resupply !== undefined) {
           if (typeof resupply !== 'number' || !Number.isFinite(resupply) || resupply < 0) {
             throw new McpBridgeError(
@@ -1522,20 +1595,22 @@ export function createFleetActionTools(): McpToolDefinition[] {
               'config.resupply/defaultResupplyDays 必须是非负数字',
             );
           }
-          userData.settings.burn.resupply = resupply;
+          nextResupply = resupply;
           updatedFields.push('burn.resupply');
         }
 
         const red = cfg.red !== undefined ? cfg.red : cfg.burnRedDays;
+        let nextRed: number | undefined;
         if (red !== undefined) {
           if (typeof red !== 'number' || !Number.isFinite(red) || red < 0) {
             throw new McpBridgeError('INVALID_PARAMS', 'config.red/burnRedDays 必须是非负数字');
           }
-          userData.settings.burn.red = red;
+          nextRed = red;
           updatedFields.push('burn.red');
         }
 
         const yellow = cfg.yellow !== undefined ? cfg.yellow : cfg.burnYellowDays;
+        let nextYellow: number | undefined;
         if (yellow !== undefined) {
           if (typeof yellow !== 'number' || !Number.isFinite(yellow) || yellow < 0) {
             throw new McpBridgeError(
@@ -1543,15 +1618,16 @@ export function createFleetActionTools(): McpToolDefinition[] {
               'config.yellow/burnYellowDays 必须是非负数字',
             );
           }
-          userData.settings.burn.yellow = yellow;
+          nextYellow = yellow;
           updatedFields.push('burn.yellow');
         }
 
+        let nextNxEnabled: boolean | undefined;
         if (cfg.nxEnabled !== undefined) {
           if (typeof cfg.nxEnabled !== 'boolean') {
             throw new McpBridgeError('INVALID_PARAMS', 'config.nxEnabled 必须是布尔值');
           }
-          userData.settings.nx.enabled = cfg.nxEnabled;
+          nextNxEnabled = cfg.nxEnabled;
           updatedFields.push('nx.enabled');
         }
 
@@ -1599,8 +1675,31 @@ export function createFleetActionTools(): McpToolDefinition[] {
           updatedFields.push('chainGroup');
         }
 
-        if (Object.keys(tilePatch).length > 0) {
-          for (const { state } of getFleetTileStates()) {
+        const hasTilePatch = Object.keys(tilePatch).length > 0;
+        const fleetTiles = hasTilePatch ? getFleetTileStates({ createMissing: true }) : [];
+        if (hasTilePatch && fleetTiles.length === 0) {
+          throw new McpBridgeError(
+            'NO_FLEET_TILE',
+            '当前没有已打开或已持久化的 XIT FLEET 面板状态，无法写入面板级调度配置，请先在游戏内打开 XIT FLEET 后重试',
+          );
+        }
+
+        // Phase 2: apply all validated mutations atomically.
+        if (nextResupply !== undefined) {
+          userData.settings.burn.resupply = nextResupply;
+        }
+        if (nextRed !== undefined) {
+          userData.settings.burn.red = nextRed;
+        }
+        if (nextYellow !== undefined) {
+          userData.settings.burn.yellow = nextYellow;
+        }
+        if (nextNxEnabled !== undefined) {
+          userData.settings.nx.enabled = nextNxEnabled;
+        }
+
+        if (hasTilePatch) {
+          for (const { state } of fleetTiles) {
             for (const [key, val] of Object.entries(tilePatch)) {
               if (val === undefined) {
                 delete state[key];

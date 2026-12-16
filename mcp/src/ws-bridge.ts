@@ -75,7 +75,10 @@ interface ClientSession {
 
 interface RelayTarget {
   session: ClientSession;
+  targetSession: ClientSession;
   requestId: string;
+  method: string;
+  timer: NodeJS.Timeout;
 }
 
 function isAddressInUse(err: unknown): boolean {
@@ -584,6 +587,11 @@ export class WsBridge {
       }
     }
 
+    for (const relay of this.relayTargets.values()) {
+      clearTimeout(relay.timer);
+    }
+    this.relayTargets.clear();
+
     if (this.clientSocket !== undefined) {
       try {
         this.clientSocket.terminate();
@@ -742,6 +750,7 @@ export class WsBridge {
     if (msg.type === 'response') {
       const relay = this.relayTargets.get(msg.id);
       if (relay !== undefined) {
+        clearTimeout(relay.timer);
         this.relayTargets.delete(msg.id);
         this.send(relay.session.ws, {
           type: 'response',
@@ -789,7 +798,36 @@ export class WsBridge {
     }
 
     const forwardId = crypto.randomUUID();
-    this.relayTargets.set(forwardId, { session, requestId: msg.id });
+    const timeoutMs = computeRpcTimeoutMs(msg.params, this.defaultTimeoutMs);
+    const timer = setTimeout(() => {
+      const entry = this.relayTargets.get(forwardId);
+      if (entry === undefined) {
+        return;
+      }
+      this.relayTargets.delete(forwardId);
+      if (entry.session.ws.readyState === WebSocket.OPEN) {
+        try {
+          this.send(entry.session.ws, {
+            type: 'response',
+            id: entry.requestId,
+            ok: false,
+            error: {
+              code: 'TIMEOUT',
+              message: `RPC "${entry.method}" timed out after ${timeoutMs}ms.`,
+            },
+          } as ServerToPeerMessage);
+        } catch {
+          // Ignore send failures if client disconnected concurrently.
+        }
+      }
+    }, timeoutMs);
+    this.relayTargets.set(forwardId, {
+      session,
+      targetSession: target,
+      requestId: msg.id,
+      method: msg.method,
+      timer,
+    });
 
     try {
       target.ws.send(
@@ -801,6 +839,7 @@ export class WsBridge {
         }),
       );
     } catch (err) {
+      clearTimeout(timer);
       this.relayTargets.delete(forwardId);
       const message = err instanceof Error ? err.message : String(err);
       this.send(session.ws, {
@@ -870,7 +909,26 @@ export class WsBridge {
 
     for (const [forwardId, relay] of Array.from(this.relayTargets.entries())) {
       if (relay.session === session) {
+        clearTimeout(relay.timer);
         this.relayTargets.delete(forwardId);
+      } else if (relay.targetSession === session) {
+        clearTimeout(relay.timer);
+        this.relayTargets.delete(forwardId);
+        if (relay.session.ws.readyState === WebSocket.OPEN) {
+          try {
+            this.send(relay.session.ws, {
+              type: 'response',
+              id: relay.requestId,
+              ok: false,
+              error: {
+                code: 'DISCONNECTED',
+                message: reason,
+              },
+            } as ServerToPeerMessage);
+          } catch {
+            // Ignore send failures if client disconnected concurrently.
+          }
+        }
       }
     }
 

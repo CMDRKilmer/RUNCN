@@ -62,9 +62,9 @@ export function createDefaultBaseConfig(naturalId: string): DispatchBaseConfig {
 export function normalizePlanBaseConfig(config: DispatchBaseConfig): DispatchBaseConfig {
   return {
     ...config,
-    consumablesOnly: true,
-    includeConsumables: true,
-    cxBuy: true,
+    consumablesOnly: config.consumablesOnly ?? true,
+    includeConsumables: config.includeConsumables ?? true,
+    cxBuy: config.cxBuy ?? true,
   };
 }
 
@@ -83,7 +83,10 @@ function isFleetTileContent(content: string | null | undefined): boolean {
   return FLEET_TILE_COMMANDS.has(parts[1] ?? '');
 }
 
-export function getFleetTileStates(): { tileId: string; state: UserData.TileState }[] {
+export function getFleetTileStates(options?: {
+  createMissing?: boolean;
+}): { tileId: string; state: UserData.TileState }[] {
+  const createMissing = options?.createMissing ?? false;
   const result: { tileId: string; state: UserData.TileState }[] = [];
   const seen = new Set<string>();
 
@@ -93,6 +96,9 @@ export function getFleetTileStates(): { tileId: string; state: UserData.TileStat
     }
     let state = userData.tileState[tile.id];
     if (state === undefined) {
+      if (!createMissing) {
+        continue;
+      }
       state = reactive({});
       userData.tileState[tile.id] = state;
     }
