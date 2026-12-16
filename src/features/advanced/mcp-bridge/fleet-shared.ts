@@ -30,7 +30,13 @@ import {
   type DispatchBaseConfig,
   type DispatchShip,
 } from '@src/features/XIT/FLEET/utils';
-import type { ChainCapacity, ChainPlannerBase } from '@src/features/XIT/FLEET/chain-types';
+import { planChainRoute } from '@src/features/XIT/FLEET/chain-planner';
+import { fitTargetDays, getSuppliesCap } from '@src/features/XIT/FLEET/supplies-cap';
+import type {
+  ChainCapacity,
+  ChainPlan,
+  ChainPlannerBase,
+} from '@src/features/XIT/FLEET/chain-types';
 import type { NativeRouteRecord } from '@src/features/XIT/FLEET/native-route-registry';
 import { nativeRouteRecords } from '@src/features/XIT/FLEET/native-route-registry';
 import { gameRouteDefinitions } from '@src/features/XIT/FLEET/native-route-live';
@@ -131,6 +137,75 @@ export function readPersistedBaseConfig(naturalId: string): DispatchBaseConfig |
     }
   }
   return undefined;
+}
+
+export function readPersistedChainSupplyDays(): number | undefined {
+  for (const { state } of getFleetTileStates()) {
+    const val = state.chainSupplyDays;
+    if (typeof val === 'number' && Number.isFinite(val) && val >= 0) {
+      return val;
+    }
+  }
+  return undefined;
+}
+
+export function readPersistedAllowPartialCargo(): boolean {
+  for (const { state } of getFleetTileStates()) {
+    if (typeof state.chainAllowPartialCargo === 'boolean') {
+      return state.chainAllowPartialCargo;
+    }
+  }
+  return false;
+}
+
+export interface FitChainRouteResult {
+  bases: ChainPlannerBase[];
+  plan: ChainPlan | undefined;
+  fittedDays: number | undefined;
+}
+
+/**
+ * Mirrors XIT FLEET's single-ship fitChainRoute: binary-searches the maximum
+ * supply days (up to min(maxSupplyDays, base storageCap)) that fits the ship's
+ * free cargo capacity without overCapacity or unmet chain demand.
+ */
+export function fitSingleShipChainRoute(input: {
+  originNaturalId: string;
+  capacity: ChainCapacity;
+  bases: ChainPlannerBase[];
+  manualBaseOrder?: boolean;
+  originStock?: Record<string, number>;
+  exchangeCode?: string;
+  arrivalHoursByNaturalId?: Map<string, number>;
+  maxSupplyDays?: number;
+}): FitChainRouteResult {
+  const { bases, maxSupplyDays, ...route } = input;
+  const planAt = (days?: number) => {
+    const fittedBases = bases.map(base =>
+      days !== undefined && base.config.resupply
+        ? { ...base, config: { ...base.config, days } }
+        : base,
+    );
+    return { bases: fittedBases, plan: planChainRoute({ ...route, bases: fittedBases }) };
+  };
+  const resupplyBases = bases.filter(base => base.config.resupply);
+  if (resupplyBases.length === 0) {
+    return { ...planAt(), fittedDays: undefined };
+  }
+  const storageCap = Math.max(...resupplyBases.map(base => getSuppliesCap(base.site)));
+  const cap =
+    maxSupplyDays !== undefined && Number.isFinite(maxSupplyDays)
+      ? Math.max(0, Math.min(maxSupplyDays, storageCap))
+      : storageCap;
+  const days = fitTargetDays(cap, target => {
+    const candidate = planAt(target);
+    return (
+      candidate.plan !== undefined &&
+      !candidate.plan.overCapacity &&
+      candidate.plan.hasUnmetChainDemand !== true
+    );
+  });
+  return { ...planAt(days), fittedDays: days };
 }
 
 export function resolveSite(query: string): PrunApi.Site | undefined {
