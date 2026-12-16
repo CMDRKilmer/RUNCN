@@ -56,7 +56,7 @@ export const TOOL_SPECS: readonly ToolSpec[] = [
         .boolean()
         .optional()
         .describe(
-          'When true, refresh native route definitions from the game server before returning.',
+          'When true, refresh native route definitions from the game server before returning. Requires allowWrite in extension settings because it sends a game server request.',
         ),
       ship: z.string().optional().describe('Optional ship registration, name, or shipId filter.'),
       routeId: z.string().optional().describe('Optional native route ID or naturalId filter.'),

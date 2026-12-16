@@ -59,7 +59,7 @@ description: 通过 Refined PrUn MCP 查询玩家基地与 XIT FLEET 车队状�
 
 2. **查询车队与调度全景** — 调用 `prun_fleet_get_state`：
    - 日常只读排查保持 `refreshRoutes: false`（默认），读取本地缓存并降低游戏服务端 socket 压力。
-   - 出现以下场景时传 `refreshRoutes: true` 从游戏服务端拉取最新原生 RT 定义：
+   - 出现以下场景且已开启写权限（`allowWrite: true`）时，可传 `refreshRoutes: true` 从游戏服务端拉取最新原生 RT 定义（未开启写权限时传 `refreshRoutes: true` 会返回 `WRITE_DISABLED`）：
      - 需要查看或核对线上实际存在的原生 RT 航线；
      - 即将执行 `prun_fleet_manage_route`（修改、分配、删除、更新配货）；
      - 写操作完成后的第 5 阶段终态校验。
@@ -228,7 +228,7 @@ AskUserQuestion: 确认执行上述 FLEET 写操作？
 | --- | --- | --- | --- |
 | `prun_status` | 否 | 无 | 无（未连接时亦可调用，返回诊断 `hint`） |
 | `prun_get_bases` | 否 | 无 | `siteId`, `planet`, `includeProduction` (`true`), `includeWorkforce` (`true`), `includeBurn` (`true`), `includeStorage` (`true`) |
-| `prun_fleet_get_state` | 否 | 无 | `refreshRoutes` (`false`), `ship`, `routeId` |
+| `prun_fleet_get_state` | 仅 `refreshRoutes: true` 需要 | 无 | `refreshRoutes` (`false`), `ship`, `routeId` |
 | `prun_fleet_plan_chain` | 否 | `origin`，以及 `planets` 或 `groupName`（未传 `ship` 时还必填 `shipCapacityWeight` 与 `shipCapacityVolume`） | `planets`, `groupName`, `ship`, `shipCapacityWeight`, `shipCapacityVolume`, `exchangeCode`, `manualBaseOrder` (`false`), `estimateFlightTime` (`true`) |
 | `prun_fleet_plan_loop` | 否 | `ship`, `origin`，以及 `planets` 或 `groupName` | `planets`, `groupName`, `exchangeCode`, `manualBaseOrder` (`false`) |
 | `prun_fleet_create_route` | 是 | `ship`, `origin`，以及 `planets` 或 `groupName` | `planets`, `groupName`, `chainName`, `exchangeCode`, `manualBaseOrder` (`false`), `loop` (`false`), `assignShip` (`false`), `forceAssign` (`false`) |

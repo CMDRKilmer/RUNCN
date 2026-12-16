@@ -453,7 +453,6 @@ export function isRouteUnassigned(route: RouteData): boolean {
   }
   return ships.every(
     ship =>
-      ship.assignedRoute !== undefined &&
       !sameIdIgnoreCase(ship.assignedRoute ?? undefined, route.id) &&
       !sameIdIgnoreCase(ship.assignedRoute ?? undefined, route.naturalId),
   );

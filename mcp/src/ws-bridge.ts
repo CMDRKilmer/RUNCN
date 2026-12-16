@@ -253,26 +253,36 @@ export class WsBridge {
       }, this.handshakeTimeoutMs);
 
       socket.on('open', () => {
-        socket.send(
-          JSON.stringify({
-            type: 'hello',
-            protocolVersion: PROTOCOL_VERSION,
-            token: this.token,
-            extensionVersion: `mcp-client/${SERVER_VERSION}`,
-            allowWrite: false,
-            role: 'client',
-          }),
-        );
+        try {
+          socket.send(
+            JSON.stringify({
+              type: 'hello',
+              protocolVersion: PROTOCOL_VERSION,
+              token: this.token,
+              extensionVersion: `mcp-client/${SERVER_VERSION}`,
+              allowWrite: false,
+              role: 'client',
+            }),
+          );
+        } catch (err) {
+          const message = err instanceof Error ? err.message : String(err);
+          this.log(`Failed to send client hello: ${message}`);
+        }
       });
 
       socket.on('message', raw => {
-        this.handleClientMessage(raw.toString('utf8'), resolve, () => {
-          if (!settled) {
-            settled = true;
-            clearTimeout(handshakeTimer);
-            resolve();
-          }
-        });
+        try {
+          this.handleClientMessage(raw.toString('utf8'), resolve, () => {
+            if (!settled) {
+              settled = true;
+              clearTimeout(handshakeTimer);
+              resolve();
+            }
+          });
+        } catch (err) {
+          const message = err instanceof Error ? err.message : String(err);
+          this.log(`Failed to process client bridge message: ${message}`);
+        }
       });
 
       socket.on('error', err => {
@@ -626,7 +636,12 @@ export class WsBridge {
 
     ws.on('message', data => {
       const raw = typeof data === 'string' ? data : data.toString('utf8');
-      this.handleMessage(session, raw);
+      try {
+        this.handleMessage(session, raw);
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        this.log(`Failed to process message on session ${session.id}: ${message}`);
+      }
     });
 
     ws.on('close', () => {

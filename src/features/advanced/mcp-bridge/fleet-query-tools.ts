@@ -185,10 +185,17 @@ export function createFleetQueryTools(): McpToolDefinition[] {
     {
       name: 'prun_fleet_get_state',
       requiresWrite: false,
-      handler: async params => {
+      handler: async (params, ctx) => {
         const refreshRoutes = optBoolean(params, 'refreshRoutes') ?? false;
         const shipFilter = optString(params, 'ship');
         const routeIdFilter = optString(params, 'routeId');
+
+        if (refreshRoutes && !ctx.allowWrite) {
+          throw new McpBridgeError(
+            'WRITE_DISABLED',
+            '刷新服务端原生航线需要向游戏服务器发送请求，请在 XIT SET -> MCP 中开启写权限后重试，或使用 refreshRoutes=false 读取本地缓存',
+          );
+        }
 
         let refreshed = false;
         let refreshError: string | undefined;

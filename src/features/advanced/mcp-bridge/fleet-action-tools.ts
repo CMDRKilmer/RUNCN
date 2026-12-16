@@ -490,6 +490,10 @@ export function createFleetActionTools(): McpToolDefinition[] {
         const forceAssign = optBoolean(params, 'forceAssign') ?? false;
 
         const ship = requireShip(shipQuery);
+        if (assignShip) {
+          // Pre-validate before writing the route so busy ships never leave orphan routes.
+          validateShipAssignable(ship, '', '');
+        }
         const { originNaturalId, exchangeCode } = resolveOrigin(originInput, exchangeCodeInput);
 
         const abort = new AbortController();
@@ -1264,13 +1268,23 @@ export function createFleetActionTools(): McpToolDefinition[] {
             if (!Array.isArray(cfg.products) || !cfg.products.every(x => typeof x === 'string')) {
               throw new McpBridgeError('INVALID_PARAMS', 'config.products 必须是字符串数组');
             }
+            const validProducts: string[] = [];
+            const seenProducts = new Set<string>();
             for (const raw of cfg.products) {
               const ticker = raw.trim().toUpperCase();
-              if (ticker.length > 0 && materialsStore.getByTicker(ticker) === undefined) {
+              if (ticker.length === 0) {
+                continue;
+              }
+              if (materialsStore.getByTicker(ticker) === undefined) {
                 ignoredTickers.push(ticker);
+                continue;
+              }
+              if (!seenProducts.has(ticker)) {
+                seenProducts.add(ticker);
+                validProducts.push(ticker);
               }
             }
-            setBaseProducts(site.siteId, cfg.products);
+            setBaseProducts(site.siteId, validProducts);
             updatedFields.push('products');
           }
 
