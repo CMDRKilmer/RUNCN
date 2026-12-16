@@ -532,32 +532,25 @@ function onFuel(registration: string) {
   stroke-width: 1.4;
 }
 
-/* 舰名按内容宽度撑开，右侧多留 8px 余白（默认 6px + 8px = 14px），
-   只在窗口极窄放不下时收缩省略。 */
+/* 舰名列走 max-content 按最长舰名撑开，右侧多留 8px 余白（默认 6px + 8px = 14px）。
+   不能给子项设 flex-shrink 或 max-width: 100%：.nameBox 的 margin-left: -5px 会让
+   max-content 少算 5px，若再套 max-width: 100% + overflow: hidden，最长舰名会反过来
+   把自己裁掉 5px 并触发省略号。 */
 .colName {
-  min-width: 0;
   padding-right: 14px;
 }
 
 .colName > span:first-child {
-  flex: 0 1 auto;
-  min-width: 0;
-  overflow: hidden;
+  flex: none;
   white-space: nowrap;
-  text-overflow: ellipsis;
 }
 
 /* 已分配到航线的舰名套虚线框，与未分配航线的普通链接区分。
    只表达「有没有航线」这一件事，不承载任何状态：航线执行状态只在服务端响应里，
    本地推不出来，主动拉取又违反「服务端通信必须玩家点击」（docs/contributing.md）。 */
 .nameBox {
-  /* 必须是 inline-block 而非 inline-flex：flex 容器里的文字是匿名 flex item，
-     text-overflow: ellipsis 不生效。inline-block 里文字是行内内容，省略号正常生效。 */
   display: inline-block;
-  max-width: 100%;
-  overflow: hidden;
   white-space: nowrap;
-  text-overflow: ellipsis;
   border: 1px dashed var(--rp-skin-border-strong, currentColor);
   border-radius: 6px;
   /* 左右各 4px 内边距 + 1px 边框，靠 -5px 左边距抵消，使框内文字与未加框行
