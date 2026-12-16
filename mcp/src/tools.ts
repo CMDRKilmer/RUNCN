@@ -123,10 +123,6 @@ export const TOOL_SPECS: readonly ToolSpec[] = [
         .string()
         .optional()
         .describe('FLEET base group name to resolve target planets from.'),
-      exchangeCode: z
-        .string()
-        .optional()
-        .describe('Exchange code override for sourcing/pricing (e.g. CI1, NC1, AI1, IC1).'),
       manualBaseOrder: z
         .boolean()
         .optional()
@@ -153,7 +149,9 @@ export const TOOL_SPECS: readonly ToolSpec[] = [
       exchangeCode: z
         .string()
         .optional()
-        .describe('Exchange code override (e.g. CI1, NC1, AI1, IC1).'),
+        .describe(
+          'Exchange code override for single-trip sourcing when loop is false (e.g. CI1, NC1, AI1, IC1).',
+        ),
       manualBaseOrder: z
         .boolean()
         .optional()
@@ -260,7 +258,9 @@ export const TOOL_SPECS: readonly ToolSpec[] = [
       exchangeCode: z
         .string()
         .optional()
-        .describe('Exchange code override (e.g. CI1, NC1, AI1, IC1).'),
+        .describe(
+          'Exchange code override for single-trip sourcing when loop is false (e.g. CI1, NC1, AI1, IC1).',
+        ),
       maxPremiumPercent: z
         .number()
         .min(0)

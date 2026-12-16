@@ -413,12 +413,11 @@ export function createFleetQueryTools(): McpToolDefinition[] {
         const originInput = reqString(params, 'origin');
         const planets = optStringArray(params, 'planets');
         const groupName = optString(params, 'groupName');
-        const exchangeCodeInput = optString(params, 'exchangeCode');
         const manualBaseOrder = optBoolean(params, 'manualBaseOrder') ?? false;
 
         const ship = requireShip(shipQuery);
         const capacity = buildShipCapacity(ship);
-        const { originNaturalId, exchangeCode } = resolveOrigin(originInput, exchangeCodeInput);
+        const { originNaturalId, exchangeCode } = resolveOrigin(originInput);
         const bases = resolveChainBases(planets, groupName);
 
         const result = await computeLoopPlan({

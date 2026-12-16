@@ -230,7 +230,7 @@ AskUserQuestion: 确认执行上述 FLEET 写操作？
 | `prun_get_bases` | 否 | 无 | `siteId`, `planet`, `includeProduction` (`true`), `includeWorkforce` (`true`), `includeBurn` (`true`), `includeStorage` (`true`) |
 | `prun_fleet_get_state` | 仅 `refreshRoutes: true` 需要 | 无 | `refreshRoutes` (`false`), `ship`, `routeId` |
 | `prun_fleet_plan_chain` | 否 | `origin`，以及 `planets` 或 `groupName`（未传 `ship` 时还必填 `shipCapacityWeight` 与 `shipCapacityVolume`） | `planets`, `groupName`, `ship`, `shipCapacityWeight`, `shipCapacityVolume`, `exchangeCode`, `manualBaseOrder` (`false`), `estimateFlightTime` (`true`) |
-| `prun_fleet_plan_loop` | 否 | `ship`, `origin`，以及 `planets` 或 `groupName` | `planets`, `groupName`, `exchangeCode`, `manualBaseOrder` (`false`) |
+| `prun_fleet_plan_loop` | 否 | `ship`, `origin`，以及 `planets` 或 `groupName` | `planets`, `groupName`, `manualBaseOrder` (`false`) |
 | `prun_fleet_create_route` | 是 | `ship`, `origin`，以及 `planets` 或 `groupName` | `planets`, `groupName`, `chainName`, `exchangeCode`, `manualBaseOrder` (`false`), `loop` (`false`), `assignShip` (`false`), `forceAssign` (`false`) |
 | `prun_fleet_manage_route` | 是 | `routeId`, `action` (`rename` \| `set_repeats` \| `assign_ship` \| `delete` \| `update_cargo`)，及对应 action 必填项 | `name`, `repeats`, `ship`, `forceAssign` (`false`), `origin`, `planets`, `groupName`, `exchangeCode`, `manualBaseOrder` (`false`), `loop` |
 | `prun_fleet_purchase` | 仅 `execute` 需要 | `routeId` / `naturalId` 或 `bill`（手动 `bill` 时还需 `origin` 或 `exchangeCode`） | `mode` (`"plan"` \| `"preview"` \| `"execute"`，默认 `"plan"`), `routeId`, `naturalId`, `rounds` (`1`), `origin`, `bill`, `exchangeCode`, `maxPremiumPercent` (`20`), `confirmHighPrice` (`false`) |

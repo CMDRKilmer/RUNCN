@@ -1286,6 +1286,13 @@ export function createFleetActionTools(): McpToolDefinition[] {
                 validProducts.push(ticker);
               }
             }
+            if (cfg.products.length > 0 && validProducts.length === 0) {
+              throw new McpBridgeError(
+                'INVALID_PARAMS',
+                'config.products 不包含任何有效物料代码；如需清空产物配置请显式传入空数组 []',
+                { ignoredTickers },
+              );
+            }
             nextProducts = validProducts;
             updatedFields.push('products');
           }
