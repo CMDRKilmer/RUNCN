@@ -11,7 +11,11 @@ import { findFlightRoute } from '@src/core/flight/route';
 import { materialsStore } from '@src/infrastructure/prun-api/data/materials';
 import { productionStore } from '@src/infrastructure/prun-api/data/production';
 import { gameNow, getStationSystem } from '@src/infrastructure/fio/orbit';
-import { routesStore } from '@src/infrastructure/fio/routes';
+import {
+  routesStore,
+  type GatewayConnection,
+  type GatewayInfo,
+} from '@src/infrastructure/fio/routes';
 import {
   getEntityNaturalIdFromAddress,
   getSystemLineFromAddress,
@@ -324,6 +328,153 @@ function resolveLocationSystem(naturalId: string, address?: PrunApi.Address): st
   return undefined;
 }
 
+interface RouteGraphCache {
+  starsRef: PrunApi.Star[] | undefined;
+  starsLength: number;
+  routesVersion: number;
+  gatewaySig: string;
+  stars: {
+    naturalId: string;
+    systemId: string;
+    position: { x: number; y: number; z: number };
+    connections: string[];
+  }[];
+  starPositions: Map<string, { x: number; y: number; z: number }>;
+  gatewayLegs: { from: string; to: string; gate: boolean }[];
+  gatewayAdj: Map<string, string[]>;
+  pairs: Map<string, RouteLegCost | null>;
+}
+
+let routeGraphCache: RouteGraphCache | undefined;
+
+function isOperationalGatewayConnection(
+  connection: GatewayConnection,
+  allGatewaysById: ReadonlyMap<string, GatewayInfo>,
+  activeSystems: ReadonlySet<string>,
+): boolean {
+  const { fromGatewayId, toGatewayId } = connection;
+  if (fromGatewayId !== undefined) {
+    const known = allGatewaysById.get(fromGatewayId);
+    if (known !== undefined ? !known.operational : allGatewaysById.size > 0) {
+      return false;
+    }
+  }
+  if (toGatewayId !== undefined) {
+    const known = allGatewaysById.get(toGatewayId);
+    if (known !== undefined ? !known.operational : allGatewaysById.size > 0) {
+      return false;
+    }
+  }
+  if (fromGatewayId === undefined && toGatewayId === undefined && allGatewaysById.size > 0) {
+    return (
+      activeSystems.has(connection.fromSystem.toUpperCase()) &&
+      activeSystems.has(connection.toSystem.toUpperCase())
+    );
+  }
+  return true;
+}
+
+function getRouteGraphCache(): RouteGraphCache {
+  const starsRef = starsStore.all.value;
+  const starsLength = starsRef?.length ?? 0;
+  const routesVersion = routesStore.version;
+  const allGateways = routesStore.getAllGateways();
+  const allGatewaysById = new Map(allGateways.map(x => [x.naturalId, x] as const));
+  const activeGateways = allGateways.filter(x => x.operational);
+  const activeSystems = new Set(activeGateways.map(x => x.systemId.toUpperCase()));
+  const gatewayLegs = routesStore.getGatewayConnections().flatMap(x => {
+    if (!isOperationalGatewayConnection(x, allGatewaysById, activeSystems)) {
+      return [];
+    }
+    const from = x.fromSystem.toUpperCase();
+    const to = x.toSystem.toUpperCase();
+    return [
+      { from, to, gate: true },
+      { from: to, to: from, gate: true },
+    ];
+  });
+  const gatewaySig = `${gatewayLegs.map(x => `${x.from}>${x.to}`).join(',')}|${activeGateways.length}|${allGateways.length}`;
+
+  if (
+    routeGraphCache !== undefined &&
+    routeGraphCache.starsRef === starsRef &&
+    routeGraphCache.starsLength === starsLength &&
+    routeGraphCache.routesVersion === routesVersion &&
+    routeGraphCache.gatewaySig === gatewaySig
+  ) {
+    return routeGraphCache;
+  }
+
+  const stars = (starsRef ?? []).flatMap(x => {
+    const naturalId = (
+      getSystemLineFromAddress(x.address)?.entity.naturalId ?? getStarNaturalId(x)
+    ).toUpperCase();
+    if (naturalId === '') {
+      return [];
+    }
+    return [
+      {
+        naturalId,
+        systemId: x.systemId,
+        position: { ...x.position },
+        connections: [...x.connections],
+      },
+    ];
+  });
+  const starPositions = new Map(stars.map(x => [x.naturalId, x.position] as const));
+  const gatewayAdj = new Map<string, string[]>();
+  for (const leg of gatewayLegs) {
+    const list = gatewayAdj.get(leg.from) ?? [];
+    if (!list.includes(leg.to)) {
+      list.push(leg.to);
+    }
+    gatewayAdj.set(leg.from, list);
+  }
+
+  routeGraphCache = {
+    starsRef,
+    starsLength,
+    routesVersion,
+    gatewaySig,
+    stars,
+    starPositions,
+    gatewayLegs,
+    gatewayAdj,
+    pairs: new Map(),
+  };
+  return routeGraphCache;
+}
+
+// Offline BFS using bundled natural star connections plus the same operational-only gateway filter.
+function findOfflineHops(
+  from: string,
+  to: string,
+  gatewayAdj: ReadonlyMap<string, readonly string[]>,
+): number | undefined {
+  if (from === to) {
+    return 0;
+  }
+  const visited = new Set<string>([from]);
+  const queue: { id: string; hops: number }[] = [{ id: from, hops: 0 }];
+  let head = 0;
+  while (head < queue.length) {
+    const cur = queue[head++]!;
+    const bundled = routesStore.getBundledNeighbors(cur.id);
+    const gates = gatewayAdj.get(cur.id) ?? [];
+    for (const next of [...bundled, ...gates]) {
+      const upper = next.toUpperCase();
+      if (upper === to) {
+        return cur.hops + 1;
+      }
+      if (!visited.has(upper)) {
+        visited.add(upper);
+        queue.push({ id: upper, hops: cur.hops + 1 });
+      }
+    }
+  }
+  return undefined;
+}
+
 function collectDistanceSnapshot(
   originNaturalId: string,
   bases: readonly ChainPlannerBase[],
@@ -351,44 +502,7 @@ function collectDistanceSnapshot(
     return { originSystem, baseSystems, routeCosts };
   }
 
-  const stars = (starsStore.all.value ?? []).flatMap(x => {
-    const naturalId = (
-      getSystemLineFromAddress(x.address)?.entity.naturalId ?? getStarNaturalId(x)
-    ).toUpperCase();
-    if (naturalId === '') {
-      return [];
-    }
-    return [
-      {
-        naturalId,
-        systemId: x.systemId,
-        position: { ...x.position },
-        connections: [...x.connections],
-      },
-    ];
-  });
-  const starPositions = new Map(stars.map(x => [x.naturalId, x.position] as const));
-  const activeGateways = new Map(
-    routesStore
-      .getAllGateways()
-      .filter(x => x.operational)
-      .map(x => [x.naturalId, x] as const),
-  );
-  const gatewayLegs = routesStore.getGatewayConnections().flatMap(x => {
-    const hasGateIds = x.fromGatewayId !== undefined && x.toGatewayId !== undefined;
-    if (
-      hasGateIds &&
-      (!activeGateways.has(x.fromGatewayId!) || !activeGateways.has(x.toGatewayId!))
-    ) {
-      return [];
-    }
-    const from = x.fromSystem.toUpperCase();
-    const to = x.toSystem.toUpperCase();
-    return [
-      { from, to, gate: true },
-      { from: to, to: from, gate: true },
-    ];
-  });
+  const graph = getRouteGraphCache();
 
   const recordCost = (a: string, b: string, cost: RouteLegCost) => {
     let mapA = routeCosts[a];
@@ -409,29 +523,34 @@ function collectDistanceSnapshot(
     for (let j = i + 1; j < uniqueSystems.length; j++) {
       const a = uniqueSystems[i]!;
       const b = uniqueSystems[j]!;
-      let cost: RouteLegCost | undefined;
-      if (stars.length > 0) {
-        const legs = findFlightRoute(stars, gatewayLegs, a, b, 'LEAST_JUMPS');
-        if (legs !== undefined) {
-          let distance = 0;
-          for (const leg of legs) {
-            const pa = starPositions.get(leg.from);
-            const pb = starPositions.get(leg.to);
-            if (pa !== undefined && pb !== undefined) {
-              distance += Math.hypot(pa.x - pb.x, pa.y - pb.y, pa.z - pb.z) / 12;
+      const pairKey = a < b ? `${a}|${b}` : `${b}|${a}`;
+      let cached = graph.pairs.get(pairKey);
+      if (cached === undefined) {
+        let computed: RouteLegCost | null = null;
+        if (graph.stars.length > 0 && graph.starPositions.has(a) && graph.starPositions.has(b)) {
+          const legs = findFlightRoute(graph.stars, graph.gatewayLegs, a, b, 'LEAST_JUMPS');
+          if (legs !== undefined) {
+            let distance = 0;
+            for (const leg of legs) {
+              const pa = graph.starPositions.get(leg.from);
+              const pb = graph.starPositions.get(leg.to);
+              if (pa !== undefined && pb !== undefined) {
+                distance += Math.hypot(pa.x - pb.x, pa.y - pb.y, pa.z - pb.z) / 12;
+              }
             }
+            computed = { hops: legs.length, distance };
           }
-          cost = { hops: legs.length, distance };
+        } else if (graph.stars.length === 0) {
+          const hops = findOfflineHops(a, b, graph.gatewayAdj);
+          if (hops !== undefined) {
+            computed = { hops, distance: 0 };
+          }
         }
+        graph.pairs.set(pairKey, computed);
+        cached = computed;
       }
-      if (cost === undefined) {
-        const path = routesStore.findShortestPath(a, b);
-        if (path !== undefined) {
-          cost = { hops: Math.max(0, path.length - 1), distance: 0 };
-        }
-      }
-      if (cost !== undefined) {
-        recordCost(a, b, cost);
+      if (cached !== null) {
+        recordCost(a, b, cached);
       }
     }
   }

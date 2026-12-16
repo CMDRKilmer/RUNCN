@@ -149,7 +149,7 @@ function isBetterTour(
   return compareLex(aTour, bTour) < 0;
 }
 
-// Exact Held-Karp DP minimizing (unreachable, hops, distanceMpc, -satisfiedEdges).
+// Exact Held-Karp DP minimizing (unreachable, hops, distanceMpc, -satisfiedEdges, firstStop).
 function solveExactTour(
   k: number,
   fromOrigin: readonly IntegerLegCost[],
@@ -163,6 +163,7 @@ function solveExactTour(
   const dpHops = new Int32Array(size);
   const dpDist = new Float64Array(size);
   const dpSat = new Int32Array(size);
+  const dpFirst = new Int32Array(size);
   const dpParent = new Int32Array(size).fill(-1);
 
   for (let i = 0; i < k; i++) {
@@ -172,6 +173,7 @@ function solveExactTour(
     dpHops[idx] = c.hops;
     dpDist[idx] = c.distanceMpc;
     dpSat[idx] = 0;
+    dpFirst[idx] = i;
   }
 
   for (let mask = 1; mask < states; mask++) {
@@ -187,6 +189,7 @@ function solveExactTour(
       const curHops = dpHops[curIdx]!;
       const curDist = dpDist[curIdx]!;
       const curSat = dpSat[curIdx]!;
+      const curFirst = dpFirst[curIdx]!;
       const legRow = matrix[last]!;
 
       for (let next = 0; next < k; next++) {
@@ -214,12 +217,15 @@ function solveExactTour(
             (nextHops < dpHops[nextIdx]! ||
               (nextHops === dpHops[nextIdx]! &&
                 (nextDist < dpDist[nextIdx]! ||
-                  (nextDist === dpDist[nextIdx]! && nextSat > dpSat[nextIdx]!)))));
+                  (nextDist === dpDist[nextIdx]! &&
+                    (nextSat > dpSat[nextIdx]! ||
+                      (nextSat === dpSat[nextIdx]! && curFirst < dpFirst[nextIdx]!)))))));
         if (better) {
           dpUnreach[nextIdx] = nextUnreach;
           dpHops[nextIdx] = nextHops;
           dpDist[nextIdx] = nextDist;
           dpSat[nextIdx] = nextSat;
+          dpFirst[nextIdx] = curFirst;
           dpParent[nextIdx] = last;
         }
       }

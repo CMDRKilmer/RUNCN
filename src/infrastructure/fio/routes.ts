@@ -253,6 +253,22 @@ export const routesStore = {
     void routesVersion.value;
     return [...(neighbors.get(systemNaturalId.toUpperCase()) ?? [])];
   },
+  // 某星系的内置自然跃迁邻接星系（不含网关连接）。
+  getBundledNeighbors(systemNaturalId: string): string[] {
+    void routesVersion.value;
+    const key = systemNaturalId.toUpperCase();
+    const all = neighbors.get(key);
+    if (all === undefined) {
+      return [];
+    }
+    const bundled: string[] = [];
+    for (const next of all) {
+      if (bundledEdges.has(edgeKey(key, next))) {
+        bundled.push(next);
+      }
+    }
+    return bundled;
+  },
   // 两星系间是否存在网关跃迁连接（无向）。
   isGatewayEdge(a: string, b: string): boolean {
     void routesVersion.value;

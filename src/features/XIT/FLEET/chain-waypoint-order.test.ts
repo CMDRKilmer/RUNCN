@@ -255,4 +255,37 @@ describe('XIT/FLEET/chain-waypoint-order', () => {
     expect(res.hasCycle).toBe(true);
     expect(res.order).toEqual(['A', 'B', 'C']);
   });
+
+  it('preserves the closer first stop on equal-cost, equal-chain-score DP transitions', () => {
+    // Graph edges (1 hop, 1 pc): O-S4, S1-S2, S1-S3, S2-S3, S2-S4.
+    // Shortest pairwise costs: O-S4=1, O-S2=2, O-S1=3, O-S3=3, S4-S1=2, S4-S3=2, others=1.
+    // Both S1->S3->S2->S4 and S2->S1->S3->S4 cost 7 hops / 7 pc and satisfy 3 chain edges,
+    // but S2->S1->S3->S4 starts with O->S2 (2 hops) instead of O->S1 (3 hops).
+    const routeCosts = buildCostTable([
+      ['O', 'S4', { hops: 1, distance: 1 }],
+      ['O', 'S2', { hops: 2, distance: 2 }],
+      ['O', 'S1', { hops: 3, distance: 3 }],
+      ['O', 'S3', { hops: 3, distance: 3 }],
+      ['S1', 'S2', { hops: 1, distance: 1 }],
+      ['S1', 'S3', { hops: 1, distance: 1 }],
+      ['S2', 'S3', { hops: 1, distance: 1 }],
+      ['S2', 'S4', { hops: 1, distance: 1 }],
+      ['S1', 'S4', { hops: 2, distance: 2 }],
+      ['S3', 'S4', { hops: 2, distance: 2 }],
+    ]);
+    const order = orderWaypointsByDistance({
+      ids: ['S1', 'S2', 'S3', 'S4'],
+      originSystem: 'O',
+      baseSystems: { S1: 'S1', S2: 'S2', S3: 'S3', S4: 'S4' },
+      routeCosts,
+      edges: [
+        { from: 'S1', to: 'S3' },
+        { from: 'S2', to: 'S4' },
+        { from: 'S3', to: 'S4' },
+        { from: 'S4', to: 'S1' },
+      ],
+      comparePlanets: cmp,
+    });
+    expect(order).toEqual(['S2', 'S1', 'S3', 'S4']);
+  });
 });

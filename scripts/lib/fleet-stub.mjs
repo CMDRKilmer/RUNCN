@@ -17,6 +17,7 @@ export const fixture = {
   addresses: {},
   gateways: [],
   gatewayConnections: [],
+  bundledNeighbors: {},
   shortestPaths: {},
 };
 export const userData = reactive({ actionPackages: [], triggers: [] });
@@ -58,13 +59,14 @@ export const warehousesStore = {
 export const getStarNaturalId = star =>
   star.address?.lines?.[0]?.entity?.naturalId ?? star.systemId;
 export const getStationSystem = id => fixture.stationSystems[id];
-const routesVersion = ref(0);
+export const routesVersion = ref(0);
 export const routesStore = {
   get version() {
     return routesVersion.value;
   },
   getAllGateways: () => fixture.gateways,
   getGatewayConnections: () => fixture.gatewayConnections,
+  getBundledNeighbors: id => fixture.bundledNeighbors[id.toUpperCase()] ?? [],
   findShortestPath: (from, to) =>
     fixture.shortestPaths[`${from}|${to}`] ?? fixture.shortestPaths[`${to}|${from}`],
 };

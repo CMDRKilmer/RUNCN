@@ -200,6 +200,9 @@ export function computeChainPlan(
         comparePlanets,
       }),
     );
+    if (rawEdges.length > 0 && topologicalOrder(allIds, rawEdges, comparePlanets).hasCycle) {
+      warnings.push('产业链存在循环依赖，循环部分的输送顺序可能不满足上下游先后。');
+    }
   } else {
     // Kahn 拓扑排序，同层按星球名稳定排序。
     const topo = topologicalOrder(allIds, rawEdges, comparePlanets);
@@ -959,6 +962,38 @@ export function computeChainPlan(
     });
     return false;
   });
+  if (
+    !input.manualBaseOrder &&
+    input.waypointSortMode === 'distance' &&
+    filteredStops.length > 0 &&
+    plan.stops.length > 1
+  ) {
+    // Re-optimize the closed loop over only active stops so dropped no-op bases do not skew the tour.
+    const activeIds = new Set(plan.stops.map(s => s.naturalId));
+    const refined = computeChainPlan(
+      {
+        ...input,
+        bases: input.bases.filter(b => activeIds.has(b.naturalId)),
+        groupProducedTickers,
+      },
+      formatAmount,
+    );
+    if (refined !== undefined) {
+      const mergedFiltered = [...filteredStops];
+      const seen = new Set(filteredStops.map(x => x.naturalId));
+      for (const extra of refined.filteredStops ?? []) {
+        if (!seen.has(extra.naturalId)) {
+          mergedFiltered.push(extra);
+          seen.add(extra.naturalId);
+        }
+      }
+      refined.filteredStops = mergedFiltered;
+      if (input.loop) {
+        refined.fullLoadUsableDays = fullLoadDays;
+      }
+      return refined;
+    }
+  }
   if (filteredStops.length > 0) {
     plan.filteredStops = filteredStops;
   }

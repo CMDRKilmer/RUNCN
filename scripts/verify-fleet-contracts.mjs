@@ -19,6 +19,7 @@ const {
   sitesStore,
   shipsStore,
   starsStore,
+  routesVersion,
   flightsStore,
   windows,
   estimation,
@@ -111,9 +112,11 @@ async function check(name, fn) {
     addresses: {},
     gateways: [],
     gatewayConnections: [],
+    bundledNeighbors: {},
     shortestPaths: {},
   });
   starsStore.all.value = [];
+  routesVersion.value++;
   storage.clear();
   windows.length = 0;
   estimation.calls = [];
@@ -4360,16 +4363,49 @@ await check(
       ['BASE_C', 'BASE_B', 'BASE_D'],
     );
 
-    // Without starsStore loaded, fallback uses routesStore.findShortestPath.
+    // Non-operational gateway must be excluded even if only one endpoint gateway ID is recorded,
+    // and primary search must not resurrect it via routesStore.findShortestPath.
+    fixture.gateways = [
+      { naturalId: 'G_O', systemId: 'O', operational: false },
+      { naturalId: 'G_C', systemId: 'C', operational: true },
+      { naturalId: 'G_B', systemId: 'B', operational: true },
+      { naturalId: 'G_D', systemId: 'D', operational: true },
+    ];
+    fixture.gatewayConnections = [
+      { fromSystem: 'O', toSystem: 'C', fromGatewayId: 'G_O', seen: 1 },
+      { fromSystem: 'B', toSystem: 'D', fromGatewayId: 'G_B', toGatewayId: 'G_D', seen: 1 },
+    ];
+    fixture.shortestPaths = { 'O|C': ['O', 'C'] };
+    const partialDownPlan = planChainRoute({
+      originNaturalId: 'CX',
+      capacity,
+      bases: group,
+      waypointSortMode: 'distance',
+    });
+    // With O<->C down, O->C is 3 hops while O->B is 2 hops, so C must not come first.
+    assert.notEqual(partialDownPlan.stops[0].naturalId, 'BASE_C');
+
+    // Without starsStore loaded, offline BFS uses bundled natural neighbors + operational gateways only.
     starsStore.all.value = [];
-    fixture.shortestPaths = {
-      'O|B': ['O', 'A', 'B'],
-      'O|C': ['O', 'C'],
-      'O|D': ['O', 'X', 'D'],
-      'B|C': ['B', 'C'],
-      'B|D': ['B', 'D'],
-      'C|D': ['C', 'B', 'D'],
+    routesVersion.value++;
+    fixture.bundledNeighbors = {
+      O: ['A', 'X'],
+      A: ['O', 'B'],
+      B: ['A', 'C'],
+      C: ['B'],
+      X: ['O', 'D'],
+      D: ['X'],
     };
+    fixture.gateways = [
+      { naturalId: 'G_O', systemId: 'O', operational: true },
+      { naturalId: 'G_C', systemId: 'C', operational: true },
+      { naturalId: 'G_B', systemId: 'B', operational: true },
+      { naturalId: 'G_D', systemId: 'D', operational: true },
+    ];
+    fixture.gatewayConnections = [
+      { fromSystem: 'O', toSystem: 'C', fromGatewayId: 'G_O', toGatewayId: 'G_C', seen: 1 },
+      { fromSystem: 'B', toSystem: 'D', fromGatewayId: 'G_B', toGatewayId: 'G_D', seen: 1 },
+    ];
     const offlinePlan = planChainRoute({
       originNaturalId: 'CX',
       capacity,
@@ -4380,6 +4416,178 @@ await check(
       offlinePlan.stops.map(s => s.naturalId),
       ['BASE_C', 'BASE_B', 'BASE_D'],
     );
+
+    // Turning O<->C offline excludes it from offline BFS too.
+    fixture.gateways[0].operational = false;
+    routesVersion.value++;
+    const offlineDownPlan = planChainRoute({
+      originNaturalId: 'CX',
+      capacity,
+      bases: group,
+      waypointSortMode: 'distance',
+    });
+    assert.notEqual(offlineDownPlan.stops[0].naturalId, 'BASE_C');
+  },
+);
+
+await check(
+  'switching sort mode ignores stale flightEstimates when projecting arrival stock',
+  async () => {
+    starsStore.all.value = [
+      { systemId: 'O', position: { x: 0, y: 0, z: 0 }, connections: ['S1'] },
+      { systemId: 'S1', position: { x: 12, y: 0, z: 0 }, connections: ['O', 'S2'] },
+      { systemId: 'S2', position: { x: 24, y: 0, z: 0 }, connections: ['S1'] },
+    ];
+    fixture.stationSystems.CX = 'O';
+    const siteA = { siteId: 'A', address: { id: 'A', systemId: 'S2' } };
+    const siteB = { siteId: 'B', address: { id: 'B', systemId: 'S1' } };
+    sitesStore.all.value.push(siteA, siteB);
+    fixture.burns.A = {
+      burn: {
+        RAT: { input: 1, output: 0, workforce: 0, inventory: 0, daysLeft: 1 },
+        FE: { input: 0, output: 1, workforce: 0, inventory: 10, daysLeft: 1000 },
+      },
+    };
+    fixture.burns.B = {
+      burn: {
+        RAT: { input: 1, output: 0, workforce: 0, inventory: 0, daysLeft: 1 },
+        FE: { input: 1, output: 0, workforce: 0, inventory: 0, daysLeft: 1 },
+        DW: { input: 0, output: 1, workforce: 0, inventory: 10, daysLeft: 1000 },
+      },
+    };
+    fixture.bills.A = { RAT: 5 };
+    fixture.bills.B = { RAT: 5, FE: 5 };
+    fixture.products.A = ['FE'];
+    fixture.products.B = ['DW'];
+    // B finishes an extra +20 DW at +2h after gameNow (1_000_000).
+    fixture.production.B = [
+      {
+        capacity: 1,
+        orders: [
+          {
+            started: { timestamp: 1_000_000 },
+            completion: { timestamp: 1_000_000 + 2 * 3600000 },
+            duration: { millis: 2 * 3600000 },
+            recurring: false,
+            halted: false,
+            outputs: [{ material: { ticker: 'DW' }, amount: 20 }],
+            inputs: [],
+          },
+        ],
+      },
+    ];
+    const group = [
+      {
+        siteId: 'A',
+        naturalId: 'A',
+        planetName: 'A',
+        site: siteA,
+        config: { days: 5, cxBuy: true },
+      },
+      {
+        siteId: 'B',
+        naturalId: 'B',
+        planetName: 'B',
+        site: siteB,
+        config: { days: 5, cxBuy: true },
+      },
+    ];
+    estimation.result = () => ({
+      ok: true,
+      shipRegistration: 'S1',
+      totalHours: 4,
+      legs: [
+        {
+          from: 'CX',
+          to: 'A',
+          ok: true,
+          hours: 1,
+          departAtMs: 1_000_000,
+          arriveAtMs: 1_000_000 + 3600000,
+        },
+        {
+          from: 'A',
+          to: 'B',
+          ok: true,
+          hours: 2,
+          departAtMs: 1_000_000 + 3600000,
+          arriveAtMs: 1_000_000 + 3 * 3600000,
+        },
+        {
+          from: 'B',
+          to: 'CX',
+          ok: true,
+          hours: 1,
+          departAtMs: 1_000_000 + 3 * 3600000,
+          arriveAtMs: 1_000_000 + 4 * 3600000,
+        },
+      ],
+    });
+    const manual = ref(false);
+    const orderedBases = ref(group);
+    const scope = effectScope();
+    const state = scope.run(() =>
+      useChainPlanning({
+        ships: () => [ship('S1')],
+        bases: () => orderedBases.value,
+        manualBaseOrder: () => manual.value,
+      }),
+    );
+    await nextTick();
+    await new Promise(resolve => setImmediate(resolve));
+    // Chain order A -> B: B arrives at 3h (> 2h batch), so projected DW = 10 + 20 = 30.
+    assert.equal(state.shipPlans.value[0].plan.finalUnload.DW, 30);
+
+    // Switch order to B -> A while the new estimate is pending:
+    // stale legs (CX->A->B->CX) must not project into B; falls back to current stock (10).
+    let resolvePending;
+    estimation.pending = new Promise(resolve => {
+      resolvePending = resolve;
+    });
+    orderedBases.value = [group[1], group[0]];
+    manual.value = true;
+    await nextTick();
+    assert.deepEqual(
+      state.shipPlans.value[0].plan.stops.map(s => s.naturalId),
+      ['B', 'A'],
+    );
+    assert.equal(state.shipPlans.value[0].plan.finalUnload.DW, 10);
+
+    // Once matching estimate for CX -> B (1h) -> A (3h) -> CX resolves, B arrives at 1h (< 2h).
+    resolvePending({
+      ok: true,
+      shipRegistration: 'S1',
+      totalHours: 4,
+      legs: [
+        {
+          from: 'CX',
+          to: 'B',
+          ok: true,
+          hours: 1,
+          departAtMs: 1_000_000,
+          arriveAtMs: 1_000_000 + 3600000,
+        },
+        {
+          from: 'B',
+          to: 'A',
+          ok: true,
+          hours: 2,
+          departAtMs: 1_000_000 + 3600000,
+          arriveAtMs: 1_000_000 + 3 * 3600000,
+        },
+        {
+          from: 'A',
+          to: 'CX',
+          ok: true,
+          hours: 1,
+          departAtMs: 1_000_000 + 3 * 3600000,
+          arriveAtMs: 1_000_000 + 4 * 3600000,
+        },
+      ],
+    });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(state.shipPlans.value[0].plan.finalUnload.DW, 10);
+    scope.stop();
   },
 );
 
