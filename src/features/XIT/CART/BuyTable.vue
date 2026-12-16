@@ -15,6 +15,7 @@ import { getWarehouseName } from '@src/features/XIT/CART/cart-utils';
 import { repairQuoteRef, REPD_QUOTE_PARAM } from '@src/features/XIT/CART/repair-quote';
 import { govhQuoteRef, GOVH_QUOTE_PARAM } from '@src/features/XIT/GOVH/govh-quote';
 import { recipeQuoteRef, RECIPE_QUOTE_PARAM } from '@src/features/XIT/RECIPE/recipe-quote';
+import { hqucQuoteRef, HQUC_QUOTE_PARAM } from '@src/features/XIT/hquc-quote';
 import {
   deductNeeds,
   getBaseStoreInventory,
@@ -28,6 +29,7 @@ import { computeNeed, getPlanetBurn, getResupplyDays } from '@src/core/burn';
 import { clampTargetDays, getSuppliesCap } from '@src/features/XIT/FLEET/supplies-cap';
 import { sitesStore } from '@src/infrastructure/prun-api/data/sites';
 import { exchangesStore } from '@src/infrastructure/prun-api/data/exchanges';
+import { companyStore } from '@src/infrastructure/prun-api/data/company';
 import { useExchangeBurn } from '@src/features/XIT/BURN/use-exchange-burn';
 import { filterBurnValues } from '@src/features/XIT/BURN/burn-totals';
 import {
@@ -61,11 +63,16 @@ const cxBurnItems = computed(() =>
 const repairMode = computed(() => parameters[0] === REPD_QUOTE_PARAM);
 const govhMode = computed(() => parameters[0] === GOVH_QUOTE_PARAM);
 const recipeMode = parameters[0] === RECIPE_QUOTE_PARAM;
+const hqucMode = computed(() => parameters[0] === HQUC_QUOTE_PARAM);
 const burnNaturalId = computed(() =>
-  cxBurnMode || recipeMode || repairMode.value || govhMode.value ? '' : (parameters[0] ?? ''),
+  cxBurnMode || recipeMode || repairMode.value || govhMode.value || hqucMode.value
+    ? ''
+    : (parameters[0] ?? ''),
 );
 const burnMode = computed(() => burnNaturalId.value !== '');
-const deductInventory = computed(() => burnMode.value || repairMode.value || govhMode.value);
+const deductInventory = computed(
+  () => burnMode.value || repairMode.value || govhMode.value || hqucMode.value,
+);
 const tempMode = computed(() => cxBurnMode || recipeMode || deductInventory.value);
 // 读响应式 ref，而不是一次性取模块变量：CBUY 窗口会被复用，
 // 每次点「比价」都要立刻反映最新勾选的临时清单。
@@ -74,6 +81,9 @@ const repairNeeds = computed(() => repairQuote.value?.items ?? []);
 // GOVH 基建补给清单（按 ticker 合并的满仓待补量）。
 const govhQuote = computed(() => (govhMode.value ? govhQuoteRef.value : undefined));
 const govhNeeds = computed(() => govhQuote.value?.items ?? []);
+// HQUC 总部升级清单（整段升级区间的材料合计，未扣库存）。
+const hqucQuote = computed(() => (hqucMode.value ? hqucQuoteRef.value : undefined));
+const hqucNeeds = computed(() => hqucQuote.value?.items ?? []);
 const burnSite = computed(() =>
   burnMode.value ? sitesStore.getByPlanetNaturalIdOrName(burnNaturalId.value) : undefined,
 );
@@ -93,6 +103,10 @@ const sfcDestination = computed(() => {
   // GOVH 补给要送到该星球：用星球编码作为 SFC 目的地（游戏 SFC 认星球/站点地址）。
   if (govhMode.value) {
     return govhQuote.value?.planet ?? '';
+  }
+  // 总部升级材料要送到总部所在星球。
+  if (hqucMode.value) {
+    return hqucQuote.value?.hqPlanet ?? '';
   }
   return '';
 });
@@ -145,9 +159,11 @@ const grossNeeds = computed(() => {
     ? repairNeeds.value
     : govhMode.value
       ? govhNeeds.value
-      : burnMode.value
-        ? burnNeeds.value
-        : cartNeeds.value;
+      : hqucMode.value
+        ? hqucNeeds.value
+        : burnMode.value
+          ? burnNeeds.value
+          : cartNeeds.value;
 });
 
 // 比价模式下生成的 ACT 包 / CONTGEN 清单用独立名字，避免覆盖购物车那份。
@@ -165,9 +181,12 @@ const listName = computed(() => {
         // `GOVH <planet>` 时，生成建造包会把存量的补给操作包悄悄覆盖掉。后缀用 ASCII
         // （asciiSafe 会剥掉中文），否则两个名字都会被削成同一个。
         `GOVH ${govhQuote.value?.kind === 'build' ? 'BUILD ' : ''}${govhQuote.value?.planet ?? ''}`
-      : burnMode.value
-        ? `BURN ${burnNaturalId.value}`
-        : cart.value.name;
+      : hqucMode.value
+        ? // 包名会经 asciiSafe 剥掉中文，用区间数字区分不同升级范围。
+          `HQUC ${hqucQuote.value?.from ?? ''}-${hqucQuote.value?.to ?? ''}`
+        : burnMode.value
+          ? `BURN ${burnNaturalId.value}`
+          : cart.value.name;
 });
 
 const selectedTickers = ref<Set<string>>(new Set());
@@ -198,11 +217,12 @@ const autoOpenSfc = ref(false);
 // 所以从 BURN 点「比价」进来时默认把这两项一起勾上；购物车模式保持原样，
 // 不替用户预设飞行意图。
 watch(
-  [burnMode, govhMode],
-  ([burn, govh]) => {
+  [burnMode, govhMode, hqucMode],
+  ([burn, govh, hquc]) => {
     // BURN 与 GOVH 都是「交易所买 → 转移到飞船 → 送到星球」链路，默认勾转移到飞船；
     // 只有 BURN 额外自动打开航行控制（GOVH 让玩家自己决定何时打开，少弹一个窗口）。
-    transferToShip.value = burn || govh;
+    // HQUC 同理：升级材料最终要运到总部所在星球，默认勾转移到飞船。
+    transferToShip.value = burn || govh || hquc;
     autoOpenSfc.value = burn;
   },
   { immediate: true },
@@ -228,9 +248,25 @@ const marketSelection = computed(() =>
 
 // ── 本地仓库库存抵扣 ────────────────────────────────────────────────
 // 数据全部来自游戏推送的 store，不连接 FIO；口径与 ACT 执行器一致。
-const baseInventory = computed<CbuyInventory>(() =>
-  repairMode.value ? getBaseStoreInventory(repairQuote.value?.siteId) : {},
-);
+const baseInventory = computed<CbuyInventory>(() => {
+  if (repairMode.value) {
+    return getBaseStoreInventory(repairQuote.value?.siteId);
+  }
+  if (hqucMode.value) {
+    // 总部升级材料直接从总部仓库消耗，仓库里已有的那部分不必再买也不必运输。
+    // 与 REPD 扣基地仓库同一口径：材料在消耗地就地取材。
+    const result: CbuyInventory = {};
+    for (const item of companyStore.value?.headquarters?.inventory?.items ?? []) {
+      const ticker = item.material?.ticker;
+      if (!ticker) {
+        continue;
+      }
+      result[ticker] = (result[ticker] ?? 0) + item.amount;
+    }
+    return result;
+  }
+  return {};
+});
 // 四个交易所仓库的库存快照：抵扣按「实际出库市场」逐市场取数，而不是统一扣一个市场
 // （PR #60 审查 #220）。
 const exchangeInventories = computed<Record<string, CbuyInventory>>(() => {
@@ -841,6 +877,10 @@ function isBest(component: { bestExchange?: string }, code: string) {
             目标 {{ Math.round((govhQuote?.target ?? 0) * 100) }}% · {{ needs.length }} 种基建补给
           </template>
         </template>
+        <template v-else-if="hqucMode">
+          <strong>XIT HQUC {{ hqucQuote?.from ?? '' }} → {{ hqucQuote?.to ?? '' }} 级</strong>
+          · {{ needs.length }} 种升级材料
+        </template>
         <template v-else-if="recipeMode">
           <strong>配方拆料 {{ recipeQuoteRef?.ticker }}</strong> · {{ needs.length }} 种外购物料
         </template>
@@ -858,6 +898,7 @@ function isBest(component: { bestExchange?: string }, code: string) {
             splitMarketMode ? '分市场' : deductionExchange || '—'
           }}</strong>
           <template v-if="repairMode"> + 基地仓库</template>
+          <template v-if="hqucMode"> + 总部仓库</template>
           <span v-if="!inventoryReady" :class="$style.summaryWarn"
             >（库存数据未就绪，暂停生成 ACT）</span
           >
@@ -951,13 +992,16 @@ function isBest(component: { bestExchange?: string }, code: string) {
     <div v-else-if="noItems" :class="$style.empty">
       <template v-if="cxBurnMode"> {{ cxBurnCode }} 当前没有需要补给的物料。 </template>
       <template v-else-if="allCoveredByInventory">
-        所需材料已全部由基地仓库现有库存满足，无需采购或运输。
+        所需材料已全部由{{ repairMode ? '基地仓库' : '交易所仓库' }}现有库存满足，无需采购或运输。
       </template>
       <template v-else-if="repairMode">
         维修购物清单为空：请先在 XIT REPD 明细里勾选要修的建筑类型，再点「比价购买」。
       </template>
       <template v-else-if="govhMode">
         基建补给清单为空：请先在 XIT GOVH 里勾选要补给的物料，再点「比价购买」。
+      </template>
+      <template v-else-if="hqucMode">
+        总部升级清单为空：请先在 XIT HQUC 里设置升级范围，再点「比价购买」。
       </template>
       <template v-else-if="recipeMode">请先从 XIT RECIPE 发送外购清单。</template>
       <template v-else-if="burnMode">
