@@ -385,18 +385,24 @@ describe('createMcpWsRelay', () => {
     expect(statuses[statuses.length - 1]).toEqual({ status: 'connecting', error: undefined });
 
     ws.emitOpen();
+    expect(ws.sent).toHaveLength(0);
+
+    const serverNonce = 'fedcba9876543210fedcba9876543210';
+    ws.emitMessage({ type: 'challenge', protocolVersion: 1, serverNonce });
     await vi.waitFor(() => {
       expect(ws.sent).toHaveLength(1);
     });
     const hello = JSON.parse(ws.sent[0]) as Record<string, unknown>;
     expect(hello.type).toBe('hello');
     expect(hello.protocolVersion).toBe(1);
+    expect(hello.role).toBe('extension');
     expect('token' in hello).toBe(false);
     expect(typeof hello.clientNonce).toBe('string');
     const clientNonce = hello.clientNonce as string;
+    const proofInput = `extension:${serverNonce}:${clientNonce}`;
     const expectedClientProof = await computeIpcAuthProof(
       'secret-token',
-      `${MCP_AUTH_CLIENT_PREFIX}${clientNonce}`,
+      `${MCP_AUTH_CLIENT_PREFIX}${proofInput}`,
     );
     expect(hello.clientProof).toBe(expectedClientProof);
     expect(hello.extensionVersion).toBe('26.12.15');
@@ -406,7 +412,7 @@ describe('createMcpWsRelay', () => {
 
     const validServerProof = await computeIpcAuthProof(
       'secret-token',
-      `${MCP_AUTH_SERVER_PREFIX}${clientNonce}`,
+      `${MCP_AUTH_SERVER_PREFIX}${proofInput}`,
     );
     ws.emitMessage({
       type: 'hello_ack',
@@ -478,6 +484,11 @@ describe('createMcpWsRelay', () => {
 
     const ws = FakeWebSocket.instances[0];
     ws.emitOpen();
+    ws.emitMessage({
+      type: 'challenge',
+      protocolVersion: 1,
+      serverNonce: '00112233445566778899aabbccddeeff',
+    });
     await vi.waitFor(() => {
       expect(ws.sent).toHaveLength(1);
     });
@@ -496,6 +507,42 @@ describe('createMcpWsRelay', () => {
 
     vi.advanceTimersByTime(60_000);
     expect(FakeWebSocket.instances).toHaveLength(1);
+    relay.dispose();
+  });
+
+  it('closes hung handshake after timeout and schedules reconnect', () => {
+    vi.useFakeTimers();
+    const statuses: { status: string; error?: string }[] = [];
+
+    const relay = createMcpWsRelay(
+      {
+        onStatus: (status, error) => statuses.push({ status, error }),
+        onRequest: () => {},
+      },
+      { createWebSocket: url => new FakeWebSocket(url) as unknown as WebSocket },
+    );
+
+    relay.updateConfig({
+      enabled: true,
+      port: 24785,
+      token: 'secret-token',
+      extensionVersion: '26.12.15',
+      allowWrite: false,
+    });
+
+    const first = FakeWebSocket.instances[0];
+    first.emitOpen();
+
+    vi.advanceTimersByTime(9_999);
+    expect(first.closed).toBe(false);
+    expect(statuses[statuses.length - 1]?.status).toBe('connecting');
+
+    vi.advanceTimersByTime(1);
+    expect(first.closed).toBe(true);
+    expect(statuses[statuses.length - 1]?.status).toBe('disconnected');
+
+    vi.advanceTimersByTime(2_000);
+    expect(FakeWebSocket.instances).toHaveLength(2);
     relay.dispose();
   });
 

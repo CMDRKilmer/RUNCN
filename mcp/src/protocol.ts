@@ -67,6 +67,12 @@ export type ResponseMessage = ResponseOkMessage | ResponseErrorMessage;
 export type ExtensionToServerMessage =
   HelloMessage | StateUpdateMessage | PingMessage | ResponseMessage | RequestMessage;
 
+export interface ChallengeMessage {
+  type: 'challenge';
+  protocolVersion: number;
+  serverNonce: string;
+}
+
 export interface HelloAckMessage {
   type: 'hello_ack';
   ok: true;
@@ -85,11 +91,17 @@ export interface RequestMessage {
   params?: Record<string, unknown>;
 }
 
-export type ServerToExtensionMessage = HelloAckMessage | PongMessage | RequestMessage;
+export type ServerToExtensionMessage =
+  ChallengeMessage | HelloAckMessage | PongMessage | RequestMessage;
 
 /** Messages the bridge host sends to any attached peer (extension or MCP client). */
 export type ServerToPeerMessage =
-  HelloAckMessage | PongMessage | RequestMessage | ResponseMessage | StateUpdateMessage;
+  | ChallengeMessage
+  | HelloAckMessage
+  | PongMessage
+  | RequestMessage
+  | ResponseMessage
+  | StateUpdateMessage;
 
 export class BridgeRpcError extends Error {
   readonly code: string;
@@ -238,6 +250,21 @@ export function parseServerMessage(raw: string): ServerToPeerMessage | undefined
 
   if (!isRecord(parsed) || typeof parsed.type !== 'string') {
     return undefined;
+  }
+
+  if (parsed.type === 'challenge') {
+    if (
+      typeof parsed.protocolVersion !== 'number' ||
+      typeof parsed.serverNonce !== 'string' ||
+      parsed.serverNonce.length < MIN_CLIENT_NONCE_LENGTH
+    ) {
+      return undefined;
+    }
+    return {
+      type: 'challenge',
+      protocolVersion: parsed.protocolVersion,
+      serverNonce: parsed.serverNonce,
+    };
   }
 
   if (parsed.type === 'hello_ack') {

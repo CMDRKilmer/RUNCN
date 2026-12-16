@@ -158,7 +158,11 @@ async function computeRouteDraft(input: {
     }
     const waypoints = withOriginRefuels(draftWaypoints, ['STL', 'FTL']);
     // 档位按目的地存储，循环航线归航段对应第 0 个航点。
-    const legs: NativeRouteLegPercent[] = [estLegs.at(-1)!, ...estLegs.slice(0, -1)];
+    const lastLeg = estLegs.at(-1);
+    if (lastLeg === undefined) {
+      throw new McpBridgeError('LOOP_PLAN_FAILED', '循环航线缺少归航航段档位');
+    }
+    const legs: NativeRouteLegPercent[] = [lastLeg, ...estLegs.slice(0, -1)];
     const fuel = fuelPerRound(loopRes.estimate.legs, chainShipFuelCaps(ship));
     return {
       plan: loopRes.plan,

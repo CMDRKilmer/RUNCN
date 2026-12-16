@@ -31,12 +31,28 @@ const EXPECTED_TOOLS = [
   'prun_fleet_update_config',
 ];
 
+const messageQueues = new WeakMap();
+
+function attachMessageQueue(ws) {
+  const queue = [];
+  messageQueues.set(ws, queue);
+  ws.on('message', data => {
+    queue.push(JSON.parse(data.toString('utf8')));
+  });
+}
+
 function nextJsonMessage(ws) {
+  const queue = messageQueues.get(ws);
+  if (queue !== undefined && queue.length > 0) {
+    return Promise.resolve(queue.shift());
+  }
   return new Promise((resolve, reject) => {
-    const onMessage = data => {
+    const onMessage = () => {
       ws.off('error', onError);
       ws.off('close', onClose);
-      resolve(JSON.parse(data.toString('utf8')));
+      if (queue !== undefined && queue.length > 0) {
+        resolve(queue.shift());
+      }
     };
     const onError = err => {
       ws.off('message', onMessage);
@@ -69,6 +85,7 @@ function waitForClose(ws) {
 function connectWs(url, headers) {
   return new Promise((resolve, reject) => {
     const ws = new WebSocket(url, headers !== undefined ? { headers } : undefined);
+    attachMessageQueue(ws);
     ws.once('open', () => resolve(ws));
     ws.once('unexpected-response', (_req, res) => {
       const err = new Error(`Unexpected HTTP status: ${res.statusCode}`);
@@ -83,13 +100,18 @@ async function connectAndAuthenticate(port, token, overrides = {}) {
   const ws = await connectWs(`ws://127.0.0.1:${port}`, {
     Origin: ALLOWED_ORIGIN,
   });
+  const challenge = await nextJsonMessage(ws);
+  assert.equal(challenge.type, 'challenge');
+  const serverNonce = challenge.serverNonce;
+  const role = overrides.role ?? 'extension';
   const clientNonce = crypto.randomBytes(32).toString('hex');
-  const clientProof = computeMcpAuthProof(token, 'client', clientNonce);
+  const clientProof = computeMcpAuthProof(token, 'client', role, serverNonce, clientNonce);
   const ackPromise = nextJsonMessage(ws);
   ws.send(
     JSON.stringify({
       type: 'hello',
       protocolVersion: 1,
+      role,
       clientNonce,
       clientProof,
       extensionVersion: '26.12.1',
@@ -100,7 +122,7 @@ async function connectAndAuthenticate(port, token, overrides = {}) {
     }),
   );
   const ack = await ackPromise;
-  return { ws, ack, clientNonce };
+  return { ws, ack, serverNonce, clientNonce };
 }
 
 test('helper utilities: timingSafeTokenEqual and computeRpcTimeoutMs', () => {
@@ -178,36 +200,78 @@ test('Invalid client token (same length and different length) closes with 4001',
     const ws1 = await connectWs(`ws://127.0.0.1:${bridge.getPort()}`, {
       Origin: ALLOWED_ORIGIN,
     });
+    const challenge1 = await nextJsonMessage(ws1);
     const close1 = waitForClose(ws1);
     const nonce1 = crypto.randomBytes(32).toString('hex');
     ws1.send(
       JSON.stringify({
         type: 'hello',
         protocolVersion: 1,
+        role: 'extension',
         clientNonce: nonce1,
-        clientProof: computeMcpAuthProof('abcdef0123456780', 'client', nonce1),
+        clientProof: computeMcpAuthProof(
+          'abcdef0123456780',
+          'client',
+          'extension',
+          challenge1.serverNonce,
+          nonce1,
+        ),
         extensionVersion: '1.0.0',
         allowWrite: false,
       }),
     );
     assert.equal((await close1).code, CLOSE_CODE_UNAUTHORIZED);
 
-    // Different byte length / short proof.
+    // Cross-role replay: proof signed for 'extension' replayed as 'client' must fail.
     const ws2 = await connectWs(`ws://127.0.0.1:${bridge.getPort()}`, {
       Origin: ALLOWED_ORIGIN,
     });
+    const challenge2 = await nextJsonMessage(ws2);
     const close2 = waitForClose(ws2);
+    const nonce2 = crypto.randomBytes(32).toString('hex');
     ws2.send(
       JSON.stringify({
         type: 'hello',
         protocolVersion: 1,
-        clientNonce: crypto.randomBytes(32).toString('hex'),
-        clientProof: 'short',
+        role: 'client',
+        clientNonce: nonce2,
+        clientProof: computeMcpAuthProof(
+          'abcdef0123456789',
+          'client',
+          'extension',
+          challenge2.serverNonce,
+          nonce2,
+        ),
         extensionVersion: '1.0.0',
         allowWrite: false,
       }),
     );
     assert.equal((await close2).code, CLOSE_CODE_UNAUTHORIZED);
+
+    // Cross-session replay: proof signed against a previous serverNonce must fail.
+    const ws3 = await connectWs(`ws://127.0.0.1:${bridge.getPort()}`, {
+      Origin: ALLOWED_ORIGIN,
+    });
+    await nextJsonMessage(ws3);
+    const close3 = waitForClose(ws3);
+    ws3.send(
+      JSON.stringify({
+        type: 'hello',
+        protocolVersion: 1,
+        role: 'extension',
+        clientNonce: nonce2,
+        clientProof: computeMcpAuthProof(
+          'abcdef0123456789',
+          'client',
+          'extension',
+          challenge2.serverNonce,
+          nonce2,
+        ),
+        extensionVersion: '1.0.0',
+        allowWrite: false,
+      }),
+    );
+    assert.equal((await close3).code, CLOSE_CODE_UNAUTHORIZED);
   } finally {
     await bridge.close();
   }
@@ -259,7 +323,13 @@ test('Full MCP + WS bridge E2E: handshake, 9 tools, prun_status, RPC roundtrip, 
       type: 'hello_ack',
       ok: true,
       serverVersion: SERVER_VERSION,
-      serverProof: computeMcpAuthProof(token, 'server', conn1.clientNonce),
+      serverProof: computeMcpAuthProof(
+        token,
+        'server',
+        'extension',
+        conn1.serverNonce,
+        conn1.clientNonce,
+      ),
     });
 
     const pongPromise = nextJsonMessage(extWs1);
@@ -447,21 +517,33 @@ test('RPC timeout rejects with TIMEOUT and allowAnyOrigin allows non-APEX origin
   let ws;
   try {
     ws = await connectWs(`ws://127.0.0.1:${bridge.getPort()}`, { Origin: 'https://test.local' });
-    const ackPromise = nextJsonMessage(ws);
+    const challenge = await nextJsonMessage(ws);
+    assert.equal(challenge.type, 'challenge');
     const clientNonce = crypto.randomBytes(32).toString('hex');
+    const ackPromise = nextJsonMessage(ws);
     ws.send(
       JSON.stringify({
         type: 'hello',
         protocolVersion: 1,
+        role: 'extension',
         clientNonce,
-        clientProof: computeMcpAuthProof(token, 'client', clientNonce),
+        clientProof: computeMcpAuthProof(
+          token,
+          'client',
+          'extension',
+          challenge.serverNonce,
+          clientNonce,
+        ),
         extensionVersion: '1.0.0',
         allowWrite: false,
       }),
     );
     const ack = await ackPromise;
     assert.equal(ack.ok, true);
-    assert.equal(ack.serverProof, computeMcpAuthProof(token, 'server', clientNonce));
+    assert.equal(
+      ack.serverProof,
+      computeMcpAuthProof(token, 'server', 'extension', challenge.serverNonce, clientNonce),
+    );
 
     await assert.rejects(
       () => bridge.call('prun_get_bases', {}),
@@ -936,7 +1018,15 @@ test('Client mode never sends plaintext token and rejects rogue host with invali
   await new Promise(resolve => rogueServer.once('listening', resolve));
   const roguePort = rogueServer.address().port;
 
+  const rogueServerNonce = crypto.randomBytes(32).toString('hex');
   rogueServer.on('connection', ws => {
+    ws.send(
+      JSON.stringify({
+        type: 'challenge',
+        protocolVersion: 1,
+        serverNonce: rogueServerNonce,
+      }),
+    );
     ws.once('message', data => {
       observedHello = JSON.parse(data.toString('utf8'));
       ws.send(
@@ -968,7 +1058,7 @@ test('Client mode never sends plaintext token and rejects rogue host with invali
     assert.equal(typeof observedHello.clientNonce, 'string');
     assert.equal(
       observedHello.clientProof,
-      computeMcpAuthProof(token, 'client', observedHello.clientNonce),
+      computeMcpAuthProof(token, 'client', 'client', rogueServerNonce, observedHello.clientNonce),
     );
   } finally {
     await clientBridge.close();

@@ -65,6 +65,7 @@ interface ClientSession {
   id: string;
   ws: WebSocket;
   authenticated: boolean;
+  serverNonce?: string;
   role: PeerRole;
   extensionVersion?: string;
   companyCode?: string;
@@ -93,11 +94,16 @@ function isAddressInUse(err: unknown): boolean {
 
 export function computeMcpAuthProof(
   token: string,
-  role: 'client' | 'server',
+  direction: 'client' | 'server',
+  peerRole: PeerRole,
+  serverNonce: string,
   clientNonce: string,
 ): string {
-  const prefix = role === 'client' ? MCP_AUTH_CLIENT_PREFIX : MCP_AUTH_SERVER_PREFIX;
-  return crypto.createHmac('sha256', token).update(`${prefix}${clientNonce}`).digest('base64');
+  const prefix = direction === 'client' ? MCP_AUTH_CLIENT_PREFIX : MCP_AUTH_SERVER_PREFIX;
+  return crypto
+    .createHmac('sha256', token)
+    .update(`${prefix}${peerRole}:${serverNonce}:${clientNonce}`)
+    .digest('base64');
 }
 
 export function timingSafeTokenEqual(actual: string, expected: string): boolean {
@@ -258,7 +264,8 @@ export class WsBridge {
 
       let settled = false;
       const clientNonce = crypto.randomBytes(32).toString('hex');
-      const expectedServerProof = computeMcpAuthProof(this.token, 'server', clientNonce);
+      let expectedServerProof: string | undefined;
+      let challengeHandled = false;
       const handshakeTimer = setTimeout(() => {
         if (settled) {
           return;
@@ -268,31 +275,42 @@ export class WsBridge {
         reject(new Error(`Timed out attaching to the bridge on port ${this.requestedPort}.`));
       }, this.handshakeTimeoutMs);
 
-      socket.on('open', () => {
-        try {
-          const clientProof = computeMcpAuthProof(this.token, 'client', clientNonce);
-          socket.send(
-            JSON.stringify({
-              type: 'hello',
-              protocolVersion: PROTOCOL_VERSION,
-              clientNonce,
-              clientProof,
-              extensionVersion: `mcp-client/${SERVER_VERSION}`,
-              allowWrite: false,
-              role: 'client',
-            }),
-          );
-        } catch (err) {
-          const message = err instanceof Error ? err.message : String(err);
-          this.log(`Failed to send client hello: ${message}`);
-        }
-      });
-
       socket.on('message', raw => {
         try {
           this.handleClientMessage(
             raw.toString('utf8'),
-            expectedServerProof,
+            serverNonce => {
+              if (challengeHandled) {
+                return;
+              }
+              challengeHandled = true;
+              expectedServerProof = computeMcpAuthProof(
+                this.token,
+                'server',
+                'client',
+                serverNonce,
+                clientNonce,
+              );
+              const clientProof = computeMcpAuthProof(
+                this.token,
+                'client',
+                'client',
+                serverNonce,
+                clientNonce,
+              );
+              socket.send(
+                JSON.stringify({
+                  type: 'hello',
+                  protocolVersion: PROTOCOL_VERSION,
+                  role: 'client',
+                  clientNonce,
+                  clientProof,
+                  extensionVersion: `mcp-client/${SERVER_VERSION}`,
+                  allowWrite: false,
+                }),
+              );
+            },
+            () => expectedServerProof,
             () => {
               if (!settled) {
                 settled = true;
@@ -342,7 +360,8 @@ export class WsBridge {
 
   private handleClientMessage(
     raw: string,
-    expectedServerProof: string,
+    onChallenge: (serverNonce: string) => void,
+    getExpectedServerProof: () => string | undefined,
     onHandshakeAck: () => void,
     onHandshakeFail: (error: Error) => void,
   ): void {
@@ -351,8 +370,17 @@ export class WsBridge {
       return;
     }
 
+    if (msg.type === 'challenge') {
+      onChallenge(msg.serverNonce);
+      return;
+    }
+
     if (msg.type === 'hello_ack') {
-      if (!timingSafeTokenEqual(msg.serverProof, expectedServerProof)) {
+      const expectedServerProof = getExpectedServerProof();
+      if (
+        expectedServerProof === undefined ||
+        !timingSafeTokenEqual(msg.serverProof, expectedServerProof)
+      ) {
         this.log('Rejected bridge host: server authentication proof mismatch.');
         onHandshakeFail(new Error('Bridge host authentication failed (invalid server proof).'));
         return;
@@ -656,10 +684,12 @@ export class WsBridge {
       return;
     }
 
+    const serverNonce = crypto.randomBytes(32).toString('hex');
     const session: ClientSession = {
       id: crypto.randomUUID(),
       ws,
       authenticated: false,
+      serverNonce,
       role: 'extension',
       allowWrite: false,
       connectedAt: Date.now(),
@@ -673,6 +703,19 @@ export class WsBridge {
         ws.close(CLOSE_CODE_UNAUTHORIZED, 'Unauthorized');
       }
     }, this.handshakeTimeoutMs);
+
+    try {
+      this.send(ws, {
+        type: 'challenge',
+        protocolVersion: PROTOCOL_VERSION,
+        serverNonce,
+      });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      this.log(`Failed to send handshake challenge on session ${session.id}: ${message}`);
+      this.cleanupSession(session, 'Failed to send handshake challenge.');
+      return;
+    }
 
     ws.on('message', data => {
       const raw = typeof data === 'string' ? data : data.toString('utf8');
@@ -718,7 +761,21 @@ export class WsBridge {
         return;
       }
 
-      const expectedClientProof = computeMcpAuthProof(this.token, 'client', msg.clientNonce);
+      const serverNonce = session.serverNonce;
+      session.serverNonce = undefined;
+      if (serverNonce === undefined) {
+        session.ws.close(CLOSE_CODE_UNAUTHORIZED, 'Unauthorized');
+        return;
+      }
+
+      const peerRole: PeerRole = msg.role ?? 'extension';
+      const expectedClientProof = computeMcpAuthProof(
+        this.token,
+        'client',
+        peerRole,
+        serverNonce,
+        msg.clientNonce,
+      );
       if (!timingSafeTokenEqual(msg.clientProof, expectedClientProof)) {
         this.log('Rejected extension connection: invalid client auth proof.');
         session.ws.close(CLOSE_CODE_UNAUTHORIZED, 'Unauthorized');
@@ -731,7 +788,7 @@ export class WsBridge {
       }
 
       session.authenticated = true;
-      session.role = msg.role ?? 'extension';
+      session.role = peerRole;
       session.extensionVersion = msg.extensionVersion;
       session.companyCode = msg.companyCode;
       session.companyName = msg.companyName;
@@ -753,7 +810,13 @@ export class WsBridge {
         type: 'hello_ack',
         ok: true,
         serverVersion: SERVER_VERSION,
-        serverProof: computeMcpAuthProof(this.token, 'server', msg.clientNonce),
+        serverProof: computeMcpAuthProof(
+          this.token,
+          'server',
+          peerRole,
+          serverNonce,
+          msg.clientNonce,
+        ),
       });
 
       this.broadcastExtensionState();

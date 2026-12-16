@@ -2,6 +2,7 @@ import { computeIpcAuthProof, constantTimeEqual } from '@src/infrastructure/stor
 import {
   MCP_AUTH_CLIENT_PREFIX,
   MCP_AUTH_SERVER_PREFIX,
+  MCP_MIN_NONCE_LENGTH,
   MCP_PROTOCOL_VERSION,
   MCP_WS_AUTH_FAILED_CLOSE_CODE,
   generateMcpToken,
@@ -18,6 +19,7 @@ import {
 
 const INITIAL_BACKOFF_MS = 2_000;
 const MAX_BACKOFF_MS = 15_000;
+const HANDSHAKE_TIMEOUT_MS = 10_000;
 const PING_INTERVAL_MS = 25_000;
 const WS_OPEN_READY_STATE = 1;
 
@@ -52,12 +54,14 @@ export function createMcpWsRelay(
   let config: McpConfigPayload | null = null;
   let ws: WebSocket | null = null;
   let handshakeComplete = false;
+  let challengeReceived = false;
   let expectedServerProof: string | null = null;
   let authFailed = false;
   let currentStatus: McpConnectionStatus = 'disabled';
   let currentError: string | undefined;
   let backoffMs = INITIAL_BACKOFF_MS;
   let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  let handshakeTimer: ReturnType<typeof setTimeout> | null = null;
   let pingTimer: ReturnType<typeof setInterval> | null = null;
 
   const setStatus = (status: McpConnectionStatus, error?: string) => {
@@ -78,6 +82,13 @@ export function createMcpWsRelay(
     }
   };
 
+  const clearHandshakeTimer = () => {
+    if (handshakeTimer !== null) {
+      clearTimeout(handshakeTimer);
+      handshakeTimer = null;
+    }
+  };
+
   const clearPingTimer = () => {
     if (pingTimer !== null) {
       clearInterval(pingTimer);
@@ -87,8 +98,10 @@ export function createMcpWsRelay(
 
   const closeCurrentSocket = () => {
     clearReconnectTimer();
+    clearHandshakeTimer();
     clearPingTimer();
     handshakeComplete = false;
+    challengeReceived = false;
     expectedServerProof = null;
     if (ws !== null) {
       const socket = ws;
@@ -188,48 +201,32 @@ export function createMcpWsRelay(
     }
 
     ws = socket;
+    challengeReceived = false;
+    expectedServerProof = null;
 
-    socket.onopen = () => {
-      if (disposed || ws !== socket || config === null) {
+    handshakeTimer = setTimeout(() => {
+      handshakeTimer = null;
+      if (disposed || ws !== socket || handshakeComplete) {
         return;
       }
-      const token = config.token.trim();
-      const extensionVersion = config.extensionVersion;
-      const companyCode = config.companyCode;
-      const companyName = config.companyName;
-      const allowWrite = config.allowWrite;
-      const clientNonce = generateMcpToken();
+      ws = null;
+      challengeReceived = false;
       expectedServerProof = null;
+      socket.onopen = null;
+      socket.onmessage = null;
+      socket.onerror = null;
+      socket.onclose = null;
+      try {
+        socket.close();
+      } catch {
+        // Ignore close errors after handshake timeout.
+      }
+      setStatus('disconnected', '握手超时，请确认本机 Refined PrUn MCP Server 正在运行');
+      scheduleReconnect();
+    }, HANDSHAKE_TIMEOUT_MS);
 
-      void (async () => {
-        try {
-          const [clientProof, serverProof] = await Promise.all([
-            computeIpcAuthProof(token, `${MCP_AUTH_CLIENT_PREFIX}${clientNonce}`),
-            computeIpcAuthProof(token, `${MCP_AUTH_SERVER_PREFIX}${clientNonce}`),
-          ]);
-          if (disposed || ws !== socket || socket.readyState !== WS_OPEN_READY_STATE) {
-            return;
-          }
-          expectedServerProof = serverProof;
-          const hello: WsHelloMessage = {
-            type: 'hello',
-            protocolVersion: MCP_PROTOCOL_VERSION,
-            clientNonce,
-            clientProof,
-            extensionVersion,
-            companyCode,
-            companyName,
-            allowWrite,
-          };
-          socket.send(JSON.stringify(hello));
-        } catch (error) {
-          if (disposed || ws !== socket) {
-            return;
-          }
-          const message = error instanceof Error ? error.message : String(error);
-          setStatus('disconnected', message);
-        }
-      })();
+    socket.onopen = () => {
+      // Wait for server challenge message before sending hello proof.
     };
 
     socket.onmessage = (event: MessageEvent) => {
@@ -249,6 +246,55 @@ export function createMcpWsRelay(
         return;
       }
       const type = parsed.type;
+      if (type === 'challenge') {
+        if (handshakeComplete || challengeReceived || config === null) {
+          return;
+        }
+        const serverNonce = parsed.serverNonce;
+        if (typeof serverNonce !== 'string' || serverNonce.length < MCP_MIN_NONCE_LENGTH) {
+          return;
+        }
+        challengeReceived = true;
+        const token = config.token.trim();
+        const extensionVersion = config.extensionVersion;
+        const companyCode = config.companyCode;
+        const companyName = config.companyName;
+        const allowWrite = config.allowWrite;
+        const clientNonce = generateMcpToken();
+
+        void (async () => {
+          try {
+            const proofInput = `extension:${serverNonce}:${clientNonce}`;
+            const [clientProof, serverProof] = await Promise.all([
+              computeIpcAuthProof(token, `${MCP_AUTH_CLIENT_PREFIX}${proofInput}`),
+              computeIpcAuthProof(token, `${MCP_AUTH_SERVER_PREFIX}${proofInput}`),
+            ]);
+            if (disposed || ws !== socket || socket.readyState !== WS_OPEN_READY_STATE) {
+              return;
+            }
+            expectedServerProof = serverProof;
+            const hello: WsHelloMessage = {
+              type: 'hello',
+              protocolVersion: MCP_PROTOCOL_VERSION,
+              role: 'extension',
+              clientNonce,
+              clientProof,
+              extensionVersion,
+              companyCode,
+              companyName,
+              allowWrite,
+            };
+            socket.send(JSON.stringify(hello));
+          } catch (error) {
+            if (disposed || ws !== socket) {
+              return;
+            }
+            const message = error instanceof Error ? error.message : String(error);
+            setStatus('disconnected', message);
+          }
+        })();
+        return;
+      }
       if (type === 'hello_ack' && parsed.ok === true) {
         const serverProof = parsed.serverProof;
         if (
@@ -256,7 +302,9 @@ export function createMcpWsRelay(
           typeof serverProof !== 'string' ||
           !constantTimeEqual(serverProof, expectedServerProof)
         ) {
+          clearHandshakeTimer();
           expectedServerProof = null;
+          challengeReceived = false;
           authFailed = true;
           const reason = '服务端身份校验失败，请确认本机监听端口为可信的 Refined PrUn MCP Server';
           try {
@@ -272,6 +320,7 @@ export function createMcpWsRelay(
           setStatus('auth_failed', reason);
           return;
         }
+        clearHandshakeTimer();
         expectedServerProof = null;
         handshakeComplete = true;
         backoffMs = INITIAL_BACKOFF_MS;
@@ -309,9 +358,11 @@ export function createMcpWsRelay(
       if (disposed || ws !== socket) {
         return;
       }
+      clearHandshakeTimer();
       clearPingTimer();
       ws = null;
       handshakeComplete = false;
+      challengeReceived = false;
       expectedServerProof = null;
 
       if (config === null || !config.enabled) {

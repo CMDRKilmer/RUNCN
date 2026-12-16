@@ -5,6 +5,7 @@ export const MCP_MAX_PORT = 65535;
 export const MCP_WS_AUTH_FAILED_CLOSE_CODE = 4001;
 export const MCP_AUTH_CLIENT_PREFIX = 'rprun-mcp-client:';
 export const MCP_AUTH_SERVER_PREFIX = 'rprun-mcp-server:';
+export const MCP_MIN_NONCE_LENGTH = 16;
 
 export type McpConnectionStatus =
   'disabled' | 'disconnected' | 'connecting' | 'connected' | 'auth_failed';
@@ -62,9 +63,16 @@ export interface IpcMcpRequestMessage {
 export type HostToPageMcpMessage = IpcMcpStatusMessage | IpcMcpRequestMessage;
 
 // WebSocket wire protocol between content script and local MCP server.
+export interface WsChallengeMessage {
+  type: 'challenge';
+  protocolVersion: typeof MCP_PROTOCOL_VERSION;
+  serverNonce: string;
+}
+
 export interface WsHelloMessage {
   type: 'hello';
   protocolVersion: typeof MCP_PROTOCOL_VERSION;
+  role: 'extension';
   clientNonce: string;
   clientProof: string;
   extensionVersion: string;
