@@ -272,4 +272,11 @@ declare namespace UserData {
   // 在 BSN 面板为每基地标注所属分组（自由文本、逗号/空格分隔，数量不限）。
   // XIT FLEET 产业链环线据此按「分组」载入基地，取代按船只分配基地的方式。
   type BaseGroups = Record<string, string[]>;
+
+  interface McpSettings {
+    enabled: boolean;
+    allowWrite: boolean;
+    port: number;
+    token: string;
+  }
 }

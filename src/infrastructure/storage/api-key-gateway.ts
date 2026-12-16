@@ -74,6 +74,8 @@ export interface ApiKeyGateway {
     timeoutMs?: number,
     options?: SaveUserDataGatewayOptions,
   ) => Promise<StorageSaveResult>;
+  postMessage: (payload: Record<string, unknown>) => Promise<boolean>;
+  onMessage: (handler: (data: Record<string, unknown>) => void) => () => void;
   dispose: () => void;
 }
 
@@ -100,6 +102,8 @@ export function createApiKeyGateway(
       resolveApiKey: async wrapped => (isEncryptedApiKeyValue(wrapped) ? '' : wrapped),
       postSaveSecretKeys: async () => ({ ok: false, error: 'IPC channel is not initialized' }),
       postSaveUserData: async () => ({ ok: false, error: 'IPC channel is not initialized' }),
+      postMessage: async () => false,
+      onMessage: () => () => {},
       dispose: () => {},
     };
   }
@@ -118,6 +122,7 @@ export function createApiKeyGateway(
       timer: ReturnType<typeof setTimeout>;
     }
   >();
+  const messageHandlers = new Set<(data: Record<string, unknown>) => void>();
 
   const failPending = () => {
     for (const entry of pending.values()) {
@@ -168,16 +173,22 @@ export function createApiKeyGateway(
       return;
     }
     const requestId = data.requestId;
-    if (typeof requestId !== 'number') {
+    if (typeof requestId === 'number') {
+      const entry = pending.get(requestId);
+      if (entry !== undefined) {
+        pending.delete(requestId);
+        clearTimeout(entry.timer);
+        entry.resolve(data);
+      }
       return;
     }
-    const entry = pending.get(requestId);
-    if (entry === undefined) {
-      return;
+    for (const handler of messageHandlers) {
+      try {
+        handler(data);
+      } catch (error) {
+        console.error('refined-prun: Error in IPC message handler', error);
+      }
     }
-    pending.delete(requestId);
-    clearTimeout(entry.timer);
-    entry.resolve(data);
   };
 
   const startHandshake = (): Promise<boolean> => {
@@ -330,9 +341,35 @@ export function createApiKeyGateway(
       );
       return toSaveResult(reply);
     },
+    postMessage: async (payload: Record<string, unknown>) => {
+      if (disposed) {
+        return false;
+      }
+      const ready = await ensureReady();
+      if (!ready || disposed) {
+        return false;
+      }
+      const port = activePort;
+      if (port === null) {
+        return false;
+      }
+      try {
+        port.postMessage(payload);
+      } catch {
+        return false;
+      }
+      return true;
+    },
+    onMessage: (handler: (data: Record<string, unknown>) => void) => {
+      messageHandlers.add(handler);
+      return () => {
+        messageHandlers.delete(handler);
+      };
+    },
     dispose: () => {
       disposed = true;
       isReady = false;
+      messageHandlers.clear();
       if (cancelActiveHandshake !== null) {
         cancelActiveHandshake();
         cancelActiveHandshake = null;
@@ -371,4 +408,12 @@ export async function postSaveUserData(
   options?: SaveUserDataGatewayOptions,
 ): Promise<StorageSaveResult> {
   return await defaultGateway.postSaveUserData(userData, timeoutMs, options);
+}
+
+export async function postIpcMessage(payload: Record<string, unknown>): Promise<boolean> {
+  return await defaultGateway.postMessage(payload);
+}
+
+export function onIpcMessage(handler: (data: Record<string, unknown>) => void): () => void {
+  return defaultGateway.onMessage(handler);
 }

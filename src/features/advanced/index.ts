@@ -32,6 +32,7 @@ import './inv-shpt-condition-indicator';
 import './lm-clean-ads';
 import './lm-hide-rating';
 import './mat-clean-info';
+import './mcp-bridge/mcp-bridge';
 import './minimize-headers/minimize-headers';
 import './nots-clean-notifications';
 import './pli-cogc-label';

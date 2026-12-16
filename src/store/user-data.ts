@@ -137,6 +137,13 @@ export const initialUserData = deepFreeze({
     // 启动时向组织看板服务器（prun.kilmer.cn）上报当前登录用户名与公司代码（用于在线统计）。
     // 默认关闭（opt-in），仅用户显式启用后才在扩展启动时发送。
     reportUserOnStartup: false,
+    // 本地 MCP 桥接设置（默认关闭；写操作默认关闭）。
+    mcp: {
+      enabled: false,
+      allowWrite: false,
+      port: 24785,
+      token: '',
+    } as UserData.McpSettings,
   },
   sorting: {} as Record<string, UserData.StoreSortingData>,
   balanceHistory: {

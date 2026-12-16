@@ -20,6 +20,8 @@ import {
 } from './crypto-secrets';
 import { decryptWithSessionKey } from './session-key';
 import { computeIpcAuthProof, constantTimeEqual } from './ipc-auth';
+import { createMcpWsRelay } from '../mcp/ws-relay';
+import type { IpcMcpResponseMessage, McpConfigPayload, McpErrorPayload } from '../mcp/protocol';
 
 const ENCRYPTED_API_KEY_PREFIX = '__rpenc__:';
 const IPC_NONCE_BYTES = 32;
@@ -195,6 +197,19 @@ export function installStorageIpcHost(options: StorageIpcHostOptions): StorageIp
   const pendingCandidates = new Set<MessagePort>();
   const candidateTimers = new Map<MessagePort, ReturnType<typeof setTimeout>>();
 
+  const mcpRelay = createMcpWsRelay({
+    onStatus: (status, error) => {
+      if (authenticatedPort !== null) {
+        authenticatedPort.postMessage({ type: 'rp-mcp-status', status, error });
+      }
+    },
+    onRequest: request => {
+      if (authenticatedPort !== null) {
+        authenticatedPort.postMessage(request);
+      }
+    },
+  });
+
   const dropCandidate = (port: MessagePort) => {
     pendingCandidates.delete(port);
     const timer = candidateTimers.get(port);
@@ -316,6 +331,55 @@ export function installStorageIpcHost(options: StorageIpcHostOptions): StorageIp
         plaintext = null;
       }
       port.postMessage({ type: 'rp-api-key-decrypted', requestId, plaintext });
+      return;
+    }
+
+    if (type === 'rp-mcp-config') {
+      const mcpConfig: McpConfigPayload = {
+        enabled: data.enabled === true,
+        port: typeof data.port === 'number' ? data.port : 0,
+        token: typeof data.token === 'string' ? data.token : '',
+        extensionVersion: typeof data.extensionVersion === 'string' ? data.extensionVersion : '',
+        companyCode: typeof data.companyCode === 'string' ? data.companyCode : undefined,
+        companyName: typeof data.companyName === 'string' ? data.companyName : undefined,
+        allowWrite: data.allowWrite === true,
+      };
+      mcpRelay.updateConfig(mcpConfig);
+      return;
+    }
+
+    if (type === 'rp-mcp-response') {
+      const id = data.id;
+      if (typeof id !== 'string') {
+        return;
+      }
+      const rawError = data.error;
+      let errorPayload: McpErrorPayload | undefined;
+      if (
+        rawError !== null &&
+        typeof rawError === 'object' &&
+        typeof (rawError as { code?: unknown }).code === 'string' &&
+        typeof (rawError as { message?: unknown }).message === 'string'
+      ) {
+        errorPayload = {
+          code: (rawError as { code: string }).code,
+          message: (rawError as { message: string }).message,
+          details: (rawError as { details?: unknown }).details,
+        };
+      }
+      const response: IpcMcpResponseMessage = {
+        type: 'rp-mcp-response',
+        id,
+        ok: data.ok === true,
+        result: data.result,
+        error: errorPayload,
+      };
+      mcpRelay.sendResponse(response);
+      return;
+    }
+
+    if (type === 'rp-mcp-reconnect') {
+      mcpRelay.reconnect();
     }
   };
 
@@ -399,6 +463,12 @@ export function installStorageIpcHost(options: StorageIpcHostOptions): StorageIp
           void handleAuthenticatedMessage(candidatePort, portEvent);
         };
         candidatePort.postMessage({ type: 'rp-ipc-ready' });
+        const mcpStatus = mcpRelay.getStatus();
+        candidatePort.postMessage({
+          type: 'rp-mcp-status',
+          status: mcpStatus.status,
+          error: mcpStatus.error,
+        });
       })();
     };
     candidatePort.postMessage({ type: 'rp-ipc-challenge', challenge });
@@ -409,6 +479,7 @@ export function installStorageIpcHost(options: StorageIpcHostOptions): StorageIp
   return {
     dispose: () => {
       disposed = true;
+      mcpRelay.dispose();
       window.removeEventListener('message', onWindowMessage, true);
       for (const candidate of [...pendingCandidates]) {
         dropCandidate(candidate);
