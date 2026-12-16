@@ -79,6 +79,7 @@ description: 通过 Refined PrUn MCP 查询玩家基地与 XIT FLEET 车队状�
 ### 场景 A：单趟环线规划（`prun_fleet_plan_chain`）
 
 - 传入 `origin`（交易所代码如 `CI1`/`NC1`/`AI1`/`IC1`、空间站或星球名/`naturalId`）与目标站点（`planets` 数组或已存在的 `groupName`，二选一）。
+- 单趟规划与建线均会自动按飞船剩余舱容与基地仓储上限二分适配最大补给天数（与 `XIT FLEET` 面板「生成原生 RT」同口径，结果返回 `fittedSupplyDays`）；如需额外限制上限可传 `maxSupplyDays`（缺省读取面板 `chainSupplyDays` 或全自动适配）。
 - 优先传入真实 `ship`（默认 `estimateFlightTime: true`，同时估算各段航时与油耗并按到站时间校正补给量）；若做假想船型测算不传 `ship`，则必须同时提供正数 `shipCapacityWeight`（吨）和 `shipCapacityVolume`（立方米）。
 - 若用户明确指定停靠顺序，传 `manualBaseOrder: true`；否则由规划器自动排序。
 - 向用户汇报以下关键结果：
@@ -229,10 +230,10 @@ AskUserQuestion: 确认执行上述 FLEET 写操作？
 | `prun_status` | 否 | 无 | 无（未连接时亦可调用，返回诊断 `hint`） |
 | `prun_get_bases` | 否 | 无 | `siteId`, `planet`, `includeProduction` (`true`), `includeWorkforce` (`true`), `includeBurn` (`true`), `includeStorage` (`true`) |
 | `prun_fleet_get_state` | 仅 `refreshRoutes: true` 需要 | 无 | `refreshRoutes` (`false`), `ship`, `routeId` |
-| `prun_fleet_plan_chain` | 否 | `origin`，以及 `planets` 或 `groupName`（未传 `ship` 时还必填 `shipCapacityWeight` 与 `shipCapacityVolume`） | `planets`, `groupName`, `ship`, `shipCapacityWeight`, `shipCapacityVolume`, `exchangeCode`, `manualBaseOrder` (`false`), `estimateFlightTime` (`true`) |
+| `prun_fleet_plan_chain` | 否 | `origin`，以及 `planets` 或 `groupName`（未传 `ship` 时还必填 `shipCapacityWeight` 与 `shipCapacityVolume`） | `planets`, `groupName`, `ship`, `shipCapacityWeight`, `shipCapacityVolume`, `exchangeCode`, `manualBaseOrder` (`false`), `estimateFlightTime` (`true`), `maxSupplyDays` |
 | `prun_fleet_plan_loop` | 否 | `ship`, `origin`，以及 `planets` 或 `groupName` | `planets`, `groupName`, `manualBaseOrder` (`false`) |
-| `prun_fleet_create_route` | 是 | `ship`, `origin`，以及 `planets` 或 `groupName` | `planets`, `groupName`, `chainName`, `exchangeCode`, `manualBaseOrder` (`false`), `loop` (`false`), `assignShip` (`false`), `forceAssign` (`false`) |
-| `prun_fleet_manage_route` | 是 | `routeId`, `action` (`rename` \| `set_repeats` \| `assign_ship` \| `delete` \| `update_cargo`)，及对应 action 必填项 | `name`, `repeats`, `ship`, `forceAssign` (`false`), `origin`, `planets`, `groupName`, `exchangeCode`, `manualBaseOrder` (`false`), `loop` |
+| `prun_fleet_create_route` | 是 | `ship`, `origin`，以及 `planets` 或 `groupName` | `planets`, `groupName`, `chainName`, `exchangeCode`, `manualBaseOrder` (`false`), `loop` (`false`), `assignShip` (`false`), `forceAssign` (`false`), `maxSupplyDays`, `allowPartialCargo` |
+| `prun_fleet_manage_route` | 是 | `routeId`, `action` (`rename` \| `set_repeats` \| `assign_ship` \| `delete` \| `update_cargo`)，及对应 action 必填项 | `name`, `repeats`, `ship`, `forceAssign` (`false`), `origin`, `planets`, `groupName`, `exchangeCode`, `manualBaseOrder` (`false`), `loop`, `maxSupplyDays`, `allowPartialCargo` |
 | `prun_fleet_purchase` | 仅 `execute` 需要 | `routeId` / `naturalId` 或 `bill`（手动 `bill` 时还需 `origin` 或 `exchangeCode`） | `mode` (`"plan"` \| `"preview"` \| `"execute"`，默认 `"plan"`), `routeId`, `naturalId`, `rounds` (`1`), `origin`, `bill`, `exchangeCode`, `maxPremiumPercent` (`20`), `confirmHighPrice` (`false`) |
 | `prun_fleet_update_config` | 是 | `action` (`set_base_group` \| `delete_base_group` \| `set_base_config` \| `set_ship_config` \| `set_settings`)，及对应 action 必填项 | `name`, `planets`, `planet`, `ship`, `config` |
 

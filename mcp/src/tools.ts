@@ -105,6 +105,13 @@ export const TOOL_SPECS: readonly ToolSpec[] = [
         .boolean()
         .optional()
         .describe('Estimate flight time and fuel usage when ship is provided (default true).'),
+      maxSupplyDays: z
+        .number()
+        .min(0)
+        .optional()
+        .describe(
+          'Optional maximum single-trip supply days cap. Defaults to FLEET chainSupplyDays or auto-fits maximum days to ship cargo capacity and base storage cap.',
+        ),
     },
     annotations: { readOnlyHint: true },
   },
@@ -172,6 +179,19 @@ export const TOOL_SPECS: readonly ToolSpec[] = [
         .describe(
           'Bypass the origin warehouse stock check when assignShip is true (default false).',
         ),
+      maxSupplyDays: z
+        .number()
+        .min(0)
+        .optional()
+        .describe(
+          'Optional maximum single-trip supply days cap when loop is false. Defaults to FLEET chainSupplyDays or auto-fits maximum days to ship cargo capacity and base storage cap (matching XIT FLEET UI).',
+        ),
+      allowPartialCargo: z
+        .boolean()
+        .optional()
+        .describe(
+          'Allow ranged partial load/unload steps instead of exact amounts. Defaults to FLEET chainAllowPartialCargo (false).',
+        ),
     },
     annotations: { readOnlyHint: false },
   },
@@ -222,6 +242,19 @@ export const TOOL_SPECS: readonly ToolSpec[] = [
         .boolean()
         .optional()
         .describe('Recompute as a closed-loop route for action="update_cargo".'),
+      maxSupplyDays: z
+        .number()
+        .min(0)
+        .optional()
+        .describe(
+          'Optional maximum single-trip supply days cap for action="update_cargo" when loop is false (auto-fits to ship capacity by default).',
+        ),
+      allowPartialCargo: z
+        .boolean()
+        .optional()
+        .describe(
+          'Allow ranged partial load/unload steps for action="update_cargo". Defaults to FLEET chainAllowPartialCargo.',
+        ),
     },
     annotations: { readOnlyHint: false, destructiveHint: true },
   },

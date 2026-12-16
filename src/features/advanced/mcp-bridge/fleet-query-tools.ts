@@ -13,7 +13,6 @@ import {
 import { getBaseGroups } from '@src/core/base-groups';
 import { shipsAtBaseMap } from '@src/core/base-ship-map';
 import { shipFuelRemainingFor } from '@src/features/XIT/FTC/ship-fuel';
-import { planChainRoute } from '@src/features/XIT/FLEET/chain-planner';
 import {
   chainShipFirstRefill,
   chainShipFuelCaps,
@@ -44,8 +43,10 @@ import {
 } from './helpers';
 import {
   buildShipCapacity,
+  fitSingleShipChainRoute,
   getFleetTileStates,
   getShipCargoStore,
+  readPersistedChainSupplyDays,
   requireShip,
   resolveChainBases,
   resolveOrigin,
@@ -284,6 +285,11 @@ export function createFleetQueryTools(): McpToolDefinition[] {
         const exchangeCodeInput = optString(params, 'exchangeCode');
         const manualBaseOrder = optBoolean(params, 'manualBaseOrder') ?? false;
         const estimateFlightTime = optBoolean(params, 'estimateFlightTime') ?? true;
+        const maxSupplyDaysRaw = optNumber(params, 'maxSupplyDays');
+        if (maxSupplyDaysRaw !== undefined && maxSupplyDaysRaw < 0) {
+          throw new McpBridgeError('INVALID_PARAMS', '参数 maxSupplyDays 必须是非负数字');
+        }
+        const maxSupplyDays = maxSupplyDaysRaw ?? readPersistedChainSupplyDays();
 
         const { originNaturalId, exchangeCode } = resolveOrigin(originInput, exchangeCodeInput);
         const bases = resolveChainBases(planets, groupName);
@@ -314,14 +320,16 @@ export function createFleetQueryTools(): McpToolDefinition[] {
         }
 
         const originStock = readOriginStock(originNaturalId);
-        const basePlan = planChainRoute({
+        const fittedBase = fitSingleShipChainRoute({
           originNaturalId,
           capacity,
           bases,
           manualBaseOrder,
           originStock,
           exchangeCode,
+          maxSupplyDays,
         });
+        const basePlan = fittedBase.plan;
         if (basePlan === undefined) {
           throw new McpBridgeError(
             'PLAN_UNAVAILABLE',
@@ -330,6 +338,7 @@ export function createFleetQueryTools(): McpToolDefinition[] {
         }
 
         let finalPlan = basePlan;
+        let fittedSupplyDays = fittedBase.fittedDays;
         let flightEstimate: ChainFlightEstimate | undefined;
         let arrivalHours: Record<string, number> | undefined;
 
@@ -363,7 +372,7 @@ export function createFleetQueryTools(): McpToolDefinition[] {
             }
             if (arrivalMap.size > 0) {
               arrivalHours = Object.fromEntries(arrivalMap);
-              const adjusted = planChainRoute({
+              const adjusted = fitSingleShipChainRoute({
                 originNaturalId,
                 capacity,
                 bases,
@@ -371,9 +380,11 @@ export function createFleetQueryTools(): McpToolDefinition[] {
                 originStock,
                 exchangeCode,
                 arrivalHoursByNaturalId: arrivalMap,
+                maxSupplyDays,
               });
-              if (adjusted !== undefined) {
-                finalPlan = adjusted;
+              if (adjusted.plan !== undefined) {
+                finalPlan = adjusted.plan;
+                fittedSupplyDays = adjusted.fittedDays;
               }
             }
           }
@@ -393,6 +404,7 @@ export function createFleetQueryTools(): McpToolDefinition[] {
             ship !== undefined
               ? { id: ship.id, registration: ship.registration, name: ship.name }
               : null,
+          fittedSupplyDays: fittedSupplyDays ?? null,
           plan: finalPlan,
           originStock,
           readinessGaps: {

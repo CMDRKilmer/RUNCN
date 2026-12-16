@@ -10,7 +10,6 @@ import { getBaseGroups, setBaseGroups } from '@src/core/base-groups';
 import { getBaseProducts, setBaseProducts } from '@src/core/base-products';
 import { getBaseAlias, setBaseAlias } from '@src/core/base-aliases';
 import { queueTriggerRun } from '@src/features/XIT/ACT/trigger-queue';
-import { planChainRoute } from '@src/features/XIT/FLEET/chain-planner';
 import {
   chainShipFirstRefill,
   chainShipFuelCaps,
@@ -91,11 +90,14 @@ import {
   evaluatePurchasePricingFromStores,
   findCachedRouteDefinition,
   findLocalRouteRecord,
+  fitSingleShipChainRoute,
   getFleetTileStates,
   getShipCargoStore,
   isRouteUnassigned,
   isShipCargoEmpty,
   isValidBraAdvance,
+  readPersistedAllowPartialCargo,
+  readPersistedChainSupplyDays,
   requireShip,
   resolveChainBases,
   resolveOrigin,
@@ -105,6 +107,7 @@ import {
 
 interface ComputedRouteDraft {
   plan: ChainPlan;
+  fittedSupplyDays?: number;
   waypoints: NativeWaypoint[];
   legs: NativeRouteLegPercent[];
   warnings: string[];
@@ -121,10 +124,22 @@ async function computeRouteDraft(input: {
   groupName?: string;
   manualBaseOrder: boolean;
   loop: boolean;
+  maxSupplyDays?: number;
+  allowPartialCargo: boolean;
   signal: AbortSignal;
 }): Promise<ComputedRouteDraft> {
-  const { ship, originNaturalId, exchangeCode, planets, groupName, manualBaseOrder, loop, signal } =
-    input;
+  const {
+    ship,
+    originNaturalId,
+    exchangeCode,
+    planets,
+    groupName,
+    manualBaseOrder,
+    loop,
+    maxSupplyDays,
+    allowPartialCargo,
+    signal,
+  } = input;
   const capacity = buildShipCapacity(ship);
   const bases = resolveChainBases(planets, groupName);
   const cargo = getShipCargoStore(ship);
@@ -145,7 +160,7 @@ async function computeRouteDraft(input: {
         { reasons: loopRes.reasons },
       );
     }
-    const draftWaypoints = buildNativeWaypoints(loopRes.plan, emptyCargo, true, false);
+    const draftWaypoints = buildNativeWaypoints(loopRes.plan, emptyCargo, true, allowPartialCargo);
     if (loopRes.estimate.legs.length !== draftWaypoints.length) {
       throw new McpBridgeError('LOOP_PLAN_FAILED', '循环估时航段数量与航点数量不匹配');
     }
@@ -166,6 +181,7 @@ async function computeRouteDraft(input: {
     const fuel = fuelPerRound(loopRes.estimate.legs, chainShipFuelCaps(ship));
     return {
       plan: loopRes.plan,
+      fittedSupplyDays: loopRes.supplyDays,
       waypoints,
       legs,
       warnings: [...loopRes.plan.warnings],
@@ -176,19 +192,22 @@ async function computeRouteDraft(input: {
   }
 
   const originStock = readOriginStock(originNaturalId);
-  const basePlan = planChainRoute({
+  const fittedBase = fitSingleShipChainRoute({
     originNaturalId,
     capacity,
     bases,
     manualBaseOrder,
     originStock,
     exchangeCode,
+    maxSupplyDays,
   });
+  const basePlan = fittedBase.plan;
   if (basePlan === undefined) {
     throw new McpBridgeError('PLAN_UNAVAILABLE', '缺少基地生产/消耗数据或舱容无效，无法规划环线');
   }
 
   let finalPlan = basePlan;
+  let fittedSupplyDays = fittedBase.fittedDays;
   if (basePlan.stops.length > 0) {
     const stops = basePlan.stops.map(x => ({
       naturalId: x.naturalId,
@@ -218,7 +237,7 @@ async function computeRouteDraft(input: {
         }
       }
       if (arrivalMap.size > 0) {
-        const adjusted = planChainRoute({
+        const adjusted = fitSingleShipChainRoute({
           originNaturalId,
           capacity,
           bases,
@@ -226,15 +245,17 @@ async function computeRouteDraft(input: {
           originStock,
           exchangeCode,
           arrivalHoursByNaturalId: arrivalMap,
+          maxSupplyDays,
         });
-        if (adjusted !== undefined) {
-          finalPlan = adjusted;
+        if (adjusted.plan !== undefined) {
+          finalPlan = adjusted.plan;
+          fittedSupplyDays = adjusted.fittedDays;
         }
       }
     }
   }
 
-  const draftWaypoints = buildNativeWaypoints(finalPlan, emptyCargo, false, false);
+  const draftWaypoints = buildNativeWaypoints(finalPlan, emptyCargo, false, allowPartialCargo);
   const waypoints = withOriginRefuels(draftWaypoints, ['STL', 'FTL']);
   const dispatchShip = buildDispatchShip(ship, originNaturalId, exchangeCode);
   const fuelPlan = await computeNativeRouteFuel(
@@ -257,6 +278,7 @@ async function computeRouteDraft(input: {
 
   return {
     plan: finalPlan,
+    fittedSupplyDays,
     waypoints,
     legs: fuelPlan.legs,
     warnings: [...finalPlan.warnings, ...fuelPlan.warnings],
@@ -492,6 +514,13 @@ export function createFleetActionTools(): McpToolDefinition[] {
         const isLoop = optBoolean(params, 'loop') ?? false;
         const assignShip = optBoolean(params, 'assignShip') ?? false;
         const forceAssign = optBoolean(params, 'forceAssign') ?? false;
+        const maxSupplyDaysRaw = optNumber(params, 'maxSupplyDays');
+        if (maxSupplyDaysRaw !== undefined && maxSupplyDaysRaw < 0) {
+          throw new McpBridgeError('INVALID_PARAMS', '参数 maxSupplyDays 必须是非负数字');
+        }
+        const maxSupplyDays = maxSupplyDaysRaw ?? readPersistedChainSupplyDays();
+        const allowPartialCargo =
+          optBoolean(params, 'allowPartialCargo') ?? readPersistedAllowPartialCargo();
 
         const ship = requireShip(shipQuery);
         if (assignShip) {
@@ -509,6 +538,8 @@ export function createFleetActionTools(): McpToolDefinition[] {
           groupName,
           manualBaseOrder,
           loop: isLoop,
+          maxSupplyDays,
+          allowPartialCargo,
           signal: abort.signal,
         });
 
@@ -660,6 +691,7 @@ export function createFleetActionTools(): McpToolDefinition[] {
           name: finalName,
           loop: isLoop,
           repeats,
+          fittedSupplyDays: draft.fittedSupplyDays ?? null,
           assignedShip,
           ...(assignBlocked !== undefined ? { assignBlocked } : {}),
           cycleHours: draft.cycleHours ?? null,
@@ -883,6 +915,13 @@ export function createFleetActionTools(): McpToolDefinition[] {
         const isLoop =
           optBoolean(params, 'loop') ?? (local?.loop === true || serverRoute.repeats === true);
         const manualBaseOrder = optBoolean(params, 'manualBaseOrder') ?? false;
+        const maxSupplyDaysRaw = optNumber(params, 'maxSupplyDays');
+        if (maxSupplyDaysRaw !== undefined && maxSupplyDaysRaw < 0) {
+          throw new McpBridgeError('INVALID_PARAMS', '参数 maxSupplyDays 必须是非负数字');
+        }
+        const maxSupplyDays = maxSupplyDaysRaw ?? readPersistedChainSupplyDays();
+        const allowPartialCargo =
+          optBoolean(params, 'allowPartialCargo') ?? readPersistedAllowPartialCargo();
         const abort = new AbortController();
 
         const draft = await computeRouteDraft({
@@ -893,6 +932,8 @@ export function createFleetActionTools(): McpToolDefinition[] {
           groupName,
           manualBaseOrder,
           loop: isLoop,
+          maxSupplyDays,
+          allowPartialCargo,
           signal: abort.signal,
         });
         const checkedRoute = await checkNativeRoute(draft.waypoints, abort.signal);
