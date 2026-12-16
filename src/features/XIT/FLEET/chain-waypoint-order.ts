@@ -392,6 +392,7 @@ export function orderWaypointsByDistance(input: DistanceOrderInput): string[] {
     return [...clusterBases.get(systems[0]!)!, ...orderedUnknown];
   }
 
+  const idSet = new Set(ids);
   const k = systems.length;
   const sysIndex = new Map(systems.map((sys, i) => [sys, i] as const));
   const fromOrigin = systems.map(sys => legCost(originSystem, sys));
@@ -399,6 +400,9 @@ export function orderWaypointsByDistance(input: DistanceOrderInput): string[] {
   const matrix = systems.map(from => systems.map(to => legCost(from, to)));
   const crossWeights = Array.from({ length: k }, () => new Array<number>(k).fill(0));
   for (const edge of edges) {
+    if (!idSet.has(edge.from) || !idSet.has(edge.to) || edge.from === edge.to) {
+      continue;
+    }
     const fromSys = baseSystems[edge.from];
     const toSys = baseSystems[edge.to];
     if (fromSys === undefined || toSys === undefined || fromSys === toSys) {

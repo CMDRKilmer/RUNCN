@@ -970,10 +970,28 @@ export function computeChainPlan(
   ) {
     // Re-optimize the closed loop over only active stops so dropped no-op bases do not skew the tour.
     const activeIds = new Set(plan.stops.map(s => s.naturalId));
+    const droppedIds = new Set(filteredStops.map(s => s.naturalId));
+    const activeConsumers = new Map<string, string[]>();
+    for (const [ticker, ids] of input.consumers) {
+      const kept = ids.filter(id => !droppedIds.has(id));
+      if (kept.length > 0) {
+        activeConsumers.set(ticker, kept);
+      }
+    }
+    const activePlanetRanks = Object.fromEntries(
+      Object.entries(input.planetRanks).filter(([id]) => activeIds.has(id)),
+    );
+    const activeBaseSystems =
+      input.baseSystems === undefined
+        ? undefined
+        : Object.fromEntries(Object.entries(input.baseSystems).filter(([id]) => activeIds.has(id)));
     const refined = computeChainPlan(
       {
         ...input,
         bases: input.bases.filter(b => activeIds.has(b.naturalId)),
+        consumers: activeConsumers,
+        planetRanks: activePlanetRanks,
+        baseSystems: activeBaseSystems,
         groupProducedTickers,
       },
       formatAmount,

@@ -288,4 +288,24 @@ describe('XIT/FLEET/chain-waypoint-order', () => {
     });
     expect(order).toEqual(['S2', 'S1', 'S3', 'S4']);
   });
+
+  it('ignores edges whose endpoints are not in ids when scoring cross-system ties', () => {
+    // Symmetric ring O - A - B - O; default tie-break visits Aa before Ba.
+    // Phantom edge Ba -> X (where X shares system A in baseSystems but is not in ids)
+    // must NOT flip the tie-break to Ba -> Aa.
+    const routeCosts = buildCostTable([
+      ['O', 'A', { hops: 1, distance: 5 }],
+      ['A', 'B', { hops: 1, distance: 5 }],
+      ['B', 'O', { hops: 1, distance: 5 }],
+    ]);
+    const order = orderWaypointsByDistance({
+      ids: ['Aa', 'Ba'],
+      originSystem: 'O',
+      baseSystems: { Aa: 'A', Ba: 'B', X: 'A' },
+      routeCosts,
+      edges: [{ from: 'Ba', to: 'X' }],
+      comparePlanets: cmp,
+    });
+    expect(order).toEqual(['Aa', 'Ba']);
+  });
 });

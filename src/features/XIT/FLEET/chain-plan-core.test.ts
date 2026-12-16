@@ -392,4 +392,103 @@ describe('XIT/FLEET/chain-plan-core', () => {
     expect(plan?.stops.map(s => s.naturalId)).toEqual(['A', 'C', 'B']);
     expect(plan?.filteredStops?.map(s => s.naturalId)).toEqual(['X']);
   });
+
+  it('does not warn about dropped chain edges to a filtered no-op consumer after distance re-sort', () => {
+    // A produces FE for B; filtered no-op base X also consumes FE in consumers map but needs 0.
+    // After filtering X and re-sorting active stops [A, B], A -> X must not trigger a dropped-edge warning.
+    const routeCosts = {
+      O: { A: { hops: 1, distance: 1 }, B: { hops: 2, distance: 2 }, X: { hops: 3, distance: 3 } },
+      A: { O: { hops: 1, distance: 1 }, B: { hops: 1, distance: 1 }, X: { hops: 2, distance: 2 } },
+      B: { O: { hops: 2, distance: 2 }, A: { hops: 1, distance: 1 }, X: { hops: 1, distance: 1 } },
+      X: { O: { hops: 3, distance: 3 }, A: { hops: 2, distance: 2 }, B: { hops: 1, distance: 1 } },
+    };
+    const plan = computeChainPlan(
+      {
+        originNaturalId: 'MOR',
+        capacity: { weight: 500, volume: 500, freeWeight: 500, freeVolume: 500 },
+        bases: [
+          {
+            naturalId: 'A',
+            planetName: 'A',
+            days: 5,
+            cxBuy: true,
+            burn: {
+              FE: {
+                dailyAmount: 10,
+                daysLeft: 1000,
+                inventory: 50,
+                input: 0,
+                output: 10,
+                workforce: 0,
+                remainingAllocation: 0,
+                type: 'output',
+              },
+            },
+            bill: {},
+            products: ['FE'],
+            projectedStock: { FE: 50 },
+            daysUntilFull: 30,
+          },
+          {
+            naturalId: 'B',
+            planetName: 'B',
+            days: 5,
+            cxBuy: true,
+            burn: {
+              FE: {
+                dailyAmount: -5,
+                daysLeft: 1,
+                inventory: 0,
+                input: 5,
+                output: 0,
+                workforce: 0,
+                remainingAllocation: 0,
+                type: 'input',
+              },
+            },
+            bill: { FE: 25 },
+            products: [],
+            projectedStock: {},
+            daysUntilFull: 30,
+          },
+          {
+            naturalId: 'X',
+            planetName: 'X',
+            days: 5,
+            cxBuy: true,
+            burn: {
+              FE: {
+                dailyAmount: -1,
+                daysLeft: 500,
+                inventory: 500,
+                input: 1,
+                output: 0,
+                workforce: 0,
+                remainingAllocation: 0,
+                type: 'input',
+              },
+            },
+            bill: {},
+            products: [],
+            projectedStock: {},
+            daysUntilFull: 30,
+          },
+        ],
+        consumers: new Map([['FE', ['B', 'X']]]),
+        materials,
+        planetRanks: { A: 0, B: 1, X: 2 },
+        waypointSortMode: 'distance',
+        originSystem: 'O',
+        baseSystems: { A: 'A', B: 'B', X: 'X' },
+        routeCosts,
+        originStock: {},
+        purchaseStock: {},
+      },
+      x => String(x),
+    );
+    expect(plan).toBeDefined();
+    expect(plan?.stops.map(s => s.naturalId)).toEqual(['A', 'B']);
+    expect(plan?.filteredStops?.map(s => s.naturalId)).toEqual(['X']);
+    expect(plan?.warnings.some(w => w.includes('已忽略'))).toBe(false);
+  });
 });
