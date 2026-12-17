@@ -69,8 +69,7 @@ interface IntegerLegCost {
 }
 
 const EXACT_SYSTEM_LIMIT = 12;
-const TD_EXACT_DFS_LIMIT = 4;
-const TD_EXACT_DP_LIMIT = 5;
+const TD_EXACT_DFS_LIMIT = 5;
 const TD_LOCAL_SEARCH_MAX_PASSES = 2;
 
 export function topologicalOrder(
@@ -685,8 +684,7 @@ function isBetterTdTour(a: TdTourEval, b: TdTourEval): boolean {
 
 // Time-dependent shortest-time closed-loop optimizer (accounts for moving planets along orbits).
 // Advances departure timestamp `departAtMs` leg-by-leg as the ship progresses through the route:
-// - k <= 4: exact prefix-tree DFS with branch-and-bound pruning (handles non-FIFO orbital motion).
-// - k === 5: time-dependent Held-Karp DP using each state's cumulative arrival time.
+// - k <= 5: exact prefix-tree DFS with branch-and-bound pruning (handles non-FIFO orbital motion).
 // - k >= 6: static-TSP + time-dependent nearest-neighbor seeds refined by time-dependent local search.
 export async function solveTimeDependentFlightOrder(
   input: TimeDependentOrderInput,
@@ -853,6 +851,48 @@ export async function solveTimeDependentFlightOrder(
       return ha !== hb ? ha - hb : a.idx - b.idx;
     });
 
+    // Seed an initial complete tour via one greedy TD-NN rollout for tight exact B&B pruning.
+    const seedRem = new Set<number>(Array.from({ length: k }, (_, i) => i));
+    const seedFirst = firstLegs[0]!;
+    seedRem.delete(seedFirst.idx);
+    const seedOrder: number[] = [seedFirst.idx];
+    let seedCur = sortedIds[seedFirst.idx]!;
+    let seedElapsed = seedFirst.hours ?? 0;
+    let seedUnreach = seedFirst.hours === undefined ? 1 : 0;
+    while (seedRem.size > 0) {
+      let bestNext = -1;
+      let bestH: number | undefined;
+      for (const cand of seedRem) {
+        const h = await evalHours(seedCur, sortedIds[cand]!, startAtMs + seedElapsed * 3600000);
+        if (aborted) {
+          return { ok: false, order: sortedIds, totalHours: 0, staticLegHours };
+        }
+        if (bestNext < 0 || (h !== undefined && (bestH === undefined || h < bestH))) {
+          bestNext = cand;
+          bestH = h;
+        }
+      }
+      seedOrder.push(bestNext);
+      seedRem.delete(bestNext);
+      seedCur = sortedIds[bestNext]!;
+      if (bestH === undefined) {
+        seedUnreach++;
+      } else {
+        seedElapsed += bestH;
+      }
+    }
+    const seedRet = await evalHours(seedCur, originNaturalId, startAtMs + seedElapsed * 3600000);
+    if (aborted) {
+      return { ok: false, order: sortedIds, totalHours: 0, staticLegHours };
+    }
+    consider({
+      order: seedOrder,
+      unreachable: seedUnreach + (seedRet === undefined ? 1 : 0),
+      totalHours: seedElapsed + (seedRet ?? 0),
+      satisfied: countSatisfied(seedOrder),
+      firstLegHours: seedFirst.hours ?? Number.MAX_SAFE_INTEGER / 3600,
+    });
+
     const fullMask = (1 << k) - 1;
     const path: number[] = [];
     const dfs = async (
@@ -932,190 +972,8 @@ export async function solveTimeDependentFlightOrder(
         return { ok: false, order: sortedIds, totalHours: 0, staticLegHours };
       }
     }
-  } else if (k <= TD_EXACT_DP_LIMIT) {
-    // Tier 2: Time-dependent Held-Karp DP advancing departAtMs per state, bounded by a greedy
-    // TD-NN seed so dominated partial states are pruned before expanding.
-    const states = 1 << k;
-    const size = states * k;
-    const dpUnreach = new Int32Array(size).fill(-1);
-    const dpHours = new Float64Array(size);
-    const dpSat = new Int32Array(size);
-    const dpFirstSec = new Float64Array(size);
-    const dpParent = new Int32Array(size).fill(-1);
-
-    let seedFirst = 0;
-    let seedFirstHours = Number.MAX_SAFE_INTEGER;
-    for (let i = 0; i < k; i++) {
-      const h = await evalHours(originNaturalId, sortedIds[i]!, startAtMs);
-      if (aborted) {
-        return { ok: false, order: sortedIds, totalHours: 0, staticLegHours };
-      }
-      const idx = (1 << i) * k + i;
-      dpUnreach[idx] = h === undefined ? 1 : 0;
-      dpHours[idx] = h ?? 0;
-      dpSat[idx] = 0;
-      dpFirstSec[idx] = h === undefined ? Number.MAX_SAFE_INTEGER : Math.round(h * 3600);
-      if (h !== undefined && h < seedFirstHours) {
-        seedFirstHours = h;
-        seedFirst = i;
-      }
-    }
-
-    // Seed an upper bound via one greedy TD-NN rollout to prune hopeless DP states.
-    const seedRem = new Set<number>(Array.from({ length: k }, (_, i) => i));
-    seedRem.delete(seedFirst);
-    const seedOrder: number[] = [seedFirst];
-    let seedCur = sortedIds[seedFirst]!;
-    let seedElapsed = dpHours[(1 << seedFirst) * k + seedFirst]!;
-    let seedUnreach = dpUnreach[(1 << seedFirst) * k + seedFirst]!;
-    while (seedRem.size > 0) {
-      let bestNext = -1;
-      let bestH: number | undefined;
-      for (const cand of seedRem) {
-        const h = await evalHours(seedCur, sortedIds[cand]!, startAtMs + seedElapsed * 3600000);
-        if (aborted) {
-          return { ok: false, order: sortedIds, totalHours: 0, staticLegHours };
-        }
-        if (bestNext < 0 || (h !== undefined && (bestH === undefined || h < bestH))) {
-          bestNext = cand;
-          bestH = h;
-        }
-      }
-      seedOrder.push(bestNext);
-      seedRem.delete(bestNext);
-      seedCur = sortedIds[bestNext]!;
-      if (bestH === undefined) {
-        seedUnreach++;
-      } else {
-        seedElapsed += bestH;
-      }
-    }
-    const seedRet = await evalHours(seedCur, originNaturalId, startAtMs + seedElapsed * 3600000);
-    if (aborted) {
-      return { ok: false, order: sortedIds, totalHours: 0, staticLegHours };
-    }
-    consider({
-      order: seedOrder,
-      unreachable: seedUnreach + (seedRet === undefined ? 1 : 0),
-      totalHours: seedElapsed + (seedRet ?? 0),
-      satisfied: countSatisfied(seedOrder),
-      firstLegHours: dpFirstSec[(1 << seedFirst) * k + seedFirst]! / 3600,
-    });
-
-    const fullMask = states - 1;
-    for (let mask = 1; mask < fullMask; mask++) {
-      for (let last = 0; last < k; last++) {
-        if ((mask & (1 << last)) === 0) {
-          continue;
-        }
-        const curIdx = mask * k + last;
-        const curUnreach = dpUnreach[curIdx]!;
-        if (curUnreach < 0) {
-          continue;
-        }
-        const curHours = dpHours[curIdx]!;
-        if (
-          best !== undefined &&
-          (curUnreach > best.unreachable ||
-            (curUnreach === best.unreachable &&
-              Math.round(curHours * 3600) > Math.round(best.totalHours * 3600)))
-        ) {
-          continue;
-        }
-        const curSat = dpSat[curIdx]!;
-        const curFirstSec = dpFirstSec[curIdx]!;
-        const departAtMs = startAtMs + curHours * 3600000;
-
-        for (let next = 0; next < k; next++) {
-          if ((mask & (1 << next)) !== 0) {
-            continue;
-          }
-          const h = await evalHours(sortedIds[last]!, sortedIds[next]!, departAtMs);
-          if (aborted) {
-            return { ok: false, order: sortedIds, totalHours: 0, staticLegHours };
-          }
-          const nextUnreach = curUnreach + (h === undefined ? 1 : 0);
-          const nextHours = curHours + (h ?? 0);
-          const nextSec = Math.round(nextHours * 3600);
-          if (
-            best !== undefined &&
-            (nextUnreach > best.unreachable ||
-              (nextUnreach === best.unreachable && nextSec > Math.round(best.totalHours * 3600)))
-          ) {
-            continue;
-          }
-          let addedSat = 0;
-          for (let u = 0; u < k; u++) {
-            if ((mask & (1 << u)) !== 0) {
-              addedSat += edgeWeights[u]![next]!;
-            }
-          }
-          const nextSat = curSat + addedSat;
-          const nextMask = mask | (1 << next);
-          const nextIdx = nextMask * k + next;
-          const prevUnreach = dpUnreach[nextIdx]!;
-          const prevSec = Math.round(dpHours[nextIdx]! * 3600);
-          const better =
-            prevUnreach < 0 ||
-            nextUnreach < prevUnreach ||
-            (nextUnreach === prevUnreach &&
-              (nextSec < prevSec ||
-                (nextSec === prevSec &&
-                  (nextSat > dpSat[nextIdx]! ||
-                    (nextSat === dpSat[nextIdx]! && curFirstSec < dpFirstSec[nextIdx]!)))));
-          if (better) {
-            dpUnreach[nextIdx] = nextUnreach;
-            dpHours[nextIdx] = nextHours;
-            dpSat[nextIdx] = nextSat;
-            dpFirstSec[nextIdx] = curFirstSec;
-            dpParent[nextIdx] = last;
-          }
-        }
-      }
-    }
-
-    for (let last = 0; last < k; last++) {
-      const idx = fullMask * k + last;
-      const curUnreach = dpUnreach[idx]!;
-      if (curUnreach < 0) {
-        continue;
-      }
-      const curHours = dpHours[idx]!;
-      if (
-        best !== undefined &&
-        (curUnreach > best.unreachable ||
-          (curUnreach === best.unreachable &&
-            Math.round(curHours * 3600) > Math.round(best.totalHours * 3600)))
-      ) {
-        continue;
-      }
-      const ret = await evalHours(
-        sortedIds[last]!,
-        originNaturalId,
-        startAtMs + curHours * 3600000,
-      );
-      if (aborted) {
-        return { ok: false, order: sortedIds, totalHours: 0, staticLegHours };
-      }
-      const order = new Array<number>(k);
-      let mask = fullMask;
-      let cur = last;
-      for (let pos = k - 1; pos >= 0; pos--) {
-        order[pos] = cur;
-        const prev = dpParent[mask * k + cur]!;
-        mask ^= 1 << cur;
-        cur = prev;
-      }
-      consider({
-        order,
-        unreachable: curUnreach + (ret === undefined ? 1 : 0),
-        totalHours: curHours + (ret ?? 0),
-        satisfied: dpSat[idx]!,
-        firstLegHours: dpFirstSec[idx]! / 3600,
-      });
-    }
   } else {
-    // Tier 3 (k >= 6): Static TSP + time-dependent nearest-neighbor seeds, then TD local search.
+    // Tier 2 (k >= 6): Static TSP + time-dependent nearest-neighbor seeds, then TD local search.
     const nodes = [originNaturalId, ...sortedIds];
     for (const from of nodes) {
       for (const to of nodes) {
@@ -1509,145 +1367,6 @@ export function solveTimeDependentFlightOrderSync(
       if (aborted) {
         return { ok: false, order: sortedIds, totalHours: 0, staticLegHours };
       }
-    }
-  } else if (k <= TD_EXACT_DP_LIMIT) {
-    const states = 1 << k;
-    const size = states * k;
-    const dpUnreach = new Int32Array(size).fill(-1);
-    const dpHours = new Float64Array(size);
-    const dpSat = new Int32Array(size);
-    const dpFirstSec = new Float64Array(size);
-    const dpParent = new Int32Array(size).fill(-1);
-
-    let seedFirst = 0;
-    let seedFirstHours: number | undefined;
-    for (let i = 0; i < k; i++) {
-      const h = evalHours(originNaturalId, sortedIds[i]!, startAtMs);
-      if (aborted) {
-        return { ok: false, order: sortedIds, totalHours: 0, staticLegHours };
-      }
-      const idx = (1 << i) * k + i;
-      dpUnreach[idx] = h === undefined ? 1 : 0;
-      dpHours[idx] = h ?? 0;
-      dpSat[idx] = 0;
-      dpFirstSec[idx] = h === undefined ? Number.MAX_SAFE_INTEGER : Math.round(h * 3600);
-      if (h !== undefined && (seedFirstHours === undefined || h < seedFirstHours)) {
-        seedFirstHours = h;
-        seedFirst = i;
-      }
-    }
-    seedGreedy(seedFirst, seedFirstHours);
-    if (aborted) {
-      return { ok: false, order: sortedIds, totalHours: 0, staticLegHours };
-    }
-
-    const fullMask = states - 1;
-    for (let mask = 1; mask < fullMask; mask++) {
-      for (let last = 0; last < k; last++) {
-        if ((mask & (1 << last)) === 0) {
-          continue;
-        }
-        const curIdx = mask * k + last;
-        const curUnreach = dpUnreach[curIdx]!;
-        if (curUnreach < 0) {
-          continue;
-        }
-        const curHours = dpHours[curIdx]!;
-        if (
-          best !== undefined &&
-          (curUnreach > best.unreachable ||
-            (curUnreach === best.unreachable &&
-              Math.round(curHours * 3600) > Math.round(best.totalHours * 3600)))
-        ) {
-          continue;
-        }
-        const curSat = dpSat[curIdx]!;
-        const curFirstSec = dpFirstSec[curIdx]!;
-        const departAtMs = startAtMs + curHours * 3600000;
-
-        for (let next = 0; next < k; next++) {
-          if ((mask & (1 << next)) !== 0) {
-            continue;
-          }
-          const h = evalHours(sortedIds[last]!, sortedIds[next]!, departAtMs);
-          if (aborted) {
-            return { ok: false, order: sortedIds, totalHours: 0, staticLegHours };
-          }
-          const nextUnreach = curUnreach + (h === undefined ? 1 : 0);
-          const nextHours = curHours + (h ?? 0);
-          const nextSec = Math.round(nextHours * 3600);
-          if (
-            best !== undefined &&
-            (nextUnreach > best.unreachable ||
-              (nextUnreach === best.unreachable && nextSec > Math.round(best.totalHours * 3600)))
-          ) {
-            continue;
-          }
-          let addedSat = 0;
-          for (let u = 0; u < k; u++) {
-            if ((mask & (1 << u)) !== 0) {
-              addedSat += edgeWeights[u]![next]!;
-            }
-          }
-          const nextSat = curSat + addedSat;
-          const nextMask = mask | (1 << next);
-          const nextIdx = nextMask * k + next;
-          const prevUnreach = dpUnreach[nextIdx]!;
-          const prevSec = Math.round(dpHours[nextIdx]! * 3600);
-          const better =
-            prevUnreach < 0 ||
-            nextUnreach < prevUnreach ||
-            (nextUnreach === prevUnreach &&
-              (nextSec < prevSec ||
-                (nextSec === prevSec &&
-                  (nextSat > dpSat[nextIdx]! ||
-                    (nextSat === dpSat[nextIdx]! && curFirstSec < dpFirstSec[nextIdx]!)))));
-          if (better) {
-            dpUnreach[nextIdx] = nextUnreach;
-            dpHours[nextIdx] = nextHours;
-            dpSat[nextIdx] = nextSat;
-            dpFirstSec[nextIdx] = curFirstSec;
-            dpParent[nextIdx] = last;
-          }
-        }
-      }
-    }
-
-    for (let last = 0; last < k; last++) {
-      const idx = fullMask * k + last;
-      const curUnreach = dpUnreach[idx]!;
-      if (curUnreach < 0) {
-        continue;
-      }
-      const curHours = dpHours[idx]!;
-      if (
-        best !== undefined &&
-        (curUnreach > best.unreachable ||
-          (curUnreach === best.unreachable &&
-            Math.round(curHours * 3600) > Math.round(best.totalHours * 3600)))
-      ) {
-        continue;
-      }
-      const ret = evalHours(sortedIds[last]!, originNaturalId, startAtMs + curHours * 3600000);
-      if (aborted) {
-        return { ok: false, order: sortedIds, totalHours: 0, staticLegHours };
-      }
-      const order = new Array<number>(k);
-      let mask = fullMask;
-      let cur = last;
-      for (let pos = k - 1; pos >= 0; pos--) {
-        order[pos] = cur;
-        const prev = dpParent[mask * k + cur]!;
-        mask ^= 1 << cur;
-        cur = prev;
-      }
-      consider({
-        order,
-        unreachable: curUnreach + (ret === undefined ? 1 : 0),
-        totalHours: curHours + (ret ?? 0),
-        satisfied: dpSat[idx]!,
-        firstLegHours: dpFirstSec[idx]! / 3600,
-      });
     }
   } else {
     const nodes = [originNaturalId, ...sortedIds];

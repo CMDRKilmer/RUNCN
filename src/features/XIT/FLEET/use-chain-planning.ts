@@ -22,10 +22,13 @@ import type { DispatchShip } from './utils';
 import { fitTargetDays, getSuppliesCap } from '@src/features/XIT/FLEET/supplies-cap';
 import { shipLabel, formatFlightDuration } from './chain-format';
 import { shipsStore } from '@src/infrastructure/prun-api/data/ships';
-import { starsStore } from '@src/infrastructure/prun-api/data/stars';
+import { blueprintsStore } from '@src/infrastructure/prun-api/data/blueprints';
+import { starsVersion } from '@src/infrastructure/prun-api/data/stars';
 import { routesStore } from '@src/infrastructure/fio/routes';
 import { fixed0 } from '@src/utils/format';
-import { gameNow } from '@src/infrastructure/fio/orbit';
+import { gameNow, orbitVersion } from '@src/infrastructure/fio/orbit';
+import { comparePlanets } from '@src/core/game-lookups';
+import { collectSupplyChainEdges } from './chain-data';
 
 function fitsChainPlan(plan: ChainPlan) {
   return !plan.overCapacity && plan.hasUnmetChainDemand !== true;
@@ -94,7 +97,7 @@ export function useChainPlanning(input: {
   );
   const flightTimeGraphVersion = computed(() =>
     flightTimeOrderActive.value
-      ? `${routesStore.version}|${starsStore.all.value?.length ?? 0}`
+      ? `${routesStore.version}|${starsVersion.value}|${orbitVersion.value}`
       : '',
   );
   const flightTimeOrderKey = computed(() => {
@@ -102,9 +105,11 @@ export function useChainPlanning(input: {
       return '';
     }
     const primary = selectedShips.value[0]!;
+    const bpReady = blueprintsStore.getByNaturalId(primary.ship.blueprintNaturalId) !== undefined;
     return JSON.stringify([
       primary.ship.id,
       primary.ship.blueprintNaturalId,
+      bpReady ? 1 : 0,
       Math.round(primary.ship.condition * 1000),
       planOrigin.value,
       [...selectedBases.value.map(b => b.naturalId)].sort(),
@@ -144,6 +149,8 @@ export function useChainPlanning(input: {
           ship: primary.ship,
           origin,
           stops,
+          edges: collectSupplyChainEdges(selectedBases.value),
+          comparePlanets,
           nativeRoute: false,
           cacheVersion: flightTimeGraphVersion.value,
           signal: controller.signal,
@@ -416,6 +423,7 @@ export function useChainPlanning(input: {
   async function computeTimeAlloc() {
     const token = ++allocToken;
     if (flightTimeOrderStatus.value === 'computing') {
+      allocStatus.value = 'idle';
       return;
     }
     const p = basePlan.value;
@@ -724,6 +732,7 @@ export function useChainPlanning(input: {
         const token = ++flightTimeToken;
         // 等待飞行时间排序完成再估时，避免在临时回退顺序上多算一轮。
         if (orderStatus === 'computing') {
+          flightTimesLoading.value = false;
           return;
         }
         // 船数据未就绪时跳过（估算需读取飞船实时质量/加速度与蓝图）。

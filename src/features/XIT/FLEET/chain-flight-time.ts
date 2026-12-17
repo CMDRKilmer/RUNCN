@@ -15,7 +15,8 @@
 //
 // 判缺：缺少轨道/环境/星图数据，或航线不可达时，该段 ok = false 并给出成因全文
 // （`formula-plan` 返回的 inputIncomplete），面板显示「--（成因）」，不会把缺数据写成 0 小时。
-import { gameNow } from '@src/infrastructure/fio/orbit';
+import { gameNow, orbitVersion } from '@src/infrastructure/fio/orbit';
+import { starsVersion } from '@src/infrastructure/prun-api/data/stars';
 import {
   loadFormulaBatchInputs,
   type FormulaBatchInputs,
@@ -183,6 +184,16 @@ export async function estimateChainFlightTimes(
       return { leg };
     }
     const payload = input.legPayloads?.[legIndex];
+    const fromKey = from.trim().toUpperCase();
+    const toKey = to.trim().toUpperCase();
+    // Only reuse preloadedBatch when both endpoints resolved cleanly; if either endpoint failed
+    // during batch preloading (e.g. transient timeout), omit the batch so this leg retries per-leg.
+    const batchHasBoth =
+      preloadedBatch !== undefined &&
+      !preloadedBatch.errors.has(fromKey) &&
+      !preloadedBatch.errors.has(toKey) &&
+      preloadedBatch.endpoints.has(fromKey) &&
+      preloadedBatch.endpoints.has(toKey);
     const plan = await planFormulaFlight({
       ship,
       from,
@@ -191,7 +202,7 @@ export async function estimateChainFlightTimes(
       atMs: departAtMs,
       prices,
       selection: input.nativeRoute ? 'value' : 'balance',
-      ...(preloadedBatch === undefined ? {} : { preloadedBatch }),
+      ...(batchHasBoth ? { preloadedBatch } : {}),
       ...(payload === undefined ? {} : { payload }),
       ...(fuel.stl === undefined ? {} : { stlFuel: fuel.stl }),
       ...(fuel.ftl === undefined ? {} : { ftlFuel: fuel.ftl }),
@@ -248,7 +259,6 @@ export async function estimateChainFlightTimes(
       ? await createFastFormulaHoursEvaluator({
           ship,
           naturalIds: [origin, ...stops.map(s => s.naturalId)],
-          payload: 0,
           selection: input.nativeRoute ? 'value' : 'balance',
           useGateway,
           preloadedBatch,
@@ -258,24 +268,40 @@ export async function estimateChainFlightTimes(
       : undefined;
     for (const [index, stop] of stops.entries()) {
       if (fastEndpointEval?.ok) {
-        const outH =
-          index === 0
-            ? legs[0]!.ok
-              ? legs[0]!.hours
-              : undefined
-            : fastEndpointEval.evaluateShortestLeg(origin, stop.naturalId, startAtMs).hours;
-        const arriveAtMs = startAtMs + (outH ?? 0) * 3600000;
-        const backH = fastEndpointEval.evaluateShortestLeg(
+        let outHours: number | undefined;
+        let outArriveAtMs: number;
+        if (index === 0) {
+          outHours = legs[0]!.ok ? legs[0]!.hours : undefined;
+          outArriveAtMs = legs[0]!.arriveAtMs;
+        } else {
+          const fastOut = fastEndpointEval.evaluateShortestLeg(origin, stop.naturalId, startAtMs);
+          if (fastOut.ok && isValidHours(fastOut.hours)) {
+            outHours = fastOut.hours;
+            outArriveAtMs = startAtMs + outHours * 3600000;
+          } else {
+            const fallbackOut = (
+              await estimateLeg(origin, stop.naturalId, startAtMs, index + 1, initialFuel)
+            ).leg;
+            outHours = fallbackOut.ok ? fallbackOut.hours : undefined;
+            outArriveAtMs = fallbackOut.arriveAtMs;
+          }
+        }
+        let backHours: number | undefined;
+        const fastBack = fastEndpointEval.evaluateShortestLeg(
           stop.naturalId,
           origin,
-          arriveAtMs,
-        ).hours;
-        endpointHours.outbound.push(
-          outH !== undefined && Number.isFinite(outH) && outH > 0 ? outH : undefined,
+          outArriveAtMs,
         );
-        endpointHours.inbound.push(
-          backH !== undefined && Number.isFinite(backH) && backH > 0 ? backH : undefined,
-        );
+        if (fastBack.ok && isValidHours(fastBack.hours)) {
+          backHours = fastBack.hours;
+        } else {
+          const fallbackBack = (
+            await estimateLeg(stop.naturalId, origin, outArriveAtMs, index + 1, initialFuel)
+          ).leg;
+          backHours = fallbackBack.ok ? fallbackBack.hours : undefined;
+        }
+        endpointHours.outbound.push(outHours);
+        endpointHours.inbound.push(backHours);
         continue;
       }
       // 端点采样是假设性分段（从出发地直飞该站/从该站直飞出发地），都按起始油量与
@@ -311,7 +337,10 @@ export interface ChainFlightTimeMatrixInput {
   stops: readonly { naturalId: string }[];
   startAtMs?: number;
   nativeRoute?: boolean;
-  // External graph version (e.g. routesStore.version + stars count) to invalidate cached legs.
+  // When undefined, compares gateway-enabled vs pure natural FTL per leg and picks the shorter time.
+  // Set true/false to lock leg routing to a single mode (e.g. native RT uses useGateways: true).
+  useGateway?: boolean;
+  // External graph version (e.g. routesStore.version + starsVersion + orbitVersion) to invalidate cached legs.
   cacheVersion?: string;
   signal?: AbortSignal;
 }
@@ -331,6 +360,7 @@ export interface OptimalFlightTimeOrderInput {
   comparePlanets?: (a: string, b: string) => number;
   startAtMs?: number;
   nativeRoute?: boolean;
+  useGateway?: boolean;
   cacheVersion?: string;
   signal?: AbortSignal;
 }
@@ -356,6 +386,7 @@ function createShortestLegEvaluator(
   input: {
     ship: PrunApi.Ship;
     nativeRoute?: boolean;
+    useGateway?: boolean;
     cacheVersion?: string;
     signal?: AbortSignal;
   },
@@ -366,6 +397,7 @@ function createShortestLegEvaluator(
   const fuel = departureFuel(ship, true);
   const prices = { stl: 0, ftl: 0, time: 0 };
   const useCache = planner === planFormulaFlight;
+  const gwMode = input.useGateway === undefined ? 'auto' : input.useGateway ? 'gw' : 'nat';
   const baseScopeKey = [
     ship.id,
     ship.blueprintNaturalId,
@@ -373,6 +405,9 @@ function createShortestLegEvaluator(
     fuel.stl ?? '',
     fuel.ftl ?? '',
     selection,
+    gwMode,
+    starsVersion.value,
+    orbitVersion.value,
     input.cacheVersion ?? '',
   ].join('|');
 
@@ -412,6 +447,38 @@ function createShortestLegEvaluator(
     const cached = useCache ? legHoursCache.get(cacheKey) : undefined;
     if (cached !== undefined) {
       return { hours: cached };
+    }
+
+    if (input.useGateway !== undefined) {
+      const single = await evalSingle(from, to, input.useGateway, departAtMs);
+      if (input.signal?.aborted) {
+        firstError ??= '已取消估算';
+        return { fatal: true };
+      }
+      if (single.inputIncomplete?.includes('飞船蓝图')) {
+        firstError = single.message;
+        firstMissing = single.inputIncomplete;
+        return { fatal: true };
+      }
+      if (single.ok && isValidHours(single.best?.totalHours)) {
+        const hours = single.best!.totalHours;
+        if (useCache) {
+          if (legHoursCache.size >= MATRIX_CACHE_MAX_ENTRIES) {
+            legHoursCache.clear();
+          }
+          legHoursCache.set(cacheKey, hours);
+        }
+        return { hours };
+      }
+      if (firstError === undefined) {
+        const items = single.inputIncomplete ?? [];
+        firstMissing = items.length > 0 ? items : undefined;
+        firstError =
+          items.length > 0
+            ? `${from} → ${to} 缺规划输入（${items.join('、')}）`
+            : `${from} → ${to}：${single.message || '无法估算飞行时长'}`;
+      }
+      return {};
     }
 
     const gwPlan = await evalSingle(from, to, true, departAtMs);
@@ -482,6 +549,7 @@ async function createFastShortestLegEvaluator(
   input: {
     ship: PrunApi.Ship;
     nativeRoute?: boolean;
+    useGateway?: boolean;
     cacheVersion?: string;
     signal?: AbortSignal;
   },
@@ -490,6 +558,7 @@ async function createFastShortestLegEvaluator(
   const { ship } = input;
   const selection = input.nativeRoute === true ? 'value' : 'balance';
   const fuel = departureFuel(ship, true);
+  const gwMode = input.useGateway === undefined ? 'auto' : input.useGateway ? 'gw' : 'nat';
   const baseScopeKey = [
     ship.id,
     ship.blueprintNaturalId,
@@ -497,6 +566,9 @@ async function createFastShortestLegEvaluator(
     fuel.stl ?? '',
     fuel.ftl ?? '',
     selection,
+    gwMode,
+    starsVersion.value,
+    orbitVersion.value,
     input.cacheVersion ?? '',
   ].join('|');
 
@@ -517,6 +589,7 @@ async function createFastShortestLegEvaluator(
     naturalIds: nodes,
     payload: 0,
     selection,
+    ...(input.useGateway === undefined ? {} : { useGateway: input.useGateway }),
     ...(fuel.stl === undefined ? {} : { stlFuel: fuel.stl }),
     ...(fuel.ftl === undefined ? {} : { ftlFuel: fuel.ftl }),
   });

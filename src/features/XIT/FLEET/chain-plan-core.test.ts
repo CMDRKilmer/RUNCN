@@ -493,11 +493,12 @@ describe('XIT/FLEET/chain-plan-core', () => {
   });
 
   it('flight-time mode minimizes flight hours and re-optimizes after filtering no-op bases', () => {
-    // All-3-base tour with no-op X: MOR->A(2h)->B(8h)->X(1h)->MOR(1h)=12h vs MOR->B(1h)->A(1h)->X(9h)->MOR(1h)=12h.
-    // Once no-op base X is filtered out, active stops [A, B]: MOR->B(1h)->A(1h)->MOR(1h) = 3h
-    // beats MOR->A(2h)->B(8h)->MOR(4h) = 14h.
+    // All-3-base tour with no-op X: MOR->A(1h)->B(8h)->X(1h)->MOR(1h)=11h beats
+    // MOR->B(1h)->A(1h)->X(9h)->MOR(1h)=12h, so pre-filter order is [A, B, X].
+    // Once no-op base X is filtered out, active stops [A, B]: MOR->B(1h)->A(1h)->MOR(1h)=3h
+    // beats MOR->A(1h)->B(8h)->MOR(4h)=13h, proving post-filter static re-optimization ran.
     const flightTimeCosts = {
-      MOR: { A: 2, B: 1, X: 9 },
+      MOR: { A: 1, B: 1, X: 9 },
       A: { MOR: 1, B: 8, X: 1 },
       B: { MOR: 4, A: 1, X: 1 },
       X: { MOR: 1, A: 9, B: 9 },
@@ -555,6 +556,81 @@ describe('XIT/FLEET/chain-plan-core', () => {
         materials,
         planetRanks: { A: 0, B: 1, X: 2 },
         waypointSortMode: 'flight-time',
+        flightTimeCosts,
+        originStock: {},
+        purchaseStock: {},
+      },
+      x => String(x),
+    );
+    expect(plan).toBeDefined();
+    expect(plan?.stops.map(s => s.naturalId)).toEqual(['B', 'A']);
+    expect(plan?.filteredStops?.map(s => s.naturalId)).toEqual(['X']);
+  });
+
+  it('flight-time mode preserves projected time-dependent flightTimeOrder after filtering no-op bases', () => {
+    // Start-time static matrix favors A->B (O->A->B->O = 3h vs O->B->A->O = 6h),
+    // while time-dependent solver chose [B, A, X]. Filtering no-op X must keep projection [B, A]
+    // rather than overwriting the time-dependent order with start-time static flightTimeCosts.
+    const flightTimeCosts = {
+      MOR: { A: 1, B: 2, X: 9 },
+      A: { MOR: 1, B: 1, X: 1 },
+      B: { MOR: 1, A: 3, X: 1 },
+      X: { MOR: 1, A: 9, B: 9 },
+    };
+    const ratNeed = {
+      dailyAmount: -2,
+      daysLeft: 1,
+      inventory: 0,
+      input: 0,
+      output: 0,
+      workforce: 2,
+      remainingAllocation: 0,
+      type: 'workforce' as const,
+    };
+    const plan = computeChainPlan(
+      {
+        originNaturalId: 'MOR',
+        capacity: { weight: 500, volume: 500, freeWeight: 500, freeVolume: 500 },
+        bases: [
+          {
+            naturalId: 'A',
+            planetName: 'A',
+            days: 5,
+            cxBuy: true,
+            burn: { RAT: ratNeed },
+            bill: { RAT: 10 },
+            products: [],
+            projectedStock: {},
+            daysUntilFull: 30,
+          },
+          {
+            naturalId: 'B',
+            planetName: 'B',
+            days: 5,
+            cxBuy: true,
+            burn: { RAT: ratNeed },
+            bill: { RAT: 10 },
+            products: [],
+            projectedStock: {},
+            daysUntilFull: 30,
+          },
+          {
+            naturalId: 'X',
+            planetName: 'X',
+            days: 5,
+            cxBuy: true,
+            burn: {},
+            bill: {},
+            products: [],
+            projectedStock: {},
+            daysUntilFull: 30,
+          },
+        ],
+        consumers: new Map(),
+        materials,
+        planetRanks: { A: 0, B: 1, X: 2 },
+        waypointSortMode: 'flight-time',
+        flightTimeOrder: ['B', 'A', 'X'],
         flightTimeCosts,
         originStock: {},
         purchaseStock: {},

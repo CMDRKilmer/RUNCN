@@ -57,6 +57,10 @@ export function stubSetInputsError(message) {
 
 // '@src/infrastructure/fio/orbit'
 export const gameNow = () => state.now;
+export const orbitVersion = { value: 0 };
+
+// '@src/infrastructure/prun-api/data/stars'
+export const starsVersion = { value: 0 };
 
 // '@src/infrastructure/prun-api/data/ships'
 export const shipsStore = {

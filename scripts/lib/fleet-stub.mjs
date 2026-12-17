@@ -28,6 +28,9 @@ export const sitesStore = {
   getByPlanetNaturalIdOrName: id => sitesStore.all.value.find(x => x.siteId === id),
 };
 export const shipsStore = { all: ref([]), fetched: ref(true), getById: id => fixture.ships[id] };
+export const blueprintsStore = {
+  getByNaturalId: id => fixture.blueprints?.[id],
+};
 export const flightsStore = { all: ref([]), getById: () => undefined };
 export const stationsStore = {
   all: ref([]),
@@ -38,6 +41,7 @@ export const exchangesStore = {
   getByNaturalId: id => fixture.exchanges[id],
   getByCode: code => fixture.exchanges[code],
 };
+export const starsVersion = ref(0);
 export const starsStore = {
   all: ref([]),
   getByNaturalId: id =>
@@ -96,6 +100,7 @@ export const getSystemLineFromAddress = address =>
   address?.lines?.find(line => line.type === 'SYSTEM') ??
   (address?.systemId ? { type: 'SYSTEM', entity: { naturalId: address.systemId } } : undefined);
 export const gameNow = () => 1_000_000;
+export const orbitVersion = ref(0);
 export const predictPosition = id =>
   fixture.bodyPositions[id?.toUpperCase()] ?? fixture.bodyPositions[id];
 export const windows = [];

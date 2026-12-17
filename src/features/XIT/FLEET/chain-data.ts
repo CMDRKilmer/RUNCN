@@ -586,6 +586,53 @@ function collectDistanceSnapshot(
   return { originSystem, baseSystems, routeCosts, bodyPositions };
 }
 
+// 推断所选基地间的产业链有向边（A 产出白名单 ticker 且 B 消耗该 ticker → A→B），
+// 供飞行时间排序在整数秒等时平局时按产业链上下游顺序破平局。
+export function collectSupplyChainEdges(
+  bases: readonly ChainPlannerBase[],
+  loop = false,
+): { from: string; to: string }[] {
+  const burnForSite = loop ? (siteId: string) => getPlanetBurn(siteId)?.burn : effectiveBurn;
+  const selectedIds = new Set(bases.map(b => b.naturalId));
+  const consumers = new Map<string, string[]>();
+  for (const base of bases) {
+    const burn = burnForSite(base.siteId);
+    if (burn === undefined) {
+      continue;
+    }
+    for (const [ticker, mat] of Object.entries(burn)) {
+      if (mat.input <= 0 && mat.workforce <= 0) {
+        continue;
+      }
+      const list = consumers.get(ticker) ?? [];
+      if (!list.includes(base.naturalId)) {
+        list.push(base.naturalId);
+      }
+      consumers.set(ticker, list);
+    }
+  }
+  const edges: { from: string; to: string }[] = [];
+  for (const base of bases) {
+    const burn = burnForSite(base.siteId);
+    const products = getBaseProducts(base.siteId);
+    if (burn === undefined || products === undefined || products.length === 0) {
+      continue;
+    }
+    for (const ticker of products) {
+      const mat = burn[ticker];
+      if (mat === undefined || mat.output <= 0) {
+        continue;
+      }
+      for (const to of consumers.get(ticker) ?? []) {
+        if (to !== base.naturalId && selectedIds.has(to)) {
+          edges.push({ from: base.naturalId, to });
+        }
+      }
+    }
+  }
+  return edges;
+}
+
 export function collectChainPlanningSnapshot(
   input: ChainRouteInput,
 ): ChainPlanningSnapshot | undefined {

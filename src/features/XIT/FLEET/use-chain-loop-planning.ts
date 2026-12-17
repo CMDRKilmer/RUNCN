@@ -1,7 +1,7 @@
 // 原生 RT 循环执行的单船规划（XIT FLEET）。与多船时间均衡的 use-chain-planning 分离：
 // 配货天数按整趟飞行时长向上取整。跨到另一档时用新货量重新估时。
 import { ref, watch, onScopeDispose } from 'vue';
-import { collectChainPlanningSnapshot, loopBurnBill } from './chain-data';
+import { collectChainPlanningSnapshot, collectSupplyChainEdges, loopBurnBill } from './chain-data';
 import { computeChainPlan, type ChainPlanningSnapshot } from './chain-plan-core';
 import {
   estimateChainFlightTimes,
@@ -27,9 +27,11 @@ import type {
   ChainWaypointSortMode,
 } from './chain-types';
 import type { DispatchShip } from './utils';
-import { gameNow } from '@src/infrastructure/fio/orbit';
+import { gameNow, orbitVersion } from '@src/infrastructure/fio/orbit';
 import { routesStore } from '@src/infrastructure/fio/routes';
-import { starsStore } from '@src/infrastructure/prun-api/data/stars';
+import { starsStore, starsVersion } from '@src/infrastructure/prun-api/data/stars';
+import { blueprintsStore } from '@src/infrastructure/prun-api/data/blueprints';
+import { comparePlanets } from '@src/core/game-lookups';
 import { fixed0, fixed02 } from '@src/utils/format';
 
 export interface LoopPlanInput {
@@ -111,13 +113,18 @@ export async function computeLoopPlan(
     input.waypointSortMode === 'flight-time' &&
     input.bases.length > 1
   ) {
+    // Native RT loop estimation & execution always use useGateways: true, so lock sorting to
+    // the same routing mode for consistent stop order, cycle duration, and executed waypoints.
     const solved = await solveFlightOrder({
       ship,
       origin: input.origin,
       stops: input.bases.map(b => ({ naturalId: b.naturalId })),
+      edges: collectSupplyChainEdges(input.bases, true),
+      comparePlanets,
       startAtMs,
       nativeRoute: true,
-      cacheVersion: `${routesStore.version}|${starsStore.all.value?.length ?? 0}`,
+      useGateway: true,
+      cacheVersion: `${routesStore.version}|${starsVersion.value}|${orbitVersion.value}`,
       signal: input.signal,
     });
     if (!solved.ok || solved.order.length !== input.bases.length) {
@@ -204,9 +211,11 @@ export async function computeLoopPlan(
       } else if (!snapshot.manualBaseOrder && snapshot.waypointSortMode === 'distance') {
         const ordered = orderWaypointsByDistance({
           ids: stops.map(x => x.naturalId),
+          originNaturalId: snapshot.originNaturalId,
           originSystem: snapshot.originSystem,
           baseSystems: snapshot.baseSystems ?? {},
           routeCosts: snapshot.routeCosts ?? {},
+          bodyPositions: snapshot.bodyPositions,
           edges: [],
           comparePlanets: (a, b) => snapshot.planetRanks[a]! - snapshot.planetRanks[b]!,
         });
@@ -335,11 +344,20 @@ export function useChainLoopPlanning(input: {
       () => input.waypointSortMode?.(),
       () => {
         const mode = input.waypointSortMode?.();
-        return mode === 'distance' || mode === 'flight-time' ? starsStore.all.value : undefined;
+        return mode === 'distance' || mode === 'flight-time'
+          ? `${starsStore.all.value?.length ?? 0}|${starsVersion.value}|${orbitVersion.value}`
+          : undefined;
       },
       () => {
         const mode = input.waypointSortMode?.();
         return mode === 'distance' || mode === 'flight-time' ? routesStore.version : undefined;
+      },
+      () => {
+        if (input.waypointSortMode?.() !== 'flight-time') {
+          return undefined;
+        }
+        const bp = input.ship()?.ship.blueprintNaturalId;
+        return bp ? blueprintsStore.getByNaturalId(bp) !== undefined : false;
       },
     ],
     () => void recompute(),

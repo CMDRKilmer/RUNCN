@@ -1125,9 +1125,6 @@ export function compileFastFlightPair(
         if (stl === undefined) {
           throw new FlightFuelError('STL 余油不足以分配转移段');
         }
-        if (fuel >= loTier - 1e-9) {
-          return stl.stlSeconds;
-        }
         const tf = allocateTransferFuel(targetMinimum, fuel, availableFuel);
         return (
           up.seconds +
@@ -1206,7 +1203,10 @@ export function compileFastFlightPair(
 
   const noFirstTransfer = gatewayFirst && sameBody(origin, blocks[0].start);
   const noLastTransfer = gatewayLast && sameBody(blocks.at(-1)!.end, destination);
-  const timeDependent = (gatewayFirst && !noFirstTransfer) || (gatewayLast && !noLastTransfer);
+  // Natural-jump departure/approach STL arcs also depend on orbital position relative to the jump vector.
+  const hasAnyOrbitalTransfer =
+    (gatewayFirst && !noFirstTransfer) || (gatewayLast && !noLastTransfer) || hasNatural;
+  const timeDependent = hasAnyOrbitalTransfer;
 
   let maxMovingOmega = 0;
   if (gatewayFirst && !noFirstTransfer) {
@@ -1222,6 +1222,20 @@ export function compileFastFlightPair(
       bodyAngularSpeedRadPerMs(blocks.at(-1)!.end!, orbit.motionFactor, orbit.simulationIntervalS),
       bodyAngularSpeedRadPerMs(destination, orbit.motionFactor, orbit.simulationIntervalS),
     );
+  }
+  if (hasNatural) {
+    for (let index = 0; index < blocks.length; index++) {
+      if (blocks[index]!.gateway) {
+        continue;
+      }
+      const from = index === 0 ? origin : blocks[index - 1]!.end!;
+      const to = index === blocks.length - 1 ? destination : blocks[index + 1]!.start!;
+      maxMovingOmega = Math.max(
+        maxMovingOmega,
+        bodyAngularSpeedRadPerMs(from, orbit.motionFactor, orbit.simulationIntervalS),
+        bodyAngularSpeedRadPerMs(to, orbit.motionFactor, orbit.simulationIntervalS),
+      );
+    }
   }
   const bucketMs = timeDependent
     ? adaptiveBucketMs(maxMovingOmega, 2.0, 900_000, 5_400_000)
@@ -1321,7 +1335,28 @@ export function compileFastFlightPair(
 
   const baseStlSeconds = up.seconds + down.seconds + gwFixedSeconds;
   const baseStlFuel = surfaceFuel + fixedFuel;
-  const minFtlSeconds = hasNatural ? evalFtl(1).ftlSeconds : 0;
+  // Sound lower bound over all reactor usages in [minReactorUsage, 1], including Math.floor on each jump.
+  // When natChargeCount === 0, travel time is strictly decreasing in reactor, so r=1 is exact minimum.
+  // Otherwise f(r) = A*r + B*exp(-k*r) is convex on [minReactor, 1] and sum(floor(x_i)) >= sum(x_i) - n.
+  let minFtlSeconds = 0;
+  if (hasNatural) {
+    const fullFtl = evalFtl(1).ftlSeconds;
+    if (natChargeCount === 0 || chargeBase === 0 || lnSpeedRatio <= 0) {
+      minFtlSeconds = fullFtl;
+    } else {
+      const totalJumpPc = natJumpDistsPc.reduce((sum, d) => sum + d, 0);
+      const A = natChargeCount * chargeBase;
+      const B =
+        (totalJumpPc / (minSpeedPcPerSecond * condMult)) *
+        Math.exp(p.minReactorUsage * lnSpeedRatio);
+      const rOpt = Math.max(
+        p.minReactorUsage,
+        Math.min(1, Math.log((B * lnSpeedRatio) / A) / lnSpeedRatio),
+      );
+      const continuousMin = A * rOpt + B * Math.exp(-lnSpeedRatio * rOpt);
+      minFtlSeconds = Math.max(0, Math.min(fullFtl, continuousMin - natJumpDistsPc.length));
+    }
+  }
   const minPossibleHours = (baseStlSeconds + minFtlSeconds) / 3600;
   const refReactor = hasNatural
     ? Math.max(p.minReactorUsage, Math.min(1, 0.5))
@@ -1330,21 +1365,6 @@ export function compileFastFlightPair(
     ? minSpeedPcPerSecond * Math.exp((refReactor - p.minReactorUsage) * lnSpeedRatio) * condMult
     : 0;
   const refChargeSec = hasNatural ? chargeBase * refReactor : 0;
-  const hasAnyOrbitalTransfer = timeDependent || hasNatural;
-
-  // Natural-block departure & approach distances are virtually constant across timestamps;
-  // measure them once on the first atTime() call and reuse across subsequent buckets.
-  let cachedNatBlocks:
-    | {
-        natInterps: { depDist: number; depSat: number; appInterp: SegmentInterp }[];
-        loNatSeconds: number[];
-        hiNatSeconds: number[];
-      }
-    | undefined;
-  let cachedFuelContext: CrossSystemFuelContext | undefined;
-  let cachedLoTier = 0.05;
-  let cachedLoFuels: ReturnType<typeof computeCrossSystemFuels> | undefined;
-  let cachedHiFuels: ReturnType<typeof computeCrossSystemFuels> | undefined;
 
   const isFuelsValid = (candidate: ReturnType<typeof computeCrossSystemFuels>) => {
     const firstOk = !(gatewayFirst && !noFirstTransfer) || candidate.firstFuel > 0;
@@ -1353,62 +1373,60 @@ export function compileFastFlightPair(
     return firstOk && lastOk && natOk;
   };
 
+  // Cross-timestamp precomputed subset for exactSecondsAt: omits timestamp-dependent caches.
+  const exactPrecomputed: FormulaFlightPrecomputed = {
+    route,
+    starPositions: stars,
+    vectorCache: precomputed?.vectorCache,
+    batchCache: precomputed?.batchCache,
+  };
+
   const atTime = (timeMs: number): FastFlightModel => {
     requireInput(Number.isFinite(timeMs), '出发时间无效');
-    let fuelContext = cachedFuelContext;
-    let loTier = cachedLoTier;
-    let loFuels = cachedLoFuels;
-    let hiFuels = cachedHiFuels;
-    if (fuelContext === undefined || loFuels === undefined || hiFuels === undefined) {
-      const targetMinimum = orbitalMinAt(destination, timeMs);
-      const gateStartMinimum = gatewayFirst ? orbitalMinAt(blocks[0].start!, timeMs) : 0;
-      fuelContext = {
-        stlFuel: q.stlFuel,
-        surfaceFuel,
-        fixedFuel,
-        isDestStation,
-        targetMinimum,
-        targetCircularMinimum,
-        gatewayFirst,
-        gatewayLast,
-        mixed,
-        noFirstTransfer,
-        noLastTransfer,
-        gateStartMinimum,
-        mixedCount,
-        targetSpeed,
-        fuelSaving,
-        flow,
-      };
-      const refTiers = [0.05, 0.1, 0.25, 0.5, 1];
-      let loCandidate: ReturnType<typeof computeCrossSystemFuels> | undefined;
-      for (const t of refTiers) {
-        const candidate = computeCrossSystemFuels(fuelContext, t);
-        if (isFuelsValid(candidate)) {
-          loTier = t;
-          loCandidate = candidate;
-          break;
-        }
+    const targetMinimum = orbitalMinAt(destination, timeMs);
+    const gateStartMinimum = gatewayFirst ? orbitalMinAt(blocks[0].start!, timeMs) : 0;
+    const fuelContext: CrossSystemFuelContext = {
+      stlFuel: q.stlFuel,
+      surfaceFuel,
+      fixedFuel,
+      isDestStation,
+      targetMinimum,
+      targetCircularMinimum,
+      gatewayFirst,
+      gatewayLast,
+      mixed,
+      noFirstTransfer,
+      noLastTransfer,
+      gateStartMinimum,
+      mixedCount,
+      targetSpeed,
+      fuelSaving,
+      flow,
+    };
+    const refTiers = [0.05, 0.1, 0.25, 0.5, 1];
+    let loTier = 0.05;
+    let loCandidate: ReturnType<typeof computeCrossSystemFuels> | undefined;
+    for (const t of refTiers) {
+      const candidate = computeCrossSystemFuels(fuelContext, t);
+      if (isFuelsValid(candidate)) {
+        loTier = t;
+        loCandidate = candidate;
+        break;
       }
-      if (loCandidate === undefined) {
-        throw new FlightFuelError('STL 余油不足以分配转移段');
-      }
-      loFuels = loCandidate;
-      const hiTier = 0.35;
-      const hiCandidate =
-        hasAnyOrbitalTransfer && hiTier > loTier
-          ? computeCrossSystemFuels(fuelContext, hiTier)
-          : undefined;
-      hiFuels = hiCandidate !== undefined && isFuelsValid(hiCandidate) ? hiCandidate : loFuels;
-      cachedFuelContext = fuelContext;
-      cachedLoTier = loTier;
-      cachedLoFuels = loFuels;
-      cachedHiFuels = hiFuels;
     }
+    if (loCandidate === undefined) {
+      throw new FlightFuelError('STL 余油不足以分配转移段');
+    }
+    const loFuels = loCandidate;
+    const hiTier = 0.35;
+    const hiCandidate =
+      hasAnyOrbitalTransfer && hiTier > loTier
+        ? computeCrossSystemFuels(fuelContext, hiTier)
+        : undefined;
+    const hiFuels = hiCandidate !== undefined && isFuelsValid(hiCandidate) ? hiCandidate : loFuels;
 
     const measurePass = (
       fuels: ReturnType<typeof computeCrossSystemFuels>,
-      isHi: boolean,
       prevMeasure?: {
         firstDist: number;
         lastDist: number;
@@ -1419,7 +1437,6 @@ export function compileFastFlightPair(
       let firstDist = 0;
       let lastDist = 0;
       const natBlocks: { depDist: number; depSat: number; appDist: number }[] = [];
-      const natSeconds: number[] = [];
       let natIdx = 0;
       for (let index = 0; index < blocks.length; index++) {
         const block = blocks[index]!;
@@ -1460,15 +1477,6 @@ export function compileFastFlightPair(
           }
           continue;
         }
-        // Reuse cached time-invariant natural block durations on subsequent timestamps.
-        if (cachedNatBlocks !== undefined) {
-          curSeconds += isHi
-            ? cachedNatBlocks.hiNatSeconds[natIdx]!
-            : cachedNatBlocks.loNatSeconds[natIdx]!;
-          natIdx++;
-          continue;
-        }
-        const blockStartSec = curSeconds;
         const from = first ? origin : blocks[index - 1]!.end!;
         const to = last ? destination : blocks[index + 1]!.start!;
         const vectors = meta.vectors;
@@ -1481,23 +1489,11 @@ export function compileFastFlightPair(
           depSat = prevNb.depSat;
         } else {
           const atNow = timeMs + curSeconds * 1000;
-          const depCache = first ? precomputed?.departureDistanceCache : undefined;
-          const depKey =
-            depCache !== undefined
-              ? `${from.naturalId}:${kind(q.origin) === 'STA' ? 1 : 0}`
-              : undefined;
-          let cachedDep = depKey !== undefined ? depCache!.get(depKey) : undefined;
-          if (cachedDep === undefined) {
-            const point = position(from, atNow);
-            cachedDep = fastEllipseLength(
-              point,
-              offset(point, vectors[0]!, 1, first && kind(q.origin) === 'STA'),
-            );
-            if (depKey !== undefined) {
-              depCache!.set(depKey, cachedDep);
-            }
-          }
-          depDist = cachedDep;
+          const point = position(from, atNow);
+          depDist = fastEllipseLength(
+            point,
+            offset(point, vectors[0]!, 1, first && kind(q.origin) === 'STA'),
+          );
           depSat = stlSaturationFuel(depDist, a, flow);
         }
         const refBurn = Math.min(fuels.departureFuel, depSat);
@@ -1518,33 +1514,25 @@ export function compileFastFlightPair(
         const appRes = fromPoint(start, to, arriveAt, fuels.approachFuel, appGuess);
         curSeconds += appRes.seconds;
         natBlocks.push({ depDist, depSat, appDist: appRes.length });
-        natSeconds.push(curSeconds - blockStartSec);
       }
-      return { firstDist, lastDist, natBlocks, natSeconds };
+      return { firstDist, lastDist, natBlocks };
     };
 
-    const loMeasure = measurePass(loFuels, false);
-    const hiMeasure = hiFuels !== loFuels ? measurePass(hiFuels, true, loMeasure) : loMeasure;
+    const loMeasure = measurePass(loFuels);
+    const hiMeasure = hiFuels !== loFuels ? measurePass(hiFuels, loMeasure) : loMeasure;
 
-    if (cachedNatBlocks === undefined) {
-      const natInterps = loMeasure.natBlocks.map((nbLo, i) => ({
-        depDist: nbLo.depDist,
-        depSat: nbLo.depSat,
-        appInterp: makeSegmentInterp(
-          loFuels.approachFuel,
-          nbLo.appDist,
-          hiFuels.approachFuel,
-          hiMeasure.natBlocks[i]!.appDist,
-          a,
-          flow,
-        ),
-      }));
-      cachedNatBlocks = {
-        natInterps,
-        loNatSeconds: loMeasure.natSeconds,
-        hiNatSeconds: hiMeasure.natSeconds,
-      };
-    }
+    const natInterps = loMeasure.natBlocks.map((nbLo, i) => ({
+      depDist: nbLo.depDist,
+      depSat: nbLo.depSat,
+      appInterp: makeSegmentInterp(
+        loFuels.approachFuel,
+        nbLo.appDist,
+        hiFuels.approachFuel,
+        hiMeasure.natBlocks[i]!.appDist,
+        a,
+        flow,
+      ),
+    }));
 
     const firstInterp =
       gatewayFirst && !noFirstTransfer
@@ -1568,7 +1556,6 @@ export function compileFastFlightPair(
             flow,
           )
         : undefined;
-    const natInterps = cachedNatBlocks.natInterps;
     const ctx = fuelContext;
 
     const evalStl = (tier: number): FastStlPoint | undefined => {
@@ -1611,7 +1598,7 @@ export function compileFastFlightPair(
       if (stl === undefined) {
         throw new FlightFuelError('STL 余油不足以分配转移段');
       }
-      if (!hasAnyOrbitalTransfer || fuel >= loTier - 1e-9) {
+      if (!hasAnyOrbitalTransfer) {
         return stl.stlSeconds + evalFtl(reactor).ftlSeconds;
       }
       return predictFormulaFlight(
@@ -1619,7 +1606,7 @@ export function compileFastFlightPair(
         bp,
         input,
         timeMs,
-        precomputed,
+        exactPrecomputed,
       ).seconds;
     };
 

@@ -1023,20 +1023,35 @@ export function computeChainPlan(
       input.baseSystems === undefined
         ? undefined
         : Object.fromEntries(Object.entries(input.baseSystems).filter(([id]) => activeIds.has(id)));
-    // Only discard flightTimeOrder when flightTimeCosts has inter-stop entries for activeIds;
-    // otherwise keep the time-dependent order projected onto activeIds.
-    const activeList = [...activeIds];
-    const hasActivePairCosts =
-      hasFlightTimeCosts &&
-      activeList.every(a =>
-        activeList.every(
-          b => a === b || input.flightTimeCosts![a.toUpperCase()]?.[b.toUpperCase()] !== undefined,
-        ),
-      );
-    const activeFlightTimeOrder =
-      hasFlightTimeOrder && !hasActivePairCosts
-        ? input.flightTimeOrder!.filter(id => activeIds.has(id))
-        : undefined;
+    // Preserve time-dependent flightTimeOrder projected onto activeIds instead of replacing it
+    // with start-time static flightTimeCosts. For static-only callers (no flightTimeOrder),
+    // filter flightTimeCosts to active nodes so dropped-base entries cannot keep it falsely non-empty.
+    const activeFlightTimeOrder = hasFlightTimeOrder
+      ? input.flightTimeOrder!.filter(id => activeIds.has(id))
+      : undefined;
+    let activeFlightTimeCosts: Record<string, Record<string, number>> | undefined;
+    if (input.flightTimeCosts !== undefined) {
+      const allowedKeys = new Set([
+        originNaturalId.toUpperCase(),
+        ...[...activeIds].map(id => id.toUpperCase()),
+      ]);
+      const filteredCosts: Record<string, Record<string, number>> = {};
+      for (const [fromKey, row] of Object.entries(input.flightTimeCosts)) {
+        if (!allowedKeys.has(fromKey)) {
+          continue;
+        }
+        const filteredRow: Record<string, number> = {};
+        for (const [toKey, val] of Object.entries(row)) {
+          if (allowedKeys.has(toKey)) {
+            filteredRow[toKey] = val;
+          }
+        }
+        if (Object.keys(filteredRow).length > 0) {
+          filteredCosts[fromKey] = filteredRow;
+        }
+      }
+      activeFlightTimeCosts = Object.keys(filteredCosts).length > 0 ? filteredCosts : undefined;
+    }
     const refined = computeChainPlan(
       {
         ...input,
@@ -1045,6 +1060,7 @@ export function computeChainPlan(
         planetRanks: activePlanetRanks,
         baseSystems: activeBaseSystems,
         flightTimeOrder: activeFlightTimeOrder,
+        flightTimeCosts: activeFlightTimeCosts,
         groupProducedTickers,
       },
       formatAmount,

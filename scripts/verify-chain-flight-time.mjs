@@ -11,7 +11,10 @@
 //   ⑥ includeEndpointHours 的出发/归航采样；
 //   ⑦ 设了时间价值后不会比不设时更慢（成本最优趋快）；
 //   ⑧ 逐段 SF/FF 实耗 = 出发油量 − 到达余量（真实模型给出余量，不是占位 0），并与
-//      fuelPerRound 的每轮燃料对账。
+//      fuelPerRound 的每轮燃料对账；
+//   ⑨ 航段时长矩阵自动对比启用网关 vs 纯自然 FTL 取更短耗时，并在缺飞船蓝图时提前中止；
+//   ⑩ 时变最短飞行时间排序逐段递推 departAtMs，且快速编译路径与精确公式路径在真实夹具上
+//      顺序一致、总时长误差 < 1% 并仅触发单次批量加载。
 //
 // 注意：「缺飞船蓝图」用例会真实等待蓝图 6 s（与生产口径一致，替身 sleep 立即返回但
 // 截止时间仍按墙钟走），整套约 6 s 属预期。
@@ -775,13 +778,14 @@ await check('快速批量求解路径：与精确公式同序同量级，且仅�
     cacheVersion: 'fast',
   });
   const batchLoads = stub.state.loads.filter(x => x.batch !== undefined);
+  const singleLoads = stub.state.loads.filter(x => x.batch === undefined);
   const relErr = Math.abs(fast.totalHours - exact.totalHours) / exact.totalHours;
   expect(failures, '快速路径 ok', fast.ok === true && exact.ok === true, `fast=${fast.ok}`);
   expect(
     failures,
-    '仅加载一次批量输入',
-    batchLoads.length === 1,
-    `batchLoads=${batchLoads.length}`,
+    '仅加载一次批量输入且无逐段加载',
+    batchLoads.length === 1 && singleLoads.length === 0,
+    `batchLoads=${batchLoads.length} singleLoads=${singleLoads.length}`,
   );
   expect(
     failures,

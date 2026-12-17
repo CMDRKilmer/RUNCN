@@ -332,12 +332,18 @@ export async function createFastFormulaHoursEvaluator(
   const p = blueprint.performance;
   const engine = blueprint.selections.find(x => x.type === 'STL_ENGINE' && x.amount > 0);
   const flow = engine?.modifiers.find(x => x.type === 'STL_USAGE')?.value;
-  const acceleration = stlAcceleration(p, {
-    payload,
-    stlFuel,
-    ftlFuel,
-    condition: ship.condition,
-  });
+  const ftlFuelWeightValid =
+    p.ftlFuelMaterial !== undefined &&
+    Number.isFinite(p.ftlFuelMaterial.weight) &&
+    p.ftlFuelMaterial.weight >= 0;
+  const acceleration = ftlFuelWeightValid
+    ? stlAcceleration(p, {
+        payload,
+        stlFuel,
+        ftlFuel,
+        condition: ship.condition,
+      })
+    : Number.NaN;
   const power = blueprint.selections
     .find(x => x.type === 'FTL_REACTOR' && x.amount > 0)
     ?.modifiers.find(x => x.type === 'FTL_POWER')?.value;
@@ -355,7 +361,7 @@ export async function createFastFormulaHoursEvaluator(
     Number.isFinite(ftlFuel) &&
     ftlFuel >= 0 &&
     ftlFuel <= p.ftlFuelCapacity &&
-    p.ftlFuelMaterial?.weight >= 0 &&
+    ftlFuelWeightValid &&
     p.operatingEmptyMass > 0 &&
     flow !== undefined &&
     flow > 0 &&
@@ -470,12 +476,12 @@ export async function createFastFormulaHoursEvaluator(
       }
     }
 
+    // Only share time-invariant data across timestamps; timestamp-dependent caches
+    // (instantaneous orbital minimums and departure distances) must not cross atTime() calls.
     const precomputed: FormulaFlightPrecomputed = {
       route,
       starPositions: batch.starPositions,
       vectorCache,
-      minimumCache: new Map(),
-      departureDistanceCache: new Map(),
       batchCache,
     };
     try {
@@ -600,22 +606,27 @@ export async function createFastFormulaHoursEvaluator(
       return success;
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
+      // Preserve compiled time-dependence & lower bound so a transient fuel/phase failure
+      // at one departure time does not permanently exclude a time-dependent mode.
+      const td = compiled.timeDependent;
+      const minPossibleHours = compiled.minPossibleHours;
+      const usedGateway = compiled.usedGateway;
       if (selection === 'value' && error instanceof FlightFuelError) {
         if (!stlKnown) {
           return {
             ok: false,
-            usedGateway: false,
+            usedGateway,
             timeDependent: false,
             message: '缺少 STL 油箱数据，无法核对出发余油。',
             inputIncomplete: ['STL 油箱数据'],
           };
         }
-        return { ok: false, usedGateway: false, timeDependent: false, message };
+        return { ok: false, usedGateway, timeDependent: td, minPossibleHours, message };
       }
       if (error instanceof FlightInputError) {
         return {
           ok: false,
-          usedGateway: false,
+          usedGateway,
           timeDependent: false,
           message,
           inputIncomplete: [message],
@@ -624,8 +635,9 @@ export async function createFastFormulaHoursEvaluator(
       console.error('[rprun] createFastFormulaHoursEvaluator 计算失败', error);
       return {
         ok: false,
-        usedGateway: false,
-        timeDependent: false,
+        usedGateway,
+        timeDependent: td,
+        minPossibleHours,
         message: `公式计算失败：${message}`,
       };
     }
@@ -687,9 +699,10 @@ export async function createFastFormulaHoursEvaluator(
         !nat.timeDependent &&
         gw.minPossibleHours !== undefined &&
         natHours <= gw.minPossibleHours;
+      // Preserve time-dependence even if one mode failed at this timestamp (e.g. tight STL budget),
+      // since a time-dependent mode may become feasible and faster at another orbital phase.
       const timeDependent =
-        !natStrictlyDominatesGw &&
-        ((gw.ok && gw.timeDependent) || (nat !== undefined && nat.ok && nat.timeDependent));
+        !natStrictlyDominatesGw && (gw.timeDependent || (nat !== undefined && nat.timeDependent));
       if (!timeDependent) {
         timeInvariantCache.set(pairKey, bestHours);
       }

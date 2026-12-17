@@ -4,6 +4,7 @@ import {
   orderWaypointsByDistance,
   orderWaypointsByFlightTime,
   solveTimeDependentFlightOrder,
+  solveTimeDependentFlightOrderSync,
   topologicalOrder,
 } from '@src/features/XIT/FLEET/chain-waypoint-order';
 import type { RouteLegCost } from '@src/features/XIT/FLEET/chain-types';
@@ -464,8 +465,58 @@ describe('XIT/FLEET/chain-waypoint-order', () => {
     expect(res.totalHours).toBe(5);
   });
 
-  it('solveTimeDependentFlightOrder Tier 2 (k=5) and Tier 3 (k=6) pick moving-planet optimum', async () => {
+  it('solveTimeDependentFlightOrder exact k=5 (including non-FIFO) and k=6 pick moving-planet optimum', async () => {
     const t0 = 1_000_000;
+    // 5-stop non-FIFO counterexample:
+    // O->A->B->C reaches C at t=3h (earlier), O->B->A->C reaches C at t=4h (later).
+    // C->D takes 20h if departed before t=4h, and 1h from t=4h onward.
+    // Optimal closed loop is O->B(2)->A(1)->C(1)->D(1)->E(1)->O(1) = 7h (NOT 25h).
+    const evalNonFifo = (from: string, to: string, departAtMs: number) => {
+      const elapsedH = (departAtMs - t0) / 3600000;
+      const key = `${from}>${to}`;
+      if (
+        key === 'O>A' ||
+        key === 'A>B' ||
+        key === 'A>C' ||
+        key === 'B>A' ||
+        key === 'B>C' ||
+        key === 'D>E' ||
+        key === 'E>O'
+      ) {
+        return { hours: 1 };
+      }
+      if (key === 'O>B') {
+        return { hours: 2 };
+      }
+      if (key === 'C>D') {
+        return { hours: elapsedH < 4 - 1e-9 ? 20 : 1 };
+      }
+      return { hours: 20 };
+    };
+    const resNonFifoAsync = await solveTimeDependentFlightOrder({
+      ids: ['A', 'B', 'C', 'D', 'E'],
+      originNaturalId: 'O',
+      startAtMs: t0,
+      edges: [],
+      comparePlanets: cmp,
+      evaluateLeg: evalNonFifo,
+    });
+    expect(resNonFifoAsync.ok).toBe(true);
+    expect(resNonFifoAsync.order).toEqual(['B', 'A', 'C', 'D', 'E']);
+    expect(resNonFifoAsync.totalHours).toBe(7);
+
+    const resNonFifoSync = solveTimeDependentFlightOrderSync({
+      ids: ['A', 'B', 'C', 'D', 'E'],
+      originNaturalId: 'O',
+      startAtMs: t0,
+      edges: [],
+      comparePlanets: cmp,
+      evaluateLeg: evalNonFifo,
+    });
+    expect(resNonFifoSync.ok).toBe(true);
+    expect(resNonFifoSync.order).toEqual(['B', 'A', 'C', 'D', 'E']);
+    expect(resNonFifoSync.totalHours).toBe(7);
+
     // 5-stop moving planet scenario where O->P5->P4->P3->P2->P1->O costs 1h per leg ONLY when
     // departed at the matching cumulative time (otherwise 10h).
     const fiveIds = ['P1', 'P2', 'P3', 'P4', 'P5'];
@@ -488,7 +539,7 @@ describe('XIT/FLEET/chain-waypoint-order', () => {
     expect(res5.order).toEqual(['P5', 'P4', 'P3', 'P2', 'P1']);
     expect(res5.totalHours).toBe(6);
 
-    // 6-stop scenario (Tier 3: TD-NN + TD local search) with time-dependent optimal path.
+    // 6-stop scenario (Tier 2: TD-NN + TD local search) with time-dependent optimal path.
     const sixIds = ['P1', 'P2', 'P3', 'P4', 'P5', 'P6'];
     const seq6 = ['O', 'P6', 'P5', 'P4', 'P3', 'P2', 'P1', 'O'];
     const res6 = await solveTimeDependentFlightOrder({
