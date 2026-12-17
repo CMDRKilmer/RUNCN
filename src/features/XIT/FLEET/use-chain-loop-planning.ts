@@ -154,6 +154,10 @@ export async function computeLoopPlan(
   }
   let days = MIN_LOOP_SUPPLY_DAYS;
   const triedDays = new Set<number>();
+  const resolvedActiveOrders = new Map<
+    string,
+    { order: string[]; hours: Record<string, Record<string, number>> }
+  >();
   let previousTiming: LoopPlanResult['previousTiming'];
   while (triedDays.size < MAX_ESTIMATES && !triedDays.has(days)) {
     triedDays.add(days);
@@ -161,9 +165,82 @@ export async function computeLoopPlan(
       ...snapshot,
       bases: snapshot.bases.map(base => ({ ...base, days, bill: loopBurnBill(base.burn, days) })),
     };
-    const plan = computeChainPlan(cargoSnapshot, fixed0);
+    let plan = computeChainPlan(cargoSnapshot, fixed0);
     if (plan === undefined) {
       return { ok: false, reasons: ['无法生成环线计划。'] };
+    }
+    // If no-op stops were filtered out in flight-time mode, re-solve the time-dependent order
+    // over only the remaining active stops so dropped bases do not skew departure timestamps.
+    if (
+      !input.manualBaseOrder &&
+      input.waypointSortMode === 'flight-time' &&
+      (plan.filteredStops?.length ?? 0) > 0 &&
+      plan.stops.length > 1
+    ) {
+      const activeIdSet = new Set(plan.stops.map(s => s.naturalId));
+      const activeKey = [...activeIdSet].sort().join('|');
+      let reordered = resolvedActiveOrders.get(activeKey);
+      if (reordered === undefined) {
+        const activeBases = input.bases.filter(b => activeIdSet.has(b.naturalId));
+        const res = await solveFlightOrder({
+          ship,
+          origin: input.origin,
+          stops: activeBases.map(b => ({ naturalId: b.naturalId })),
+          edges: collectSupplyChainEdges(activeBases, true),
+          comparePlanets,
+          startAtMs,
+          nativeRoute: true,
+          useGateway: true,
+          cacheVersion: `${routesStore.version}|${starsVersion.value}|${orbitVersion.value}`,
+          signal: input.signal,
+        });
+        if (res.ok && res.order.length === activeBases.length) {
+          reordered = { order: res.order, hours: res.hours };
+          resolvedActiveOrders.set(activeKey, reordered);
+        }
+      }
+      if (reordered !== undefined) {
+        const droppedIdSet = new Set((plan.filteredStops ?? []).map(s => s.naturalId));
+        const activeConsumers = new Map<string, string[]>();
+        for (const [ticker, ids] of cargoSnapshot.consumers) {
+          const kept = ids.filter(id => !droppedIdSet.has(id));
+          if (kept.length > 0) {
+            activeConsumers.set(ticker, kept);
+          }
+        }
+        const refinedPlan = computeChainPlan(
+          {
+            ...cargoSnapshot,
+            bases: cargoSnapshot.bases.filter(b => activeIdSet.has(b.naturalId)),
+            consumers: activeConsumers,
+            planetRanks: Object.fromEntries(
+              Object.entries(cargoSnapshot.planetRanks).filter(([id]) => activeIdSet.has(id)),
+            ),
+            baseSystems:
+              cargoSnapshot.baseSystems === undefined
+                ? undefined
+                : Object.fromEntries(
+                    Object.entries(cargoSnapshot.baseSystems).filter(([id]) => activeIdSet.has(id)),
+                  ),
+            flightTimeOrder: reordered.order,
+            flightTimeCosts: reordered.hours,
+          },
+          fixed0,
+        );
+        if (refinedPlan !== undefined) {
+          const mergedFiltered = [...(plan.filteredStops ?? [])];
+          const seenFiltered = new Set(mergedFiltered.map(x => x.naturalId));
+          for (const extra of refinedPlan.filteredStops ?? []) {
+            if (!seenFiltered.has(extra.naturalId)) {
+              mergedFiltered.push(extra);
+              seenFiltered.add(extra.naturalId);
+            }
+          }
+          refinedPlan.filteredStops = mergedFiltered;
+          refinedPlan.fullLoadUsableDays = plan.fullLoadUsableDays;
+          plan = refinedPlan;
+        }
+      }
     }
     if (plan.overCapacity) {
       return {

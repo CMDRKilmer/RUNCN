@@ -444,7 +444,7 @@ export function predictFormulaFlight(
   const minimum = (endpoint: FlightEndpoint, circular = false) => {
     const cache = precomputed?.minimumCache;
     if (cache !== undefined) {
-      const key = `${endpoint.naturalId}:${circular ? 1 : 0}`;
+      const key = circular ? `${endpoint.naturalId}:1` : `${endpoint.naturalId}:0:${timeMs}`;
       const hit = cache.get(key);
       if (hit !== undefined) {
         return hit;
@@ -653,7 +653,7 @@ export function predictFormulaFlight(
       const depCache = first ? precomputed?.departureDistanceCache : undefined;
       const depKey =
         depCache !== undefined
-          ? `${from.naturalId}:${kind(q.origin) === 'STA' ? 1 : 0}`
+          ? `${from.naturalId}:${block.legs[0]!.to}:${kind(q.origin) === 'STA' ? 1 : 0}:${atNow}`
           : undefined;
       let distance = depKey !== undefined ? depCache!.get(depKey) : undefined;
       if (distance === undefined) {
