@@ -270,6 +270,8 @@ export interface FastFlightHoursRequest {
   // When undefined, automatically compares gateway-enabled vs natural FTL and returns the shorter time.
   // When explicitly boolean, evaluates only that gateway preference (e.g. multi-ship allocation timings).
   useGateway?: boolean;
+  // When true, caches time-dependent legs by exact departure timestamp instead of adaptive buckets.
+  exactTiming?: boolean;
   preloadedBatch?: FormulaBatchInputs;
 }
 
@@ -332,10 +334,9 @@ export async function createFastFormulaHoursEvaluator(
   const p = blueprint.performance;
   const engine = blueprint.selections.find(x => x.type === 'STL_ENGINE' && x.amount > 0);
   const flow = engine?.modifiers.find(x => x.type === 'STL_USAGE')?.value;
+  const ftlFuelWeight = p.ftlFuelMaterial?.weight;
   const ftlFuelWeightValid =
-    p.ftlFuelMaterial !== undefined &&
-    Number.isFinite(p.ftlFuelMaterial.weight) &&
-    p.ftlFuelMaterial.weight >= 0;
+    typeof ftlFuelWeight === 'number' && Number.isFinite(ftlFuelWeight) && ftlFuelWeight >= 0;
   const acceleration = ftlFuelWeightValid
     ? stlAcceleration(p, {
         payload,
@@ -546,7 +547,9 @@ export async function createFastFormulaHoursEvaluator(
       return compiled;
     }
     const bucketKey = compiled.timeDependent
-      ? `${modeKey}|${Math.floor(atMs / compiled.bucketMs)}`
+      ? input.exactTiming === true
+        ? `${modeKey}|t:${Math.round(atMs)}`
+        : `${modeKey}|${Math.floor(atMs / compiled.bucketMs)}`
       : undefined;
     if (bucketKey !== undefined) {
       const bucketHit = modeBucketCache.get(bucketKey);
@@ -611,8 +614,8 @@ export async function createFastFormulaHoursEvaluator(
       const td = compiled.timeDependent;
       const minPossibleHours = compiled.minPossibleHours;
       const usedGateway = compiled.usedGateway;
-      if (selection === 'value' && error instanceof FlightFuelError) {
-        if (!stlKnown) {
+      if (error instanceof FlightFuelError) {
+        if (selection === 'value' && !stlKnown) {
           return {
             ok: false,
             usedGateway,

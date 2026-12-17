@@ -1336,25 +1336,30 @@ export function compileFastFlightPair(
   const baseStlSeconds = up.seconds + down.seconds + gwFixedSeconds;
   const baseStlFuel = surfaceFuel + fixedFuel;
   // Sound lower bound over all reactor usages in [minReactorUsage, 1], including Math.floor on each jump.
-  // When natChargeCount === 0, travel time is strictly decreasing in reactor, so r=1 is exact minimum.
-  // Otherwise f(r) = A*r + B*exp(-k*r) is convex on [minReactor, 1] and sum(floor(x_i)) >= sum(x_i) - n.
+  // When lnSpeedRatio <= 0, jump speed does not increase with reactor while charge time is non-decreasing,
+  // so minReactorUsage minimizes FTL time. Otherwise when there is no charge time, r=1 is exact minimum;
+  // else f(r) = A*r + B*exp(-k*r) is convex on [minReactor, 1] and sum(floor(x_i)) >= sum(x_i) - n.
   let minFtlSeconds = 0;
   if (hasNatural) {
-    const fullFtl = evalFtl(1).ftlSeconds;
-    if (natChargeCount === 0 || chargeBase === 0 || lnSpeedRatio <= 0) {
-      minFtlSeconds = fullFtl;
+    if (lnSpeedRatio <= 0) {
+      minFtlSeconds = evalFtl(p.minReactorUsage).ftlSeconds;
     } else {
-      const totalJumpPc = natJumpDistsPc.reduce((sum, d) => sum + d, 0);
-      const A = natChargeCount * chargeBase;
-      const B =
-        (totalJumpPc / (minSpeedPcPerSecond * condMult)) *
-        Math.exp(p.minReactorUsage * lnSpeedRatio);
-      const rOpt = Math.max(
-        p.minReactorUsage,
-        Math.min(1, Math.log((B * lnSpeedRatio) / A) / lnSpeedRatio),
-      );
-      const continuousMin = A * rOpt + B * Math.exp(-lnSpeedRatio * rOpt);
-      minFtlSeconds = Math.max(0, Math.min(fullFtl, continuousMin - natJumpDistsPc.length));
+      const fullFtl = evalFtl(1).ftlSeconds;
+      if (natChargeCount === 0 || chargeBase === 0) {
+        minFtlSeconds = fullFtl;
+      } else {
+        const totalJumpPc = natJumpDistsPc.reduce((sum, d) => sum + d, 0);
+        const A = natChargeCount * chargeBase;
+        const B =
+          (totalJumpPc / (minSpeedPcPerSecond * condMult)) *
+          Math.exp(p.minReactorUsage * lnSpeedRatio);
+        const rOpt = Math.max(
+          p.minReactorUsage,
+          Math.min(1, Math.log((B * lnSpeedRatio) / A) / lnSpeedRatio),
+        );
+        const continuousMin = A * rOpt + B * Math.exp(-lnSpeedRatio * rOpt);
+        minFtlSeconds = Math.max(0, Math.min(fullFtl, continuousMin - natJumpDistsPc.length));
+      }
     }
   }
   const minPossibleHours = (baseStlSeconds + minFtlSeconds) / 3600;
@@ -1430,13 +1435,18 @@ export function compileFastFlightPair(
       prevMeasure?: {
         firstDist: number;
         lastDist: number;
-        natBlocks: { depDist: number; depSat: number; appDist: number }[];
+        natBlocks: { depCurSeconds: number; depDist: number; depSat: number; appDist: number }[];
       },
     ) => {
       let curSeconds = up.seconds;
       let firstDist = 0;
       let lastDist = 0;
-      const natBlocks: { depDist: number; depSat: number; appDist: number }[] = [];
+      const natBlocks: {
+        depCurSeconds: number;
+        depDist: number;
+        depSat: number;
+        appDist: number;
+      }[] = [];
       let natIdx = 0;
       for (let index = 0; index < blocks.length; index++) {
         const block = blocks[index]!;
@@ -1482,13 +1492,14 @@ export function compileFastFlightPair(
         const vectors = meta.vectors;
         const prevNb = prevMeasure?.natBlocks[natIdx];
         natIdx++;
+        const depCurSeconds = curSeconds;
         let depDist: number;
         let depSat: number;
-        if (prevNb !== undefined) {
+        if (prevNb !== undefined && prevNb.depCurSeconds === depCurSeconds) {
           depDist = prevNb.depDist;
           depSat = prevNb.depSat;
         } else {
-          const atNow = timeMs + curSeconds * 1000;
+          const atNow = timeMs + depCurSeconds * 1000;
           const point = position(from, atNow);
           depDist = fastEllipseLength(
             point,
@@ -1513,7 +1524,7 @@ export function compileFastFlightPair(
             : 0;
         const appRes = fromPoint(start, to, arriveAt, fuels.approachFuel, appGuess);
         curSeconds += appRes.seconds;
-        natBlocks.push({ depDist, depSat, appDist: appRes.length });
+        natBlocks.push({ depCurSeconds, depDist, depSat, appDist: appRes.length });
       }
       return { firstDist, lastDist, natBlocks };
     };
@@ -1521,18 +1532,33 @@ export function compileFastFlightPair(
     const loMeasure = measurePass(loFuels);
     const hiMeasure = hiFuels !== loFuels ? measurePass(hiFuels, loMeasure) : loMeasure;
 
-    const natInterps = loMeasure.natBlocks.map((nbLo, i) => ({
-      depDist: nbLo.depDist,
-      depSat: nbLo.depSat,
-      appInterp: makeSegmentInterp(
-        loFuels.approachFuel,
-        nbLo.appDist,
-        hiFuels.approachFuel,
-        hiMeasure.natBlocks[i]!.appDist,
-        a,
-        flow,
-      ),
-    }));
+    const natInterps = loMeasure.natBlocks.map((nbLo, i) => {
+      const nbHi = hiMeasure.natBlocks[i]!;
+      const depInterp =
+        nbLo.depCurSeconds !== nbHi.depCurSeconds && nbLo.depDist !== nbHi.depDist
+          ? makeSegmentInterp(
+              loFuels.departureFuel,
+              nbLo.depDist,
+              hiFuels.departureFuel,
+              nbHi.depDist,
+              a,
+              flow,
+            )
+          : undefined;
+      return {
+        depDist: nbLo.depDist,
+        depSat: nbLo.depSat,
+        depInterp,
+        appInterp: makeSegmentInterp(
+          loFuels.approachFuel,
+          nbLo.appDist,
+          hiFuels.approachFuel,
+          nbHi.appDist,
+          a,
+          flow,
+        ),
+      };
+    });
 
     const firstInterp =
       gatewayFirst && !noFirstTransfer
@@ -1580,13 +1606,18 @@ export function compileFastFlightPair(
       }
       for (let i = 0; i < natInterps.length; i++) {
         const nb = natInterps[i]!;
-        const burn = fuels.departureFuel < nb.depSat ? fuels.departureFuel : nb.depSat;
+        const depDist =
+          nb.depInterp !== undefined
+            ? sampleSegmentInterp(nb.depInterp, fuels.departureFuel)
+            : nb.depDist;
+        const depSat = nb.depInterp !== undefined ? stlSaturationFuel(depDist, a, flow) : nb.depSat;
+        const burn = fuels.departureFuel < depSat ? fuels.departureFuel : depSat;
         if (!(burn > 0 && fuels.approachFuel > 0)) {
           return undefined;
         }
         const appLen = sampleSegmentInterp(nb.appInterp, fuels.approachFuel);
         stlSeconds +=
-          stlTransferSeconds(nb.depDist, burn, a, flow) +
+          stlTransferSeconds(depDist, burn, a, flow) +
           stlTransferSeconds(appLen, fuels.approachFuel, a, flow);
         stlFuel += burn + fuels.approachFuel;
       }

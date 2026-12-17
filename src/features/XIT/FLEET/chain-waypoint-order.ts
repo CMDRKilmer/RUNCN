@@ -69,7 +69,7 @@ interface IntegerLegCost {
 }
 
 const EXACT_SYSTEM_LIMIT = 12;
-const TD_EXACT_DFS_LIMIT = 5;
+export const TD_EXACT_DFS_LIMIT = 5;
 const TD_LOCAL_SEARCH_MAX_PASSES = 2;
 
 export function topologicalOrder(

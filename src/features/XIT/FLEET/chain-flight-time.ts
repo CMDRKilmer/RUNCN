@@ -30,6 +30,7 @@ import { nativeFormulaLeg, type NativeRouteLegPercent } from './native-route-pla
 import {
   solveTimeDependentFlightOrder,
   solveTimeDependentFlightOrderSync,
+  TD_EXACT_DFS_LIMIT,
   type TimeDependentLegResult,
 } from './chain-waypoint-order';
 import type { ChainFlow } from './chain-types';
@@ -554,6 +555,7 @@ async function createFastShortestLegEvaluator(
     signal?: AbortSignal;
   },
   nodes: readonly string[],
+  exactTiming = false,
 ) {
   const { ship } = input;
   const selection = input.nativeRoute === true ? 'value' : 'balance';
@@ -589,6 +591,7 @@ async function createFastShortestLegEvaluator(
     naturalIds: nodes,
     payload: 0,
     selection,
+    exactTiming,
     ...(input.useGateway === undefined ? {} : { useGateway: input.useGateway }),
     ...(fuel.stl === undefined ? {} : { stlFuel: fuel.stl }),
     ...(fuel.ftl === undefined ? {} : { ftlFuel: fuel.ftl }),
@@ -623,9 +626,15 @@ async function createFastShortestLegEvaluator(
     if (fromKey === toKey) {
       return { hours: 0 };
     }
-    const bucket = Math.floor(departAtMs / MATRIX_CACHE_BUCKET_MS);
-    const cacheKey = `${baseScopeKey}|${bucket}|${fromKey}>${toKey}`;
-    const cached = legHoursCache.get(cacheKey);
+    const invKey = `${baseScopeKey}|inv|${fromKey}>${toKey}`;
+    const invCached = legHoursCache.get(invKey);
+    if (invCached !== undefined) {
+      return { hours: invCached };
+    }
+    const tdCacheKey = exactTiming
+      ? `${baseScopeKey}|t:${Math.round(departAtMs)}|${fromKey}>${toKey}`
+      : `${baseScopeKey}|${Math.floor(departAtMs / MATRIX_CACHE_BUCKET_MS)}|${fromKey}>${toKey}`;
+    const cached = legHoursCache.get(tdCacheKey);
     if (cached !== undefined) {
       return { hours: cached };
     }
@@ -640,7 +649,7 @@ async function createFastShortestLegEvaluator(
       if (legHoursCache.size >= MATRIX_CACHE_MAX_ENTRIES) {
         legHoursCache.clear();
       }
-      legHoursCache.set(cacheKey, res.hours);
+      legHoursCache.set(res.timeDependent === false ? invKey : tdCacheKey, res.hours);
       return { hours: res.hours };
     }
     if (firstError === undefined) {
@@ -752,7 +761,8 @@ export async function findOptimalFlightTimeOrder(
   }
   const nodes = [input.origin, ...ids];
   if (planner === planFormulaFlight) {
-    const evaluator = await createFastShortestLegEvaluator(input, nodes);
+    const exactTiming = ids.length <= TD_EXACT_DFS_LIMIT;
+    const evaluator = await createFastShortestLegEvaluator(input, nodes, exactTiming);
     const solved = solveTimeDependentFlightOrderSync({
       ids,
       originNaturalId: input.origin,

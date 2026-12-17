@@ -100,12 +100,16 @@ export function useChainPlanning(input: {
       ? `${routesStore.version}|${starsVersion.value}|${orbitVersion.value}`
       : '',
   );
+  const flightTimeSupplyEdges = computed(() =>
+    flightTimeOrderActive.value ? collectSupplyChainEdges(selectedBases.value) : [],
+  );
   const flightTimeOrderKey = computed(() => {
     if (!flightTimeOrderActive.value) {
       return '';
     }
     const primary = selectedShips.value[0]!;
     const bpReady = blueprintsStore.getByNaturalId(primary.ship.blueprintNaturalId) !== undefined;
+    const edgeDigest = flightTimeSupplyEdges.value.map(e => `${e.from}>${e.to}`).sort();
     return JSON.stringify([
       primary.ship.id,
       primary.ship.blueprintNaturalId,
@@ -113,6 +117,7 @@ export function useChainPlanning(input: {
       Math.round(primary.ship.condition * 1000),
       planOrigin.value,
       [...selectedBases.value.map(b => b.naturalId)].sort(),
+      edgeDigest,
       flightTimeGraphVersion.value,
     ]);
   });
@@ -133,6 +138,7 @@ export function useChainPlanning(input: {
       }
       const primary = selectedShips.value[0];
       const stops = selectedBases.value.map(b => ({ naturalId: b.naturalId }));
+      const edges = flightTimeSupplyEdges.value;
       const origin = planOrigin.value;
       if (primary === undefined || stops.length < 2 || origin === '') {
         flightTimeOrder.value = undefined;
@@ -149,7 +155,7 @@ export function useChainPlanning(input: {
           ship: primary.ship,
           origin,
           stops,
-          edges: collectSupplyChainEdges(selectedBases.value),
+          edges,
           comparePlanets,
           nativeRoute: false,
           cacheVersion: flightTimeGraphVersion.value,

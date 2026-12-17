@@ -802,25 +802,14 @@ await check('快速批量求解路径：与精确公式同序同量级，且仅�
   );
 
   // Verify natural-jump cross-system legs are time-dependent and re-measure across orbital phases.
-  const natPair = ids
+  const crossPairs = ids
     .flatMap(a => ids.map(b => [a, b]))
-    .find(([a, b]) => a !== b && epMap.get(a).ep.systemId !== epMap.get(b).ep.systemId);
-  if (natPair !== undefined) {
-    const [natFrom, natTo] = natPair;
+    .filter(([a, b]) => a !== b && epMap.get(a).ep.systemId !== epMap.get(b).ep.systemId);
+  const t0 = refRow.gameTimeMs;
+  const candidateOffsetsHours = [24, 12, 48, 6];
+  let chosen;
+  for (const [natFrom, natTo] of crossPairs) {
     resetEnv();
-    const fastNat = await createFastFormulaHoursEvaluator({
-      ship: testShip,
-      naturalIds: [natFrom, natTo],
-      payload: 0,
-      selection: 'value',
-      useGateway: false,
-      stlFuel: bp.performance.stlFuelCapacity,
-      ftlFuel: bp.performance.ftlFuelCapacity,
-    });
-    const t0 = refRow.gameTimeMs;
-    const t1 = t0 + 24 * 3600 * 1000;
-    const fastT0 = fastNat.ok ? fastNat.evaluateShortestLeg(natFrom, natTo, t0) : { ok: false };
-    const fastT1 = fastNat.ok ? fastNat.evaluateShortestLeg(natFrom, natTo, t1) : { ok: false };
     const exactT0 = await planFormulaFlight({
       ship: testShip,
       from: natFrom,
@@ -833,28 +822,59 @@ await check('快速批量求解路径：与精确公式同序同量级，且仅�
       stlFuel: bp.performance.stlFuelCapacity,
       ftlFuel: bp.performance.ftlFuelCapacity,
     });
-    const exactT1 = await planFormulaFlight({
+    if (!exactT0.ok || !(exactT0.best?.totalHours > 0)) {
+      continue;
+    }
+    for (const offsetHours of candidateOffsetsHours) {
+      const t1 = t0 + offsetHours * 3600 * 1000;
+      const exactT1 = await planFormulaFlight({
+        ship: testShip,
+        from: natFrom,
+        to: natTo,
+        useGateway: false,
+        atMs: t1,
+        payload: 0,
+        prices: { stl: 0, ftl: 0, time: 0 },
+        selection: 'value',
+        stlFuel: bp.performance.stlFuelCapacity,
+        ftlFuel: bp.performance.ftlFuelCapacity,
+      });
+      if (!exactT1.ok || !(exactT1.best?.totalHours > 0)) {
+        continue;
+      }
+      const exactDiff = Math.abs(exactT0.best.totalHours - exactT1.best.totalHours);
+      if (exactDiff > 1e-4) {
+        chosen = { natFrom, natTo, t1, exactT0, exactT1, exactDiff };
+        break;
+      }
+    }
+    if (chosen !== undefined) {
+      break;
+    }
+  }
+  expect(
+    failures,
+    '自然跃迁跨星系夹具在两个出发时刻存在可辨识时长差',
+    chosen !== undefined,
+    `crossPairs=${crossPairs.length}`,
+  );
+  if (chosen !== undefined) {
+    const { natFrom, natTo, t1, exactT0, exactT1, exactDiff } = chosen;
+    resetEnv();
+    const fastNat = await createFastFormulaHoursEvaluator({
       ship: testShip,
-      from: natFrom,
-      to: natTo,
-      useGateway: false,
-      atMs: t1,
+      naturalIds: [natFrom, natTo],
       payload: 0,
-      prices: { stl: 0, ftl: 0, time: 0 },
       selection: 'value',
+      useGateway: false,
       stlFuel: bp.performance.stlFuelCapacity,
       ftlFuel: bp.performance.ftlFuelCapacity,
     });
-    const exactDiff = Math.abs((exactT0.best?.totalHours ?? 0) - (exactT1.best?.totalHours ?? 0));
+    const fastT0 = fastNat.ok ? fastNat.evaluateShortestLeg(natFrom, natTo, t0) : { ok: false };
+    const fastT1 = fastNat.ok ? fastNat.evaluateShortestLeg(natFrom, natTo, t1) : { ok: false };
     const fastDiff = Math.abs((fastT0.hours ?? 0) - (fastT1.hours ?? 0));
-    const err0 =
-      exactT0.best?.totalHours > 0
-        ? Math.abs((fastT0.hours ?? 0) - exactT0.best.totalHours) / exactT0.best.totalHours
-        : 1;
-    const err1 =
-      exactT1.best?.totalHours > 0
-        ? Math.abs((fastT1.hours ?? 0) - exactT1.best.totalHours) / exactT1.best.totalHours
-        : 1;
+    const err0 = Math.abs((fastT0.hours ?? 0) - exactT0.best.totalHours) / exactT0.best.totalHours;
+    const err1 = Math.abs((fastT1.hours ?? 0) - exactT1.best.totalHours) / exactT1.best.totalHours;
     expect(
       failures,
       '自然跃迁跨星系段标记为时变并随出发时刻重算',
@@ -862,12 +882,38 @@ await check('快速批量求解路径：与精确公式同序同量级，且仅�
         fastT1.ok === true &&
         fastT0.timeDependent === true &&
         fastT1.timeDependent === true &&
-        (exactDiff < 1e-6 || fastDiff > 0) &&
+        exactDiff > 1e-4 &&
+        fastDiff > 0 &&
         err0 < 0.01 &&
         err1 < 0.01,
-      `td=${fastT0.timeDependent}/${fastT1.timeDependent} exactDiff=${exactDiff.toFixed(5)} fastDiff=${fastDiff.toFixed(5)} err0=${(err0 * 100).toFixed(3)}% err1=${(err1 * 100).toFixed(3)}%`,
+      `pair=${natFrom}->${natTo} td=${fastT0.timeDependent}/${fastT1.timeDependent} exactDiff=${exactDiff.toFixed(5)} fastDiff=${fastDiff.toFixed(5)} err0=${(err0 * 100).toFixed(3)}% err1=${(err1 * 100).toFixed(3)}%`,
     );
   }
+
+  // Verify null ftlFuelMaterial is reported as structured inputIncomplete instead of throwing TypeError.
+  resetEnv();
+  stub.stubSetBlueprint({
+    ...bp,
+    performance: { ...bp.performance, ftlFuelMaterial: null },
+  });
+  const nullFuelEval = await createFastFormulaHoursEvaluator({
+    ship: testShip,
+    naturalIds: [origin, stopList[0].naturalId],
+    payload: 0,
+    selection: 'value',
+    useGateway: false,
+    stlFuel: bp.performance.stlFuelCapacity,
+    ftlFuel: bp.performance.ftlFuelCapacity,
+  });
+  const nullFuelLeg = nullFuelEval.ok
+    ? nullFuelEval.evaluateShortestLeg(origin, stopList[0].naturalId, t0)
+    : nullFuelEval;
+  expect(
+    failures,
+    'ftlFuelMaterial 为 null 时返回结构化缺项而非抛错',
+    nullFuelLeg.ok === false && (nullFuelLeg.inputIncomplete?.length ?? 0) > 0,
+    `ok=${nullFuelLeg.ok} missing=${JSON.stringify(nullFuelLeg.inputIncomplete)}`,
+  );
 });
 
 console.log(

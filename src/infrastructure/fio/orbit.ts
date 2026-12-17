@@ -114,12 +114,14 @@ interface BundledStation {
   p: number;
 }
 
-// 启动时加载内置全量行星轨道、恒星质量与空间站轨道；三类资源互相隔离，任意一项失败不阻塞其余两项，
-// 且在后续 ensureOrbitData() 调用时会自动重试未成功的资源。
+// 启动时独立加载内置全量行星轨道、恒星质量与空间站轨道；三类资源互相隔离、不共用等待屏障，
+// 任意一项失败或慢速不阻塞其余两项，且在后续 ensureOrbitData() 调用时会自动重试未成功的资源。
 let planetsLoaded = false;
 let starsLoaded = false;
 let stationsLoaded = false;
-let bundledInflight: Promise<void> | undefined;
+let planetsInflight: Promise<void> | undefined;
+let starsInflight: Promise<void> | undefined;
+let stationsInflight: Promise<void> | undefined;
 
 async function loadBundledAsset<T>(url: string, label: string): Promise<T | undefined> {
   try {
@@ -134,16 +136,17 @@ async function loadBundledAsset<T>(url: string, label: string): Promise<T | unde
   }
 }
 
-async function loadBundledData(): Promise<void> {
-  const tasks: Promise<void>[] = [];
-  let changed = false;
-
-  if (!planetsLoaded) {
-    tasks.push(
-      loadBundledAsset<BundledPlanet[]>(config.url.planetsOrbit, 'planets orbit').then(list => {
+function ensurePlanetsLoaded(): Promise<void> {
+  if (planetsLoaded) {
+    return Promise.resolve();
+  }
+  if (planetsInflight === undefined) {
+    planetsInflight = loadBundledAsset<BundledPlanet[]>(config.url.planetsOrbit, 'planets orbit')
+      .then(list => {
         if (!Array.isArray(list)) {
           return;
         }
+        let changed = false;
         for (const p of list) {
           const key = p.n.toUpperCase();
           if (!planets.has(key)) {
@@ -159,15 +162,28 @@ async function loadBundledData(): Promise<void> {
           }
         }
         planetsLoaded = true;
-      }),
-    );
+        if (changed) {
+          orbitVersion.value++;
+        }
+      })
+      .finally(() => {
+        planetsInflight = undefined;
+      });
   }
-  if (!starsLoaded) {
-    tasks.push(
-      loadBundledAsset<BundledStar[]>(config.url.starMasses, 'star masses').then(list => {
+  return planetsInflight;
+}
+
+function ensureStarsLoaded(): Promise<void> {
+  if (starsLoaded) {
+    return Promise.resolve();
+  }
+  if (starsInflight === undefined) {
+    starsInflight = loadBundledAsset<BundledStar[]>(config.url.starMasses, 'star masses')
+      .then(list => {
         if (!Array.isArray(list)) {
           return;
         }
+        let changed = false;
         for (const s of list) {
           const key = s.n.toUpperCase();
           if (!stars.has(key)) {
@@ -176,59 +192,64 @@ async function loadBundledData(): Promise<void> {
           }
         }
         starsLoaded = true;
-      }),
-    );
+        if (changed) {
+          orbitVersion.value++;
+        }
+      })
+      .finally(() => {
+        starsInflight = undefined;
+      });
   }
-  if (!stationsLoaded) {
-    tasks.push(
-      loadBundledAsset<Record<string, BundledStation>>(config.url.stationData, 'station data').then(
-        map => {
-          if (map === undefined || map === null || typeof map !== 'object') {
-            return;
-          }
-          for (const [id, st] of Object.entries(map)) {
-            const key = id.toUpperCase();
-            if (!stationSystem.has(key)) {
-              stationSystem.set(key, st.s.toUpperCase());
-              changed = true;
-            }
-            if (!planets.has(key) && st.a !== undefined && st.a > 0) {
-              planets.set(key, {
-                semiMajorAxis: st.a,
-                eccentricity: st.e ?? 0,
-                inclination: st.i ?? 0,
-                rightAscension: st.o ?? 0,
-                periapsis: st.p ?? 0,
-                mass: 0,
-              });
-              changed = true;
-            }
-          }
-          stationsLoaded = true;
-        },
-      ),
-    );
-  }
-
-  await Promise.all(tasks);
-  if (changed) {
-    orbitVersion.value++;
-  }
+  return starsInflight;
 }
 
-function ensureBundledLoaded(): Promise<void> {
-  if (planetsLoaded && starsLoaded && stationsLoaded) {
+function ensureStationsLoaded(): Promise<void> {
+  if (stationsLoaded) {
     return Promise.resolve();
   }
-  if (bundledInflight === undefined) {
-    bundledInflight = loadBundledData().finally(() => {
-      bundledInflight = undefined;
-    });
+  if (stationsInflight === undefined) {
+    stationsInflight = loadBundledAsset<Record<string, BundledStation>>(
+      config.url.stationData,
+      'station data',
+    )
+      .then(map => {
+        if (map === undefined || map === null || typeof map !== 'object') {
+          return;
+        }
+        let changed = false;
+        for (const [id, st] of Object.entries(map)) {
+          const key = id.toUpperCase();
+          if (!stationSystem.has(key)) {
+            stationSystem.set(key, st.s.toUpperCase());
+            changed = true;
+          }
+          if (!planets.has(key) && st.a !== undefined && st.a > 0) {
+            planets.set(key, {
+              semiMajorAxis: st.a,
+              eccentricity: st.e ?? 0,
+              inclination: st.i ?? 0,
+              rightAscension: st.o ?? 0,
+              periapsis: st.p ?? 0,
+              mass: 0,
+            });
+            changed = true;
+          }
+        }
+        stationsLoaded = true;
+        if (changed) {
+          orbitVersion.value++;
+        }
+      })
+      .finally(() => {
+        stationsInflight = undefined;
+      });
   }
-  return bundledInflight;
+  return stationsInflight;
 }
 
-void ensureBundledLoaded();
+void ensurePlanetsLoaded();
+void ensureStarsLoaded();
+void ensureStationsLoaded();
 
 // 写入一颗天体的轨道根数（供游戏原生 DATA_DATA 被动补充内存缓存）。
 function setPlanetOrbit(
@@ -298,13 +319,19 @@ function resolveParent(naturalId: string): { id: string; isStar: boolean } | und
 }
 
 // 确保内置全量轨道数据已加载完毕；不再向任何外部 FIO 服务发起网络请求。
+// 仅在请求包含非行星 ID（空间站等）或空列表时等待空间站资源，避免无关空间站加载阻塞行星航线。
+const PLANET_NATURAL_ID_RE = /^[A-Z]{2}-\d{3}[A-Z]$/;
+
 export async function ensureOrbitData(naturalIds: string[]) {
-  await ensureBundledLoaded();
-  for (const naturalId of naturalIds) {
-    const key = naturalId.trim().toUpperCase();
-    if (key === '') {
-      continue;
-    }
+  const normalized = naturalIds.map(x => x.trim().toUpperCase()).filter(x => x !== '');
+  const needsStations =
+    normalized.length === 0 || normalized.some(id => !PLANET_NATURAL_ID_RE.test(id));
+  const waits = [ensurePlanetsLoaded(), ensureStarsLoaded()];
+  if (needsStations) {
+    waits.push(ensureStationsLoaded());
+  }
+  await Promise.all(waits);
+  for (const key of normalized) {
     const parent = resolveParent(key);
     if (parent?.isStar) {
       bodySystem.set(key, parent.id);

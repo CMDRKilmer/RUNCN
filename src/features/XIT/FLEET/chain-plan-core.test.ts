@@ -499,7 +499,7 @@ describe('XIT/FLEET/chain-plan-core', () => {
     // beats MOR->A(1h)->B(8h)->MOR(4h)=13h, proving post-filter static re-optimization ran.
     const flightTimeCosts = {
       MOR: { A: 1, B: 1, X: 9 },
-      A: { MOR: 1, B: 8, X: 1 },
+      A: { MOR: 1, B: 8, X: 9 },
       B: { MOR: 4, A: 1, X: 1 },
       X: { MOR: 1, A: 9, B: 9 },
     };
