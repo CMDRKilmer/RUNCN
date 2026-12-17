@@ -7,6 +7,7 @@ export function applyThemeAppearance(
     themeFontSize?: unknown;
     themeBorders?: unknown;
     themeIconStyle?: unknown;
+    themeTileGap?: unknown;
   },
 ) {
   // 深色标记：CSS 里共享的「染深」覆盖只认 html[data-rp-dark]。首屏与引擎都
@@ -35,5 +36,13 @@ export function applyThemeAppearance(
     root.dataset.rpIconStyle = 'solid';
   } else {
     delete root.dataset.rpIconStyle;
+  }
+
+  // 停靠窗口间距：仅紧凑 / 极窄时打标记，默认（游戏原生）不加属性。
+  const tileGap = settings?.themeTileGap;
+  if (tileGap === 'compact' || tileGap === 'tight') {
+    root.dataset.rpTileGap = tileGap;
+  } else {
+    delete root.dataset.rpTileGap;
   }
 }

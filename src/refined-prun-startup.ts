@@ -64,6 +64,7 @@ async function startup() {
               themeFontSize?: unknown;
               themeBorders?: unknown;
               themeIconStyle?: unknown;
+              themeTileGap?: unknown;
             };
           }
         ).settings

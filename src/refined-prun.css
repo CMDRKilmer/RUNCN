@@ -75,6 +75,35 @@ html[data-rp-font-size='standard'] {
   font-size: 11px !important;
 }
 
+/* 停靠窗口间距：游戏原生间距全部来自 Node__child > Tile__tile 的 margin: 6px
+   （窗间 12px、外缘 6px），TileDivider 本身 0px，仅靠 TileDivider__handle（9px）
+   承接拖拽。缩小 margin 时同步收窄 handle，避免热区伸入窗口内部遮挡边缘滚动条与按钮。 */
+html[data-rp-tile-gap='compact'] {
+  --rp-tile-margin: 2px;
+  --rp-tile-handle-size: 6px;
+  --rp-tile-handle-offset: -3px;
+}
+
+html[data-rp-tile-gap='tight'] {
+  --rp-tile-margin: 1px;
+  --rp-tile-handle-size: 4px;
+  --rp-tile-handle-offset: -2px;
+}
+
+html[data-rp-tile-gap] [class*='Node__child'] > [class*='Tile__tile'] {
+  margin: var(--rp-tile-margin) !important;
+}
+
+html[data-rp-tile-gap] [class*='TileDivider__vertical'] [class*='TileDivider__handle'] {
+  top: var(--rp-tile-handle-offset) !important;
+  height: var(--rp-tile-handle-size) !important;
+}
+
+html[data-rp-tile-gap] [class*='TileDivider__horizontal'] [class*='TileDivider__handle'] {
+  left: var(--rp-tile-handle-offset) !important;
+  width: var(--rp-tile-handle-size) !important;
+}
+
 @font-face {
   font-family: 'Font Awesome 6 Free';
   font-style: normal;

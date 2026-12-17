@@ -26,6 +26,11 @@ const iconStyles = [
   { value: 'color', label: '彩色' },
   { value: 'solid', label: '纯色' },
 ];
+const tileGaps = [
+  { value: 'default', label: '默认' },
+  { value: 'compact', label: '紧凑' },
+  { value: 'tight', label: '极窄' },
+];
 
 function pick(id: ThemeId) {
   userData.settings.theme = id;
@@ -36,6 +41,7 @@ function reset() {
   userData.settings.themeFontSize = initialUserData.settings.themeFontSize;
   userData.settings.themeBorders = initialUserData.settings.themeBorders;
   userData.settings.themeIconStyle = initialUserData.settings.themeIconStyle;
+  userData.settings.themeTileGap = initialUserData.settings.themeTileGap;
 }
 </script>
 
@@ -102,6 +108,11 @@ function reset() {
       label="图标颜色"
       tooltip="彩色：保留物料 / 建筑图标的分类色相，统一叠主题滤镜；纯色：把图标压成主题的单一实色。页面图片在两种模式下都叠主题滤镜。">
       <SelectInput v-model="userData.settings.themeIconStyle" :options="iconStyles" />
+    </Active>
+    <Active
+      label="窗口间距"
+      tooltip="调整 APEX 停靠窗口之间及外围边缘的间距：默认（窗间 12px / 外缘 6px）、紧凑（4px / 2px）、极窄（2px / 1px）。">
+      <SelectInput v-model="userData.settings.themeTileGap" :options="tileGaps" />
     </Active>
     <Commands>
       <PrunButton primary @click="reset">恢复默认</PrunButton>

@@ -119,6 +119,9 @@ export const initialUserData = deepFreeze({
     // 自定义主题下物料 / 建筑图标的配色：彩色保留分类色相并叠主题滤镜，
     // 纯色把图标压成主题的单一实色；页面图片两种模式都叠主题滤镜。
     themeIconStyle: 'color' as 'color' | 'solid',
+    // 停靠窗口间距：default 保持游戏原生（margin 6px / 窗间 12px），
+    // compact 紧凑（margin 2px / 窗间 4px），tight 极窄（margin 1px / 窗间 2px）。
+    themeTileGap: 'default' as 'default' | 'compact' | 'tight',
     // INV / SHPI 紧凑排列开关：默认原版，点击窗口右上按钮才开启，刷新后保持。
     // INV / SHPI 紧凑排列的默认值：只作为「没有单独设置过的基地 / 船只」的回退值
     // （详见下面的 invCompactScopes）。默认原版排列。
