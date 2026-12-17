@@ -141,23 +141,54 @@ function ensurePlanetsLoaded(): Promise<void> {
     return Promise.resolve();
   }
   if (planetsInflight === undefined) {
-    planetsInflight = loadBundledAsset<BundledPlanet[]>(config.url.planetsOrbit, 'planets orbit')
+    planetsInflight = loadBundledAsset<unknown>(config.url.planetsOrbit, 'planets orbit')
       .then(list => {
         if (!Array.isArray(list)) {
           return;
         }
-        let changed = false;
-        for (const p of list) {
-          const key = p.n.toUpperCase();
-          if (!planets.has(key)) {
-            planets.set(key, {
+        const parsed: { key: string; orbit: PlanetOrbit }[] = [];
+        for (const item of list) {
+          if (item === null || typeof item !== 'object') {
+            throw new Error('invalid bundled planet entry');
+          }
+          const p = item as Partial<BundledPlanet>;
+          if (
+            typeof p.n !== 'string' ||
+            p.n.trim() === '' ||
+            typeof p.a !== 'number' ||
+            !Number.isFinite(p.a) ||
+            p.a <= 0 ||
+            typeof p.e !== 'number' ||
+            !Number.isFinite(p.e) ||
+            p.e < 0 ||
+            p.e >= 1 ||
+            typeof p.i !== 'number' ||
+            !Number.isFinite(p.i) ||
+            typeof p.o !== 'number' ||
+            !Number.isFinite(p.o) ||
+            typeof p.p !== 'number' ||
+            !Number.isFinite(p.p) ||
+            typeof p.m !== 'number' ||
+            !Number.isFinite(p.m)
+          ) {
+            throw new Error('invalid bundled planet fields');
+          }
+          parsed.push({
+            key: p.n.toUpperCase(),
+            orbit: {
               semiMajorAxis: p.a,
               eccentricity: p.e,
               inclination: p.i,
               rightAscension: p.o,
               periapsis: p.p,
               mass: p.m,
-            });
+            },
+          });
+        }
+        let changed = false;
+        for (const { key, orbit } of parsed) {
+          if (!planets.has(key)) {
+            planets.set(key, orbit);
             changed = true;
           }
         }
@@ -165,6 +196,9 @@ function ensurePlanetsLoaded(): Promise<void> {
         if (changed) {
           orbitVersion.value++;
         }
+      })
+      .catch(error => {
+        console.warn('[rprun] failed to parse bundled planets orbit', error);
       })
       .finally(() => {
         planetsInflight = undefined;
@@ -178,16 +212,32 @@ function ensureStarsLoaded(): Promise<void> {
     return Promise.resolve();
   }
   if (starsInflight === undefined) {
-    starsInflight = loadBundledAsset<BundledStar[]>(config.url.starMasses, 'star masses')
+    starsInflight = loadBundledAsset<unknown>(config.url.starMasses, 'star masses')
       .then(list => {
         if (!Array.isArray(list)) {
           return;
         }
+        const parsed: { key: string; mass: number }[] = [];
+        for (const item of list) {
+          if (item === null || typeof item !== 'object') {
+            throw new Error('invalid bundled star entry');
+          }
+          const s = item as Partial<BundledStar>;
+          if (
+            typeof s.n !== 'string' ||
+            s.n.trim() === '' ||
+            typeof s.m !== 'number' ||
+            !Number.isFinite(s.m) ||
+            s.m <= 0
+          ) {
+            throw new Error('invalid bundled star fields');
+          }
+          parsed.push({ key: s.n.toUpperCase(), mass: s.m });
+        }
         let changed = false;
-        for (const s of list) {
-          const key = s.n.toUpperCase();
+        for (const { key, mass } of parsed) {
           if (!stars.has(key)) {
-            stars.set(key, { mass: s.m });
+            stars.set(key, { mass });
             changed = true;
           }
         }
@@ -195,6 +245,9 @@ function ensureStarsLoaded(): Promise<void> {
         if (changed) {
           orbitVersion.value++;
         }
+      })
+      .catch(error => {
+        console.warn('[rprun] failed to parse bundled star masses', error);
       })
       .finally(() => {
         starsInflight = undefined;
@@ -208,30 +261,60 @@ function ensureStationsLoaded(): Promise<void> {
     return Promise.resolve();
   }
   if (stationsInflight === undefined) {
-    stationsInflight = loadBundledAsset<Record<string, BundledStation>>(
-      config.url.stationData,
-      'station data',
-    )
+    stationsInflight = loadBundledAsset<unknown>(config.url.stationData, 'station data')
       .then(map => {
-        if (map === undefined || map === null || typeof map !== 'object') {
+        if (map === undefined || map === null || typeof map !== 'object' || Array.isArray(map)) {
           return;
         }
+        const parsed: { key: string; systemId: string; orbit?: PlanetOrbit }[] = [];
+        for (const [id, raw] of Object.entries(map as Record<string, unknown>)) {
+          if (raw === null || typeof raw !== 'object') {
+            throw new Error(`invalid bundled station entry: ${id}`);
+          }
+          const st = raw as Partial<BundledStation>;
+          if (typeof st.s !== 'string' || st.s.trim() === '') {
+            throw new Error(`invalid bundled station system: ${id}`);
+          }
+          let orbit: PlanetOrbit | undefined;
+          if (st.a !== undefined && st.a > 0) {
+            const e = st.e ?? 0;
+            const i = st.i ?? 0;
+            const o = st.o ?? 0;
+            const p = st.p ?? 0;
+            if (
+              !Number.isFinite(st.a) ||
+              !Number.isFinite(e) ||
+              e < 0 ||
+              e >= 1 ||
+              !Number.isFinite(i) ||
+              !Number.isFinite(o) ||
+              !Number.isFinite(p)
+            ) {
+              throw new Error(`invalid bundled station orbit: ${id}`);
+            }
+            orbit = {
+              semiMajorAxis: st.a,
+              eccentricity: e,
+              inclination: i,
+              rightAscension: o,
+              periapsis: p,
+              mass: 0,
+            };
+          }
+          parsed.push({
+            key: id.toUpperCase(),
+            systemId: st.s.toUpperCase(),
+            orbit,
+          });
+        }
         let changed = false;
-        for (const [id, st] of Object.entries(map)) {
-          const key = id.toUpperCase();
+        for (const { key, systemId, orbit } of parsed) {
           if (!stationSystem.has(key)) {
-            stationSystem.set(key, st.s.toUpperCase());
+            stationSystem.set(key, systemId);
             changed = true;
           }
-          if (!planets.has(key) && st.a !== undefined && st.a > 0) {
-            planets.set(key, {
-              semiMajorAxis: st.a,
-              eccentricity: st.e ?? 0,
-              inclination: st.i ?? 0,
-              rightAscension: st.o ?? 0,
-              periapsis: st.p ?? 0,
-              mass: 0,
-            });
+          if (orbit !== undefined && !planets.has(key)) {
+            planets.set(key, orbit);
             changed = true;
           }
         }
@@ -239,6 +322,9 @@ function ensureStationsLoaded(): Promise<void> {
         if (changed) {
           orbitVersion.value++;
         }
+      })
+      .catch(error => {
+        console.warn('[rprun] failed to parse bundled station data', error);
       })
       .finally(() => {
         stationsInflight = undefined;
