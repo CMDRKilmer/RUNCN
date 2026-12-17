@@ -2,7 +2,33 @@ import { screensStore } from '@src/infrastructure/prun-api/data/screens';
 import { refTextContent } from '@src/utils/reactive-dom';
 import { reachableAlerts } from '@src/core/alerts';
 
+// The game's AlertsHeadItem.componentDidUpdate rewrites document.title on every
+// update ("(N)  Prosperous Universe"), which would fight this feature and make
+// the tab title flicker. Swallow only those game-owned titles.
+const GAME_TITLE = /^\s*(?:\(\d+\)\s+)?Prosperous Universe\s*$/;
+
+function ignoreGameTitleWrites() {
+  const descriptor = Object.getOwnPropertyDescriptor(Document.prototype, 'title');
+  const getTitle = descriptor?.get;
+  const setTitle = descriptor?.set;
+  if (getTitle === undefined || setTitle === undefined) {
+    return;
+  }
+  Object.defineProperty(document, 'title', {
+    configurable: true,
+    enumerable: true,
+    get: () => getTitle.call(document),
+    set: (value: string) => {
+      if (GAME_TITLE.test(value)) {
+        return;
+      }
+      setTitle.call(document, value);
+    },
+  });
+}
+
 async function init() {
+  ignoreGameTitleWrites();
   const title = await $(document, 'title');
   const titleText = refTextContent(title);
   const newTitleText = computed(() => {
