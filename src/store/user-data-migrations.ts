@@ -176,6 +176,16 @@ function generateMcpTokenHex(): string {
 // 日期仅供参考，不影响迁移顺序。
 const migrations: MigrationEntry[] = [
   [
+    '17.12.2026 Add tile gap setting',
+    userData => {
+      const settings = userData.settings;
+      if (settings === undefined || settings === null) {
+        return;
+      }
+      settings.themeTileGap ??= 'default';
+    },
+  ],
+  [
     '16.12.2026 Add cloud sync settings',
     userData => {
       const settings = userData.settings;

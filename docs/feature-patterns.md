@@ -649,7 +649,10 @@ This is what made the CodeQL alerts close on `deserialize-prun-app.ts:9` and `ch
 The theme settings in `XIT SET THEME` apply across color themes. Size increases for existing text
 use `--rp-font-enlargement` (0 for 标准, 1 for 放大). Extra table separators and floating window
 outlines use `data-rp-borders` on `html`. An absent attribute follows the theme, `on` forces the
-enhancements, and `off` leaves the underlying table and window styles in effect.
+enhancements, and `off` leaves the underlying table and window styles in effect. Docked tile
+spacing uses `data-rp-tile-gap` (`compact` = 2px margin / 4px between tiles, `tight` = 1px / 2px;
+absent keeps the native 6px / 12px) on `Node__child > Tile__tile`, narrowing `TileDivider__handle`
+alongside it so resize handles do not overlap tile scrollbars or edge controls.
 
 Each feature needing CSS gets a `.module.css` alongside the `.ts`. `applyCssRule` and `C` are auto-imported.
 
