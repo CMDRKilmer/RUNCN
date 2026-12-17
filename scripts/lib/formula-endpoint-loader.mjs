@@ -9,6 +9,10 @@ const STUB = new URL('./formula-endpoint-stub.mjs', import.meta.url).href;
 const STUBBED = new Set([
   '@src/infrastructure/prun-api/data/flight-test-collector',
   '@src/infrastructure/prun-api/data/addresses',
+  '@src/infrastructure/prun-api/data/sites',
+  '@src/infrastructure/prun-api/data/stations',
+  '@src/infrastructure/prun-api/data/warehouses',
+  '@src/infrastructure/prun-api/data/ships',
   '@src/features/XIT/FTC/route-model',
   './route-model',
 ]);

@@ -8,19 +8,38 @@
 // 判缺口径：几何、环境或星图不全时**返回 inputIncomplete 而不是退化数值** ——
 // SFC 按此跳过滑块写入（宁可不动，也不写错值），FLEET 按此标缺。
 import { blueprintsStore } from '@src/infrastructure/prun-api/data/blueprints';
-import { stlFuelMassPerUnit } from '@src/core/flight/stl';
-import { FlightFuelError, FlightInputError } from '@src/infrastructure/fio/flight-formula';
+import { createFlightRouteFinder } from '@src/core/flight/route';
+import {
+  flightConditionMultiplier,
+  stlAcceleration,
+  stlFuelMassPerUnit,
+} from '@src/core/flight/stl';
+import {
+  buildGatewayLegs,
+  FlightFuelError,
+  FlightInputError,
+  selectFormulaRoute,
+  type FlightBlueprint,
+  type FlightInputs,
+  type FlightRequest,
+  type FormulaBatchShipCache,
+  type FormulaFlight,
+  type FormulaFlightPrecomputed,
+  type GatewayLeg,
+} from '@src/infrastructure/fio/flight-formula';
 import { shipsStore } from '@src/infrastructure/prun-api/data/ships';
 import { gameNow } from '@src/infrastructure/fio/orbit';
 import { sleep } from '@src/utils/sleep';
-import type {
-  FlightBlueprint,
-  FlightRequest,
-  FormulaFlight,
-} from '@src/infrastructure/fio/flight-formula';
-import { loadFormulaInputs } from './formula-inputs';
+import {
+  loadFormulaBatchInputs,
+  loadFormulaInputs,
+  pairInputsFromBatch,
+  type FormulaBatchInputs,
+} from './formula-inputs';
 import {
   calculateFormulaOptions,
+  compileFastFormulaPairEvaluator,
+  type CompiledFastFormulaPairEvaluator,
   type FormulaOption,
   type FormulaPrices,
   type FormulaSelection,
@@ -46,6 +65,9 @@ export interface FormulaPlanRequest {
   prices?: Partial<FormulaPrices>;
   // 'value' 仅用于原生 RT：按整数档在油量足够的方案中选性价比档。
   selection?: FormulaSelection;
+  // Optional preloaded batch inputs (reused across legs of a multi-stop route to avoid
+  // repeating endpoint resolution, orbit checks, and 698-star cloning per leg).
+  preloadedBatch?: FormulaBatchInputs;
 }
 
 export interface FormulaPlan {
@@ -118,17 +140,31 @@ export async function planFormulaFlight(input: FormulaPlanRequest): Promise<Form
   const ftlFuel = input.ftlFuel ?? (remaining.ftlCap > 0 ? remaining.ftlRemaining : 0);
   const ftlWeight = blueprint.performance.ftlFuelMaterial?.weight ?? 0;
   const payload = input.payload ?? payloadOf(ship, stlFuel, ftlFuel, ftlWeight);
-  let loaded;
-  try {
-    loaded = await loadFormulaInputs(from, to, input.useGateway);
-  } catch (error) {
-    return {
-      ok: false,
-      message: error instanceof Error ? error.message : String(error),
-      inputIncomplete: [error instanceof Error ? error.message : String(error)],
-      reactorRelevant: false,
-      remaining,
-    };
+  let loaded: { input: FlightInputs; origin: string; destination: string };
+  if (input.preloadedBatch !== undefined) {
+    const paired = pairInputsFromBatch(input.preloadedBatch, from, to, input.useGateway);
+    if ('error' in paired) {
+      return {
+        ok: false,
+        message: paired.error,
+        inputIncomplete: [paired.error],
+        reactorRelevant: false,
+        remaining,
+      };
+    }
+    loaded = paired;
+  } else {
+    try {
+      loaded = await loadFormulaInputs(from, to, input.useGateway);
+    } catch (error) {
+      return {
+        ok: false,
+        message: error instanceof Error ? error.message : String(error),
+        inputIncomplete: [error instanceof Error ? error.message : String(error)],
+        reactorRelevant: false,
+        remaining,
+      };
+    }
   }
   const minReactor = blueprint.performance.minReactorUsage;
   const request: FlightRequest = {
@@ -222,4 +258,467 @@ export async function planFormulaFlightForRegistration(
   }
   const rest: FormulaPlanRequest = { ...input, ship };
   return planFormulaFlight(rest);
+}
+
+export interface FastFlightHoursRequest {
+  ship: PrunApi.Ship;
+  naturalIds: readonly string[];
+  payload?: number;
+  stlFuel?: number;
+  ftlFuel?: number;
+  selection?: FormulaSelection;
+  // When undefined, automatically compares gateway-enabled vs natural FTL and returns the shorter time.
+  // When explicitly boolean, evaluates only that gateway preference (e.g. multi-ship allocation timings).
+  useGateway?: boolean;
+  // When true, caches time-dependent legs by exact departure timestamp instead of adaptive buckets.
+  exactTiming?: boolean;
+  preloadedBatch?: FormulaBatchInputs;
+}
+
+export interface FastLegHoursResult {
+  ok: boolean;
+  hours?: number;
+  timeDependent?: boolean;
+  message?: string;
+  inputIncomplete?: string[];
+  fatal?: boolean;
+}
+
+export interface FastFormulaHoursEvaluator {
+  ok: boolean;
+  message?: string;
+  inputIncomplete?: string[];
+  evaluateShortestLeg: (from: string, to: string, atMs: number) => FastLegHoursResult;
+}
+
+// Preloads blueprint, orbits, environments, stars, and gateways once, then exposes a
+// synchronous shortest-time (auto gateway vs natural) evaluator for FLEET route search.
+export async function createFastFormulaHoursEvaluator(
+  input: FastFlightHoursRequest,
+): Promise<FastFormulaHoursEvaluator> {
+  const { ship } = input;
+  const selection = input.selection ?? 'balance';
+  const blueprint = await blueprintOf(ship);
+  if (blueprint === undefined) {
+    const message = '缺少飞船蓝图数据（先在 BLU 打开蓝图列表；非本公司蓝图无法用于计算）';
+    const inputIncomplete = ['飞船蓝图'];
+    return {
+      ok: false,
+      message,
+      inputIncomplete,
+      evaluateShortestLeg: () => ({ ok: false, fatal: true, message, inputIncomplete }),
+    };
+  }
+  const remaining = shipFuelRemainingFor(ship);
+  const stlKnown = input.stlFuel !== undefined || remaining.stlCap > 0;
+  const ftlKnown = input.ftlFuel !== undefined || remaining.ftlCap > 0;
+  const stlFuel = input.stlFuel ?? (remaining.stlCap > 0 ? remaining.stlRemaining : 0);
+  const ftlFuel = input.ftlFuel ?? (remaining.ftlCap > 0 ? remaining.ftlRemaining : 0);
+  const ftlWeight = blueprint.performance.ftlFuelMaterial?.weight ?? 0;
+  const payload = input.payload ?? payloadOf(ship, stlFuel, ftlFuel, ftlWeight);
+  const minReactor = blueprint.performance.minReactorUsage;
+  const defaultFactor = Math.max(minReactor, 0.5);
+
+  const batch =
+    input.preloadedBatch ??
+    (await loadFormulaBatchInputs(input.naturalIds, input.useGateway !== false));
+  const gatewayLegs = buildGatewayLegs(blueprint, batch);
+  const noGatewayLegs: GatewayLeg[] = [];
+  const gwRouteFinder = createFlightRouteFinder(batch.stars, gatewayLegs, 'LEAST_JUMPS');
+  const natRouteFinder = createFlightRouteFinder(batch.stars, noGatewayLegs, 'LEAST_JUMPS');
+  const routeCache = new Map<string, ReturnType<typeof selectFormulaRoute> | Error>();
+  const vectorCache = new Map<string, { x: number; y: number; z: number; length: number }>();
+  const timeInvariantCache = new Map<string, number>();
+
+  // Pre-validate ship-wide constants once for the entire route search.
+  const p = blueprint.performance;
+  const engine = blueprint.selections.find(x => x.type === 'STL_ENGINE' && x.amount > 0);
+  const flow = engine?.modifiers.find(x => x.type === 'STL_USAGE')?.value;
+  const ftlFuelWeight = p.ftlFuelMaterial?.weight;
+  const ftlFuelWeightValid =
+    typeof ftlFuelWeight === 'number' && Number.isFinite(ftlFuelWeight) && ftlFuelWeight >= 0;
+  const acceleration = ftlFuelWeightValid
+    ? stlAcceleration(p, {
+        payload,
+        stlFuel,
+        ftlFuel,
+        condition: ship.condition,
+      })
+    : Number.NaN;
+  const power = blueprint.selections
+    .find(x => x.type === 'FTL_REACTOR' && x.amount > 0)
+    ?.modifiers.find(x => x.type === 'FTL_POWER')?.value;
+  const shipValid =
+    Number.isFinite(payload) &&
+    payload >= 0 &&
+    Number.isFinite(ship.condition) &&
+    ship.condition >= 0 &&
+    ship.condition <= 1 &&
+    Number.isFinite(p.storeCapacityWeight) &&
+    payload <= p.storeCapacityWeight &&
+    Number.isFinite(stlFuel) &&
+    stlFuel >= 0 &&
+    stlFuel <= p.stlFuelCapacity &&
+    Number.isFinite(ftlFuel) &&
+    ftlFuel >= 0 &&
+    ftlFuel <= p.ftlFuelCapacity &&
+    ftlFuelWeightValid &&
+    p.operatingEmptyMass > 0 &&
+    flow !== undefined &&
+    flow > 0 &&
+    Number.isFinite(acceleration) &&
+    acceleration > 0;
+  const batchCache: FormulaBatchShipCache | undefined = shipValid
+    ? {
+        flow,
+        fuelSaving: engine?.option === 'STL_ENGINE_FUEL_SAVING',
+        power,
+        acceleration,
+        condMult: flightConditionMultiplier(ship.condition),
+        surfaceCache: new Map(),
+        circularMinCache: new Map(),
+      }
+    : undefined;
+
+  type SingleModeOutcome = {
+    ok: boolean;
+    hours?: number;
+    minPossibleHours?: number;
+    usedGateway: boolean;
+    timeDependent: boolean;
+    message?: string;
+    inputIncomplete?: string[];
+  };
+  const modeInvariantCache = new Map<string, SingleModeOutcome>();
+  const modeBucketCache = new Map<string, SingleModeOutcome>();
+  const compiledPairCache = new Map<string, CompiledFastFormulaPairEvaluator | SingleModeOutcome>();
+
+  const getCompiledPair = (
+    modeKey: string,
+    from: string,
+    to: string,
+    useGateway: boolean,
+  ): CompiledFastFormulaPairEvaluator | SingleModeOutcome => {
+    const existing = compiledPairCache.get(modeKey);
+    if (existing !== undefined) {
+      return existing;
+    }
+    const paired = pairInputsFromBatch(batch, from, to, useGateway);
+    if ('error' in paired) {
+      const fail: SingleModeOutcome = {
+        ok: false,
+        usedGateway: false,
+        timeDependent: false,
+        message: paired.error,
+        inputIncomplete: [paired.error],
+      };
+      compiledPairCache.set(modeKey, fail);
+      return fail;
+    }
+    const request: FlightRequest = {
+      origin: paired.origin,
+      destination: paired.destination,
+      landing: true,
+      payload,
+      condition: ship.condition,
+      stlFuel,
+      ftlFuel,
+      fuelUsageFactor: defaultFactor,
+      reactorUsageFactor: defaultFactor,
+      preferences: { useGateways: useGateway, ftlPreference: 'LEAST_JUMPS' },
+    };
+    const [fromEp, toEp] = paired.input.orbit.endpoints;
+    const fromSys = fromEp?.systemId;
+    const toSys = toEp?.systemId;
+    let route: ReturnType<typeof selectFormulaRoute>;
+    if (fromSys !== undefined && toSys !== undefined && fromSys === toSys) {
+      route = [];
+    } else {
+      const routeKey = `${fromSys ?? ''}>${toSys ?? ''}:${useGateway ? 1 : 0}`;
+      const cachedRoute = routeCache.get(routeKey);
+      if (cachedRoute !== undefined) {
+        if (cachedRoute instanceof Error) {
+          const fail: SingleModeOutcome = {
+            ok: false,
+            usedGateway: false,
+            timeDependent: false,
+            message: cachedRoute.message,
+            inputIncomplete:
+              cachedRoute instanceof FlightInputError ? [cachedRoute.message] : undefined,
+          };
+          compiledPairCache.set(modeKey, fail);
+          return fail;
+        }
+        route = cachedRoute;
+      } else {
+        try {
+          if (fromSys === undefined || toSys === undefined) {
+            throw new FlightInputError('缺少起终点星系');
+          }
+          const found = useGateway ? gwRouteFinder(fromSys, toSys) : natRouteFinder(fromSys, toSys);
+          if (found === undefined) {
+            throw new FlightInputError('星图中没有可达航线，请刷新原生星图或检查网关连接');
+          }
+          route = found;
+          routeCache.set(routeKey, route);
+        } catch (error) {
+          const err = error instanceof Error ? error : new Error(String(error));
+          routeCache.set(routeKey, err);
+          const fail: SingleModeOutcome = {
+            ok: false,
+            usedGateway: false,
+            timeDependent: false,
+            message: err.message,
+            inputIncomplete: err instanceof FlightInputError ? [err.message] : undefined,
+          };
+          compiledPairCache.set(modeKey, fail);
+          return fail;
+        }
+      }
+    }
+
+    // Only share time-invariant data across timestamps; timestamp-dependent caches
+    // (instantaneous orbital minimums and departure distances) must not cross atTime() calls.
+    const precomputed: FormulaFlightPrecomputed = {
+      route,
+      starPositions: batch.starPositions,
+      vectorCache,
+      batchCache,
+    };
+    try {
+      const compiled = compileFastFormulaPairEvaluator(
+        request,
+        blueprint,
+        paired.input,
+        selection,
+        precomputed,
+      );
+      compiledPairCache.set(modeKey, compiled);
+      return compiled;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      let fail: SingleModeOutcome;
+      if (selection === 'value' && error instanceof FlightFuelError) {
+        fail = !stlKnown
+          ? {
+              ok: false,
+              usedGateway: false,
+              timeDependent: false,
+              message: '缺少 STL 油箱数据，无法核对出发余油。',
+              inputIncomplete: ['STL 油箱数据'],
+            }
+          : { ok: false, usedGateway: false, timeDependent: false, message };
+      } else if (error instanceof FlightInputError) {
+        fail = {
+          ok: false,
+          usedGateway: false,
+          timeDependent: false,
+          message,
+          inputIncomplete: [message],
+        };
+      } else {
+        console.error('[rprun] createFastFormulaHoursEvaluator 计算失败', error);
+        fail = {
+          ok: false,
+          usedGateway: false,
+          timeDependent: false,
+          message: `公式计算失败：${message}`,
+        };
+      }
+      compiledPairCache.set(modeKey, fail);
+      return fail;
+    }
+  };
+
+  const evalSingleMode = (
+    from: string,
+    to: string,
+    useGateway: boolean,
+    atMs: number,
+  ): SingleModeOutcome => {
+    const modeKey = `${from.trim().toUpperCase()}>${to.trim().toUpperCase()}:${useGateway ? 1 : 0}`;
+    const invHit = modeInvariantCache.get(modeKey);
+    if (invHit !== undefined) {
+      return invHit;
+    }
+    const compiled = getCompiledPair(modeKey, from, to, useGateway);
+    if (!('evaluateAt' in compiled)) {
+      modeInvariantCache.set(modeKey, compiled);
+      return compiled;
+    }
+    const bucketKey = compiled.timeDependent
+      ? input.exactTiming === true
+        ? `${modeKey}|t:${atMs}`
+        : `${modeKey}|${Math.floor(atMs / compiled.bucketMs)}`
+      : undefined;
+    if (bucketKey !== undefined) {
+      const bucketHit = modeBucketCache.get(bucketKey);
+      if (bucketHit !== undefined) {
+        return bucketHit;
+      }
+    }
+
+    try {
+      const res = compiled.evaluateAt(atMs);
+      const usedGateway = compiled.usedGateway;
+      const insufficientFuel = selection === 'value' && !res.feasible;
+      if (insufficientFuel) {
+        const unknownTanks = [
+          res.stlShortage > 0 && !stlKnown ? 'STL 油箱数据' : undefined,
+          res.ftlShortage > 0 && !ftlKnown ? 'FTL 油箱数据' : undefined,
+        ].filter((x): x is string => x !== undefined);
+        const fail: SingleModeOutcome =
+          unknownTanks.length > 0
+            ? {
+                ok: false,
+                usedGateway,
+                timeDependent: res.timeDependent,
+                message: `缺少${unknownTanks.join('、')}，无法核对出发余油。`,
+                inputIncomplete: unknownTanks,
+              }
+            : {
+                ok: false,
+                usedGateway,
+                timeDependent: res.timeDependent,
+                message: `已扫描的档位均油量不足（${[
+                  res.stlShortage > 0 ? `STL 缺 ${Math.ceil(res.stlShortage)} u` : undefined,
+                  res.ftlShortage > 0 ? `FTL 缺 ${Math.ceil(res.ftlShortage)} u` : undefined,
+                ]
+                  .filter((x): x is string => x !== undefined)
+                  .join('、')}）。`,
+              };
+        if (!res.timeDependent) {
+          modeInvariantCache.set(modeKey, fail);
+        } else if (bucketKey !== undefined) {
+          modeBucketCache.set(bucketKey, fail);
+        }
+        return fail;
+      }
+      const success: SingleModeOutcome = {
+        ok: true,
+        hours: res.totalHours,
+        minPossibleHours: res.minPossibleHours,
+        usedGateway,
+        timeDependent: res.timeDependent,
+      };
+      if (!res.timeDependent) {
+        modeInvariantCache.set(modeKey, success);
+      } else if (bucketKey !== undefined) {
+        modeBucketCache.set(bucketKey, success);
+      }
+      return success;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      // Preserve compiled time-dependence & lower bound so a transient fuel/phase failure
+      // at one departure time does not permanently exclude a time-dependent mode.
+      const td = compiled.timeDependent;
+      const minPossibleHours = compiled.minPossibleHours;
+      const usedGateway = compiled.usedGateway;
+      if (error instanceof FlightFuelError) {
+        if (selection === 'value' && !stlKnown) {
+          return {
+            ok: false,
+            usedGateway,
+            timeDependent: false,
+            message: '缺少 STL 油箱数据，无法核对出发余油。',
+            inputIncomplete: ['STL 油箱数据'],
+          };
+        }
+        return { ok: false, usedGateway, timeDependent: td, minPossibleHours, message };
+      }
+      if (error instanceof FlightInputError) {
+        return {
+          ok: false,
+          usedGateway,
+          timeDependent: false,
+          message,
+          inputIncomplete: [message],
+        };
+      }
+      console.error('[rprun] createFastFormulaHoursEvaluator 计算失败', error);
+      return {
+        ok: false,
+        usedGateway,
+        timeDependent: td,
+        minPossibleHours,
+        message: `公式计算失败：${message}`,
+      };
+    }
+  };
+
+  const evaluateShortestLeg = (from: string, to: string, atMs: number): FastLegHoursResult => {
+    const fromKey = from.trim().toUpperCase();
+    const toKey = to.trim().toUpperCase();
+    if (fromKey === toKey) {
+      return { ok: true, hours: 0, timeDependent: false };
+    }
+    const pairKey = `${fromKey}>${toKey}`;
+    const invariant = timeInvariantCache.get(pairKey);
+    if (invariant !== undefined) {
+      return { ok: true, hours: invariant, timeDependent: false };
+    }
+
+    if (input.useGateway !== undefined) {
+      const single = evalSingleMode(from, to, input.useGateway, atMs);
+      if (
+        single.ok &&
+        single.hours !== undefined &&
+        Number.isFinite(single.hours) &&
+        single.hours > 0
+      ) {
+        if (!single.timeDependent) {
+          timeInvariantCache.set(pairKey, single.hours);
+        }
+        return { ok: true, hours: single.hours, timeDependent: single.timeDependent };
+      }
+      return { ok: false, message: single.message, inputIncomplete: single.inputIncomplete };
+    }
+
+    const gw = evalSingleMode(from, to, true, atMs);
+    const gwHours =
+      gw.ok && gw.hours !== undefined && Number.isFinite(gw.hours) && gw.hours > 0
+        ? gw.hours
+        : undefined;
+
+    let nat: ReturnType<typeof evalSingleMode> | undefined;
+    let natHours: number | undefined;
+    if (gwHours === undefined || gw.usedGateway) {
+      nat = evalSingleMode(from, to, false, atMs);
+      if (nat.ok && nat.hours !== undefined && Number.isFinite(nat.hours) && nat.hours > 0) {
+        natHours = nat.hours;
+      }
+    }
+
+    const bestHours =
+      gwHours !== undefined && natHours !== undefined
+        ? Math.min(gwHours, natHours)
+        : (gwHours ?? natHours);
+    if (bestHours !== undefined) {
+      // If time-invariant natural FTL already beats the gateway route's irreducible fixed floor,
+      // gateway can never win at any orbital phase, so cache the pair permanently.
+      const natStrictlyDominatesGw =
+        natHours !== undefined &&
+        nat !== undefined &&
+        !nat.timeDependent &&
+        gw.minPossibleHours !== undefined &&
+        natHours <= gw.minPossibleHours;
+      // Preserve time-dependence even if one mode failed at this timestamp (e.g. tight STL budget),
+      // since a time-dependent mode may become feasible and faster at another orbital phase.
+      const timeDependent =
+        !natStrictlyDominatesGw && (gw.timeDependent || (nat !== undefined && nat.timeDependent));
+      if (!timeDependent) {
+        timeInvariantCache.set(pairKey, bestHours);
+      }
+      return { ok: true, hours: bestHours, timeDependent };
+    }
+
+    const source = nat ?? gw;
+    return {
+      ok: false,
+      message: source.message ?? gw.message,
+      inputIncomplete: source.inputIncomplete ?? gw.inputIncomplete,
+    };
+  };
+
+  return { ok: true, evaluateShortestLeg };
 }

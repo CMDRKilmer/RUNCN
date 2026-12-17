@@ -18,6 +18,7 @@ const adapters = new Set([
   '@src/infrastructure/prun-api/data/storage',
   '@src/infrastructure/prun-api/data/cxob',
   '@src/infrastructure/prun-api/data/ships',
+  '@src/infrastructure/prun-api/data/blueprints',
   '@src/infrastructure/prun-api/data/flights',
   '@src/infrastructure/prun-api/data/stations',
   '@src/infrastructure/prun-api/data/stars',

@@ -36,6 +36,7 @@ const STUBBED = new Set([
   '@src/infrastructure/fio/orbit',
   '@src/infrastructure/prun-api/data/ships',
   '@src/infrastructure/prun-api/data/blueprints',
+  '@src/infrastructure/prun-api/data/stars',
   '@src/features/XIT/FTC/ship-fuel',
   '@src/features/XIT/FTC/formula-inputs',
   '@src/utils/sleep',

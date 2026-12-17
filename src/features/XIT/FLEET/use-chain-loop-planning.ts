@@ -1,12 +1,15 @@
 // 原生 RT 循环执行的单船规划（XIT FLEET）。与多船时间均衡的 use-chain-planning 分离：
 // 配货天数按整趟飞行时长向上取整。跨到另一档时用新货量重新估时。
 import { ref, watch, onScopeDispose } from 'vue';
-import { collectChainPlanningSnapshot, loopBurnBill } from './chain-data';
+import { collectChainPlanningSnapshot, collectSupplyChainEdges, loopBurnBill } from './chain-data';
 import { computeChainPlan, type ChainPlanningSnapshot } from './chain-plan-core';
 import {
   estimateChainFlightTimes,
+  findOptimalFlightTimeOrder,
   type ChainFlightEstimate,
   type ChainFlightTimeInput,
+  type OptimalFlightTimeOrderInput,
+  type OptimalFlightTimeOrderResult,
 } from './chain-flight-time';
 import { legLoadWeight } from './native-route-plan';
 import {
@@ -16,7 +19,7 @@ import {
   MIN_LOOP_SUPPLY_DAYS,
 } from './native-route-loop';
 import { shipChainCapacity, shipOriginNaturalId } from './chain-allocation';
-import { orderWaypointsByDistance } from './chain-waypoint-order';
+import { orderWaypointsByDistance, orderWaypointsByFlightTime } from './chain-waypoint-order';
 import type {
   ChainPlannerBase,
   ChainPlan,
@@ -24,9 +27,11 @@ import type {
   ChainWaypointSortMode,
 } from './chain-types';
 import type { DispatchShip } from './utils';
-import { gameNow } from '@src/infrastructure/fio/orbit';
+import { gameNow, orbitVersion } from '@src/infrastructure/fio/orbit';
 import { routesStore } from '@src/infrastructure/fio/routes';
-import { starsStore } from '@src/infrastructure/prun-api/data/stars';
+import { starsStore, starsVersion } from '@src/infrastructure/prun-api/data/stars';
+import { blueprintsStore } from '@src/infrastructure/prun-api/data/blueprints';
+import { comparePlanets } from '@src/core/game-lookups';
 import { fixed0, fixed02 } from '@src/utils/format';
 
 export interface LoopPlanInput {
@@ -36,6 +41,7 @@ export interface LoopPlanInput {
   manualBaseOrder?: boolean;
   waypointSortMode?: ChainWaypointSortMode;
   capacity: ChainCapacity;
+  signal?: AbortSignal;
 }
 
 export interface LoopPlanResult {
@@ -85,6 +91,9 @@ function validateLoopTransfers(plan: ChainPlan, snapshot: ChainPlanningSnapshot)
 export async function computeLoopPlan(
   input: LoopPlanInput,
   estimate: (i: ChainFlightTimeInput) => Promise<ChainFlightEstimate> = estimateChainFlightTimes,
+  solveFlightOrder: (
+    i: OptimalFlightTimeOrderInput,
+  ) => Promise<OptimalFlightTimeOrderResult> = findOptimalFlightTimeOrder,
 ): Promise<LoopPlanResult> {
   const pre = loopEligibility({
     shipCount: 1,
@@ -97,12 +106,47 @@ export async function computeLoopPlan(
   }
   const startAtMs = gameNow();
   const ship = { ...input.ship };
+  let flightTimeOrder: string[] | undefined;
+  let flightTimeCosts: Record<string, Record<string, number>> | undefined;
+  if (
+    !input.manualBaseOrder &&
+    input.waypointSortMode === 'flight-time' &&
+    input.bases.length > 1
+  ) {
+    // Native RT loop estimation & execution always use useGateways: true, so lock sorting to
+    // the same routing mode for consistent stop order, cycle duration, and executed waypoints.
+    const solved = await solveFlightOrder({
+      ship,
+      origin: input.origin,
+      stops: input.bases.map(b => ({ naturalId: b.naturalId })),
+      edges: collectSupplyChainEdges(input.bases, true),
+      comparePlanets,
+      startAtMs,
+      nativeRoute: true,
+      useGateway: true,
+      cacheVersion: `${routesStore.version}|${starsVersion.value}|${orbitVersion.value}`,
+      signal: input.signal,
+    });
+    if (!solved.ok || solved.order.length !== input.bases.length) {
+      return {
+        ok: false,
+        reasons: [
+          '无法估算最短飞行时间路径。',
+          ...(solved.error !== undefined ? [solved.error] : []),
+        ],
+      };
+    }
+    flightTimeOrder = solved.order;
+    flightTimeCosts = solved.hours;
+  }
   const snapshot = collectChainPlanningSnapshot({
     originNaturalId: input.origin,
     capacity: input.capacity,
     bases: input.bases,
     manualBaseOrder: input.manualBaseOrder,
     waypointSortMode: input.waypointSortMode,
+    flightTimeOrder,
+    flightTimeCosts,
     loop: true,
   });
   if (snapshot === undefined) {
@@ -110,6 +154,10 @@ export async function computeLoopPlan(
   }
   let days = MIN_LOOP_SUPPLY_DAYS;
   const triedDays = new Set<number>();
+  const resolvedActiveOrders = new Map<
+    string,
+    { order: string[]; hours: Record<string, Record<string, number>> }
+  >();
   let previousTiming: LoopPlanResult['previousTiming'];
   while (triedDays.size < MAX_ESTIMATES && !triedDays.has(days)) {
     triedDays.add(days);
@@ -117,9 +165,82 @@ export async function computeLoopPlan(
       ...snapshot,
       bases: snapshot.bases.map(base => ({ ...base, days, bill: loopBurnBill(base.burn, days) })),
     };
-    const plan = computeChainPlan(cargoSnapshot, fixed0);
+    let plan = computeChainPlan(cargoSnapshot, fixed0);
     if (plan === undefined) {
       return { ok: false, reasons: ['无法生成环线计划。'] };
+    }
+    // If no-op stops were filtered out in flight-time mode, re-solve the time-dependent order
+    // over only the remaining active stops so dropped bases do not skew departure timestamps.
+    if (
+      !input.manualBaseOrder &&
+      input.waypointSortMode === 'flight-time' &&
+      (plan.filteredStops?.length ?? 0) > 0 &&
+      plan.stops.length > 1
+    ) {
+      const activeIdSet = new Set(plan.stops.map(s => s.naturalId));
+      const activeKey = [...activeIdSet].sort().join('|');
+      let reordered = resolvedActiveOrders.get(activeKey);
+      if (reordered === undefined) {
+        const activeBases = input.bases.filter(b => activeIdSet.has(b.naturalId));
+        const res = await solveFlightOrder({
+          ship,
+          origin: input.origin,
+          stops: activeBases.map(b => ({ naturalId: b.naturalId })),
+          edges: collectSupplyChainEdges(activeBases, true),
+          comparePlanets,
+          startAtMs,
+          nativeRoute: true,
+          useGateway: true,
+          cacheVersion: `${routesStore.version}|${starsVersion.value}|${orbitVersion.value}`,
+          signal: input.signal,
+        });
+        if (res.ok && res.order.length === activeBases.length) {
+          reordered = { order: res.order, hours: res.hours };
+          resolvedActiveOrders.set(activeKey, reordered);
+        }
+      }
+      if (reordered !== undefined) {
+        const droppedIdSet = new Set((plan.filteredStops ?? []).map(s => s.naturalId));
+        const activeConsumers = new Map<string, string[]>();
+        for (const [ticker, ids] of cargoSnapshot.consumers) {
+          const kept = ids.filter(id => !droppedIdSet.has(id));
+          if (kept.length > 0) {
+            activeConsumers.set(ticker, kept);
+          }
+        }
+        const refinedPlan = computeChainPlan(
+          {
+            ...cargoSnapshot,
+            bases: cargoSnapshot.bases.filter(b => activeIdSet.has(b.naturalId)),
+            consumers: activeConsumers,
+            planetRanks: Object.fromEntries(
+              Object.entries(cargoSnapshot.planetRanks).filter(([id]) => activeIdSet.has(id)),
+            ),
+            baseSystems:
+              cargoSnapshot.baseSystems === undefined
+                ? undefined
+                : Object.fromEntries(
+                    Object.entries(cargoSnapshot.baseSystems).filter(([id]) => activeIdSet.has(id)),
+                  ),
+            flightTimeOrder: reordered.order,
+            flightTimeCosts: reordered.hours,
+          },
+          fixed0,
+        );
+        if (refinedPlan !== undefined) {
+          const mergedFiltered = [...(plan.filteredStops ?? [])];
+          const seenFiltered = new Set(mergedFiltered.map(x => x.naturalId));
+          for (const extra of refinedPlan.filteredStops ?? []) {
+            if (!seenFiltered.has(extra.naturalId)) {
+              mergedFiltered.push(extra);
+              seenFiltered.add(extra.naturalId);
+            }
+          }
+          refinedPlan.filteredStops = mergedFiltered;
+          refinedPlan.fullLoadUsableDays = plan.fullLoadUsableDays;
+          plan = refinedPlan;
+        }
+      }
     }
     if (plan.overCapacity) {
       return {
@@ -137,12 +258,41 @@ export async function computeLoopPlan(
       : snapshot.bases.filter(base => base.naturalId !== input.origin);
     const stops = plannedStops.map(({ naturalId, planetName }) => ({ naturalId, planetName }));
     if (!hasCargoStops) {
-      if (!snapshot.manualBaseOrder && snapshot.waypointSortMode === 'distance') {
+      if (
+        !snapshot.manualBaseOrder &&
+        snapshot.waypointSortMode === 'flight-time' &&
+        snapshot.flightTimeOrder !== undefined &&
+        snapshot.flightTimeOrder.length > 0
+      ) {
+        const pos = new Map(snapshot.flightTimeOrder.map((id, i) => [id, i] as const));
+        stops.sort(
+          (a, b) => (pos.get(a.naturalId) ?? stops.length) - (pos.get(b.naturalId) ?? stops.length),
+        );
+      } else if (
+        !snapshot.manualBaseOrder &&
+        snapshot.waypointSortMode === 'flight-time' &&
+        snapshot.flightTimeCosts !== undefined &&
+        Object.keys(snapshot.flightTimeCosts).length > 0
+      ) {
+        const ordered = orderWaypointsByFlightTime({
+          ids: stops.map(x => x.naturalId),
+          originNaturalId: input.origin,
+          legHours: snapshot.flightTimeCosts,
+          edges: [],
+          comparePlanets: (a, b) => snapshot.planetRanks[a]! - snapshot.planetRanks[b]!,
+        });
+        const pos = new Map(ordered.map((id, i) => [id, i] as const));
+        stops.sort(
+          (a, b) => (pos.get(a.naturalId) ?? stops.length) - (pos.get(b.naturalId) ?? stops.length),
+        );
+      } else if (!snapshot.manualBaseOrder && snapshot.waypointSortMode === 'distance') {
         const ordered = orderWaypointsByDistance({
           ids: stops.map(x => x.naturalId),
+          originNaturalId: snapshot.originNaturalId,
           originSystem: snapshot.originSystem,
           baseSystems: snapshot.baseSystems ?? {},
           routeCosts: snapshot.routeCosts ?? {},
+          bodyPositions: snapshot.bodyPositions,
           edges: [],
           comparePlanets: (a, b) => snapshot.planetRanks[a]! - snapshot.planetRanks[b]!,
         });
@@ -210,8 +360,11 @@ export function useChainLoopPlanning(input: {
   // 循环为什么没结果（资格/缺载重/估时抛错）：界面横幅要能说清楚，不能留空条。
   const error = ref<string>();
   let token = 0;
+  let abortController: AbortController | undefined;
   async function recompute() {
     const current = ++token;
+    abortController?.abort();
+    abortController = undefined;
     const ship = input.ship();
     const bases = input.bases();
     if (!input.enabled() || ship === undefined || bases.length === 0) {
@@ -227,6 +380,8 @@ export function useChainLoopPlanning(input: {
       computing.value = false;
       return;
     }
+    const controller = new AbortController();
+    abortController = controller;
     error.value = undefined;
     computing.value = true;
     try {
@@ -237,6 +392,7 @@ export function useChainLoopPlanning(input: {
         manualBaseOrder: input.manualBaseOrder?.(),
         waypointSortMode: input.waypointSortMode?.(),
         capacity,
+        signal: controller.signal,
       });
       if (current === token) {
         result.value = next;
@@ -263,14 +419,31 @@ export function useChainLoopPlanning(input: {
       () => input.bases(),
       () => input.manualBaseOrder?.(),
       () => input.waypointSortMode?.(),
-      () => (input.waypointSortMode?.() === 'distance' ? starsStore.all.value : undefined),
-      () => (input.waypointSortMode?.() === 'distance' ? routesStore.version : undefined),
+      () => {
+        const mode = input.waypointSortMode?.();
+        return mode === 'distance' || mode === 'flight-time'
+          ? `${starsStore.all.value?.length ?? 0}|${starsVersion.value}|${orbitVersion.value}`
+          : undefined;
+      },
+      () => {
+        const mode = input.waypointSortMode?.();
+        return mode === 'distance' || mode === 'flight-time' ? routesStore.version : undefined;
+      },
+      () => {
+        if (input.waypointSortMode?.() !== 'flight-time') {
+          return undefined;
+        }
+        const bp = input.ship()?.ship.blueprintNaturalId;
+        return bp ? blueprintsStore.getByNaturalId(bp) !== undefined : false;
+      },
     ],
     () => void recompute(),
     { immediate: true },
   );
   onScopeDispose(() => {
     token++;
+    abortController?.abort();
+    abortController = undefined;
   });
   return { result, computing, error, recompute };
 }

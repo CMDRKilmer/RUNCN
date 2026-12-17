@@ -1,12 +1,65 @@
 import type { ChainFlow, RouteLegCost } from './chain-types';
 
+export interface BodyPosition3D {
+  x: number;
+  y: number;
+  z: number;
+}
+
 export interface DistanceOrderInput {
   ids: readonly string[];
+  originNaturalId?: string;
   originSystem?: string;
   baseSystems: Readonly<Record<string, string>>;
   routeCosts: Readonly<Record<string, Readonly<Record<string, RouteLegCost>>>>;
+  // Optional current orbital positions (km) for intra-system distance optimization.
+  bodyPositions?: Readonly<Record<string, BodyPosition3D>>;
   edges: readonly Pick<ChainFlow, 'from' | 'to'>[];
   comparePlanets: (a: string, b: string) => number;
+}
+
+export interface FlightTimeOrderInput {
+  ids: readonly string[];
+  originNaturalId?: string;
+  legHours: Readonly<Record<string, Readonly<Record<string, number>>>>;
+  edges: readonly Pick<ChainFlow, 'from' | 'to'>[];
+  comparePlanets: (a: string, b: string) => number;
+}
+
+export interface TimeDependentLegResult {
+  hours?: number;
+  fatal?: boolean;
+}
+
+export interface TimeDependentOrderInput {
+  ids: readonly string[];
+  originNaturalId: string;
+  startAtMs: number;
+  edges: readonly Pick<ChainFlow, 'from' | 'to'>[];
+  comparePlanets: (a: string, b: string) => number;
+  evaluateLeg: (
+    from: string,
+    to: string,
+    departAtMs: number,
+  ) => TimeDependentLegResult | Promise<TimeDependentLegResult>;
+  signal?: AbortSignal;
+}
+
+export interface SyncTimeDependentOrderInput {
+  ids: readonly string[];
+  originNaturalId: string;
+  startAtMs: number;
+  edges: readonly Pick<ChainFlow, 'from' | 'to'>[];
+  comparePlanets: (a: string, b: string) => number;
+  evaluateLeg: (from: string, to: string, departAtMs: number) => TimeDependentLegResult;
+  signal?: AbortSignal;
+}
+
+export interface TimeDependentOrderResult {
+  ok: boolean;
+  order: string[];
+  totalHours: number;
+  staticLegHours: Record<string, Record<string, number>>;
 }
 
 interface IntegerLegCost {
@@ -16,6 +69,8 @@ interface IntegerLegCost {
 }
 
 const EXACT_SYSTEM_LIMIT = 12;
+export const TD_EXACT_DFS_LIMIT = 5;
+const TD_LOCAL_SEARCH_MAX_PASSES = 2;
 
 export function topologicalOrder(
   ids: readonly string[],
@@ -64,6 +119,17 @@ export function topologicalOrder(
     }
   }
   return { order, hasCycle };
+}
+
+function toIntegerHoursCost(hours: number | undefined): IntegerLegCost {
+  if (hours === undefined || !Number.isFinite(hours) || hours < 0) {
+    return { unreachable: 1, hops: 0, distanceMpc: 0 };
+  }
+  return {
+    unreachable: 0,
+    hops: 0,
+    distanceMpc: Math.round(hours * 3600),
+  };
 }
 
 function toIntegerCost(cost: RouteLegCost | undefined): IntegerLegCost {
@@ -323,6 +389,24 @@ function solveHeuristicTour(
         }
       }
     }
+    // Single-node relocate handles directed/asymmetric leg durations without reversing subpaths.
+    for (let i = 0; i < k; i++) {
+      const node = tour[i]!;
+      const without = [...tour.slice(0, i), ...tour.slice(i + 1)];
+      for (let j = 0; j < k; j++) {
+        if (j === i) {
+          continue;
+        }
+        const candidate = [...without.slice(0, j), node, ...without.slice(j)];
+        const candidateEval = evaluateTour(candidate, fromOrigin, toOrigin, matrix, crossWeights);
+        if (isBetterTour(candidate, candidateEval, tour, currentEval)) {
+          tour.splice(0, k, ...candidate);
+          currentEval = candidateEval;
+          improved = true;
+          break;
+        }
+      }
+    }
   }
 
   const reversed = [...tour].reverse();
@@ -333,11 +417,86 @@ function solveHeuristicTour(
   return tour;
 }
 
+function orderIntraSystemCluster(
+  members: readonly string[],
+  anchorOriginId: string | undefined,
+  bodyPositions: Readonly<Record<string, BodyPosition3D>> | undefined,
+  edges: readonly Pick<ChainFlow, 'from' | 'to'>[],
+  comparePlanets: (a: string, b: string) => number,
+): string[] {
+  if (members.length <= 1 || bodyPositions === undefined) {
+    return topologicalOrder(members, edges, comparePlanets).order;
+  }
+  const posOf = (id: string) => bodyPositions[id.toUpperCase()] ?? bodyPositions[id];
+  if (!members.every(id => posOf(id) !== undefined)) {
+    return topologicalOrder(members, edges, comparePlanets).order;
+  }
+  const anchorPos = anchorOriginId !== undefined ? posOf(anchorOriginId) : undefined;
+  const zeroCost: IntegerLegCost = { unreachable: 0, hops: 0, distanceMpc: 0 };
+  const distCost = (
+    a: BodyPosition3D | undefined,
+    b: BodyPosition3D | undefined,
+  ): IntegerLegCost => {
+    if (a === undefined || b === undefined) {
+      return zeroCost;
+    }
+    const km = Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z);
+    if (!Number.isFinite(km)) {
+      return { unreachable: 1, hops: 0, distanceMpc: 0 };
+    }
+    return { unreachable: 0, hops: 0, distanceMpc: Math.round(km) };
+  };
+
+  // Pre-sort members by distance from anchor (if present) then planet order.
+  const orderedMembers = [...members].sort((a, b) => {
+    if (anchorPos !== undefined) {
+      const cmp = compareCost(distCost(anchorPos, posOf(a)), distCost(anchorPos, posOf(b)));
+      if (cmp !== 0) {
+        return cmp;
+      }
+    }
+    return comparePlanets(a, b);
+  });
+
+  const k = orderedMembers.length;
+  const idxMap = new Map(orderedMembers.map((id, i) => [id, i] as const));
+  const fromOrigin = orderedMembers.map(id => distCost(anchorPos, posOf(id)));
+  const toOrigin = orderedMembers.map(id => distCost(posOf(id), anchorPos));
+  const matrix = orderedMembers.map(a => orderedMembers.map(b => distCost(posOf(a), posOf(b))));
+  const intraWeights = Array.from({ length: k }, () => new Array<number>(k).fill(0));
+  for (const edge of edges) {
+    if (edge.from === edge.to) {
+      continue;
+    }
+    const fi = idxMap.get(edge.from);
+    const ti = idxMap.get(edge.to);
+    if (fi !== undefined && ti !== undefined) {
+      intraWeights[fi]![ti] = intraWeights[fi]![ti]! + 1;
+    }
+  }
+
+  const tour =
+    k <= EXACT_SYSTEM_LIMIT
+      ? solveExactTour(k, fromOrigin, toOrigin, matrix, intraWeights)
+      : solveHeuristicTour(k, fromOrigin, toOrigin, matrix, intraWeights);
+  return tour.map(idx => orderedMembers[idx]!);
+}
+
 // Orders waypoints to minimize closed-loop travel cost (origin -> stops -> origin).
-// Bases in the same star system stay grouped and follow intra-system chain order.
+// Bases in the same star system stay grouped and optimize intra-system orbital distance when known
+// (falling back to intra-system chain order when positions are absent or tied).
 // Equal-distance tours break ties by maximizing forward chain edges, then closer first stop.
 export function orderWaypointsByDistance(input: DistanceOrderInput): string[] {
-  const { ids, originSystem, baseSystems, routeCosts, edges, comparePlanets } = input;
+  const {
+    ids,
+    originNaturalId,
+    originSystem,
+    baseSystems,
+    routeCosts,
+    bodyPositions,
+    edges,
+    comparePlanets,
+  } = input;
   if (ids.length <= 1) {
     return [...ids];
   }
@@ -360,10 +519,15 @@ export function orderWaypointsByDistance(input: DistanceOrderInput): string[] {
     return orderedUnknown;
   }
 
-  // Sort bases within each system by intra-system chain order.
+  // Order bases within each system by current orbital distance when positions are available,
+  // breaking ties (and falling back when positions are absent) by intra-system chain order.
   const clusterBases = new Map<string, string[]>();
   for (const [sys, members] of bySystem) {
-    clusterBases.set(sys, topologicalOrder(members, edges, comparePlanets).order);
+    const anchor = sys === originSystem ? originNaturalId : undefined;
+    clusterBases.set(
+      sys,
+      orderIntraSystemCluster(members, anchor, bodyPositions, edges, comparePlanets),
+    );
   }
 
   const zeroCost: IntegerLegCost = { unreachable: 0, hops: 0, distanceMpc: 0 };
@@ -426,4 +590,895 @@ export function orderWaypointsByDistance(input: DistanceOrderInput): string[] {
   }
   result.push(...orderedUnknown);
   return result;
+}
+
+// Orders waypoints to minimize directed closed-loop flight time (origin -> stops -> origin).
+// Evaluates individual bases directly (including intra-system STL legs and asymmetric durations).
+// Equal-time tours break ties by maximizing forward chain edges, then faster first stop.
+export function orderWaypointsByFlightTime(input: FlightTimeOrderInput): string[] {
+  const { ids, originNaturalId, legHours, edges, comparePlanets } = input;
+  if (ids.length <= 1) {
+    return [...ids];
+  }
+
+  const zeroCost: IntegerLegCost = { unreachable: 0, hops: 0, distanceMpc: 0 };
+  const originKey =
+    originNaturalId !== undefined && originNaturalId.trim() !== ''
+      ? originNaturalId.trim().toUpperCase()
+      : undefined;
+  const legCost = (a: string | undefined, b: string | undefined): IntegerLegCost => {
+    if (a === undefined || b === undefined) {
+      return zeroCost;
+    }
+    const ka = a.toUpperCase();
+    const kb = b.toUpperCase();
+    if (ka === kb) {
+      return zeroCost;
+    }
+    return toIntegerHoursCost(legHours[ka]?.[kb]);
+  };
+
+  // Pre-sort by flight time from origin then planet order so lower indices prefer faster first stops.
+  const orderedIds = [...ids].sort((a, b) => {
+    if (originKey !== undefined) {
+      const cmp = compareCost(legCost(originKey, a), legCost(originKey, b));
+      if (cmp !== 0) {
+        return cmp;
+      }
+    }
+    return comparePlanets(a, b);
+  });
+
+  const k = orderedIds.length;
+  const idIndex = new Map(orderedIds.map((id, i) => [id, i] as const));
+  const fromOrigin = orderedIds.map(id => legCost(originKey, id));
+  const toOrigin = orderedIds.map(id => legCost(id, originKey));
+  const matrix = orderedIds.map(from => orderedIds.map(to => legCost(from, to)));
+  const edgeWeights = Array.from({ length: k }, () => new Array<number>(k).fill(0));
+  for (const edge of edges) {
+    if (edge.from === edge.to) {
+      continue;
+    }
+    const fi = idIndex.get(edge.from);
+    const ti = idIndex.get(edge.to);
+    if (fi !== undefined && ti !== undefined) {
+      edgeWeights[fi]![ti] = edgeWeights[fi]![ti]! + 1;
+    }
+  }
+
+  const tour =
+    k <= EXACT_SYSTEM_LIMIT
+      ? solveExactTour(k, fromOrigin, toOrigin, matrix, edgeWeights)
+      : solveHeuristicTour(k, fromOrigin, toOrigin, matrix, edgeWeights);
+
+  return tour.map(idx => orderedIds[idx]!);
+}
+
+interface TdTourEval {
+  order: number[];
+  unreachable: number;
+  totalHours: number;
+  satisfied: number;
+  firstLegHours: number;
+}
+
+function isBetterTdTour(a: TdTourEval, b: TdTourEval): boolean {
+  if (a.unreachable !== b.unreachable) {
+    return a.unreachable < b.unreachable;
+  }
+  const secA = Math.round(a.totalHours * 3600);
+  const secB = Math.round(b.totalHours * 3600);
+  if (secA !== secB) {
+    return secA < secB;
+  }
+  if (a.satisfied !== b.satisfied) {
+    return a.satisfied > b.satisfied;
+  }
+  const firstA = Math.round(a.firstLegHours * 3600);
+  const firstB = Math.round(b.firstLegHours * 3600);
+  if (firstA !== firstB) {
+    return firstA < firstB;
+  }
+  return compareLex(a.order, b.order) < 0;
+}
+
+// Time-dependent shortest-time closed-loop optimizer (accounts for moving planets along orbits).
+// Advances departure timestamp `departAtMs` leg-by-leg as the ship progresses through the route:
+// - k <= 5: exact prefix-tree DFS with branch-and-bound pruning (handles non-FIFO orbital motion).
+// - k >= 6: static-TSP + time-dependent nearest-neighbor seeds refined by time-dependent local search.
+export async function solveTimeDependentFlightOrder(
+  input: TimeDependentOrderInput,
+): Promise<TimeDependentOrderResult> {
+  const { ids, originNaturalId, startAtMs, edges, comparePlanets, evaluateLeg, signal } = input;
+  const staticLegHours: Record<string, Record<string, number>> = {};
+  if (ids.length === 0) {
+    return { ok: true, order: [], totalHours: 0, staticLegHours };
+  }
+
+  const sortedIds = [...ids].sort(comparePlanets);
+  const k = sortedIds.length;
+  const idIndex = new Map(sortedIds.map((id, i) => [id, i] as const));
+  const edgeWeights = Array.from({ length: k }, () => new Array<number>(k).fill(0));
+  for (const edge of edges) {
+    if (edge.from === edge.to) {
+      continue;
+    }
+    const fi = idIndex.get(edge.from);
+    const ti = idIndex.get(edge.to);
+    if (fi !== undefined && ti !== undefined) {
+      edgeWeights[fi]![ti] = edgeWeights[fi]![ti]! + 1;
+    }
+  }
+
+  const countSatisfied = (order: readonly number[]) => {
+    let sat = 0;
+    for (let i = 0; i < order.length; i++) {
+      const row = edgeWeights[order[i]!]!;
+      for (let j = i + 1; j < order.length; j++) {
+        sat += row[order[j]!]!;
+      }
+    }
+    return sat;
+  };
+
+  let aborted = false;
+  const recordStatic = (from: string, to: string, hours: number) => {
+    const fk = from.toUpperCase();
+    const tk = to.toUpperCase();
+    let row = staticLegHours[fk];
+    if (row === undefined) {
+      row = {};
+      staticLegHours[fk] = row;
+    }
+    row[tk] = hours;
+  };
+
+  const evalHours = async (
+    from: string,
+    to: string,
+    departAtMs: number,
+  ): Promise<number | undefined> => {
+    if (aborted || signal?.aborted) {
+      aborted = true;
+      return undefined;
+    }
+    if (from.toUpperCase() === to.toUpperCase()) {
+      return 0;
+    }
+    const raw = evaluateLeg(from, to, departAtMs);
+    const res = raw instanceof Promise ? await raw : raw;
+    if (signal?.aborted || res.fatal === true) {
+      aborted = true;
+      return undefined;
+    }
+    const valid =
+      res.hours !== undefined && Number.isFinite(res.hours) && res.hours >= 0
+        ? res.hours
+        : undefined;
+    if (valid !== undefined && departAtMs === startAtMs) {
+      recordStatic(from, to, valid);
+    }
+    return valid;
+  };
+
+  const evaluateTour = async (
+    order: readonly number[],
+    bound?: TdTourEval,
+  ): Promise<TdTourEval | undefined> => {
+    let elapsed = 0;
+    let unreachable = 0;
+    let firstLegHours = 0;
+    let prev = originNaturalId;
+    const boundSec = bound !== undefined ? Math.round(bound.totalHours * 3600) : Infinity;
+    for (let i = 0; i < order.length; i++) {
+      const next = sortedIds[order[i]!]!;
+      const h = await evalHours(prev, next, startAtMs + elapsed * 3600000);
+      if (aborted) {
+        return undefined;
+      }
+      if (h === undefined) {
+        unreachable++;
+        if (i === 0) {
+          firstLegHours = Number.MAX_SAFE_INTEGER / 3600;
+        }
+      } else {
+        if (i === 0) {
+          firstLegHours = h;
+        }
+        elapsed += h;
+      }
+      if (
+        bound !== undefined &&
+        (unreachable > bound.unreachable ||
+          (unreachable === bound.unreachable && Math.round(elapsed * 3600) > boundSec))
+      ) {
+        return undefined;
+      }
+      prev = next;
+    }
+    const ret = await evalHours(prev, originNaturalId, startAtMs + elapsed * 3600000);
+    if (aborted) {
+      return undefined;
+    }
+    if (ret === undefined) {
+      unreachable++;
+    } else {
+      elapsed += ret;
+    }
+    return {
+      order: [...order],
+      unreachable,
+      totalHours: elapsed,
+      satisfied: countSatisfied(order),
+      firstLegHours,
+    };
+  };
+
+  if (k === 1) {
+    const single = await evaluateTour([0]);
+    if (aborted || single === undefined) {
+      return { ok: false, order: sortedIds, totalHours: 0, staticLegHours };
+    }
+    return {
+      ok: single.unreachable === 0,
+      order: sortedIds,
+      totalHours: single.totalHours,
+      staticLegHours,
+    };
+  }
+
+  let best: TdTourEval | undefined;
+  const consider = (candidate: TdTourEval) => {
+    if (best === undefined || isBetterTdTour(candidate, best)) {
+      best = candidate;
+    }
+  };
+
+  if (k <= TD_EXACT_DFS_LIMIT) {
+    // Tier 1: Exact prefix-tree DFS with live cumulative departAtMs.
+    // Pre-evaluate origin -> i once and visit closer first stops first for tighter B&B pruning.
+    const firstLegs: { idx: number; hours: number | undefined }[] = [];
+    for (let i = 0; i < k; i++) {
+      const h = await evalHours(originNaturalId, sortedIds[i]!, startAtMs);
+      if (aborted) {
+        return { ok: false, order: sortedIds, totalHours: 0, staticLegHours };
+      }
+      firstLegs.push({ idx: i, hours: h });
+    }
+    firstLegs.sort((a, b) => {
+      const ha = a.hours ?? Number.MAX_SAFE_INTEGER;
+      const hb = b.hours ?? Number.MAX_SAFE_INTEGER;
+      return ha !== hb ? ha - hb : a.idx - b.idx;
+    });
+
+    // Seed an initial complete tour via one greedy TD-NN rollout for tight exact B&B pruning.
+    const seedRem = new Set<number>(Array.from({ length: k }, (_, i) => i));
+    const seedFirst = firstLegs[0]!;
+    seedRem.delete(seedFirst.idx);
+    const seedOrder: number[] = [seedFirst.idx];
+    let seedCur = sortedIds[seedFirst.idx]!;
+    let seedElapsed = seedFirst.hours ?? 0;
+    let seedUnreach = seedFirst.hours === undefined ? 1 : 0;
+    while (seedRem.size > 0) {
+      let bestNext = -1;
+      let bestH: number | undefined;
+      for (const cand of seedRem) {
+        const h = await evalHours(seedCur, sortedIds[cand]!, startAtMs + seedElapsed * 3600000);
+        if (aborted) {
+          return { ok: false, order: sortedIds, totalHours: 0, staticLegHours };
+        }
+        if (bestNext < 0 || (h !== undefined && (bestH === undefined || h < bestH))) {
+          bestNext = cand;
+          bestH = h;
+        }
+      }
+      seedOrder.push(bestNext);
+      seedRem.delete(bestNext);
+      seedCur = sortedIds[bestNext]!;
+      if (bestH === undefined) {
+        seedUnreach++;
+      } else {
+        seedElapsed += bestH;
+      }
+    }
+    const seedRet = await evalHours(seedCur, originNaturalId, startAtMs + seedElapsed * 3600000);
+    if (aborted) {
+      return { ok: false, order: sortedIds, totalHours: 0, staticLegHours };
+    }
+    consider({
+      order: seedOrder,
+      unreachable: seedUnreach + (seedRet === undefined ? 1 : 0),
+      totalHours: seedElapsed + (seedRet ?? 0),
+      satisfied: countSatisfied(seedOrder),
+      firstLegHours: seedFirst.hours ?? Number.MAX_SAFE_INTEGER / 3600,
+    });
+
+    const fullMask = (1 << k) - 1;
+    const path: number[] = [];
+    const dfs = async (
+      mask: number,
+      prev: string,
+      elapsed: number,
+      unreachable: number,
+      firstLegHours: number,
+    ): Promise<void> => {
+      if (aborted) {
+        return;
+      }
+      if (mask === fullMask) {
+        const ret = await evalHours(prev, originNaturalId, startAtMs + elapsed * 3600000);
+        if (aborted) {
+          return;
+        }
+        const totalUnreach = unreachable + (ret === undefined ? 1 : 0);
+        const totalHours = elapsed + (ret ?? 0);
+        consider({
+          order: [...path],
+          unreachable: totalUnreach,
+          totalHours,
+          satisfied: countSatisfied(path),
+          firstLegHours,
+        });
+        return;
+      }
+      for (const entry of firstLegs) {
+        const i = entry.idx;
+        if ((mask & (1 << i)) !== 0) {
+          continue;
+        }
+        const next = sortedIds[i]!;
+        const h = await evalHours(prev, next, startAtMs + elapsed * 3600000);
+        if (aborted) {
+          return;
+        }
+        const nextUnreach = unreachable + (h === undefined ? 1 : 0);
+        const nextElapsed = elapsed + (h ?? 0);
+        // Future leg durations are non-negative even under non-FIFO orbital motion, so pruning
+        // branches that already exceed the incumbent total time is exact.
+        if (
+          best !== undefined &&
+          (nextUnreach > best.unreachable ||
+            (nextUnreach === best.unreachable &&
+              Math.round(nextElapsed * 3600) > Math.round(best.totalHours * 3600)))
+        ) {
+          continue;
+        }
+        path.push(i);
+        await dfs(mask | (1 << i), next, nextElapsed, nextUnreach, firstLegHours);
+        path.pop();
+        if (aborted) {
+          return;
+        }
+      }
+    };
+
+    for (const entry of firstLegs) {
+      const h = entry.hours;
+      const unreach = h === undefined ? 1 : 0;
+      const elapsed = h ?? 0;
+      const firstH = h === undefined ? Number.MAX_SAFE_INTEGER / 3600 : h;
+      if (
+        best !== undefined &&
+        (unreach > best.unreachable ||
+          (unreach === best.unreachable &&
+            Math.round(elapsed * 3600) > Math.round(best.totalHours * 3600)))
+      ) {
+        continue;
+      }
+      path.push(entry.idx);
+      await dfs(1 << entry.idx, sortedIds[entry.idx]!, elapsed, unreach, firstH);
+      path.pop();
+      if (aborted) {
+        return { ok: false, order: sortedIds, totalHours: 0, staticLegHours };
+      }
+    }
+  } else {
+    // Tier 2 (k >= 6): Static TSP + time-dependent nearest-neighbor seeds, then TD local search.
+    const nodes = [originNaturalId, ...sortedIds];
+    for (const from of nodes) {
+      for (const to of nodes) {
+        if (from.toUpperCase() === to.toUpperCase()) {
+          continue;
+        }
+        await evalHours(from, to, startAtMs);
+        if (aborted) {
+          return { ok: false, order: sortedIds, totalHours: 0, staticLegHours };
+        }
+      }
+    }
+
+    const staticOrderIds = orderWaypointsByFlightTime({
+      ids: sortedIds,
+      originNaturalId,
+      legHours: staticLegHours,
+      edges,
+      comparePlanets,
+    });
+    const staticOrder = staticOrderIds.map(id => idIndex.get(id)!);
+
+    // Time-dependent nearest-neighbor rollout advancing departAtMs at every leg.
+    const remaining = new Set<number>(Array.from({ length: k }, (_, i) => i));
+    const tdNn: number[] = [];
+    let curNode = originNaturalId;
+    let elapsed = 0;
+    while (remaining.size > 0) {
+      let bestNext = -1;
+      let bestH: number | undefined;
+      for (const candidate of remaining) {
+        const h = await evalHours(curNode, sortedIds[candidate]!, startAtMs + elapsed * 3600000);
+        if (aborted) {
+          return { ok: false, order: sortedIds, totalHours: 0, staticLegHours };
+        }
+        if (bestNext < 0 || (h !== undefined && (bestH === undefined || h < bestH))) {
+          bestNext = candidate;
+          bestH = h;
+        }
+      }
+      tdNn.push(bestNext);
+      remaining.delete(bestNext);
+      curNode = sortedIds[bestNext]!;
+      elapsed += bestH ?? 0;
+    }
+
+    const seeds = [staticOrder, [...staticOrder].reverse(), tdNn, [...tdNn].reverse()];
+    for (const seed of seeds) {
+      const evaluated = await evaluateTour(seed);
+      if (aborted) {
+        return { ok: false, order: sortedIds, totalHours: 0, staticLegHours };
+      }
+      if (evaluated !== undefined) {
+        consider(evaluated);
+      }
+    }
+
+    // Bounded time-dependent local search (relocate + 2-opt) with live departAtMs.
+    for (let pass = 0; pass < TD_LOCAL_SEARCH_MAX_PASSES && best !== undefined; pass++) {
+      let improved = false;
+      const base = [...best.order];
+      for (let i = 0; i < k; i++) {
+        const node = base[i]!;
+        const without = [...base.slice(0, i), ...base.slice(i + 1)];
+        for (let j = 0; j < k; j++) {
+          if (j === i) {
+            continue;
+          }
+          const candidate = [...without.slice(0, j), node, ...without.slice(j)];
+          const ev = await evaluateTour(candidate, best);
+          if (aborted) {
+            return { ok: false, order: sortedIds, totalHours: 0, staticLegHours };
+          }
+          if (ev !== undefined && isBetterTdTour(ev, best)) {
+            best = ev;
+            improved = true;
+          }
+        }
+      }
+      if (!improved) {
+        const cur = [...best.order];
+        for (let i = 0; i < k - 1; i++) {
+          for (let j = i + 1; j < k; j++) {
+            const candidate = [
+              ...cur.slice(0, i),
+              ...cur.slice(i, j + 1).reverse(),
+              ...cur.slice(j + 1),
+            ];
+            const ev = await evaluateTour(candidate, best);
+            if (aborted) {
+              return { ok: false, order: sortedIds, totalHours: 0, staticLegHours };
+            }
+            if (ev !== undefined && isBetterTdTour(ev, best)) {
+              best = ev;
+              improved = true;
+            }
+          }
+        }
+      }
+      if (!improved) {
+        break;
+      }
+    }
+  }
+
+  if (aborted || best === undefined) {
+    return { ok: false, order: sortedIds, totalHours: 0, staticLegHours };
+  }
+  return {
+    ok: best.unreachable === 0,
+    order: best.order.map(idx => sortedIds[idx]!),
+    totalHours: best.totalHours,
+    staticLegHours,
+  };
+}
+
+// Synchronous variant of solveTimeDependentFlightOrder for preloaded batch evaluators.
+// Eliminates per-leg Promise/microtask overhead in DFS, Held-Karp DP, and local search.
+export function solveTimeDependentFlightOrderSync(
+  input: SyncTimeDependentOrderInput,
+): TimeDependentOrderResult {
+  const { ids, originNaturalId, startAtMs, edges, comparePlanets, evaluateLeg, signal } = input;
+  const staticLegHours: Record<string, Record<string, number>> = {};
+  if (ids.length === 0) {
+    return { ok: true, order: [], totalHours: 0, staticLegHours };
+  }
+
+  const sortedIds = [...ids].sort(comparePlanets);
+  const k = sortedIds.length;
+  const idIndex = new Map(sortedIds.map((id, i) => [id, i] as const));
+  const edgeWeights = Array.from({ length: k }, () => new Array<number>(k).fill(0));
+  for (const edge of edges) {
+    if (edge.from === edge.to) {
+      continue;
+    }
+    const fi = idIndex.get(edge.from);
+    const ti = idIndex.get(edge.to);
+    if (fi !== undefined && ti !== undefined) {
+      edgeWeights[fi]![ti] = edgeWeights[fi]![ti]! + 1;
+    }
+  }
+
+  const countSatisfied = (order: readonly number[]) => {
+    let sat = 0;
+    for (let i = 0; i < order.length; i++) {
+      const row = edgeWeights[order[i]!]!;
+      for (let j = i + 1; j < order.length; j++) {
+        sat += row[order[j]!]!;
+      }
+    }
+    return sat;
+  };
+
+  let aborted = false;
+  const recordStatic = (from: string, to: string, hours: number) => {
+    const fk = from.toUpperCase();
+    const tk = to.toUpperCase();
+    let row = staticLegHours[fk];
+    if (row === undefined) {
+      row = {};
+      staticLegHours[fk] = row;
+    }
+    row[tk] = hours;
+  };
+
+  const evalHours = (from: string, to: string, departAtMs: number): number | undefined => {
+    if (aborted || signal?.aborted) {
+      aborted = true;
+      return undefined;
+    }
+    if (from.toUpperCase() === to.toUpperCase()) {
+      return 0;
+    }
+    const res = evaluateLeg(from, to, departAtMs);
+    if (signal?.aborted || res.fatal === true) {
+      aborted = true;
+      return undefined;
+    }
+    const valid =
+      res.hours !== undefined && Number.isFinite(res.hours) && res.hours >= 0
+        ? res.hours
+        : undefined;
+    if (valid !== undefined && departAtMs === startAtMs) {
+      recordStatic(from, to, valid);
+    }
+    return valid;
+  };
+
+  const evaluateTour = (order: readonly number[], bound?: TdTourEval): TdTourEval | undefined => {
+    let elapsed = 0;
+    let unreachable = 0;
+    let firstLegHours = 0;
+    let prev = originNaturalId;
+    const boundSec = bound !== undefined ? Math.round(bound.totalHours * 3600) : Infinity;
+    for (let i = 0; i < order.length; i++) {
+      const next = sortedIds[order[i]!]!;
+      const h = evalHours(prev, next, startAtMs + elapsed * 3600000);
+      if (aborted) {
+        return undefined;
+      }
+      if (h === undefined) {
+        unreachable++;
+        if (i === 0) {
+          firstLegHours = Number.MAX_SAFE_INTEGER / 3600;
+        }
+      } else {
+        if (i === 0) {
+          firstLegHours = h;
+        }
+        elapsed += h;
+      }
+      if (
+        bound !== undefined &&
+        (unreachable > bound.unreachable ||
+          (unreachable === bound.unreachable && Math.round(elapsed * 3600) > boundSec))
+      ) {
+        return undefined;
+      }
+      prev = next;
+    }
+    const ret = evalHours(prev, originNaturalId, startAtMs + elapsed * 3600000);
+    if (aborted) {
+      return undefined;
+    }
+    if (ret === undefined) {
+      unreachable++;
+    } else {
+      elapsed += ret;
+    }
+    return {
+      order: [...order],
+      unreachable,
+      totalHours: elapsed,
+      satisfied: countSatisfied(order),
+      firstLegHours,
+    };
+  };
+
+  if (k === 1) {
+    const single = evaluateTour([0]);
+    if (aborted || single === undefined) {
+      return { ok: false, order: sortedIds, totalHours: 0, staticLegHours };
+    }
+    return {
+      ok: single.unreachable === 0,
+      order: sortedIds,
+      totalHours: single.totalHours,
+      staticLegHours,
+    };
+  }
+
+  let best: TdTourEval | undefined;
+  const consider = (candidate: TdTourEval) => {
+    if (best === undefined || isBetterTdTour(candidate, best)) {
+      best = candidate;
+    }
+  };
+
+  const seedGreedy = (firstIdx: number, firstHours: number | undefined) => {
+    const rem = new Set<number>(Array.from({ length: k }, (_, i) => i));
+    rem.delete(firstIdx);
+    const seedOrder: number[] = [firstIdx];
+    let cur = sortedIds[firstIdx]!;
+    let elapsed = firstHours ?? 0;
+    let unreach = firstHours === undefined ? 1 : 0;
+    while (rem.size > 0) {
+      let bestNext = -1;
+      let bestH: number | undefined;
+      for (const cand of rem) {
+        const h = evalHours(cur, sortedIds[cand]!, startAtMs + elapsed * 3600000);
+        if (aborted) {
+          return;
+        }
+        if (bestNext < 0 || (h !== undefined && (bestH === undefined || h < bestH))) {
+          bestNext = cand;
+          bestH = h;
+        }
+      }
+      seedOrder.push(bestNext);
+      rem.delete(bestNext);
+      cur = sortedIds[bestNext]!;
+      if (bestH === undefined) {
+        unreach++;
+      } else {
+        elapsed += bestH;
+      }
+    }
+    const ret = evalHours(cur, originNaturalId, startAtMs + elapsed * 3600000);
+    if (aborted) {
+      return;
+    }
+    consider({
+      order: seedOrder,
+      unreachable: unreach + (ret === undefined ? 1 : 0),
+      totalHours: elapsed + (ret ?? 0),
+      satisfied: countSatisfied(seedOrder),
+      firstLegHours: firstHours ?? Number.MAX_SAFE_INTEGER / 3600,
+    });
+  };
+
+  if (k <= TD_EXACT_DFS_LIMIT) {
+    const firstLegs: { idx: number; hours: number | undefined }[] = [];
+    for (let i = 0; i < k; i++) {
+      const h = evalHours(originNaturalId, sortedIds[i]!, startAtMs);
+      if (aborted) {
+        return { ok: false, order: sortedIds, totalHours: 0, staticLegHours };
+      }
+      firstLegs.push({ idx: i, hours: h });
+    }
+    firstLegs.sort((a, b) => {
+      const ha = a.hours ?? Number.MAX_SAFE_INTEGER;
+      const hb = b.hours ?? Number.MAX_SAFE_INTEGER;
+      return ha !== hb ? ha - hb : a.idx - b.idx;
+    });
+    seedGreedy(firstLegs[0]!.idx, firstLegs[0]!.hours);
+    if (aborted) {
+      return { ok: false, order: sortedIds, totalHours: 0, staticLegHours };
+    }
+
+    const fullMask = (1 << k) - 1;
+    const path: number[] = [];
+    const dfs = (
+      mask: number,
+      prev: string,
+      elapsed: number,
+      unreachable: number,
+      firstLegHours: number,
+    ): void => {
+      if (aborted) {
+        return;
+      }
+      if (mask === fullMask) {
+        const ret = evalHours(prev, originNaturalId, startAtMs + elapsed * 3600000);
+        if (aborted) {
+          return;
+        }
+        consider({
+          order: [...path],
+          unreachable: unreachable + (ret === undefined ? 1 : 0),
+          totalHours: elapsed + (ret ?? 0),
+          satisfied: countSatisfied(path),
+          firstLegHours,
+        });
+        return;
+      }
+      for (let eIdx = 0; eIdx < firstLegs.length; eIdx++) {
+        const i = firstLegs[eIdx]!.idx;
+        if ((mask & (1 << i)) !== 0) {
+          continue;
+        }
+        const next = sortedIds[i]!;
+        const h = evalHours(prev, next, startAtMs + elapsed * 3600000);
+        if (aborted) {
+          return;
+        }
+        const nextUnreach = unreachable + (h === undefined ? 1 : 0);
+        const nextElapsed = elapsed + (h ?? 0);
+        if (
+          best !== undefined &&
+          (nextUnreach > best.unreachable ||
+            (nextUnreach === best.unreachable &&
+              Math.round(nextElapsed * 3600) > Math.round(best.totalHours * 3600)))
+        ) {
+          continue;
+        }
+        path.push(i);
+        dfs(mask | (1 << i), next, nextElapsed, nextUnreach, firstLegHours);
+        path.pop();
+        if (aborted) {
+          return;
+        }
+      }
+    };
+
+    for (const entry of firstLegs) {
+      const h = entry.hours;
+      const unreach = h === undefined ? 1 : 0;
+      const elapsed = h ?? 0;
+      const firstH = h === undefined ? Number.MAX_SAFE_INTEGER / 3600 : h;
+      if (
+        best !== undefined &&
+        (unreach > best.unreachable ||
+          (unreach === best.unreachable &&
+            Math.round(elapsed * 3600) > Math.round(best.totalHours * 3600)))
+      ) {
+        continue;
+      }
+      path.push(entry.idx);
+      dfs(1 << entry.idx, sortedIds[entry.idx]!, elapsed, unreach, firstH);
+      path.pop();
+      if (aborted) {
+        return { ok: false, order: sortedIds, totalHours: 0, staticLegHours };
+      }
+    }
+  } else {
+    const nodes = [originNaturalId, ...sortedIds];
+    for (const from of nodes) {
+      for (const to of nodes) {
+        if (from.toUpperCase() === to.toUpperCase()) {
+          continue;
+        }
+        evalHours(from, to, startAtMs);
+        if (aborted) {
+          return { ok: false, order: sortedIds, totalHours: 0, staticLegHours };
+        }
+      }
+    }
+
+    const staticOrderIds = orderWaypointsByFlightTime({
+      ids: sortedIds,
+      originNaturalId,
+      legHours: staticLegHours,
+      edges,
+      comparePlanets,
+    });
+    const staticOrder = staticOrderIds.map(id => idIndex.get(id)!);
+
+    const remaining = new Set<number>(Array.from({ length: k }, (_, i) => i));
+    const tdNn: number[] = [];
+    let curNode = originNaturalId;
+    let elapsed = 0;
+    while (remaining.size > 0) {
+      let bestNext = -1;
+      let bestH: number | undefined;
+      for (const candidate of remaining) {
+        const h = evalHours(curNode, sortedIds[candidate]!, startAtMs + elapsed * 3600000);
+        if (aborted) {
+          return { ok: false, order: sortedIds, totalHours: 0, staticLegHours };
+        }
+        if (bestNext < 0 || (h !== undefined && (bestH === undefined || h < bestH))) {
+          bestNext = candidate;
+          bestH = h;
+        }
+      }
+      tdNn.push(bestNext);
+      remaining.delete(bestNext);
+      curNode = sortedIds[bestNext]!;
+      elapsed += bestH ?? 0;
+    }
+
+    const seeds = [staticOrder, [...staticOrder].reverse(), tdNn, [...tdNn].reverse()];
+    for (const seed of seeds) {
+      const evaluated = evaluateTour(seed);
+      if (aborted) {
+        return { ok: false, order: sortedIds, totalHours: 0, staticLegHours };
+      }
+      if (evaluated !== undefined) {
+        consider(evaluated);
+      }
+    }
+
+    for (let pass = 0; pass < TD_LOCAL_SEARCH_MAX_PASSES && best !== undefined; pass++) {
+      let improved = false;
+      const base = [...best.order];
+      for (let i = 0; i < k; i++) {
+        const node = base[i]!;
+        const without = [...base.slice(0, i), ...base.slice(i + 1)];
+        for (let j = 0; j < k; j++) {
+          if (j === i) {
+            continue;
+          }
+          const candidate = [...without.slice(0, j), node, ...without.slice(j)];
+          const ev = evaluateTour(candidate, best);
+          if (aborted) {
+            return { ok: false, order: sortedIds, totalHours: 0, staticLegHours };
+          }
+          if (ev !== undefined && isBetterTdTour(ev, best)) {
+            best = ev;
+            improved = true;
+          }
+        }
+      }
+      if (!improved) {
+        const cur = [...best.order];
+        for (let i = 0; i < k - 1; i++) {
+          for (let j = i + 1; j < k; j++) {
+            const candidate = [
+              ...cur.slice(0, i),
+              ...cur.slice(i, j + 1).reverse(),
+              ...cur.slice(j + 1),
+            ];
+            const ev = evaluateTour(candidate, best);
+            if (aborted) {
+              return { ok: false, order: sortedIds, totalHours: 0, staticLegHours };
+            }
+            if (ev !== undefined && isBetterTdTour(ev, best)) {
+              best = ev;
+              improved = true;
+            }
+          }
+        }
+      }
+      if (!improved) {
+        break;
+      }
+    }
+  }
+
+  if (aborted || best === undefined) {
+    return { ok: false, order: sortedIds, totalHours: 0, staticLegHours };
+  }
+  return {
+    ok: best.unreachable === 0,
+    order: best.order.map(idx => sortedIds[idx]!),
+    totalHours: best.totalHours,
+    staticLegHours,
+  };
 }

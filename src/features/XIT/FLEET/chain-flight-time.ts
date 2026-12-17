@@ -15,10 +15,25 @@
 //
 // 判缺：缺少轨道/环境/星图数据，或航线不可达时，该段 ok = false 并给出成因全文
 // （`formula-plan` 返回的 inputIncomplete），面板显示「--（成因）」，不会把缺数据写成 0 小时。
-import { gameNow } from '@src/infrastructure/fio/orbit';
-import { planFormulaFlight } from '@src/features/XIT/FTC/formula-plan';
+import { gameNow, orbitVersion } from '@src/infrastructure/fio/orbit';
+import { starsVersion } from '@src/infrastructure/prun-api/data/stars';
+import {
+  loadFormulaBatchInputs,
+  type FormulaBatchInputs,
+} from '@src/features/XIT/FTC/formula-inputs';
+import {
+  createFastFormulaHoursEvaluator,
+  planFormulaFlight,
+} from '@src/features/XIT/FTC/formula-plan';
 import { shipFuelRemainingFor } from '@src/features/XIT/FTC/ship-fuel';
 import { nativeFormulaLeg, type NativeRouteLegPercent } from './native-route-plan';
+import {
+  solveTimeDependentFlightOrder,
+  solveTimeDependentFlightOrderSync,
+  TD_EXACT_DFS_LIMIT,
+  type TimeDependentLegResult,
+} from './chain-waypoint-order';
+import type { ChainFlow } from './chain-types';
 
 /** 环线的一个航段：从 `from` 到 `to` 的预计飞行。 */
 export interface ChainFlightLeg {
@@ -130,6 +145,21 @@ export async function estimateChainFlightTimes(
   }
   const nodeName = (id: string) => nameOf.get(id.toUpperCase()) ?? id;
 
+  // Preload shared inputs once for multi-stop routes (>= 3 distinct bodies) to avoid
+  // repeating endpoint lookups, orbit checks, and 698-star cloning on every leg.
+  const distinctNodeIds = [...nameOf.keys()];
+  let preloadedBatch: FormulaBatchInputs | undefined;
+  if (distinctNodeIds.length > 2) {
+    try {
+      preloadedBatch = await loadFormulaBatchInputs(
+        [origin, ...stops.map(s => s.naturalId)],
+        useGateway,
+      );
+    } catch {
+      preloadedBatch = undefined;
+    }
+  }
+
   async function estimateLeg(
     from: string,
     to: string,
@@ -155,6 +185,16 @@ export async function estimateChainFlightTimes(
       return { leg };
     }
     const payload = input.legPayloads?.[legIndex];
+    const fromKey = from.trim().toUpperCase();
+    const toKey = to.trim().toUpperCase();
+    // Only reuse preloadedBatch when both endpoints resolved cleanly; if either endpoint failed
+    // during batch preloading (e.g. transient timeout), omit the batch so this leg retries per-leg.
+    const batchHasBoth =
+      preloadedBatch !== undefined &&
+      !preloadedBatch.errors.has(fromKey) &&
+      !preloadedBatch.errors.has(toKey) &&
+      preloadedBatch.endpoints.has(fromKey) &&
+      preloadedBatch.endpoints.has(toKey);
     const plan = await planFormulaFlight({
       ship,
       from,
@@ -163,6 +203,7 @@ export async function estimateChainFlightTimes(
       atMs: departAtMs,
       prices,
       selection: input.nativeRoute ? 'value' : 'balance',
+      ...(batchHasBoth ? { preloadedBatch } : {}),
       ...(payload === undefined ? {} : { payload }),
       ...(fuel.stl === undefined ? {} : { stlFuel: fuel.stl }),
       ...(fuel.ftl === undefined ? {} : { ftlFuel: fuel.ftl }),
@@ -213,7 +254,57 @@ export async function estimateChainFlightTimes(
   let endpointHours: ChainFlightEstimate['endpointHours'];
   if (input.includeEndpointHours) {
     endpointHours = { outbound: [], inbound: [] };
+    const useFastEndpoints =
+      stops.length >= 2 && prices.time === 0 && input.legPayloads === undefined;
+    const fastEndpointEval = useFastEndpoints
+      ? await createFastFormulaHoursEvaluator({
+          ship,
+          naturalIds: [origin, ...stops.map(s => s.naturalId)],
+          selection: input.nativeRoute ? 'value' : 'balance',
+          useGateway,
+          preloadedBatch,
+          ...(initialFuel.stl === undefined ? {} : { stlFuel: initialFuel.stl }),
+          ...(initialFuel.ftl === undefined ? {} : { ftlFuel: initialFuel.ftl }),
+        })
+      : undefined;
     for (const [index, stop] of stops.entries()) {
+      if (fastEndpointEval?.ok) {
+        let outHours: number | undefined;
+        let outArriveAtMs: number;
+        if (index === 0) {
+          outHours = legs[0]!.ok ? legs[0]!.hours : undefined;
+          outArriveAtMs = legs[0]!.arriveAtMs;
+        } else {
+          const fastOut = fastEndpointEval.evaluateShortestLeg(origin, stop.naturalId, startAtMs);
+          if (fastOut.ok && isValidHours(fastOut.hours)) {
+            outHours = fastOut.hours;
+            outArriveAtMs = startAtMs + outHours * 3600000;
+          } else {
+            const fallbackOut = (
+              await estimateLeg(origin, stop.naturalId, startAtMs, index + 1, initialFuel)
+            ).leg;
+            outHours = fallbackOut.ok ? fallbackOut.hours : undefined;
+            outArriveAtMs = fallbackOut.arriveAtMs;
+          }
+        }
+        let backHours: number | undefined;
+        const fastBack = fastEndpointEval.evaluateShortestLeg(
+          stop.naturalId,
+          origin,
+          outArriveAtMs,
+        );
+        if (fastBack.ok && isValidHours(fastBack.hours)) {
+          backHours = fastBack.hours;
+        } else {
+          const fallbackBack = (
+            await estimateLeg(stop.naturalId, origin, outArriveAtMs, index + 1, initialFuel)
+          ).leg;
+          backHours = fallbackBack.ok ? fallbackBack.hours : undefined;
+        }
+        endpointHours.outbound.push(outHours);
+        endpointHours.inbound.push(backHours);
+        continue;
+      }
       // 端点采样是假设性分段（从出发地直飞该站/从该站直飞出发地），都按起始油量与
       // 该站对应航段的载重计算，不继承主环线前面的消耗。
       const out =
@@ -238,5 +329,478 @@ export async function estimateChainFlightTimes(
     legs,
     totalHours,
     ...(endpointHours !== undefined ? { endpointHours } : {}),
+  };
+}
+
+export interface ChainFlightTimeMatrixInput {
+  ship: PrunApi.Ship;
+  origin: string;
+  stops: readonly { naturalId: string }[];
+  startAtMs?: number;
+  nativeRoute?: boolean;
+  // When undefined, compares gateway-enabled vs pure natural FTL per leg and picks the shorter time.
+  // Set true/false to lock leg routing to a single mode (e.g. native RT uses useGateways: true).
+  useGateway?: boolean;
+  // External graph version (e.g. routesStore.version + starsVersion + orbitVersion) to invalidate cached legs.
+  cacheVersion?: string;
+  signal?: AbortSignal;
+}
+
+export interface ChainFlightTimeMatrixResult {
+  ok: boolean;
+  hours: Record<string, Record<string, number>>;
+  error?: string;
+  missingInputs?: string[];
+}
+
+export interface OptimalFlightTimeOrderInput {
+  ship: PrunApi.Ship;
+  origin: string;
+  stops: readonly { naturalId: string }[];
+  edges?: readonly Pick<ChainFlow, 'from' | 'to'>[];
+  comparePlanets?: (a: string, b: string) => number;
+  startAtMs?: number;
+  nativeRoute?: boolean;
+  useGateway?: boolean;
+  cacheVersion?: string;
+  signal?: AbortSignal;
+}
+
+export interface OptimalFlightTimeOrderResult {
+  ok: boolean;
+  order: string[];
+  totalHours: number;
+  hours: Record<string, Record<string, number>>;
+  error?: string;
+  missingInputs?: string[];
+}
+
+const MATRIX_CACHE_BUCKET_MS = 600_000;
+const MATRIX_CACHE_MAX_ENTRIES = 4000;
+const legHoursCache = new Map<string, number>();
+
+function isValidHours(hours: number | undefined): hours is number {
+  return hours !== undefined && Number.isFinite(hours) && hours > 0;
+}
+
+function createShortestLegEvaluator(
+  input: {
+    ship: PrunApi.Ship;
+    nativeRoute?: boolean;
+    useGateway?: boolean;
+    cacheVersion?: string;
+    signal?: AbortSignal;
+  },
+  planner: typeof planFormulaFlight,
+) {
+  const { ship } = input;
+  const selection = input.nativeRoute === true ? 'value' : 'balance';
+  const fuel = departureFuel(ship, true);
+  const prices = { stl: 0, ftl: 0, time: 0 };
+  const useCache = planner === planFormulaFlight;
+  const gwMode = input.useGateway === undefined ? 'auto' : input.useGateway ? 'gw' : 'nat';
+  const baseScopeKey = [
+    ship.id,
+    ship.blueprintNaturalId,
+    Math.round(ship.condition * 1000),
+    fuel.stl ?? '',
+    fuel.ftl ?? '',
+    selection,
+    gwMode,
+    starsVersion.value,
+    orbitVersion.value,
+    input.cacheVersion ?? '',
+  ].join('|');
+
+  let firstError: string | undefined;
+  let firstMissing: string[] | undefined;
+
+  const evalSingle = (from: string, to: string, useGateway: boolean, atMs: number) =>
+    planner({
+      ship,
+      from,
+      to,
+      useGateway,
+      atMs,
+      payload: 0,
+      prices,
+      selection,
+      ...(fuel.stl === undefined ? {} : { stlFuel: fuel.stl }),
+      ...(fuel.ftl === undefined ? {} : { ftlFuel: fuel.ftl }),
+    });
+
+  async function evaluateLeg(
+    from: string,
+    to: string,
+    departAtMs: number,
+  ): Promise<TimeDependentLegResult> {
+    if (input.signal?.aborted) {
+      firstError ??= '已取消估算';
+      return { fatal: true };
+    }
+    const fromKey = from.toUpperCase();
+    const toKey = to.toUpperCase();
+    if (fromKey === toKey) {
+      return { hours: 0 };
+    }
+    const bucket = Math.floor(departAtMs / MATRIX_CACHE_BUCKET_MS);
+    const cacheKey = `${baseScopeKey}|${bucket}|${fromKey}>${toKey}`;
+    const cached = useCache ? legHoursCache.get(cacheKey) : undefined;
+    if (cached !== undefined) {
+      return { hours: cached };
+    }
+
+    if (input.useGateway !== undefined) {
+      const single = await evalSingle(from, to, input.useGateway, departAtMs);
+      if (input.signal?.aborted) {
+        firstError ??= '已取消估算';
+        return { fatal: true };
+      }
+      if (single.inputIncomplete?.includes('飞船蓝图')) {
+        firstError = single.message;
+        firstMissing = single.inputIncomplete;
+        return { fatal: true };
+      }
+      if (single.ok && isValidHours(single.best?.totalHours)) {
+        const hours = single.best!.totalHours;
+        if (useCache) {
+          if (legHoursCache.size >= MATRIX_CACHE_MAX_ENTRIES) {
+            legHoursCache.clear();
+          }
+          legHoursCache.set(cacheKey, hours);
+        }
+        return { hours };
+      }
+      if (firstError === undefined) {
+        const items = single.inputIncomplete ?? [];
+        firstMissing = items.length > 0 ? items : undefined;
+        firstError =
+          items.length > 0
+            ? `${from} → ${to} 缺规划输入（${items.join('、')}）`
+            : `${from} → ${to}：${single.message || '无法估算飞行时长'}`;
+      }
+      return {};
+    }
+
+    const gwPlan = await evalSingle(from, to, true, departAtMs);
+    if (input.signal?.aborted) {
+      firstError ??= '已取消估算';
+      return { fatal: true };
+    }
+    // Blueprint is ship-global: abort early instead of repeating across every pair/path.
+    if (gwPlan.inputIncomplete?.includes('飞船蓝图')) {
+      firstError = gwPlan.message;
+      firstMissing = gwPlan.inputIncomplete;
+      return { fatal: true };
+    }
+    const gwOk = gwPlan.ok && isValidHours(gwPlan.best?.totalHours);
+    const gwHours = gwOk ? gwPlan.best!.totalHours : undefined;
+    const usedGateway = gwPlan.route?.some(leg => leg.gate !== undefined) === true;
+
+    let natHours: number | undefined;
+    let natPlan: Awaited<ReturnType<typeof planFormulaFlight>> | undefined;
+    if (!gwOk || usedGateway) {
+      natPlan = await evalSingle(from, to, false, departAtMs);
+      if (input.signal?.aborted) {
+        firstError ??= '已取消估算';
+        return { fatal: true };
+      }
+      if (natPlan.ok && isValidHours(natPlan.best?.totalHours)) {
+        natHours = natPlan.best!.totalHours;
+      }
+    }
+
+    let bestHours: number | undefined;
+    if (gwHours !== undefined && natHours !== undefined) {
+      bestHours = Math.min(gwHours, natHours);
+    } else {
+      bestHours = gwHours ?? natHours;
+    }
+
+    if (bestHours !== undefined) {
+      if (useCache) {
+        if (legHoursCache.size >= MATRIX_CACHE_MAX_ENTRIES) {
+          legHoursCache.clear();
+        }
+        legHoursCache.set(cacheKey, bestHours);
+      }
+      return { hours: bestHours };
+    }
+
+    if (firstError === undefined) {
+      const source = natPlan ?? gwPlan;
+      const items = source.inputIncomplete ?? gwPlan.inputIncomplete ?? [];
+      firstMissing = items.length > 0 ? items : undefined;
+      firstError =
+        items.length > 0
+          ? `${from} → ${to} 缺规划输入（${items.join('、')}）`
+          : `${from} → ${to}：${source.message || gwPlan.message || '无法估算飞行时长'}`;
+    }
+    return {};
+  }
+
+  return {
+    evaluateLeg,
+    getError: () => firstError,
+    getMissingInputs: () => firstMissing,
+  };
+}
+
+async function createFastShortestLegEvaluator(
+  input: {
+    ship: PrunApi.Ship;
+    nativeRoute?: boolean;
+    useGateway?: boolean;
+    cacheVersion?: string;
+    signal?: AbortSignal;
+  },
+  nodes: readonly string[],
+  exactTiming = false,
+) {
+  const { ship } = input;
+  const selection = input.nativeRoute === true ? 'value' : 'balance';
+  const fuel = departureFuel(ship, true);
+  const gwMode = input.useGateway === undefined ? 'auto' : input.useGateway ? 'gw' : 'nat';
+  const baseScopeKey = [
+    ship.id,
+    ship.blueprintNaturalId,
+    Math.round(ship.condition * 1000),
+    fuel.stl ?? '',
+    fuel.ftl ?? '',
+    selection,
+    gwMode,
+    starsVersion.value,
+    orbitVersion.value,
+    input.cacheVersion ?? '',
+  ].join('|');
+
+  let firstError: string | undefined;
+  let firstMissing: string[] | undefined;
+
+  if (input.signal?.aborted) {
+    firstError = '已取消估算';
+    return {
+      evaluateLeg: (): TimeDependentLegResult => ({ fatal: true }),
+      getError: () => firstError,
+      getMissingInputs: () => firstMissing,
+    };
+  }
+
+  const fast = await createFastFormulaHoursEvaluator({
+    ship,
+    naturalIds: nodes,
+    payload: 0,
+    selection,
+    exactTiming,
+    ...(input.useGateway === undefined ? {} : { useGateway: input.useGateway }),
+    ...(fuel.stl === undefined ? {} : { stlFuel: fuel.stl }),
+    ...(fuel.ftl === undefined ? {} : { ftlFuel: fuel.ftl }),
+  });
+
+  if (input.signal?.aborted) {
+    firstError = '已取消估算';
+    return {
+      evaluateLeg: (): TimeDependentLegResult => ({ fatal: true }),
+      getError: () => firstError,
+      getMissingInputs: () => firstMissing,
+    };
+  }
+
+  if (!fast.ok) {
+    firstError = fast.message;
+    firstMissing = fast.inputIncomplete;
+    return {
+      evaluateLeg: (): TimeDependentLegResult => ({ fatal: true }),
+      getError: () => firstError,
+      getMissingInputs: () => firstMissing,
+    };
+  }
+
+  const evaluateLeg = (from: string, to: string, departAtMs: number): TimeDependentLegResult => {
+    if (input.signal?.aborted) {
+      firstError ??= '已取消估算';
+      return { fatal: true };
+    }
+    const fromKey = from.toUpperCase();
+    const toKey = to.toUpperCase();
+    if (fromKey === toKey) {
+      return { hours: 0 };
+    }
+    const invKey = `${baseScopeKey}|inv|${fromKey}>${toKey}`;
+    const invCached = legHoursCache.get(invKey);
+    if (invCached !== undefined) {
+      return { hours: invCached };
+    }
+    const tdCacheKey = exactTiming
+      ? `${baseScopeKey}|t:${departAtMs}|${fromKey}>${toKey}`
+      : `${baseScopeKey}|${Math.floor(departAtMs / MATRIX_CACHE_BUCKET_MS)}|${fromKey}>${toKey}`;
+    const cached = legHoursCache.get(tdCacheKey);
+    if (cached !== undefined) {
+      return { hours: cached };
+    }
+
+    const res = fast.evaluateShortestLeg(from, to, departAtMs);
+    if (res.fatal === true) {
+      firstError ??= res.message;
+      firstMissing ??= res.inputIncomplete;
+      return { fatal: true };
+    }
+    if (res.ok && isValidHours(res.hours)) {
+      if (legHoursCache.size >= MATRIX_CACHE_MAX_ENTRIES) {
+        legHoursCache.clear();
+      }
+      legHoursCache.set(res.timeDependent === false ? invKey : tdCacheKey, res.hours);
+      return { hours: res.hours };
+    }
+    if (firstError === undefined) {
+      const items = res.inputIncomplete ?? [];
+      firstMissing = items.length > 0 ? items : undefined;
+      firstError =
+        items.length > 0
+          ? `${from} → ${to} 缺规划输入（${items.join('、')}）`
+          : `${from} → ${to}：${res.message || '无法估算飞行时长'}`;
+    }
+    return {};
+  };
+
+  return {
+    evaluateLeg,
+    getError: () => firstError,
+    getMissingInputs: () => firstMissing,
+  };
+}
+
+// Estimates directed pairwise flight hours across {origin, ...stops} at a fixed startAtMs.
+// For each leg, automatically compares gateway-enabled vs natural FTL and picks the shorter time.
+export async function estimateChainFlightTimeMatrix(
+  input: ChainFlightTimeMatrixInput,
+  planner: typeof planFormulaFlight = planFormulaFlight,
+): Promise<ChainFlightTimeMatrixResult> {
+  const { origin, stops } = input;
+  const startAtMs = input.startAtMs ?? gameNow();
+
+  const nodes: string[] = [];
+  const seen = new Set<string>();
+  const addNode = (id: string) => {
+    const trimmed = id.trim();
+    const key = trimmed.toUpperCase();
+    if (key !== '' && !seen.has(key)) {
+      seen.add(key);
+      nodes.push(trimmed);
+    }
+  };
+  addNode(origin);
+  for (const stop of stops) {
+    addNode(stop.naturalId);
+  }
+
+  const hours: Record<string, Record<string, number>> = {};
+  if (nodes.length < 2) {
+    return { ok: true, hours };
+  }
+
+  const evaluator =
+    planner === planFormulaFlight
+      ? await createFastShortestLegEvaluator(input, nodes)
+      : createShortestLegEvaluator(input, planner);
+  let failedCount = 0;
+
+  for (const from of nodes) {
+    const fromKey = from.toUpperCase();
+    for (const to of nodes) {
+      const toKey = to.toUpperCase();
+      if (fromKey === toKey) {
+        continue;
+      }
+      const raw = evaluator.evaluateLeg(from, to, startAtMs);
+      const res = raw instanceof Promise ? await raw : raw;
+      if (res.fatal === true) {
+        const error = evaluator.getError();
+        const missingInputs = evaluator.getMissingInputs();
+        return {
+          ok: false,
+          hours: {},
+          ...(error !== undefined ? { error } : {}),
+          ...(missingInputs !== undefined ? { missingInputs } : {}),
+        };
+      }
+      if (res.hours !== undefined) {
+        let row = hours[fromKey];
+        if (row === undefined) {
+          row = {};
+          hours[fromKey] = row;
+        }
+        row[toKey] = res.hours;
+      } else {
+        failedCount++;
+      }
+    }
+  }
+
+  const error = evaluator.getError();
+  const missingInputs = evaluator.getMissingInputs();
+  return {
+    ok: failedCount === 0,
+    hours,
+    ...(error !== undefined ? { error } : {}),
+    ...(missingInputs !== undefined ? { missingInputs } : {}),
+  };
+}
+
+// Finds the optimal closed-loop waypoint order using time-dependent flight durations:
+// advances departure timestamp leg-by-leg so moving planets along their orbits are evaluated
+// at actual arrival/departure times, while comparing gateway vs natural FTL per leg.
+export async function findOptimalFlightTimeOrder(
+  input: OptimalFlightTimeOrderInput,
+  planner: typeof planFormulaFlight = planFormulaFlight,
+): Promise<OptimalFlightTimeOrderResult> {
+  const startAtMs = input.startAtMs ?? gameNow();
+  const ids = input.stops.map(x => x.naturalId);
+  if (ids.length <= 1) {
+    return { ok: true, order: ids, totalHours: 0, hours: {} };
+  }
+  const nodes = [input.origin, ...ids];
+  if (planner === planFormulaFlight) {
+    const exactTiming = ids.length <= TD_EXACT_DFS_LIMIT;
+    const evaluator = await createFastShortestLegEvaluator(input, nodes, exactTiming);
+    const solved = solveTimeDependentFlightOrderSync({
+      ids,
+      originNaturalId: input.origin,
+      startAtMs,
+      edges: input.edges ?? [],
+      comparePlanets: input.comparePlanets ?? ((a, b) => a.localeCompare(b)),
+      evaluateLeg: evaluator.evaluateLeg,
+      signal: input.signal,
+    });
+    const error = evaluator.getError();
+    const missingInputs = evaluator.getMissingInputs();
+    return {
+      ok: solved.ok,
+      order: solved.order,
+      totalHours: solved.totalHours,
+      hours: solved.staticLegHours,
+      ...(error !== undefined ? { error } : {}),
+      ...(missingInputs !== undefined ? { missingInputs } : {}),
+    };
+  }
+  const evaluator = createShortestLegEvaluator(input, planner);
+  const solved = await solveTimeDependentFlightOrder({
+    ids,
+    originNaturalId: input.origin,
+    startAtMs,
+    edges: input.edges ?? [],
+    comparePlanets: input.comparePlanets ?? ((a, b) => a.localeCompare(b)),
+    evaluateLeg: evaluator.evaluateLeg,
+    signal: input.signal,
+  });
+  const error = evaluator.getError();
+  const missingInputs = evaluator.getMissingInputs();
+  return {
+    ok: solved.ok,
+    order: solved.order,
+    totalHours: solved.totalHours,
+    hours: solved.staticLegHours,
+    ...(error !== undefined ? { error } : {}),
+    ...(missingInputs !== undefined ? { missingInputs } : {}),
   };
 }

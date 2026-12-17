@@ -16,16 +16,56 @@ import {
   encodeAddress,
   resolveEntity,
 } from '@src/infrastructure/prun-api/data/flight-test-collector';
+import { sitesStore } from '@src/infrastructure/prun-api/data/sites';
+import { stationsStore } from '@src/infrastructure/prun-api/data/stations';
+import { warehousesStore } from '@src/infrastructure/prun-api/data/warehouses';
+import { shipsStore } from '@src/infrastructure/prun-api/data/ships';
 import { lookupStationInSystem } from './route-model';
 
 const addressCache = new Map<string, PrunApi.Address>();
 const addressInflight = new Map<string, Promise<PrunApi.Address | undefined>>();
+
+// Fast local store lookup before issuing a WebSocket NOMENCLATURE_QUERY_ADDRESSES round-trip.
+// Player bases, warehouses, stations, and docked ship locations are already in memory.
+function lookupLocalAddress(naturalId: string): PrunApi.Address | undefined {
+  const trimmed = naturalId.trim();
+  const key = trimmed.toUpperCase();
+  const candidates: (PrunApi.Address | undefined)[] = [
+    sitesStore.getByPlanetNaturalId(trimmed)?.address,
+    sitesStore.getByPlanetNaturalId(key)?.address,
+    stationsStore.getByNaturalId(trimmed)?.address,
+    stationsStore.getByNaturalId(key)?.address,
+    warehousesStore.getByEntityNaturalId(trimmed)?.address,
+    warehousesStore.getByEntityNaturalId(key)?.address,
+  ];
+  for (const addr of candidates) {
+    if (describe(addr) !== undefined) {
+      return addr;
+    }
+  }
+  for (const ship of shipsStore.all.value ?? []) {
+    const addr = ship.address;
+    if (addr === null) {
+      continue;
+    }
+    const id = getEntityNaturalIdFromAddress(addr);
+    if (id !== undefined && id.toUpperCase() === key && describe(addr) !== undefined) {
+      return addr;
+    }
+  }
+  return undefined;
+}
 
 async function resolveCached(naturalId: string) {
   const key = naturalId.trim().toUpperCase();
   const cached = addressCache.get(key);
   if (cached !== undefined) {
     return cached;
+  }
+  const local = lookupLocalAddress(naturalId);
+  if (local !== undefined) {
+    addressCache.set(key, local);
+    return local;
   }
   const inflight = addressInflight.get(key);
   if (inflight !== undefined) {

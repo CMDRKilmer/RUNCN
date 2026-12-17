@@ -1,10 +1,17 @@
-import { findBalanceOption, pickBestValueOption } from '@src/core/flight/fuel-options';
 import {
+  findBalanceOption,
+  MARGINAL_RETENTION,
+  pickBestValueOption,
+} from '@src/core/flight/fuel-options';
+import {
+  compileFastFlightPair,
   FlightFuelError,
   FlightInputError,
   gatewayRouteAvailable,
   predictFormulaFlight,
   selectFormulaRoute,
+  type FastFtlPoint,
+  type FastStlPoint,
   type FlightBlueprint,
   type FlightInputs,
   type FlightRequest,
@@ -320,3 +327,559 @@ export function calculateFormulaOptions(
 }
 
 export type FormulaOptions = ReturnType<typeof calculateFormulaOptions>;
+
+export interface FastFormulaHoursResult {
+  totalHours: number;
+  feasible: boolean;
+  route: ReturnType<typeof selectFormulaRoute>;
+  hasNatural: boolean;
+  timeDependent: boolean;
+  minPossibleHours: number;
+  fuel: number;
+  reactor: number;
+  stlShortage: number;
+  ftlShortage: number;
+}
+
+const SEPARABLE_TIE_EPS = 1e-9;
+
+function pickStlExtreme(points: readonly FastStlPoint[], byTime: boolean): FastStlPoint {
+  let best = points[0]!;
+  for (let i = 1; i < points.length; i++) {
+    const cur = points[i]!;
+    if (byTime) {
+      if (
+        cur.stlSeconds < best.stlSeconds ||
+        (cur.stlSeconds === best.stlSeconds &&
+          (cur.stlFuel < best.stlFuel || (cur.stlFuel === best.stlFuel && cur.fuel < best.fuel)))
+      ) {
+        best = cur;
+      }
+    } else if (
+      cur.stlFuel < best.stlFuel ||
+      (cur.stlFuel === best.stlFuel &&
+        (cur.stlSeconds < best.stlSeconds ||
+          (cur.stlSeconds === best.stlSeconds && cur.fuel < best.fuel)))
+    ) {
+      best = cur;
+    }
+  }
+  return best;
+}
+
+function pickFtlExtreme(points: readonly FastFtlPoint[], byTime: boolean): FastFtlPoint {
+  let best = points[0]!;
+  for (let i = 1; i < points.length; i++) {
+    const cur = points[i]!;
+    if (byTime) {
+      if (
+        cur.ftlSeconds < best.ftlSeconds ||
+        (cur.ftlSeconds === best.ftlSeconds &&
+          (cur.ftlFuel < best.ftlFuel ||
+            (cur.ftlFuel === best.ftlFuel && cur.reactor < best.reactor)))
+      ) {
+        best = cur;
+      }
+    } else if (
+      cur.ftlFuel < best.ftlFuel ||
+      (cur.ftlFuel === best.ftlFuel &&
+        (cur.ftlSeconds < best.ftlSeconds ||
+          (cur.ftlSeconds === best.ftlSeconds && cur.reactor < best.reactor)))
+    ) {
+      best = cur;
+    }
+  }
+  return best;
+}
+
+// Allocation-free equivalent of pickSeriesValue on an already fuel-sorted 1D STL array.
+function pickFastSeriesValue(points: readonly FastStlPoint[]): FastStlPoint {
+  const first = points[0]!;
+  let minF = first.stlFuel;
+  let maxF = first.stlFuel;
+  for (let i = 1; i < points.length; i++) {
+    const f = points[i]!.stlFuel;
+    if (f < minF) {
+      minF = f;
+    }
+    if (f > maxF) {
+      maxF = f;
+    }
+  }
+  if (!(maxF - minF > SEPARABLE_TIE_EPS)) {
+    return pickStlExtreme(points, true);
+  }
+  let best = first;
+  let firstRate: number | undefined;
+  for (let i = 1; i < points.length; i++) {
+    const prev = points[i - 1]!;
+    const cur = points[i]!;
+    const deltaFuel = cur.fuel - prev.fuel;
+    const deltaHours = (prev.stlSeconds - cur.stlSeconds) / 3600;
+    if (!(deltaFuel > 0)) {
+      continue;
+    }
+    const rate = deltaHours / deltaFuel;
+    if (firstRate === undefined) {
+      if (!(rate > 0)) {
+        const fast = pickStlExtreme(points, true);
+        const cheap = pickStlExtreme(points, false);
+        const tSpan = (cheap.stlSeconds - fast.stlSeconds) / 3600;
+        const fSpan = fast.stlFuel - cheap.stlFuel;
+        if (!(tSpan > SEPARABLE_TIE_EPS) || !(fSpan > SEPARABLE_TIE_EPS)) {
+          return cheap;
+        }
+        let knee = cheap;
+        let bestScore = Infinity;
+        for (let j = 0; j < points.length; j++) {
+          const p = points[j]!;
+          const score = p.stlSeconds / 3600 / tSpan + p.stlFuel / fSpan;
+          if (score < bestScore - SEPARABLE_TIE_EPS) {
+            bestScore = score;
+            knee = p;
+          }
+        }
+        return knee;
+      }
+      firstRate = rate;
+      best = cur;
+      continue;
+    }
+    if (!(rate > 0) || rate < firstRate * MARGINAL_RETENTION) {
+      break;
+    }
+    best = cur;
+  }
+  return best;
+}
+
+export interface CompiledFastFormulaPairEvaluator {
+  route: ReturnType<typeof selectFormulaRoute>;
+  hasNatural: boolean;
+  usedGateway: boolean;
+  timeDependent: boolean;
+  minPossibleHours: number;
+  bucketMs: number;
+  evaluateAt: (timeMs: number) => FastFormulaHoursResult;
+}
+
+// Compiles a directed pair once (route blocks, FTL tradeoff curve, adaptive orbital bucket)
+// so repeated time-dependent evaluations only re-solve moving orbital STL transfers.
+export function compileFastFormulaPairEvaluator(
+  request: FlightRequest,
+  blueprint: FlightBlueprint,
+  input: FlightInputs,
+  selection: FormulaSelection = 'balance',
+  precomputed?: FormulaFlightPrecomputed,
+): CompiledFastFormulaPairEvaluator {
+  const pair = compileFastFlightPair(request, blueprint, input, precomputed);
+  const minimum = pair.minReactor;
+
+  // Precompute time-invariant FTL curve & extremes once for the pair.
+  let valueBestFtl: FastFtlPoint | undefined;
+  let valueFtlShortage = 0;
+  let valueFtlFallbackReactor = request.reactorUsageFactor;
+  let balanceFtlPool: FastFtlPoint[] = [];
+  let balanceRequireFtlFeas = false;
+  let balanceFtlFast: FastFtlPoint | undefined;
+  let balanceFtlCheap: FastFtlPoint | undefined;
+
+  if (pair.hasNatural) {
+    if (selection === 'value') {
+      const percent = Math.max(1, Math.round(minimum * 100));
+      const minR = (percent / 100 < minimum ? percent + 1 : percent) / 100;
+      const feasibleFtl: FastFtlPoint[] = [];
+      let firstFtl: FastFtlPoint | undefined;
+      const checkReactor = (r: number) => {
+        const p = pair.evalFtl(r);
+        firstFtl ??= p;
+        if (p.feasible) {
+          feasibleFtl.push(p);
+        }
+      };
+      checkReactor(minR);
+      for (let i = 0; i < COARSE_FUEL_GRID.length; i++) {
+        const r = COARSE_FUEL_GRID[i]!;
+        if (r > minR) {
+          checkReactor(r);
+        }
+      }
+      if (feasibleFtl.length === 0) {
+        valueFtlFallbackReactor = firstFtl!.reactor;
+        valueFtlShortage = Math.max(0, firstFtl!.ftlFuel - request.ftlFuel);
+      } else if (feasibleFtl.length === 1) {
+        valueBestFtl = feasibleFtl[0]!;
+      } else {
+        const ftlFast = pickFtlExtreme(feasibleFtl, true);
+        const ftlCheap = pickFtlExtreme(feasibleFtl, false);
+        const tSpan = (ftlCheap.ftlSeconds - ftlFast.ftlSeconds) / 3600;
+        const fSpan = ftlFast.ftlFuel - ftlCheap.ftlFuel;
+        if (tSpan > SEPARABLE_TIE_EPS && fSpan > SEPARABLE_TIE_EPS) {
+          let best = feasibleFtl[0]!;
+          let bestScore = Infinity;
+          for (let i = 0; i < feasibleFtl.length; i++) {
+            const p = feasibleFtl[i]!;
+            const score = p.ftlSeconds / 3600 / tSpan + p.ftlFuel / fSpan;
+            if (
+              score < bestScore - SEPARABLE_TIE_EPS ||
+              (Math.abs(score - bestScore) <= SEPARABLE_TIE_EPS &&
+                (p.ftlFuel < best.ftlFuel ||
+                  (p.ftlFuel === best.ftlFuel && p.reactor < best.reactor)))
+            ) {
+              bestScore = score;
+              best = p;
+            }
+          }
+          valueBestFtl = best;
+        } else {
+          valueBestFtl = ftlCheap;
+        }
+      }
+    } else {
+      const allFtl: FastFtlPoint[] = [];
+      const feasibleFtl: FastFtlPoint[] = [];
+      const addFtl = (r: number) => {
+        const p = pair.evalFtl(r);
+        allFtl.push(p);
+        if (p.feasible) {
+          feasibleFtl.push(p);
+        }
+        return p;
+      };
+      const atMinFtl = addFtl(minimum);
+      for (let i = 0; i < COARSE_FUEL_GRID.length; i++) {
+        const r = COARSE_FUEL_GRID[i]!;
+        if (r > minimum) {
+          addFtl(r);
+        }
+      }
+      const atMaxFtl = allFtl[allFtl.length - 1]!;
+      if (atMinFtl.feasible && !atMaxFtl.feasible) {
+        let low = Math.ceil(minimum * REACTOR_STEP_SCALE);
+        let high = REACTOR_STEP_SCALE;
+        let maxFeasPt: FastFtlPoint | undefined;
+        while (low <= high) {
+          const mid = low + ((high - low) >> 1);
+          const pt = pair.evalFtl(mid / REACTOR_STEP_SCALE);
+          if (pt.feasible) {
+            maxFeasPt = pt;
+            low = mid + 1;
+          } else {
+            high = mid - 1;
+          }
+        }
+        if (maxFeasPt !== undefined) {
+          allFtl.push(maxFeasPt);
+          feasibleFtl.push(maxFeasPt);
+        }
+      }
+      balanceRequireFtlFeas = feasibleFtl.length > 0;
+      balanceFtlPool = balanceRequireFtlFeas ? feasibleFtl : allFtl;
+      balanceFtlFast = pickFtlExtreme(balanceFtlPool, true);
+      balanceFtlCheap = pickFtlExtreme(balanceFtlPool, false);
+    }
+  }
+
+  const evaluateAt = (timeMs: number): FastFormulaHoursResult => {
+    const model = pair.atTime(timeMs);
+
+    if (selection === 'value') {
+      const allStl: FastStlPoint[] = [];
+      const feasibleStl: FastStlPoint[] = [];
+      for (let i = 0; i < COARSE_FUEL_GRID.length; i++) {
+        const pt = model.evalStl(COARSE_FUEL_GRID[i]!);
+        if (pt !== undefined) {
+          allStl.push(pt);
+          if (pt.feasible) {
+            feasibleStl.push(pt);
+          }
+        }
+      }
+      if (feasibleStl.length === 0) {
+        const fallback = allStl[0];
+        const stlShortage =
+          fallback !== undefined ? Math.max(0, fallback.stlFuel - request.stlFuel) : 1;
+        return {
+          totalHours: 0,
+          feasible: false,
+          route: pair.route,
+          hasNatural: pair.hasNatural,
+          timeDependent: pair.timeDependent,
+          minPossibleHours: pair.minPossibleHours,
+          fuel: fallback?.fuel ?? request.fuelUsageFactor,
+          reactor: request.reactorUsageFactor,
+          stlShortage,
+          ftlShortage: 0,
+        };
+      }
+      const bestStl = pickFastSeriesValue(feasibleStl);
+      if (!pair.hasNatural) {
+        const seconds = model.exactSecondsAt(bestStl.fuel, request.reactorUsageFactor);
+        return {
+          totalHours: seconds / 3600,
+          feasible: true,
+          route: pair.route,
+          hasNatural: false,
+          timeDependent: pair.timeDependent,
+          minPossibleHours: pair.minPossibleHours,
+          fuel: bestStl.fuel,
+          reactor: request.reactorUsageFactor,
+          stlShortage: 0,
+          ftlShortage: 0,
+        };
+      }
+      if (valueBestFtl === undefined) {
+        return {
+          totalHours: 0,
+          feasible: false,
+          route: pair.route,
+          hasNatural: true,
+          timeDependent: pair.timeDependent,
+          minPossibleHours: pair.minPossibleHours,
+          fuel: bestStl.fuel,
+          reactor: valueFtlFallbackReactor,
+          stlShortage: 0,
+          ftlShortage: valueFtlShortage,
+        };
+      }
+      const seconds = model.exactSecondsAt(bestStl.fuel, valueBestFtl.reactor);
+      return {
+        totalHours: seconds / 3600,
+        feasible: true,
+        route: pair.route,
+        hasNatural: true,
+        timeDependent: pair.timeDependent,
+        minPossibleHours: pair.minPossibleHours,
+        fuel: bestStl.fuel,
+        reactor: valueBestFtl.reactor,
+        stlShortage: 0,
+        ftlShortage: 0,
+      };
+    }
+
+    // selection === 'balance'
+    const coarseStl: FastStlPoint[] = [];
+    const feasibleCoarseStl: FastStlPoint[] = [];
+    for (let i = 0; i < COARSE_FUEL_GRID.length; i++) {
+      const pt = model.evalStl(COARSE_FUEL_GRID[i]!);
+      if (pt !== undefined) {
+        coarseStl.push(pt);
+        if (pt.feasible) {
+          feasibleCoarseStl.push(pt);
+        }
+      }
+    }
+    if (coarseStl.length === 0) {
+      throw new FlightFuelError('当前输入没有可计算方案');
+    }
+    const firstStl = coarseStl[0]!;
+    const lastStl = coarseStl[coarseStl.length - 1]!;
+    if (firstStl.feasible && !lastStl.feasible) {
+      let low = 5;
+      let high = 100;
+      let maxFeasPt: FastStlPoint | undefined;
+      while (low <= high) {
+        const mid = low + ((high - low) >> 1);
+        const pt = model.evalStl(mid / 100);
+        if (pt !== undefined && pt.feasible) {
+          maxFeasPt = pt;
+          low = mid + 1;
+        } else {
+          high = mid - 1;
+        }
+      }
+      if (maxFeasPt !== undefined) {
+        coarseStl.push(maxFeasPt);
+        feasibleCoarseStl.push(maxFeasPt);
+      }
+    }
+    const requireStlFeas = feasibleCoarseStl.length > 0;
+    const stlPool = requireStlFeas ? feasibleCoarseStl : coarseStl;
+    let stlFast = pickStlExtreme(stlPool, true);
+    const stlCheap = pickStlExtreme(stlPool, false);
+
+    const fastPct = Math.round(stlFast.fuel * 100);
+    if (fastPct > 5) {
+      for (let pct = fastPct - 1; pct >= Math.max(5, fastPct - 4); pct--) {
+        const pt = model.evalStl(pct / 100);
+        if (pt === undefined || (requireStlFeas && !pt.feasible)) {
+          continue;
+        }
+        if (
+          pt.stlSeconds < stlFast.stlSeconds ||
+          (pt.stlSeconds === stlFast.stlSeconds && pt.stlFuel < stlFast.stlFuel)
+        ) {
+          stlFast = pt;
+        } else {
+          break;
+        }
+      }
+    }
+
+    const pickBestStlWithSpan = (tSpan: number, fSpan: number): FastStlPoint => {
+      let best = stlCheap;
+      let bestScore = Infinity;
+      for (let i = 0; i < stlPool.length; i++) {
+        const p = stlPool[i]!;
+        const score = p.stlSeconds / 3600 / tSpan + p.stlFuel / fSpan;
+        if (
+          score < bestScore - SEPARABLE_TIE_EPS ||
+          (Math.abs(score - bestScore) <= SEPARABLE_TIE_EPS &&
+            (p.stlFuel < best.stlFuel || (p.stlFuel === best.stlFuel && p.fuel < best.fuel)))
+        ) {
+          bestScore = score;
+          best = p;
+        }
+      }
+      const centerPct = Math.round(best.fuel * 100);
+      const loPct = Math.max(5, centerPct - 4);
+      const hiPct = Math.min(100, centerPct + 4);
+      for (let pct = loPct; pct <= hiPct; pct++) {
+        if (pct % 5 === 0) {
+          continue;
+        }
+        const p = model.evalStl(pct / 100);
+        if (p === undefined || (requireStlFeas && !p.feasible)) {
+          continue;
+        }
+        const score = p.stlSeconds / 3600 / tSpan + p.stlFuel / fSpan;
+        if (
+          score < bestScore - SEPARABLE_TIE_EPS ||
+          (Math.abs(score - bestScore) <= SEPARABLE_TIE_EPS &&
+            (p.stlFuel < best.stlFuel || (p.stlFuel === best.stlFuel && p.fuel < best.fuel)))
+        ) {
+          bestScore = score;
+          best = p;
+        }
+      }
+      return best;
+    };
+
+    if (!pair.hasNatural) {
+      const tSpan = (stlCheap.stlSeconds - stlFast.stlSeconds) / 3600;
+      const fSpan = stlFast.stlFuel - stlCheap.stlFuel;
+      const best =
+        tSpan > SEPARABLE_TIE_EPS && fSpan > SEPARABLE_TIE_EPS
+          ? pickBestStlWithSpan(tSpan, fSpan)
+          : stlCheap;
+      const seconds = model.exactSecondsAt(best.fuel, request.reactorUsageFactor);
+      return {
+        totalHours: seconds / 3600,
+        feasible: best.feasible,
+        route: pair.route,
+        hasNatural: false,
+        timeDependent: pair.timeDependent,
+        minPossibleHours: pair.minPossibleHours,
+        fuel: best.fuel,
+        reactor: request.reactorUsageFactor,
+        stlShortage: Math.max(0, best.stlFuel - request.stlFuel),
+        ftlShortage: 0,
+      };
+    }
+
+    const ftlFast = balanceFtlFast!;
+    const ftlCheap = balanceFtlCheap!;
+    const tSpan =
+      (stlCheap.stlSeconds - stlFast.stlSeconds + ftlCheap.ftlSeconds - ftlFast.ftlSeconds) / 3600;
+    const fSpan = stlFast.stlFuel - stlCheap.stlFuel + (ftlFast.ftlFuel - ftlCheap.ftlFuel);
+
+    let bestStl = stlCheap;
+    let bestFtl = ftlCheap;
+    if (tSpan > SEPARABLE_TIE_EPS && fSpan > SEPARABLE_TIE_EPS) {
+      bestStl = pickBestStlWithSpan(tSpan, fSpan);
+      let bestFtlScore = Infinity;
+      for (let i = 0; i < balanceFtlPool.length; i++) {
+        const p = balanceFtlPool[i]!;
+        const score = p.ftlSeconds / 3600 / tSpan + p.ftlFuel / fSpan;
+        if (
+          score < bestFtlScore - SEPARABLE_TIE_EPS ||
+          (Math.abs(score - bestFtlScore) <= SEPARABLE_TIE_EPS &&
+            (p.ftlFuel < bestFtl.ftlFuel ||
+              (p.ftlFuel === bestFtl.ftlFuel && p.reactor < bestFtl.reactor)))
+        ) {
+          bestFtlScore = score;
+          bestFtl = p;
+        }
+      }
+      const tryReactor = (r: number) => {
+        if (r < minimum || r > 1) {
+          return;
+        }
+        const p = pair.evalFtl(r);
+        if (balanceRequireFtlFeas && !p.feasible) {
+          return;
+        }
+        const score = p.ftlSeconds / 3600 / tSpan + p.ftlFuel / fSpan;
+        if (
+          score < bestFtlScore - SEPARABLE_TIE_EPS ||
+          (Math.abs(score - bestFtlScore) <= SEPARABLE_TIE_EPS &&
+            (p.ftlFuel < bestFtl.ftlFuel ||
+              (p.ftlFuel === bestFtl.ftlFuel && p.reactor < bestFtl.reactor)))
+        ) {
+          bestFtlScore = score;
+          bestFtl = p;
+        }
+      };
+      const coarseR = bestFtl.reactor;
+      const pctLo = Math.max(Math.ceil(minimum * 100), Math.round((coarseR - 0.05) * 100));
+      const pctHi = Math.min(100, Math.round((coarseR + 0.05) * 100));
+      for (let pct = pctLo; pct <= pctHi; pct++) {
+        if (pct % 5 !== 0) {
+          tryReactor(pct / 100);
+        }
+      }
+      const midR = bestFtl.reactor;
+      const permLo = Math.max(
+        Math.ceil(minimum * REACTOR_STEP_SCALE),
+        Math.round((midR - 0.01) * REACTOR_STEP_SCALE),
+      );
+      const permHi = Math.min(REACTOR_STEP_SCALE, Math.round((midR + 0.01) * REACTOR_STEP_SCALE));
+      for (let perm = permLo; perm <= permHi; perm++) {
+        tryReactor(perm / REACTOR_STEP_SCALE);
+      }
+    }
+
+    const seconds = model.exactSecondsAt(bestStl.fuel, bestFtl.reactor);
+    return {
+      totalHours: seconds / 3600,
+      feasible: bestStl.feasible && bestFtl.feasible,
+      route: pair.route,
+      hasNatural: true,
+      timeDependent: pair.timeDependent,
+      minPossibleHours: pair.minPossibleHours,
+      fuel: bestStl.fuel,
+      reactor: bestFtl.reactor,
+      stlShortage: Math.max(0, bestStl.stlFuel - request.stlFuel),
+      ftlShortage: Math.max(0, bestFtl.ftlFuel - request.ftlFuel),
+    };
+  };
+
+  return {
+    route: pair.route,
+    hasNatural: pair.hasNatural,
+    usedGateway: pair.usedGateway,
+    timeDependent: pair.timeDependent,
+    minPossibleHours: pair.minPossibleHours,
+    bucketMs: pair.bucketMs,
+    evaluateAt,
+  };
+}
+
+// Fast analytical equivalent of calculateFormulaOptions(..., prices.time === 0) for route
+// duration ranking. Uses a 2-anchor orbital measurement + coarse-to-fine separable 1D search.
+export function estimateFastFormulaFlightHours(
+  request: FlightRequest,
+  blueprint: FlightBlueprint,
+  input: FlightInputs,
+  timeMs: number,
+  selection: FormulaSelection = 'balance',
+  precomputed?: FormulaFlightPrecomputed,
+): FastFormulaHoursResult {
+  return compileFastFormulaPairEvaluator(
+    request,
+    blueprint,
+    input,
+    selection,
+    precomputed,
+  ).evaluateAt(timeMs);
+}

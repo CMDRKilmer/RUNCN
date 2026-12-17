@@ -10,7 +10,7 @@ import { getBaseStorageAnalysis } from '@src/core/storage-analysis';
 import { findFlightRoute } from '@src/core/flight/route';
 import { materialsStore } from '@src/infrastructure/prun-api/data/materials';
 import { productionStore } from '@src/infrastructure/prun-api/data/production';
-import { gameNow, getStationSystem } from '@src/infrastructure/fio/orbit';
+import { gameNow, getStationSystem, predictPosition } from '@src/infrastructure/fio/orbit';
 import {
   routesStore,
   type GatewayConnection,
@@ -34,6 +34,7 @@ import type {
   ChainWaypointSortMode,
   RouteLegCost,
 } from './chain-types';
+import type { BodyPosition3D } from './chain-waypoint-order';
 import type { ChainPlanningSnapshot, ChainPlanningBase } from './chain-plan-core';
 
 export type ChainRouteInput = {
@@ -42,6 +43,8 @@ export type ChainRouteInput = {
   bases: ChainPlannerBase[];
   manualBaseOrder?: boolean;
   waypointSortMode?: ChainWaypointSortMode;
+  flightTimeOrder?: string[];
+  flightTimeCosts?: Record<string, Record<string, number>>;
   // 出发地空间站仓库库存（ticker → 数量），用于以「取货」补足组内产出的缺口。
   originStock?: Record<string, number>;
   // 组内产出 ticker 集合（多船分段时传全局集合，跨段产物在任何段都不纳入采购）。
@@ -478,28 +481,53 @@ function findOfflineHops(
 function collectDistanceSnapshot(
   originNaturalId: string,
   bases: readonly ChainPlannerBase[],
+  nowMs: number,
 ): {
   originSystem?: string;
   baseSystems: Record<string, string>;
   routeCosts: Record<string, Record<string, RouteLegCost>>;
+  bodyPositions: Record<string, BodyPosition3D>;
 } {
   const originSystem = resolveLocationSystem(originNaturalId);
   const baseSystems: Record<string, string> = {};
   const uniqueSet = new Set<string>();
+  const systemBodyCounts = new Map<string, number>();
   if (originSystem !== undefined) {
     uniqueSet.add(originSystem);
+    systemBodyCounts.set(originSystem, 1);
   }
   for (const base of bases) {
     const sys = resolveLocationSystem(base.naturalId, base.site.address);
     if (sys !== undefined) {
       baseSystems[base.naturalId] = sys;
       uniqueSet.add(sys);
+      systemBodyCounts.set(sys, (systemBodyCounts.get(sys) ?? 0) + 1);
+    }
+  }
+  const bodyPositions: Record<string, BodyPosition3D> = {};
+  const recordPosition = (id: string) => {
+    const key = id.trim().toUpperCase();
+    if (key === '' || bodyPositions[key] !== undefined) {
+      return;
+    }
+    const pos = predictPosition?.(id, nowMs);
+    if (pos !== undefined) {
+      bodyPositions[key] = { x: pos.x, y: pos.y, z: pos.z };
+    }
+  };
+  if (originSystem !== undefined && (systemBodyCounts.get(originSystem) ?? 0) >= 2) {
+    recordPosition(originNaturalId);
+  }
+  for (const base of bases) {
+    const sys = baseSystems[base.naturalId];
+    if (sys !== undefined && (systemBodyCounts.get(sys) ?? 0) >= 2) {
+      recordPosition(base.naturalId);
     }
   }
   const uniqueSystems = [...uniqueSet];
   const routeCosts: Record<string, Record<string, RouteLegCost>> = {};
   if (uniqueSystems.length < 2) {
-    return { originSystem, baseSystems, routeCosts };
+    return { originSystem, baseSystems, routeCosts, bodyPositions };
   }
 
   const graph = getRouteGraphCache();
@@ -555,7 +583,54 @@ function collectDistanceSnapshot(
     }
   }
 
-  return { originSystem, baseSystems, routeCosts };
+  return { originSystem, baseSystems, routeCosts, bodyPositions };
+}
+
+// 推断所选基地间的产业链有向边（A 产出白名单 ticker 且 B 消耗该 ticker → A→B），
+// 供飞行时间排序在整数秒等时平局时按产业链上下游顺序破平局。
+export function collectSupplyChainEdges(
+  bases: readonly ChainPlannerBase[],
+  loop = false,
+): { from: string; to: string }[] {
+  const burnForSite = loop ? (siteId: string) => getPlanetBurn(siteId)?.burn : effectiveBurn;
+  const selectedIds = new Set(bases.map(b => b.naturalId));
+  const consumers = new Map<string, string[]>();
+  for (const base of bases) {
+    const burn = burnForSite(base.siteId);
+    if (burn === undefined) {
+      continue;
+    }
+    for (const [ticker, mat] of Object.entries(burn)) {
+      if (mat.input <= 0 && mat.workforce <= 0) {
+        continue;
+      }
+      const list = consumers.get(ticker) ?? [];
+      if (!list.includes(base.naturalId)) {
+        list.push(base.naturalId);
+      }
+      consumers.set(ticker, list);
+    }
+  }
+  const edges: { from: string; to: string }[] = [];
+  for (const base of bases) {
+    const burn = burnForSite(base.siteId);
+    const products = getBaseProducts(base.siteId);
+    if (burn === undefined || products === undefined || products.length === 0) {
+      continue;
+    }
+    for (const ticker of products) {
+      const mat = burn[ticker];
+      if (mat === undefined || mat.output <= 0) {
+        continue;
+      }
+      for (const to of consumers.get(ticker) ?? []) {
+        if (to !== base.naturalId && selectedIds.has(to)) {
+          edges.push({ from: base.naturalId, to });
+        }
+      }
+    }
+  }
+  return edges;
 }
 
 export function collectChainPlanningSnapshot(
@@ -661,7 +736,7 @@ export function collectChainPlanningSnapshot(
   }
   const distanceSnapshot =
     !input.manualBaseOrder && input.waypointSortMode === 'distance'
-      ? collectDistanceSnapshot(input.originNaturalId, input.bases)
+      ? collectDistanceSnapshot(input.originNaturalId, input.bases, now)
       : undefined;
   return {
     originNaturalId: input.originNaturalId,
@@ -675,6 +750,9 @@ export function collectChainPlanningSnapshot(
     originSystem: distanceSnapshot?.originSystem,
     baseSystems: distanceSnapshot?.baseSystems,
     routeCosts: distanceSnapshot?.routeCosts,
+    bodyPositions: distanceSnapshot?.bodyPositions,
+    flightTimeOrder: input.flightTimeOrder,
+    flightTimeCosts: input.flightTimeCosts,
     originStock: { ...input.originStock },
     purchaseStock,
     groupProducedTickers:

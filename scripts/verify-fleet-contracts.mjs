@@ -110,6 +110,7 @@ async function check(name, fn) {
     exchanges: {},
     warehouses: {},
     addresses: {},
+    bodyPositions: {},
     gateways: [],
     gatewayConnections: [],
     bundledNeighbors: {},
@@ -122,6 +123,9 @@ async function check(name, fn) {
   estimation.calls = [];
   estimation.pending = null;
   estimation.result = null;
+  estimation.matrixCalls = [];
+  estimation.matrixPending = null;
+  estimation.matrixResult = null;
   shipsStore.fetched.value = true;
   shipsStore.all.value = [];
   sitesStore.all.value = [];
@@ -4590,5 +4594,176 @@ await check(
     scope.stop();
   },
 );
+
+await check(
+  'flight-time sort mode orders single-trip and loop routes by shortest directed hours',
+  async () => {
+    const group = bases();
+    // Directed matrix makes CX -> B (1h) -> A (1h) -> CX (1h) = 3h beat CX -> A (5h) -> B (5h) -> CX (5h) = 15h.
+    let resolveMatrix;
+    estimation.matrixPending = new Promise(resolve => {
+      resolveMatrix = resolve;
+    });
+    const mode = ref('flight-time');
+    const scope = effectScope();
+    const state = scope.run(() =>
+      useChainPlanning({
+        ships: () => [ship('S1')],
+        bases: () => group,
+        waypointSortMode: () => mode.value,
+      }),
+    );
+    await nextTick();
+    assert.equal(state.flightTimeOrderStatus.value, 'computing');
+    assert.equal(estimation.matrixCalls.length, 1);
+    assert.equal(estimation.matrixCalls[0].nativeRoute, false);
+
+    resolveMatrix({
+      ok: true,
+      order: ['B', 'A'],
+      totalHours: 3,
+      hours: {
+        CX: { A: 5, B: 1 },
+        A: { CX: 1, B: 5 },
+        B: { CX: 5, A: 1 },
+      },
+    });
+    await new Promise(resolve => setImmediate(resolve));
+    await nextTick();
+    assert.equal(state.flightTimeOrderStatus.value, 'ready');
+    assert.deepEqual(
+      state.shipPlans.value[0].plan.stops.map(s => s.naturalId),
+      ['B', 'A'],
+    );
+
+    // Loop mode reuses one time-dependent solve across supply-day convergence and rejects incomplete inputs.
+    let matrixCallCount = 0;
+    let estimateCallCount = 0;
+    const loopRes = await computeLoopPlan(
+      {
+        ship: ship('S1').ship,
+        origin: 'CX',
+        bases: group,
+        waypointSortMode: 'flight-time',
+        capacity,
+      },
+      async input => {
+        estimateCallCount++;
+        assert.deepEqual(
+          input.stops.map(s => s.naturalId),
+          ['B', 'A'],
+        );
+        return {
+          ok: true,
+          shipRegistration: 'S1',
+          totalHours: estimateCallCount === 1 ? 30 : 30,
+          legs: [
+            {
+              from: 'CX',
+              to: 'B',
+              ok: true,
+              hours: 10,
+              departAtMs: 0,
+              arriveAtMs: 10,
+              stlUsed: 5,
+              ftlUsed: 0,
+            },
+            {
+              from: 'B',
+              to: 'A',
+              ok: true,
+              hours: 10,
+              departAtMs: 10,
+              arriveAtMs: 20,
+              stlUsed: 5,
+              ftlUsed: 0,
+            },
+            {
+              from: 'A',
+              to: 'CX',
+              ok: true,
+              hours: 10,
+              departAtMs: 20,
+              arriveAtMs: 30,
+              stlUsed: 5,
+              ftlUsed: 0,
+            },
+          ],
+        };
+      },
+      async input => {
+        matrixCallCount++;
+        assert.equal(input.nativeRoute, true);
+        return {
+          ok: true,
+          order: ['B', 'A'],
+          totalHours: 3,
+          hours: {
+            CX: { A: 5, B: 1 },
+            A: { CX: 1, B: 5 },
+            B: { CX: 5, A: 1 },
+          },
+        };
+      },
+    );
+    assert.equal(loopRes.ok, true);
+    assert.equal(matrixCallCount, 1);
+    assert.equal(estimateCallCount, 2);
+    assert.deepEqual(
+      loopRes.plan.stops.map(s => s.naturalId),
+      ['B', 'A'],
+    );
+
+    const failedLoop = await computeLoopPlan(
+      {
+        ship: ship('S1').ship,
+        origin: 'CX',
+        bases: group,
+        waypointSortMode: 'flight-time',
+        capacity,
+      },
+      async () => {
+        throw new Error('should not estimate loop when matrix fails');
+      },
+      async () => ({ ok: false, order: [], totalHours: 0, hours: {}, error: '缺少飞船蓝图数据' }),
+    );
+    assert.equal(failedLoop.ok, false);
+    assert.equal(
+      failedLoop.reasons.some(r => r.includes('缺少飞船蓝图数据')),
+      true,
+    );
+
+    scope.stop();
+  },
+);
+
+await check('distance sort uses current intra-system orbital positions when available', () => {
+  fixture.stationSystems.CX = 'S1';
+  fixture.bodyPositions = {
+    CX: { x: 0, y: 0, z: 0 },
+    P1: { x: 100, y: 0, z: 0 },
+    P2: { x: 10, y: 0, z: 0 },
+    P3: { x: 50, y: 0, z: 0 },
+  };
+  const makeBase = id => {
+    const site = { siteId: id, address: { id, systemId: 'S1' } };
+    sitesStore.all.value.push(site);
+    fixture.burns[id] = {
+      burn: { RAT: { input: 1, output: 0, workforce: 0, inventory: 0, daysLeft: 1 } },
+    };
+    fixture.bills[id] = { RAT: 5 };
+    return { siteId: id, naturalId: id, planetName: id, site, config: { days: 5, cxBuy: true } };
+  };
+  const plan = planChainRoute({
+    originNaturalId: 'CX',
+    capacity,
+    bases: [makeBase('P1'), makeBase('P2'), makeBase('P3')],
+    waypointSortMode: 'distance',
+  });
+  assert.deepEqual(
+    plan.stops.map(s => s.naturalId),
+    ['P2', 'P3', 'P1'],
+  );
+});
 
 console.log(`PASS ${passes}/${passes}`);

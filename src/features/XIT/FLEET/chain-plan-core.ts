@@ -11,7 +11,12 @@ import {
   type CargoItem as CargoItemFit,
   type CargoState,
 } from './chain-fit';
-import { orderWaypointsByDistance, topologicalOrder } from './chain-waypoint-order';
+import {
+  orderWaypointsByDistance,
+  orderWaypointsByFlightTime,
+  topologicalOrder,
+  type BodyPosition3D,
+} from './chain-waypoint-order';
 import type {
   ChainCapacity,
   ChainPlan,
@@ -46,6 +51,9 @@ export interface ChainPlanningSnapshot {
   originSystem?: string;
   baseSystems?: Record<string, string>;
   routeCosts?: Record<string, Record<string, RouteLegCost>>;
+  bodyPositions?: Record<string, BodyPosition3D>;
+  flightTimeOrder?: string[];
+  flightTimeCosts?: Record<string, Record<string, number>>;
   originStock: Record<string, number>;
   purchaseStock: Record<string, number>;
   groupProducedTickers?: Set<string>;
@@ -187,15 +195,45 @@ export function computeChainPlan(
 
   const allIds = bases.map(x => x.naturalId);
   const order: string[] = [];
+  const allIdSet = new Set(allIds);
+  const hasFlightTimeOrder =
+    input.waypointSortMode === 'flight-time' &&
+    input.flightTimeOrder !== undefined &&
+    input.flightTimeOrder.length === allIds.length &&
+    input.flightTimeOrder.every(id => allIdSet.has(id));
+  const hasFlightTimeCosts =
+    input.waypointSortMode === 'flight-time' &&
+    input.flightTimeCosts !== undefined &&
+    Object.keys(input.flightTimeCosts).length > 0;
   if (input.manualBaseOrder) {
     order.push(...allIds.sort(comparePlanets));
+  } else if (hasFlightTimeOrder) {
+    order.push(...input.flightTimeOrder!);
+    if (rawEdges.length > 0 && topologicalOrder(allIds, rawEdges, comparePlanets).hasCycle) {
+      warnings.push('产业链存在循环依赖，循环部分的输送顺序可能不满足上下游先后。');
+    }
+  } else if (hasFlightTimeCosts) {
+    order.push(
+      ...orderWaypointsByFlightTime({
+        ids: allIds,
+        originNaturalId,
+        legHours: input.flightTimeCosts!,
+        edges: rawEdges,
+        comparePlanets,
+      }),
+    );
+    if (rawEdges.length > 0 && topologicalOrder(allIds, rawEdges, comparePlanets).hasCycle) {
+      warnings.push('产业链存在循环依赖，循环部分的输送顺序可能不满足上下游先后。');
+    }
   } else if (input.waypointSortMode === 'distance') {
     order.push(
       ...orderWaypointsByDistance({
         ids: allIds,
+        originNaturalId,
         originSystem: input.originSystem,
         baseSystems: input.baseSystems ?? {},
         routeCosts: input.routeCosts ?? {},
+        bodyPositions: input.bodyPositions,
         edges: rawEdges,
         comparePlanets,
       }),
@@ -964,7 +1002,7 @@ export function computeChainPlan(
   });
   if (
     !input.manualBaseOrder &&
-    input.waypointSortMode === 'distance' &&
+    (input.waypointSortMode === 'distance' || hasFlightTimeOrder || hasFlightTimeCosts) &&
     filteredStops.length > 0 &&
     plan.stops.length > 1
   ) {
@@ -985,6 +1023,35 @@ export function computeChainPlan(
       input.baseSystems === undefined
         ? undefined
         : Object.fromEntries(Object.entries(input.baseSystems).filter(([id]) => activeIds.has(id)));
+    // Preserve time-dependent flightTimeOrder projected onto activeIds instead of replacing it
+    // with start-time static flightTimeCosts. For static-only callers (no flightTimeOrder),
+    // filter flightTimeCosts to active nodes so dropped-base entries cannot keep it falsely non-empty.
+    const activeFlightTimeOrder = hasFlightTimeOrder
+      ? input.flightTimeOrder!.filter(id => activeIds.has(id))
+      : undefined;
+    let activeFlightTimeCosts: Record<string, Record<string, number>> | undefined;
+    if (input.flightTimeCosts !== undefined) {
+      const allowedKeys = new Set([
+        originNaturalId.toUpperCase(),
+        ...[...activeIds].map(id => id.toUpperCase()),
+      ]);
+      const filteredCosts: Record<string, Record<string, number>> = {};
+      for (const [fromKey, row] of Object.entries(input.flightTimeCosts)) {
+        if (!allowedKeys.has(fromKey)) {
+          continue;
+        }
+        const filteredRow: Record<string, number> = {};
+        for (const [toKey, val] of Object.entries(row)) {
+          if (allowedKeys.has(toKey)) {
+            filteredRow[toKey] = val;
+          }
+        }
+        if (Object.keys(filteredRow).length > 0) {
+          filteredCosts[fromKey] = filteredRow;
+        }
+      }
+      activeFlightTimeCosts = Object.keys(filteredCosts).length > 0 ? filteredCosts : undefined;
+    }
     const refined = computeChainPlan(
       {
         ...input,
@@ -992,6 +1059,8 @@ export function computeChainPlan(
         consumers: activeConsumers,
         planetRanks: activePlanetRanks,
         baseSystems: activeBaseSystems,
+        flightTimeOrder: activeFlightTimeOrder,
+        flightTimeCosts: activeFlightTimeCosts,
         groupProducedTickers,
       },
       formatAmount,

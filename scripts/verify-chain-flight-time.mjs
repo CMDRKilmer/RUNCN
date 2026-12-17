@@ -11,7 +11,10 @@
 //   ⑥ includeEndpointHours 的出发/归航采样；
 //   ⑦ 设了时间价值后不会比不设时更慢（成本最优趋快）；
 //   ⑧ 逐段 SF/FF 实耗 = 出发油量 − 到达余量（真实模型给出余量，不是占位 0），并与
-//      fuelPerRound 的每轮燃料对账。
+//      fuelPerRound 的每轮燃料对账；
+//   ⑨ 航段时长矩阵自动对比启用网关 vs 纯自然 FTL 取更短耗时，并在缺飞船蓝图时提前中止；
+//   ⑩ 时变最短飞行时间排序逐段递推 departAtMs，且快速编译路径与精确公式路径在真实夹具上
+//      顺序一致、总时长误差 < 1% 并仅触发单次批量加载。
 //
 // 注意：「缺飞船蓝图」用例会真实等待蓝图 6 s（与生产口径一致，替身 sleep 立即返回但
 // 截止时间仍按墙钟走），整套约 6 s 属预期。
@@ -25,10 +28,15 @@ import { readFileSync } from 'node:fs';
 register('./lib/chain-flight-time-loader.mjs', import.meta.url);
 
 const stub = await import('./lib/chain-flight-time-stub.mjs');
-const { estimateChainFlightTimes, chainShipFuelCaps } =
-  await import('../src/features/XIT/FLEET/chain-flight-time.ts');
+const {
+  estimateChainFlightTimes,
+  estimateChainFlightTimeMatrix,
+  findOptimalFlightTimeOrder,
+  chainShipFuelCaps,
+} = await import('../src/features/XIT/FLEET/chain-flight-time.ts');
 const { fuelPerRound } = await import('../src/features/XIT/FLEET/native-route-loop.ts');
-const { planFormulaFlight } = await import('../src/features/XIT/FTC/formula-plan.ts');
+const { createFastFormulaHoursEvaluator, planFormulaFlight } =
+  await import('../src/features/XIT/FTC/formula-plan.ts');
 const recorded = JSON.parse(readFileSync(new URL('./fixtures/ftc-formula.json', import.meta.url)));
 
 const summary = { pass: 0, fail: 0 };
@@ -212,12 +220,7 @@ await check('逐段 SF 预计油耗与每轮燃料对账', async failures => {
     used[0] > 0 && used[1] > 0,
     `actual=${JSON.stringify(used)}`,
   );
-  expect(
-    failures,
-    '预计油耗小于满罐 3000',
-    used[0] < 3000,
-    `actual=${used[0]}`,
-  );
+  expect(failures, '预计油耗小于满罐 3000', used[0] < 3000, `actual=${used[0]}`);
   expect(
     failures,
     '起终点相同的段实耗为 0',
@@ -525,6 +528,448 @@ await check('原生循环：网关、逐段档位、时长和备货油量使用�
     stl: row.request.stlFuel - stlFuel,
     ftl: 0,
   });
+});
+
+await check('耗时矩阵：自动对比启用/不启用网关取最短时间，且纯自然航线不重复算', async failures => {
+  const calls = [];
+  const fakePlanner = async req => {
+    calls.push(`${req.from}>${req.to}:${req.useGateway ? 'gw' : 'nat'}`);
+    // O->A: gateway (10h) is SLOWER than natural (4h) -> must pick 4h.
+    if (req.from === 'O' && req.to === 'A') {
+      return req.useGateway
+        ? { ok: true, best: { totalHours: 10 }, route: [{ gate: { id: 'G1' } }] }
+        : { ok: true, best: { totalHours: 4 }, route: [{ gate: undefined }] };
+    }
+    // A->O: gateway (2h) is FASTER than natural (6h) -> must pick 2h.
+    if (req.from === 'A' && req.to === 'O') {
+      return req.useGateway
+        ? { ok: true, best: { totalHours: 2 }, route: [{ gate: { id: 'G1' } }] }
+        : { ok: true, best: { totalHours: 6 }, route: [{ gate: undefined }] };
+    }
+    // O->B and B->O: useGateway:true already returns a pure natural route (no gate) -> skip 2nd call.
+    return { ok: true, best: { totalHours: 5 }, route: [{ gate: undefined }] };
+  };
+  const matrix = await estimateChainFlightTimeMatrix(
+    {
+      ship: { ...ship, id: 'S-MAT' },
+      origin: 'O',
+      stops: [{ naturalId: 'A' }, { naturalId: 'B' }],
+      startAtMs: 1_000_000,
+    },
+    fakePlanner,
+  );
+  expect(failures, '矩阵成功', matrix.ok === true, `actual=${JSON.stringify(matrix)}`);
+  expect(
+    failures,
+    'O->A 取更短的自然耗时 4h',
+    matrix.hours.O?.A === 4,
+    `actual=${matrix.hours.O?.A}`,
+  );
+  expect(
+    failures,
+    'A->O 取更短的网关耗时 2h',
+    matrix.hours.A?.O === 2,
+    `actual=${matrix.hours.A?.O}`,
+  );
+  expect(
+    failures,
+    'O->B 未走网关时不重复调用 nat',
+    !calls.includes('O>B:nat') && calls.includes('O>B:gw'),
+    `calls=${JSON.stringify(calls)}`,
+  );
+  expect(
+    failures,
+    'O->A 与 A->O 均对比了 gw 与 nat',
+    calls.includes('O>A:gw') &&
+      calls.includes('O>A:nat') &&
+      calls.includes('A>O:gw') &&
+      calls.includes('A>O:nat'),
+    `calls=${JSON.stringify(calls)}`,
+  );
+
+  // 缺飞船蓝图时首段即早退，不重复打满所有对。
+  const missingCalls = [];
+  const missing = await estimateChainFlightTimeMatrix(
+    {
+      ship: { ...ship, id: 'S-NO-BP' },
+      origin: 'O',
+      stops: [{ naturalId: 'A' }, { naturalId: 'B' }],
+      startAtMs: 1_000_000,
+    },
+    async req => {
+      missingCalls.push(`${req.from}>${req.to}`);
+      return {
+        ok: false,
+        message: '缺少飞船蓝图数据',
+        inputIncomplete: ['飞船蓝图'],
+        reactorRelevant: false,
+      };
+    },
+  );
+  expect(failures, '缺蓝图 ok=false', missing.ok === false, `actual=${JSON.stringify(missing)}`);
+  expect(
+    failures,
+    '缺蓝图早退只调用 1 次',
+    missingCalls.length === 1,
+    `calls=${JSON.stringify(missingCalls)}`,
+  );
+});
+
+await check('时变最优路径：逐段递推 departAtMs 应对星系内运动行星并对比网关', async failures => {
+  const startAtMs = 1_000_000;
+  const seenDepartTimes = [];
+  const res = await findOptimalFlightTimeOrder(
+    {
+      ship: { ...ship, id: 'S-TD' },
+      origin: 'O',
+      stops: [{ naturalId: 'A' }, { naturalId: 'B' }],
+      startAtMs,
+    },
+    async req => {
+      const elapsedH = (req.atMs - startAtMs) / 3600000;
+      seenDepartTimes.push(
+        `${req.from}>${req.to}@${elapsedH.toFixed(1)}h:${req.useGateway ? 'gw' : 'nat'}`,
+      );
+      if (req.from === 'O' || req.to === 'O') {
+        return { ok: true, best: { totalHours: 2 }, route: [{ gate: undefined }] };
+      }
+      // At t=2h: B->A via natural (1h) beats gateway (5h), while A->B takes 9h.
+      if (req.from === 'B' && req.to === 'A') {
+        return req.useGateway
+          ? { ok: true, best: { totalHours: 5 }, route: [{ gate: { id: 'G1' } }] }
+          : {
+              ok: true,
+              best: { totalHours: elapsedH >= 1.5 ? 1 : 8 },
+              route: [{ gate: undefined }],
+            };
+      }
+      return { ok: true, best: { totalHours: 9 }, route: [{ gate: undefined }] };
+    },
+  );
+  expect(failures, '求解成功', res.ok === true, `actual=${JSON.stringify(res)}`);
+  expect(
+    failures,
+    '选中运动行星最优序 B -> A',
+    res.order.join('>') === 'B>A',
+    `actual=${JSON.stringify(res.order)}`,
+  );
+  expect(
+    failures,
+    '总时长 = 2 + 1 + 2 = 5h',
+    Math.abs(res.totalHours - 5) < 1e-6,
+    `actual=${res.totalHours}`,
+  );
+  expect(
+    failures,
+    'B->A 按真实到站时刻 2.0h 评估并对比了自然航线',
+    seenDepartTimes.includes('B>A@2.0h:nat'),
+    `seen=${JSON.stringify(seenDepartTimes)}`,
+  );
+});
+
+await check('快速批量求解路径：与精确公式同序同量级，且仅加载一次批量输入', async failures => {
+  const epMap = new Map();
+  const starMap = new Map();
+  const gwMap = new Map();
+  const gwConnMap = new Map();
+  const gwEps = {};
+  let motionFactor = 20;
+  let simulationIntervalS = 86400;
+  for (const r of recorded) {
+    const inp = r.flightInputs;
+    motionFactor = inp.orbit.motionFactor;
+    simulationIntervalS = inp.orbit.simulationIntervalS;
+    for (const s of inp.stars) {
+      const prev = starMap.get(s.naturalId);
+      if (prev === undefined) {
+        starMap.set(s.naturalId, { ...s, connections: [...s.connections] });
+      } else {
+        prev.connections = [...new Set([...prev.connections, ...s.connections])];
+      }
+    }
+    for (const g of inp.gateways) {
+      gwMap.set(g.naturalId, g);
+    }
+    for (const c of inp.gatewayConnections) {
+      gwConnMap.set(`${c.fromGatewayId}>${c.toGatewayId}`, c);
+    }
+    Object.assign(gwEps, inp.gatewayEndpoints);
+    const [ep0, ep1] = inp.orbit.endpoints;
+    if (ep0?.naturalId !== undefined && !epMap.has(ep0.naturalId)) {
+      epMap.set(ep0.naturalId, {
+        encoded: r.request.origin,
+        ep: ep0,
+        env: inp.environment[0] ?? {},
+      });
+    }
+    if (ep1?.naturalId !== undefined && !epMap.has(ep1.naturalId)) {
+      epMap.set(ep1.naturalId, {
+        encoded: r.request.destination,
+        ep: ep1,
+        env: inp.environment[1] ?? {},
+      });
+    }
+  }
+  const refRow = recorded[2];
+  const bp = refRow.blueprint;
+  const testShip = {
+    ...ship,
+    id: 'S-FAST-BATCH',
+    blueprintNaturalId: bp.naturalId,
+    operatingEmptyMass: bp.performance.operatingEmptyMass,
+    mass: bp.performance.operatingEmptyMass + 100,
+    condition: 1,
+    volume: bp.performance.totalVolume,
+  };
+  const stars = [...starMap.values()];
+  const gateways = [...gwMap.values()];
+  const gatewayConnections = [...gwConnMap.values()];
+  const ids = [...epMap.keys()].slice(0, 4);
+  const origin = ids[0];
+  const stopList = ids.slice(1).map(naturalId => ({ naturalId }));
+
+  const resetEnv = () => {
+    stub.stubReset();
+    stub.stubSetShip(testShip);
+    stub.stubSetBlueprint(bp);
+    stub.stubSetFuel({
+      stlRemaining: bp.performance.stlFuelCapacity,
+      ftlRemaining: bp.performance.ftlFuelCapacity,
+      stlCap: bp.performance.stlFuelCapacity,
+      ftlCap: bp.performance.ftlFuelCapacity,
+    });
+    stub.stubSetNow(refRow.gameTimeMs);
+    stub.stubSetInputs((from, to) => {
+      const a = epMap.get(from);
+      const b = epMap.get(to);
+      return {
+        origin: a.encoded,
+        destination: b.encoded,
+        from,
+        to,
+        input: {
+          orbit: { motionFactor, simulationIntervalS, endpoints: [a.ep, b.ep] },
+          environment: [a.env, b.env],
+          stars,
+          gateways,
+          gatewayConnections,
+          gatewayEndpoints: gwEps,
+        },
+      };
+    });
+  };
+
+  resetEnv();
+  const exact = await findOptimalFlightTimeOrder(
+    {
+      ship: testShip,
+      origin,
+      stops: stopList,
+      startAtMs: refRow.gameTimeMs,
+      cacheVersion: 'exact',
+    },
+    req => planFormulaFlight(req),
+  );
+  resetEnv();
+  const fast = await findOptimalFlightTimeOrder({
+    ship: testShip,
+    origin,
+    stops: stopList,
+    startAtMs: refRow.gameTimeMs,
+    cacheVersion: 'fast',
+  });
+  const batchLoads = stub.state.loads.filter(x => x.batch !== undefined);
+  const singleLoads = stub.state.loads.filter(x => x.batch === undefined);
+  const relErr = Math.abs(fast.totalHours - exact.totalHours) / exact.totalHours;
+  expect(failures, '快速路径 ok', fast.ok === true && exact.ok === true, `fast=${fast.ok}`);
+  expect(
+    failures,
+    '仅加载一次批量输入且无逐段加载',
+    batchLoads.length === 1 && singleLoads.length === 0,
+    `batchLoads=${batchLoads.length} singleLoads=${singleLoads.length}`,
+  );
+  expect(
+    failures,
+    '快速路径与精确公式路线顺序一致',
+    fast.order.join('>') === exact.order.join('>'),
+    `exact=${exact.order.join('>')} fast=${fast.order.join('>')}`,
+  );
+  expect(
+    failures,
+    '快速路径总时长误差 < 1%',
+    relErr < 0.01,
+    `exact=${exact.totalHours.toFixed(4)}h fast=${fast.totalHours.toFixed(4)}h err=${(relErr * 100).toFixed(3)}%`,
+  );
+
+  // Verify natural-jump cross-system legs are time-dependent and re-measure across orbital phases.
+  const crossPairs = ids
+    .flatMap(a => ids.map(b => [a, b]))
+    .filter(([a, b]) => a !== b && epMap.get(a).ep.systemId !== epMap.get(b).ep.systemId);
+  const t0 = refRow.gameTimeMs;
+  const candidateOffsetsHours = [24, 12, 48, 6];
+  let chosen;
+  for (const [natFrom, natTo] of crossPairs) {
+    resetEnv();
+    const exactT0 = await planFormulaFlight({
+      ship: testShip,
+      from: natFrom,
+      to: natTo,
+      useGateway: false,
+      atMs: t0,
+      payload: 0,
+      prices: { stl: 0, ftl: 0, time: 0 },
+      selection: 'value',
+      stlFuel: bp.performance.stlFuelCapacity,
+      ftlFuel: bp.performance.ftlFuelCapacity,
+    });
+    if (!exactT0.ok || !(exactT0.best?.totalHours > 0)) {
+      continue;
+    }
+    for (const offsetHours of candidateOffsetsHours) {
+      const t1 = t0 + offsetHours * 3600 * 1000;
+      const exactT1 = await planFormulaFlight({
+        ship: testShip,
+        from: natFrom,
+        to: natTo,
+        useGateway: false,
+        atMs: t1,
+        payload: 0,
+        prices: { stl: 0, ftl: 0, time: 0 },
+        selection: 'value',
+        stlFuel: bp.performance.stlFuelCapacity,
+        ftlFuel: bp.performance.ftlFuelCapacity,
+      });
+      if (!exactT1.ok || !(exactT1.best?.totalHours > 0)) {
+        continue;
+      }
+      const exactDiff = Math.abs(exactT0.best.totalHours - exactT1.best.totalHours);
+      if (exactDiff > 1e-4) {
+        chosen = { natFrom, natTo, t1, exactT0, exactT1, exactDiff };
+        break;
+      }
+    }
+    if (chosen !== undefined) {
+      break;
+    }
+  }
+  expect(
+    failures,
+    '自然跃迁跨星系夹具在两个出发时刻存在可辨识时长差',
+    chosen !== undefined,
+    `crossPairs=${crossPairs.length}`,
+  );
+  if (chosen !== undefined) {
+    const { natFrom, natTo, t1, exactT0, exactT1, exactDiff } = chosen;
+    resetEnv();
+    const fastNat = await createFastFormulaHoursEvaluator({
+      ship: testShip,
+      naturalIds: [natFrom, natTo],
+      payload: 0,
+      selection: 'value',
+      useGateway: false,
+      stlFuel: bp.performance.stlFuelCapacity,
+      ftlFuel: bp.performance.ftlFuelCapacity,
+    });
+    const fastT0 = fastNat.ok ? fastNat.evaluateShortestLeg(natFrom, natTo, t0) : { ok: false };
+    const fastT1 = fastNat.ok ? fastNat.evaluateShortestLeg(natFrom, natTo, t1) : { ok: false };
+    const fastDiff = Math.abs((fastT0.hours ?? 0) - (fastT1.hours ?? 0));
+    const err0 = Math.abs((fastT0.hours ?? 0) - exactT0.best.totalHours) / exactT0.best.totalHours;
+    const err1 = Math.abs((fastT1.hours ?? 0) - exactT1.best.totalHours) / exactT1.best.totalHours;
+    expect(
+      failures,
+      '自然跃迁跨星系段标记为时变并随出发时刻重算',
+      fastT0.ok === true &&
+        fastT1.ok === true &&
+        fastT0.timeDependent === true &&
+        fastT1.timeDependent === true &&
+        exactDiff > 1e-4 &&
+        fastDiff > 0 &&
+        err0 < 0.01 &&
+        err1 < 0.01,
+      `pair=${natFrom}->${natTo} td=${fastT0.timeDependent}/${fastT1.timeDependent} exactDiff=${exactDiff.toFixed(5)} fastDiff=${fastDiff.toFixed(5)} err0=${(err0 * 100).toFixed(3)}% err1=${(err1 * 100).toFixed(3)}%`,
+    );
+
+    // Verify exactTiming uses unrounded timestamps so fractional-ms differences do not collide in cache.
+    resetEnv();
+    stub.stubSetBlueprint({
+      ...bp,
+      performance: {
+        ...bp.performance,
+        stlFuelCapacity: 1e11,
+        acceleration: bp.performance.acceleration * 1e8,
+        accelerationMax: bp.performance.accelerationMax * 1e8,
+      },
+    });
+    stub.stubSetInputs((from, to) => {
+      const a = epMap.get(from);
+      const b = epMap.get(to);
+      return {
+        origin: a.encoded,
+        destination: b.encoded,
+        from,
+        to,
+        input: {
+          orbit: {
+            motionFactor: motionFactor * 1e8,
+            simulationIntervalS,
+            endpoints: [a.ep, b.ep],
+          },
+          environment: [a.env, b.env],
+          stars,
+          gateways,
+          gatewayConnections,
+          gatewayEndpoints: gwEps,
+        },
+      };
+    });
+    const fastExact = await createFastFormulaHoursEvaluator({
+      ship: testShip,
+      naturalIds: [natFrom, natTo],
+      payload: 0,
+      selection: 'balance',
+      useGateway: false,
+      exactTiming: true,
+      stlFuel: 1e11,
+      ftlFuel: bp.performance.ftlFuelCapacity,
+    });
+    const fracT0 = fastExact.ok ? fastExact.evaluateShortestLeg(natFrom, natTo, t0) : { ok: false };
+    const fracT1 = fastExact.ok
+      ? fastExact.evaluateShortestLeg(natFrom, natTo, t0 + 0.4)
+      : { ok: false };
+    expect(
+      failures,
+      'exactTiming 模式同一毫秒内小数时间戳不共用缓存',
+      fracT0.ok === true &&
+        fracT1.ok === true &&
+        Math.abs((fracT0.hours ?? 0) - (fracT1.hours ?? 0)) > 0,
+      `h0=${fracT0.hours} h1=${fracT1.hours} m0=${fracT0.message} m1=${fracT1.message}`,
+    );
+  }
+
+  // Verify null ftlFuelMaterial is reported as structured inputIncomplete instead of throwing TypeError.
+  resetEnv();
+  stub.stubSetBlueprint({
+    ...bp,
+    performance: { ...bp.performance, ftlFuelMaterial: null },
+  });
+  const nullFuelEval = await createFastFormulaHoursEvaluator({
+    ship: testShip,
+    naturalIds: [origin, stopList[0].naturalId],
+    payload: 0,
+    selection: 'value',
+    useGateway: false,
+    stlFuel: bp.performance.stlFuelCapacity,
+    ftlFuel: bp.performance.ftlFuelCapacity,
+  });
+  const nullFuelLeg = nullFuelEval.ok
+    ? nullFuelEval.evaluateShortestLeg(origin, stopList[0].naturalId, t0)
+    : nullFuelEval;
+  expect(
+    failures,
+    'ftlFuelMaterial 为 null 时返回结构化缺项而非抛错',
+    nullFuelLeg.ok === false && (nullFuelLeg.inputIncomplete?.length ?? 0) > 0,
+    `ok=${nullFuelLeg.ok} missing=${JSON.stringify(nullFuelLeg.inputIncomplete)}`,
+  );
 });
 
 console.log(
