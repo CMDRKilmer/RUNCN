@@ -65,7 +65,8 @@ function smooth(data: PrunApi.CXBrokerPrices) {
 
     // 执行 Heikin-Ashi 变换
     const ha = [] as typeof interval.prices;
-    interval.prices.forEach((c, i) => {
+    for (let i = 0; i < interval.prices.length; i++) {
+      const c = interval.prices[i];
       // 1. HA-收盘价：原始 OHLC 的均值
       const haClose = (c.open + c.high + c.low + c.close) / 4;
 
@@ -77,7 +78,7 @@ function smooth(data: PrunApi.CXBrokerPrices) {
       const haLow = Math.min(c.low, haOpen, haClose);
 
       ha.push({ ...c, open: haOpen, high: haHigh, low: haLow, close: haClose });
-    });
+    }
     intervalCopy.prices = ha;
   }
   const messsage = COMEX_BROKER_PRICES(payload);

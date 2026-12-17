@@ -1,4 +1,5 @@
 // 跨星系**网关**（「使用跃迁点」）航线的 STL 几何回归脚本 —— 带退出码，可自动判定成败。
+// Usage: node --experimental-strip-types scripts/verify-ftc-gateway-stl.mjs
 //
 // 为什么需要这一份（回归覆盖的空白）：
 //   - scripts/verify-ftc-gap-guidance.mjs 的 ⑤ 覆盖的是**系内**（同星系）航线；

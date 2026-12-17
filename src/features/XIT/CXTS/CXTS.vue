@@ -109,7 +109,9 @@ const expandedGroups = reactive<Record<number, boolean | undefined>>({});
 
 watch(granularity, () => {
   daysToRender.value = 1;
-  Object.keys(expandedGroups).forEach(key => delete expandedGroups[Number(key)]);
+  for (const key of Object.keys(expandedGroups)) {
+    delete expandedGroups[Number(key)];
+  }
 });
 
 watch(

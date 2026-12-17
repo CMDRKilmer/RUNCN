@@ -52,24 +52,14 @@ Each planet has properties affecting base viability. Any extremes require specia
 - **Pressure**: SEA for low, HSE for high.
 - **Type**: Rocky or gas giant. Rocky require MCG, gas giants require AEF.
 
-FIO `/planet/{id}` 提供数值环境参数（`Gravity`/`Temperature`/`Pressure`/`Radius`，重力=地表重力 地球 g，与 `MassEarth/Radius²` 吻合）。行星半径与气压通过**起降段距离**影响飞船燃料与时长（当前口径 `src/core/flight/stl.ts`，FTC 面板与 SFC／FLEET 公式共用同一套函数）：
-- **段时长**：`t = ceil(2 × √(500 × 段距离_km / a))` 秒，`a` 为 STL 加速度（见下节）。
-- **段燃料**：`ceil(t × STL 流量 × 0.225 / 0.03)`——由段时长 × 流量决定，与行星重力无直接关系。
-- **起飞距离** = 行星半径 × `0.15 + 0.45 × 气压^log10(2)`；**着陆距离** = 停泊高度 × `min(7, 1 + 3 × 气压^(-log10(2)))`——厚大气 → 起飞更长、着陆更短。
-- **停泊高度** = 行星半径 × `0.13–0.17`，由任务 UUID 的哈希决定；没有任务 UUID 时取中值 `0.15 × 半径`，界面持续标注为估算。
-- **空间站无大气**：到空间站无着陆段、从空间站出发无起飞段（起/降段相互独立）。空间站↔空间站航线只有 STL 转移段（见下节），不套用起降段。
+FIO `/planet/{id}` provides numeric environment parameters (`Gravity`, `Temperature`, `Pressure`, `Radius`). Planet radius and pressure feed takeoff/landing distance and thus flight time/fuel.
 
-## STL 转移段：燃料与时长（`src/core/flight/stl.ts`）
+## Flight physics
 
-**转移段的燃料与时长由加速度、流量和本轮可用燃料解出，不再有「罐口径 × 速度表」**（旧 `fuel-model.ts` 的 Weibull 段速与 `0.49 × 罐 × min(f, f_cap)` 已停用）：
+Flight calculations are implemented in `src/core/flight/` (`stl.ts`, `ftl.ts`, `gateway.ts`, `route.ts`, `itinerary.ts`); those modules are the source of truth. The current planning UI and SFC/FLEET estimates use the formula model in `src/infrastructure/fio/flight-formula.ts`; the legacy `fuel-model.ts`/`computeFtcPlan` path remains only for BTF collection and regression scripts.
 
-- **加速度**：`a = min(加速上限, 蓝图加速度 × 整备质量 / 当前质量) × min(1, 船况 + 0.2)`，`当前质量 = 整备质量 + 载重 + 0.06 × 罐内 STL 油 + FTL 燃料重量`（`stlAcceleration`）。
-- **最小转移燃料**：`ceil(1.5 × 目标轨道速度 × 流量 / (0.03 × a))`（`stlMinimumTransferFuel`）；上限是饱和燃料 `ceil(流量 / 0.03 × √(距离 / a))`——再多加油只会变慢。
-- **时长**：`burn = min(0.03 × 燃料 / 流量, √(距离 / a))`，`t = 距离 / (a × burn) + burn`（`stlTransferDuration`）；距离随相位变化时用 `resolveStlTransferTime` 迭代 + 二分求出发时刻。
-- **档位 f 的作用**：`转移燃料 = floor(最小燃料 × (1 − f) + 可用燃料 × f)`，`可用燃料 = 出发余油 − 起飞 − 着陆`——同一 `f` 下余油越多，转移越快。
-- **自然跃迁**：速度 `0.0005 × (ftlMax / 0.0005)^((r − minReactor) / (1 − minReactor))` pc/s、燃料 `floor(0.003003 × 距离_pc × 功率 × r)`、充能 `(emitterChargeTime + maxOverchargeTime) × r` 秒（`ftl.ts`）。
-- **网关航线**：总燃料预算在首段／末段之间按 `stationGatewayFuelBudget` 分摊（`gateway.ts`）；网关与起点或终点同天体时该端不产生 STL 转移。
-- ⚠️ **BTF 窗口缓存旧蓝图配置**：改油箱后必须关闭 BTF 重新打开才生效，数据采集易踩坑。
+- Space stations have no atmosphere: no landing segment when arriving, no takeoff segment when departing. Space-station ↔ space-station routes have only STL transfer segments.
+- BTF caches the blueprint configuration: close and reopen BTF after changing tanks/engines.
 
 Additionally, planets have properties affecting production:
 - **Fertility**: Affects FRM/ORC efficiency. Range roughly -33% to +33%. Fully infertile planets cannot build farms.
@@ -82,7 +72,7 @@ Each planet has a limited number of plots. To build a base, a planet must have a
 A base is the primary operational unit on a planet.
 
 - Bases can be built on any planet.
-- A company owns at most one base per planet (confirmed by the maintainer 2026-11-20): a route waypoint's planet natural id therefore identifies its base uniquely.
+- A company owns at most one base per planet: a route waypoint's planet natural id identifies its base uniquely.
 - Bases use up a base permit, and can be expanded to three permits.
 - A single-permit base has 500 building area. Each other permit adds 250.
 - Additional permits can be reclaimed at any time.
@@ -131,7 +121,7 @@ A production line is a set of identical buildings (e.g., 3 FRM = 1 production li
 - Players queue orders in production lines via PRODCO command.
 - Specify: primary output commodity, order size, input materials.
 - Order size scales production time and material consumption proportionally.
-- Outputs are credited only when the whole order completes — an unfinished batch adds nothing to inventory (2026-11-20 confirmed). Projections must therefore count completed batches only.
+- Outputs are credited only when the whole order completes — an unfinished batch adds nothing to inventory. Projections must therefore count completed batches only.
 - Maximum queue: 5 pending orders; active orders = building count in line.
 - Efficiency multipliers applied based: building condition, worker availability, worker satisfaction, experts, CoGC programs, soil fertility.
 - Production halts if: no workers, no consumables, no inputs, insufficient production fees, insufficient funds, not enough space for output.

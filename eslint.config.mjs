@@ -8,6 +8,27 @@ import { dirname } from 'path';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
 
+const repoRules = {
+  rules: {
+    'no-bad-tag-filter-regex': {
+      meta: { type: 'problem', schema: [] },
+      create(context) {
+        return {
+          Literal(node) {
+            if (node.regex?.pattern.includes('-->')) {
+              context.report({
+                node,
+                message:
+                  'Regex contains a literal "-->"; rewrite it as (?:-{1,2}>|→) to avoid CodeQL js/bad-tag-filter.',
+              });
+            }
+          },
+        };
+      },
+    },
+  },
+};
+
 export default ts.config(
   // js
   js.configs.recommended,
@@ -57,12 +78,46 @@ export default ts.config(
   // prettier
   prettier,
   {
+    plugins: { repo: repoRules },
     rules: {
-      'prettier/prettier': 'warn',
+      'prettier/prettier': 'error',
+      'repo/no-bad-tag-filter-regex': 'error',
+      'no-restricted-syntax': [
+        'error',
+        {
+          selector: "CallExpression[callee.property.name='forEach']",
+          message: 'Use for..of instead of .forEach.',
+        },
+        {
+          selector:
+            "TemplateLiteral[expressions.length=1][quasis.0.value.raw=''][quasis.1.value.raw='']",
+          message: 'Do not wrap a single variable in a template literal.',
+        },
+      ],
       // eslint-config-prettier disables `curly`, so this rule must come after
       // the `prettier` block. Code blocks are always wrapped in braces, even
-      // single-line ones. See docs/contributing.md "Braces and Control Flow".
+      // single-line ones.
       curly: ['error', 'all'],
+    },
+  },
+
+  {
+    files: [
+      'src/core/**/*.{ts,tsx,mts,cts,vue}',
+      'src/infrastructure/**/*.{ts,tsx,mts,cts,vue}',
+    ],
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        {
+          patterns: [
+            {
+              group: ['@src/features/*', '**/features/*'],
+              message: 'core/ and infrastructure/ must not import features/.',
+            },
+          ],
+        },
+      ],
     },
   },
 

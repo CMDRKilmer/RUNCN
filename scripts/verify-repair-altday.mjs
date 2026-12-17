@@ -1,4 +1,5 @@
 // 维修最优/次优日的口径回归。
+// Usage: node --experimental-strip-types scripts/verify-repair-altday.mjs
 //
 // 两条规则：
 // 1) 最优日硬上限 90 天——任何曲线都不允许选出 >90 的最优。

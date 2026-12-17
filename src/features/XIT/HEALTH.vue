@@ -36,7 +36,7 @@ const otherData = computed(() => [
   ['商品交易订单', cxosStore.all.value?.length],
   ['外汇订单', fxosStore.all.value?.length],
   ['货币', (balancesStore.all.value?.length ?? 0) > 0],
-  ['上次CX价格更新', cxStore.fetched ? `${dayjsEachSecond.value.to(cxStore.age)}` : false],
+  ['上次CX价格更新', cxStore.fetched ? dayjsEachSecond.value.to(cxStore.age) : false],
 ]);
 
 const positive = C.ColoredValue.positive;
