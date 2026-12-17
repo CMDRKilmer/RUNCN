@@ -55,7 +55,7 @@ function onTileReady(tile: PrunTile) {
         }
         event.preventDefault();
         event.stopPropagation();
-        void showBuffer(`CXPO ${ticker}.${code}`);
+        void showBuffer(`CXPO ${ticker}.${code}`, { size: [420, 550] });
       },
       true,
     );
