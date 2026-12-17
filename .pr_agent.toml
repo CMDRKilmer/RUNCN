@@ -29,7 +29,7 @@ glob = [
 require_security_review = true
 require_tests_review = false
 extra_instructions = """
-请始终使用简洁的简体中文回复。评审对照本仓库规范（docs/contributing.md、docs/feature-patterns.md）：
+请始终使用简洁的简体中文回复。评审要点：
 1. 不假设游戏机制或 UI 行为；无文档依据的机制假设必须标记。
 2. 除代码中已登记的例外外，任何触发游戏服务器通信的操作都必须由用户显式点击触发；禁止新增轮询或后台自动请求。
 3. 安全与 CodeQL：避免正则字面量 `-->`（触发 js/bad-tag-filter），改写为 `(?:-{1,2}>|→)`；避免未校验的 DOM 文本进入 URL sink。

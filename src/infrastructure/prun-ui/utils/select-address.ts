@@ -117,8 +117,7 @@ async function selectAddressInPortal(
     // Use the NATIVE .click(), not clickElement: react-autosuggest's
     // onSuggestionSelected listens for the trusted click that HTMLElement.click()
     // synthesizes. The full pointer/mouse sequence clickElement dispatches is
-    // filtered out and leaves the item highlighted but unselected (see
-    // docs/feature-patterns.md "Click recipe").
+    // filtered out and leaves the item highlighted but unselected.
     match.click();
     return await waitFor(
       () => input.value !== '' && (!portal.contains(match) || input.value !== query),

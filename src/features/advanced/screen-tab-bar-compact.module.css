@@ -1,5 +1,5 @@
 /* 「界面」悬浮列表的紧凑化：缩短屏幕名 + 默认收起行内操作按钮。
-   两者都属于「缩短 / 隐藏信息」，按 docs/contributing.md 只能在 FULL 模式启用，
+   两者都属于「缩短 / 隐藏信息」，只能在 FULL 模式启用，
    所以单独放在 advanced/；多列重排本身不带信息删减，仍由 basic/screen-tab-bar 提供。 */
 .screensMenuCompact {
   /* 名字定宽（原生 140px → 74px）：每行的按钮都紧跟同一个 74px 边界，

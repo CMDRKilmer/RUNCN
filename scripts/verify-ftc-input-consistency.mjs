@@ -654,7 +654,7 @@ check('油罐查表：stlFuelStoreId/ftlFuelStoreId 有值、idStlFuelStore 为�
   expectExact(f, 'stlCap（用户实测 3,500）', r.stlCap, 3500);
   expectExact(f, 'ftlCap（用户实测 2,000）', r.ftlCap, 2000);
   // 反例保护：旧实现（getByAddressableId，键类型不匹配）在此输入下返回全 0 ——
-  // 结果必须不同，否则本用例对「查表键口径」零区分度（docs/contributing.md「同错则恒绿」）。
+  // 结果必须不同，否则本用例对「查表键口径」零区分度（同错则恒绿）。
   expectCondition(
     f,
     '不等于旧 getByAddressableId 行为（全 0）',

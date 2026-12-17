@@ -1505,8 +1505,7 @@ watch(
 );
 
 // 「运行中」页里原生 RT 也占一张卡：点页签时用游戏里的航线列表校准本地记录。
-// 面板打开时就停在这页也自动校准一次——contributing.md「Server Communication & ToS」
-// 里批准的例外（原先只有点击能发请求）。
+// 面板打开时就停在这页也自动校准一次——服务端通信玩家点击规则里批准的例外。
 function selectChainTab(tab: 'plan' | 'running') {
   chainTab.value = tab;
   if (tab === 'running') {

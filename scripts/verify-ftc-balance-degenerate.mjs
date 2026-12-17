@@ -35,7 +35,7 @@ const { autoFuelGrid, autoReactorGrid, findBalanceOption, paretoFrontier, scanFu
 
 // ---- 断言框架：失败收集到场景级，末行打印 PASS n/n 或 FAIL，退出码区分成败 ----
 const summary = { pass: 0, fail: 0 };
-// 「无差异」阈值，与 fuel-model.ts BALANCE_TIE_EPS 及 docs/feature-patterns.md 的契约一致。
+// 「无差异」阈值，与 fuel-model.ts BALANCE_TIE_EPS 的契约一致。
 const TIE_EPS = 1e-9;
 
 function fmt(v) {

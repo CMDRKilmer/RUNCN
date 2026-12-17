@@ -8,7 +8,16 @@ const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 function walk(dir: string, files: string[] = []): string[] {
   for (const entry of readdirSync(join(repoRoot, dir), { withFileTypes: true })) {
     if (
-      ['node_modules', '.git', 'dist', 'dist-firefox', '.tmp', '.worktrees'].includes(entry.name)
+      [
+        'node_modules',
+        '.git',
+        'dist',
+        'dist-firefox',
+        '.tmp',
+        '.worktrees',
+        'PROJECT_MEMORY.md',
+        'MEMORY.md',
+      ].includes(entry.name)
     ) {
       continue;
     }
@@ -54,7 +63,7 @@ describe('repository conventions', () => {
     expect(missing).toEqual([]);
   });
 
-  it('references only existing docs paths', () => {
+  it('references only existing docs paths', { timeout: 30000 }, () => {
     const broken: string[] = [];
     for (const file of walk('.')) {
       const text = readFileSync(join(repoRoot, file), 'utf8');

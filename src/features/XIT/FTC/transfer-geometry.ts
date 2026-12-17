@@ -11,8 +11,7 @@
 // 待 prun-log.json TRANSIT 段样本到位后用真实椭圆弧长重新标定（数据契约见下方「椭圆契约」）。
 //
 // ⚠️ **hours 仅含 TRANSIT 段**：系内航线的真实段结构是单段「转移」（TRANSIT），
-// 没有 DEPARTURE/APPROACH（见 fuel-model.ts 系内转移段标定块与 feature-patterns.md
-// 「系内「转移」段几何 + 燃料口径标定」条目），不需要再加离港/进近段速度式。
+// 没有 DEPARTURE/APPROACH（见 fuel-model.ts 系内转移段标定块），不需要再加离港/进近段速度式。
 
 import { predictPosition } from '@src/infrastructure/fio/orbit';
 import { systemBodiesStore } from '@src/infrastructure/prun-api/data/system-bodies';
@@ -33,7 +32,7 @@ export interface TransferGeometryInputs {
   t0Ms: number;
   // 飞船状况因子（[0.2, 1]，>=0.8 时为 1；<0.8 时线性衰减）。由 caller 用
   // `fuel-model.conditionFactor(ship.condition)` 计算传入。
-  // 本文件**不复制** conditionFactor 实现（仓库 contributing.md 禁止在 stub 里重写逻辑），
+  // 本文件**不复制** conditionFactor 实现（stub 不重写生产逻辑），
   // 同时也不 import 该函数 —— 本模块的职责是纯几何，速度常数与状况的组合由 caller 装配，
   // 避免与 fuel-model 形成循环依赖（fuel-model 也不依赖本模块）。
   cond: number;

@@ -547,7 +547,7 @@ function onFuel(registration: string) {
 
 /* 已分配到航线的舰名套虚线框，与未分配航线的普通链接区分。
    只表达「有没有航线」这一件事，不承载任何状态：航线执行状态只在服务端响应里，
-   本地推不出来，主动拉取又违反「服务端通信必须玩家点击」（docs/contributing.md）。 */
+   本地推不出来，主动拉取又违反「服务端通信必须玩家点击」。 */
 .nameBox {
   display: inline-block;
   white-space: nowrap;
