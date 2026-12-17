@@ -888,6 +888,62 @@ await check('快速批量求解路径：与精确公式同序同量级，且仅�
         err1 < 0.01,
       `pair=${natFrom}->${natTo} td=${fastT0.timeDependent}/${fastT1.timeDependent} exactDiff=${exactDiff.toFixed(5)} fastDiff=${fastDiff.toFixed(5)} err0=${(err0 * 100).toFixed(3)}% err1=${(err1 * 100).toFixed(3)}%`,
     );
+
+    // Verify exactTiming uses unrounded timestamps so fractional-ms differences do not collide in cache.
+    resetEnv();
+    stub.stubSetBlueprint({
+      ...bp,
+      performance: {
+        ...bp.performance,
+        stlFuelCapacity: 1e11,
+        acceleration: bp.performance.acceleration * 1e8,
+        accelerationMax: bp.performance.accelerationMax * 1e8,
+      },
+    });
+    stub.stubSetInputs((from, to) => {
+      const a = epMap.get(from);
+      const b = epMap.get(to);
+      return {
+        origin: a.encoded,
+        destination: b.encoded,
+        from,
+        to,
+        input: {
+          orbit: {
+            motionFactor: motionFactor * 1e8,
+            simulationIntervalS,
+            endpoints: [a.ep, b.ep],
+          },
+          environment: [a.env, b.env],
+          stars,
+          gateways,
+          gatewayConnections,
+          gatewayEndpoints: gwEps,
+        },
+      };
+    });
+    const fastExact = await createFastFormulaHoursEvaluator({
+      ship: testShip,
+      naturalIds: [natFrom, natTo],
+      payload: 0,
+      selection: 'balance',
+      useGateway: false,
+      exactTiming: true,
+      stlFuel: 1e11,
+      ftlFuel: bp.performance.ftlFuelCapacity,
+    });
+    const fracT0 = fastExact.ok ? fastExact.evaluateShortestLeg(natFrom, natTo, t0) : { ok: false };
+    const fracT1 = fastExact.ok
+      ? fastExact.evaluateShortestLeg(natFrom, natTo, t0 + 0.4)
+      : { ok: false };
+    expect(
+      failures,
+      'exactTiming 模式同一毫秒内小数时间戳不共用缓存',
+      fracT0.ok === true &&
+        fracT1.ok === true &&
+        Math.abs((fracT0.hours ?? 0) - (fracT1.hours ?? 0)) > 0,
+      `h0=${fracT0.hours} h1=${fracT1.hours} m0=${fracT0.message} m1=${fracT1.message}`,
+    );
   }
 
   // Verify null ftlFuelMaterial is reported as structured inputIncomplete instead of throwing TypeError.

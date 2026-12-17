@@ -632,7 +632,7 @@ async function createFastShortestLegEvaluator(
       return { hours: invCached };
     }
     const tdCacheKey = exactTiming
-      ? `${baseScopeKey}|t:${Math.round(departAtMs)}|${fromKey}>${toKey}`
+      ? `${baseScopeKey}|t:${departAtMs}|${fromKey}>${toKey}`
       : `${baseScopeKey}|${Math.floor(departAtMs / MATRIX_CACHE_BUCKET_MS)}|${fromKey}>${toKey}`;
     const cached = legHoursCache.get(tdCacheKey);
     if (cached !== undefined) {

@@ -548,7 +548,7 @@ export async function createFastFormulaHoursEvaluator(
     }
     const bucketKey = compiled.timeDependent
       ? input.exactTiming === true
-        ? `${modeKey}|t:${Math.round(atMs)}`
+        ? `${modeKey}|t:${atMs}`
         : `${modeKey}|${Math.floor(atMs / compiled.bucketMs)}`
       : undefined;
     if (bucketKey !== undefined) {
