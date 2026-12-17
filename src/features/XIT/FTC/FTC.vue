@@ -15,9 +15,6 @@ import {
   collectProgressCount,
 } from '@src/infrastructure/prun-api/data/flight-test-collector';
 import {
-  orbitStore,
-  prefetchAllOrbits,
-  exportAllPlanetData,
   exportStationOrbits,
   getNativePlanetEnvironment,
   snapshotOrbitInputs,
@@ -46,7 +43,6 @@ onMounted(() => {
 });
 
 // Data collection remains separate from formula-based calculations.
-const prefetching = ref(false);
 const requestingStars = ref(false);
 const starsMessage = ref<string | undefined>(undefined);
 async function refreshStars() {
@@ -73,43 +69,6 @@ async function refreshStars() {
     starsMessage.value = '等待星图响应超时；可在游戏星图内重试';
   } finally {
     requestingStars.value = false;
-  }
-}
-async function prefetchOrbits() {
-  prefetching.value = true;
-  try {
-    await prefetchAllOrbits();
-    orbitMessage.value =
-      orbitStore.prefetchFailed > 0
-        ? `轨道预取完成：${orbitStore.prefetchFailed} 个失败，可稍后重试`
-        : `轨道预取完成：新增 ${orbitStore.prefetchTotal} 个请求`;
-  } finally {
-    prefetching.value = false;
-  }
-}
-const orbitMessage = ref<string | undefined>(undefined);
-const exporting = ref(false);
-const exportDone = ref(0);
-const exportTotal = ref(0);
-const exportLog = ref<string[]>([]);
-async function exportPlanets() {
-  exporting.value = true;
-  exportDone.value = 0;
-  exportTotal.value = 0;
-  exportLog.value = [];
-  try {
-    const result = await exportAllPlanetData(
-      (done, total) => {
-        exportDone.value = done;
-        exportTotal.value = total;
-      },
-      message => {
-        exportLog.value = [...exportLog.value, message];
-      },
-    );
-    downloadFile(result.data, 'prun-all-planets.json', true);
-  } finally {
-    exporting.value = false;
   }
 }
 const gatewayMessage = ref<string | undefined>(undefined);
@@ -598,20 +557,6 @@ function stopFScan() {
           </PrunButton>
           <PrunButton
             neutral
-            :disabled="prefetching"
-            data-tooltip="从 FIO 逐个请求所有行星的轨道根数（4155 个，后台低并发渐进）。配合游戏轨道模型可离线预测任意时刻的天体位置。"
-            @click="prefetchOrbits">
-            {{ prefetching ? '预取中…' : `预取全部轨道（${orbitStore.planetCount}/4155）` }}
-          </PrunButton>
-          <PrunButton
-            neutral
-            :disabled="exporting"
-            data-tooltip="一次性拉取所有行星的完整参数（轨道根数/质量等），下载为 JSON；同时更新轨道缓存。"
-            @click="exportPlanets">
-            {{ exporting ? '导出中…' : '导出全部行星参数' }}
-          </PrunButton>
-          <PrunButton
-            neutral
             data-tooltip="点这里向服务器请求一次网关快照（8 秒等待、60 秒内不重复请求），不需要打开星图；入库后公式模型即可用网关连接。面板其它路径只读已入库数据。"
             @click="checkGateways">
             网关{{ routesStore.gatewayCount > 0 ? `（${routesStore.gatewayCount}）` : '' }}
@@ -749,7 +694,6 @@ function stopFScan() {
         </div>
         <div v-if="matrixMessage" :class="$style.hint">{{ matrixMessage }}</div>
         <div v-if="starsMessage" :class="$style.hint">{{ starsMessage }}</div>
-        <div v-if="orbitMessage" :class="$style.hint">{{ orbitMessage }}</div>
         <div :class="$style.fieldRow">
           <label :class="$style.field">
             <span>采集探针（全部行星的离港/进近都以它为目标/来源，建议用你自己的行星或站点）</span>
@@ -780,14 +724,7 @@ function stopFScan() {
           </span>
         </div>
         <div v-if="collectMessage" :class="$style.hint">{{ collectMessage }}</div>
-        <div v-if="exporting" :class="$style.exportBar">
-          <ProgressBar :value="exportDone" :max="exportTotal || 1" />
-          <span :class="$style.progress">{{ exportDone }}/{{ exportTotal }}</span>
-        </div>
         <div v-if="gatewayMessage" :class="$style.hint">{{ gatewayMessage }}</div>
-        <div v-if="exportLog.length > 0" :class="$style.exportLog">
-          <div v-for="(line, i) in exportLog" :key="i">{{ line }}</div>
-        </div>
       </div>
     </details>
   </div>

@@ -11,7 +11,12 @@ import {
   type CargoItem as CargoItemFit,
   type CargoState,
 } from './chain-fit';
-import { orderWaypointsByDistance, topologicalOrder } from './chain-waypoint-order';
+import {
+  orderWaypointsByDistance,
+  orderWaypointsByFlightTime,
+  topologicalOrder,
+  type BodyPosition3D,
+} from './chain-waypoint-order';
 import type {
   ChainCapacity,
   ChainPlan,
@@ -46,6 +51,9 @@ export interface ChainPlanningSnapshot {
   originSystem?: string;
   baseSystems?: Record<string, string>;
   routeCosts?: Record<string, Record<string, RouteLegCost>>;
+  bodyPositions?: Record<string, BodyPosition3D>;
+  flightTimeOrder?: string[];
+  flightTimeCosts?: Record<string, Record<string, number>>;
   originStock: Record<string, number>;
   purchaseStock: Record<string, number>;
   groupProducedTickers?: Set<string>;
@@ -187,15 +195,45 @@ export function computeChainPlan(
 
   const allIds = bases.map(x => x.naturalId);
   const order: string[] = [];
+  const allIdSet = new Set(allIds);
+  const hasFlightTimeOrder =
+    input.waypointSortMode === 'flight-time' &&
+    input.flightTimeOrder !== undefined &&
+    input.flightTimeOrder.length === allIds.length &&
+    input.flightTimeOrder.every(id => allIdSet.has(id));
+  const hasFlightTimeCosts =
+    input.waypointSortMode === 'flight-time' &&
+    input.flightTimeCosts !== undefined &&
+    Object.keys(input.flightTimeCosts).length > 0;
   if (input.manualBaseOrder) {
     order.push(...allIds.sort(comparePlanets));
+  } else if (hasFlightTimeOrder) {
+    order.push(...input.flightTimeOrder!);
+    if (rawEdges.length > 0 && topologicalOrder(allIds, rawEdges, comparePlanets).hasCycle) {
+      warnings.push('产业链存在循环依赖，循环部分的输送顺序可能不满足上下游先后。');
+    }
+  } else if (hasFlightTimeCosts) {
+    order.push(
+      ...orderWaypointsByFlightTime({
+        ids: allIds,
+        originNaturalId,
+        legHours: input.flightTimeCosts!,
+        edges: rawEdges,
+        comparePlanets,
+      }),
+    );
+    if (rawEdges.length > 0 && topologicalOrder(allIds, rawEdges, comparePlanets).hasCycle) {
+      warnings.push('产业链存在循环依赖，循环部分的输送顺序可能不满足上下游先后。');
+    }
   } else if (input.waypointSortMode === 'distance') {
     order.push(
       ...orderWaypointsByDistance({
         ids: allIds,
+        originNaturalId,
         originSystem: input.originSystem,
         baseSystems: input.baseSystems ?? {},
         routeCosts: input.routeCosts ?? {},
+        bodyPositions: input.bodyPositions,
         edges: rawEdges,
         comparePlanets,
       }),
@@ -964,7 +1002,7 @@ export function computeChainPlan(
   });
   if (
     !input.manualBaseOrder &&
-    input.waypointSortMode === 'distance' &&
+    (input.waypointSortMode === 'distance' || hasFlightTimeOrder || hasFlightTimeCosts) &&
     filteredStops.length > 0 &&
     plan.stops.length > 1
   ) {
@@ -985,6 +1023,20 @@ export function computeChainPlan(
       input.baseSystems === undefined
         ? undefined
         : Object.fromEntries(Object.entries(input.baseSystems).filter(([id]) => activeIds.has(id)));
+    // Only discard flightTimeOrder when flightTimeCosts has inter-stop entries for activeIds;
+    // otherwise keep the time-dependent order projected onto activeIds.
+    const activeList = [...activeIds];
+    const hasActivePairCosts =
+      hasFlightTimeCosts &&
+      activeList.every(a =>
+        activeList.every(
+          b => a === b || input.flightTimeCosts![a.toUpperCase()]?.[b.toUpperCase()] !== undefined,
+        ),
+      );
+    const activeFlightTimeOrder =
+      hasFlightTimeOrder && !hasActivePairCosts
+        ? input.flightTimeOrder!.filter(id => activeIds.has(id))
+        : undefined;
     const refined = computeChainPlan(
       {
         ...input,
@@ -992,6 +1044,7 @@ export function computeChainPlan(
         consumers: activeConsumers,
         planetRanks: activePlanetRanks,
         baseSystems: activeBaseSystems,
+        flightTimeOrder: activeFlightTimeOrder,
         groupProducedTickers,
       },
       formatAmount,

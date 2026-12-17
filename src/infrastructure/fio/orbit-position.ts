@@ -51,6 +51,60 @@ export function gameOrbitalSpeedKmS(
 
 // ---- 开普勒数学 ----
 
+interface OrbitConstants {
+  a: number;
+  e: number;
+  i: number;
+  o: number;
+  w: number;
+  a3: number;
+  sqrt1mE2: number;
+  cw: number;
+  sw: number;
+  ci: number;
+  si: number;
+  co: number;
+  so: number;
+}
+
+const orbitConstantsCache = new WeakMap<PlanetOrbit, OrbitConstants>();
+
+function getOrbitConstants(orbit: PlanetOrbit): OrbitConstants {
+  const cached = orbitConstantsCache.get(orbit);
+  if (
+    cached !== undefined &&
+    cached.a === orbit.semiMajorAxis &&
+    cached.e === orbit.eccentricity &&
+    cached.i === orbit.inclination &&
+    cached.o === orbit.rightAscension &&
+    cached.w === orbit.periapsis
+  ) {
+    return cached;
+  }
+  const a = orbit.semiMajorAxis;
+  const e = orbit.eccentricity;
+  const i = orbit.inclination;
+  const o = orbit.rightAscension;
+  const w = orbit.periapsis;
+  const entry: OrbitConstants = {
+    a,
+    e,
+    i,
+    o,
+    w,
+    a3: a * a * a,
+    sqrt1mE2: Math.sqrt(1 - e * e),
+    cw: Math.cos(-w),
+    sw: Math.sin(-w),
+    ci: Math.cos(i),
+    si: Math.sin(i),
+    co: Math.cos(-o),
+    so: Math.sin(-o),
+  };
+  orbitConstantsCache.set(orbit, entry);
+  return entry;
+}
+
 // 牛顿迭代解开普勒方程 M = E - e·sin(E)。
 function solveKepler(meanAnomaly: number, e: number) {
   const M = meanAnomaly % (2 * Math.PI);
@@ -65,38 +119,13 @@ function solveKepler(meanAnomaly: number, e: number) {
   return E;
 }
 
-// 游戏 forward 旋转（轨道面 → 世界）：R3(-per)·R1(+inc)·R3(-ra)。
-// 注意：旧 FTC 的 orbitalToWorld 用了正角（等价逆旋转），方向与游戏相反，是旧相位
-// 标定不准的根源。
-// inclination 的正负号由 BTF 样本（起飞时刻戳）验证：需**正向**旋转 R1(+i)，否则 z 分量
-// 符号相反（反推恒星位置误差 5~10M km，翻转后 <1.7M）。FIO 与 DATA_DATA 的 inclination
-// 约定一致（可为负），配合 R1(+i) 后与服务器坐标完全对齐。
-function gameOrbitalToWorld(x0: number, y0: number, orbit: PlanetOrbit): PrunApi.Position {
-  const { inclination: i, rightAscension: o, periapsis: w } = orbit;
-  const cw = Math.cos(-w);
-  const sw = Math.sin(-w);
-  const x1 = cw * x0 - sw * y0;
-  const y1 = sw * x0 + cw * y0;
-
-  const ci = Math.cos(i);
-  const si = Math.sin(i);
-  const y2 = ci * y1;
-  const z2 = si * y1;
-
-  const co = Math.cos(-o);
-  const so = Math.sin(-o);
-  return {
-    x: co * x1 - so * y2,
-    y: so * x1 + co * y2,
-    z: z2,
-  };
-}
-
 // ---- 游戏轨道模型预测 ----
 
 // 用游戏同款公式预测天体在指定游戏世界时刻的位置（相对其轨道中心，千米）。
 // 依赖：轨道根数 + 中心天体质量。与服务器 transferEllipse 坐标同一坐标系，
 // 无需观测标定即可全量离线预测。
+// 游戏 forward 旋转（轨道面 → 世界）：R3(-per)·R1(+inc)·R3(-ra)，
+// inclination 正负号由 BTF 样本验证（正向旋转 R1(+i)），输出 x/y 交换 + /1e3（米 → 千米）。
 export function predictWithGameModel(
   orbit: PlanetOrbit,
   parentMassKg: number,
@@ -104,22 +133,27 @@ export function predictWithGameModel(
   motionFactor: number,
   simulationIntervalS: number,
 ): PrunApi.Position {
+  const c = getOrbitConstants(orbit);
   const t_s = timestampMs / 1000;
   const worldTime = GAME_REF + (t_s - GAME_REF) * (simulationIntervalS / 86400) * motionFactor;
-  const a = orbit.semiMajorAxis;
-  const n = Math.sqrt((GAME_G * parentMassKg) / (a * a * a));
+  const n = Math.sqrt((GAME_G * parentMassKg) / c.a3);
   const M = n * worldTime;
-  const e = orbit.eccentricity;
-  const E = solveKepler(M, e);
+  const E = solveKepler(M, c.e);
   const cosE = Math.cos(E);
   const sinE = Math.sin(E);
-  const xOrb = a * (cosE - e);
-  const yOrb = a * Math.sqrt(1 - e * e) * sinE;
-  const offset = gameOrbitalToWorld(xOrb, yOrb, orbit);
+  const xOrb = c.a * (cosE - c.e);
+  const yOrb = c.a * c.sqrt1mE2 * sinE;
+
+  const x1 = c.cw * xOrb - c.sw * yOrb;
+  const y1 = c.sw * xOrb + c.cw * yOrb;
+  const y2 = c.ci * y1;
+  const z2 = c.si * y1;
+  const wx = c.co * x1 - c.so * y2;
+  const wy = c.so * x1 + c.co * y2;
   // 游戏输出：x/y 交换 + /1e3（米 → 千米）。
   return {
-    x: offset.y / 1e3,
-    y: offset.x / 1e3,
-    z: offset.z / 1e3,
+    x: wy / 1e3,
+    y: wx / 1e3,
+    z: z2 / 1e3,
   };
 }

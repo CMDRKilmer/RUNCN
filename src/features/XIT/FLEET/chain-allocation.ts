@@ -547,10 +547,12 @@ export function splitChainPlanAcrossShips(
       originNaturalId: shipOriginNaturalId(ship),
       capacity: cap,
       bases: chunk,
-      // Keep the merged plan's stop order when manually ordered or distance-sorted
+      // Keep the merged plan's stop order when manually ordered, distance-sorted, or flight-time-sorted
       // so multi-ship time allocation and per-ship subplans stay aligned.
       manualBaseOrder:
-        options?.manualBaseOrder === true || options?.waypointSortMode === 'distance',
+        options?.manualBaseOrder === true ||
+        options?.waypointSortMode === 'distance' ||
+        options?.waypointSortMode === 'flight-time',
       waypointSortMode: options?.waypointSortMode,
       originStock: stock,
       purchaseStock: supply,

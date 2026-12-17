@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import fc from 'fast-check';
 import {
   orderWaypointsByDistance,
+  orderWaypointsByFlightTime,
+  solveTimeDependentFlightOrder,
   topologicalOrder,
 } from '@src/features/XIT/FLEET/chain-waypoint-order';
 import type { RouteLegCost } from '@src/features/XIT/FLEET/chain-types';
@@ -307,5 +309,204 @@ describe('XIT/FLEET/chain-waypoint-order', () => {
       comparePlanets: cmp,
     });
     expect(order).toEqual(['Aa', 'Ba']);
+  });
+
+  it('orderWaypointsByFlightTime minimizes directed asymmetric loop duration', () => {
+    // O -> A(2h) -> B(2h) -> O(2h) = 6h vs O -> B(5h) -> A(6h) -> O(2h) = 13h.
+    const legHours = {
+      O: { A: 2, B: 5 },
+      A: { O: 2, B: 2 },
+      B: { O: 2, A: 6 },
+    };
+    const order = orderWaypointsByFlightTime({
+      ids: ['B', 'A'],
+      originNaturalId: 'O',
+      legHours,
+      edges: [],
+      comparePlanets: cmp,
+    });
+    expect(order).toEqual(['A', 'B']);
+  });
+
+  it('orderWaypointsByFlightTime breaks equal-time ties by chain edges and ignores external edges', () => {
+    // Both O -> A -> B -> O and O -> B -> A -> O take 9h.
+    const legHours = {
+      O: { A: 3, B: 3 },
+      A: { O: 3, B: 3 },
+      B: { O: 3, A: 3 },
+    };
+    expect(
+      orderWaypointsByFlightTime({
+        ids: ['A', 'B'],
+        originNaturalId: 'O',
+        legHours,
+        edges: [{ from: 'B', to: 'A' }],
+        comparePlanets: cmp,
+      }),
+    ).toEqual(['B', 'A']);
+
+    // External edge B -> X (X not in ids) must not affect tie-break.
+    expect(
+      orderWaypointsByFlightTime({
+        ids: ['A', 'B'],
+        originNaturalId: 'O',
+        legHours,
+        edges: [{ from: 'B', to: 'X' }],
+        comparePlanets: cmp,
+      }),
+    ).toEqual(['A', 'B']);
+  });
+
+  it('orderWaypointsByFlightTime handles intra-system bases with distinct STL durations', () => {
+    // Same-system planets P1, P2, P3 have real non-zero STL flight times:
+    // O->P3(1h)->P1(1h)->P2(1h)->O(1h) = 4h vs O->P1(4h)->P2(4h)->P3(4h)->O(1h) = 13h.
+    const legHours = {
+      O: { P1: 4, P2: 4, P3: 1 },
+      P1: { O: 4, P2: 1, P3: 4 },
+      P2: { O: 1, P1: 4, P3: 4 },
+      P3: { O: 4, P1: 1, P2: 4 },
+    };
+    const order = orderWaypointsByFlightTime({
+      ids: ['P1', 'P2', 'P3'],
+      originNaturalId: 'O',
+      legHours,
+      edges: [],
+      comparePlanets: cmp,
+    });
+    expect(order).toEqual(['P3', 'P1', 'P2']);
+  });
+
+  it('orderWaypointsByFlightTime heuristic handles > 12 bases with asymmetric legs', () => {
+    const count = 14;
+    const ids = Array.from({ length: count }, (_, i) => `P${String(i + 1).padStart(2, '0')}`);
+    const legHours: Record<string, Record<string, number>> = { O: {} };
+    const ring = ['O', ...ids];
+    for (let i = 0; i < ring.length; i++) {
+      const from = ring[i];
+      legHours[from] = {};
+      for (let j = 0; j < ring.length; j++) {
+        if (i === j) {
+          continue;
+        }
+        const to = ring[j];
+        // Directed cycle O -> P01 -> P02 -> ... -> P14 -> O costs 1h per step (15h total);
+        // every other edge costs 10h.
+        legHours[from][to] = j === (i + 1) % ring.length ? 1 : 10;
+      }
+    }
+    const result = orderWaypointsByFlightTime({
+      ids: [...ids].reverse(),
+      originNaturalId: 'O',
+      legHours,
+      edges: [],
+      comparePlanets: cmp,
+    });
+    expect(result).toHaveLength(count);
+    expect([...result].sort()).toEqual([...ids].sort());
+    let total = legHours.O[result[0]];
+    for (let i = 1; i < result.length; i++) {
+      total += legHours[result[i - 1]][result[i]];
+    }
+    total += legHours[result[result.length - 1]].O;
+    expect(total).toBe(15);
+  });
+
+  it('orderWaypointsByDistance optimizes intra-system orbital distance when bodyPositions are provided', () => {
+    // Origin HRT and three planets all in system VH-331:
+    // HRT(0,0,0), P1(100,0,0), P2(5,0,0), P3(50,0,0).
+    // Optimal closed loop is HRT -> P2(5) -> P3(50) -> P1(100) -> HRT = 200 km (or reverse),
+    // vs alphabetical P1 -> P2 -> P3 = 100 + 95 + 45 + 50 = 290 km.
+    const order = orderWaypointsByDistance({
+      ids: ['P1', 'P2', 'P3'],
+      originNaturalId: 'HRT',
+      originSystem: 'VH-331',
+      baseSystems: { P1: 'VH-331', P2: 'VH-331', P3: 'VH-331' },
+      routeCosts: {},
+      bodyPositions: {
+        HRT: { x: 0, y: 0, z: 0 },
+        P1: { x: 100, y: 0, z: 0 },
+        P2: { x: 5, y: 0, z: 0 },
+        P3: { x: 50, y: 0, z: 0 },
+      },
+      edges: [],
+      comparePlanets: cmp,
+    });
+    expect(order).toEqual(['P2', 'P3', 'P1']);
+  });
+
+  it('solveTimeDependentFlightOrder accounts for moving planets at live departAtMs', async () => {
+    const t0 = 1_000_000;
+    // At t=0: A->B looks fast (1h) and B->A looks slow (10h), so a static matrix picks A->B.
+    // By t=2h (after flying O->A or O->B), planets have orbited so B->A is 1h and A->B is 12h.
+    // True shortest moving-planet loop: O->B(2h)->A(1h at t+2h)->O(2h at t+3h) = 5h vs 16h.
+    const res = await solveTimeDependentFlightOrder({
+      ids: ['A', 'B'],
+      originNaturalId: 'O',
+      startAtMs: t0,
+      edges: [],
+      comparePlanets: cmp,
+      evaluateLeg: async (from, to, departAtMs) => {
+        const elapsedH = (departAtMs - t0) / 3600000;
+        if (from === 'O' || to === 'O') {
+          return { hours: 2 };
+        }
+        if (from === 'A' && to === 'B') {
+          return { hours: elapsedH < 1 ? 1 : 12 };
+        }
+        if (from === 'B' && to === 'A') {
+          return { hours: elapsedH < 1 ? 10 : 1 };
+        }
+        return { hours: 5 };
+      },
+    });
+    expect(res.ok).toBe(true);
+    expect(res.order).toEqual(['B', 'A']);
+    expect(res.totalHours).toBe(5);
+  });
+
+  it('solveTimeDependentFlightOrder Tier 2 (k=5) and Tier 3 (k=6) pick moving-planet optimum', async () => {
+    const t0 = 1_000_000;
+    // 5-stop moving planet scenario where O->P5->P4->P3->P2->P1->O costs 1h per leg ONLY when
+    // departed at the matching cumulative time (otherwise 10h).
+    const fiveIds = ['P1', 'P2', 'P3', 'P4', 'P5'];
+    const seq5 = ['O', 'P5', 'P4', 'P3', 'P2', 'P1', 'O'];
+    const res5 = await solveTimeDependentFlightOrder({
+      ids: fiveIds,
+      originNaturalId: 'O',
+      startAtMs: t0,
+      edges: [],
+      comparePlanets: cmp,
+      evaluateLeg: async (from, to, departAtMs) => {
+        const elapsedH = Math.round((departAtMs - t0) / 3600000);
+        const step = seq5.findIndex(
+          (node, idx) => idx < seq5.length - 1 && node === from && seq5[idx + 1] === to,
+        );
+        return { hours: step >= 0 && elapsedH === step ? 1 : 10 };
+      },
+    });
+    expect(res5.ok).toBe(true);
+    expect(res5.order).toEqual(['P5', 'P4', 'P3', 'P2', 'P1']);
+    expect(res5.totalHours).toBe(6);
+
+    // 6-stop scenario (Tier 3: TD-NN + TD local search) with time-dependent optimal path.
+    const sixIds = ['P1', 'P2', 'P3', 'P4', 'P5', 'P6'];
+    const seq6 = ['O', 'P6', 'P5', 'P4', 'P3', 'P2', 'P1', 'O'];
+    const res6 = await solveTimeDependentFlightOrder({
+      ids: sixIds,
+      originNaturalId: 'O',
+      startAtMs: t0,
+      edges: [],
+      comparePlanets: cmp,
+      evaluateLeg: async (from, to, departAtMs) => {
+        const elapsedH = Math.round((departAtMs - t0) / 3600000);
+        const step = seq6.findIndex(
+          (node, idx) => idx < seq6.length - 1 && node === from && seq6[idx + 1] === to,
+        );
+        return { hours: step >= 0 && elapsedH === step ? 1 : 10 };
+      },
+    });
+    expect(res6.ok).toBe(true);
+    expect(res6.order).toEqual(['P6', 'P5', 'P4', 'P3', 'P2', 'P1']);
+    expect(res6.totalHours).toBe(7);
   });
 });

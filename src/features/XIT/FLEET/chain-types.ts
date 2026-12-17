@@ -1,6 +1,6 @@
 import type { DispatchBaseConfig } from './utils';
 
-export type ChainWaypointSortMode = 'chain' | 'distance';
+export type ChainWaypointSortMode = 'chain' | 'distance' | 'flight-time';
 
 export interface RouteLegCost {
   hops: number;

@@ -15,6 +15,7 @@ export const fixture = {
   exchanges: {},
   warehouses: {},
   addresses: {},
+  bodyPositions: {},
   gateways: [],
   gatewayConnections: [],
   bundledNeighbors: {},
@@ -95,6 +96,8 @@ export const getSystemLineFromAddress = address =>
   address?.lines?.find(line => line.type === 'SYSTEM') ??
   (address?.systemId ? { type: 'SYSTEM', entity: { naturalId: address.systemId } } : undefined);
 export const gameNow = () => 1_000_000;
+export const predictPosition = id =>
+  fixture.bodyPositions[id?.toUpperCase()] ?? fixture.bodyPositions[id];
 export const windows = [];
 export const showBuffer = async (command, options) => {
   windows.push({ command, options });
@@ -138,7 +141,14 @@ export function sendServerMessage(message) {
 }
 export const resolveEntity = async naturalId => fixture.addresses[naturalId];
 export const sleep = () => Promise.resolve();
-export const estimation = { calls: [], pending: null, result: null };
+export const estimation = {
+  calls: [],
+  pending: null,
+  result: null,
+  matrixCalls: [],
+  matrixPending: null,
+  matrixResult: null,
+};
 export async function estimateChainFlightTimes(input) {
   estimation.calls.push(input);
   if (estimation.pending !== null) {
@@ -148,6 +158,26 @@ export async function estimateChainFlightTimes(input) {
     return estimation.result(input);
   }
   return { ok: false, legs: [], totalHours: 0, approximatedLegs: 0 };
+}
+export async function estimateChainFlightTimeMatrix(input) {
+  estimation.matrixCalls.push(input);
+  if (estimation.matrixPending !== null) {
+    return estimation.matrixPending;
+  }
+  if (estimation.matrixResult !== null) {
+    return estimation.matrixResult(input);
+  }
+  return { ok: false, hours: {}, error: '未配置耗时矩阵桩' };
+}
+export async function findOptimalFlightTimeOrder(input) {
+  estimation.matrixCalls.push(input);
+  if (estimation.matrixPending !== null) {
+    return estimation.matrixPending;
+  }
+  if (estimation.matrixResult !== null) {
+    return estimation.matrixResult(input);
+  }
+  return { ok: false, order: [], totalHours: 0, hours: {}, error: '未配置最优飞行时间桩' };
 }
 export const fixed0 = n => String(Math.round(n));
 export const fixed02 = n => String(Math.round(n * 100) / 100);

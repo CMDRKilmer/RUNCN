@@ -11,13 +11,19 @@ import {
   planFastestChainSegments,
   type ChainShipTiming,
 } from './chain-allocation';
-import { estimateChainFlightTimes, type ChainFlightEstimate } from './chain-flight-time';
+import {
+  estimateChainFlightTimes,
+  findOptimalFlightTimeOrder,
+  type ChainFlightEstimate,
+} from './chain-flight-time';
 import { legLoadWeight } from './native-route-plan';
 import type { ChainPlannerBase, ChainPlan, ChainWaypointSortMode } from './chain-types';
 import type { DispatchShip } from './utils';
 import { fitTargetDays, getSuppliesCap } from '@src/features/XIT/FLEET/supplies-cap';
 import { shipLabel, formatFlightDuration } from './chain-format';
 import { shipsStore } from '@src/infrastructure/prun-api/data/ships';
+import { starsStore } from '@src/infrastructure/prun-api/data/stars';
+import { routesStore } from '@src/infrastructure/fio/routes';
 import { fixed0 } from '@src/utils/format';
 import { gameNow } from '@src/infrastructure/fio/orbit';
 
@@ -47,6 +53,7 @@ export function useChainPlanning(input: {
   bases: () => ChainPlannerBase[];
   manualBaseOrder?: () => boolean;
   waypointSortMode?: () => ChainWaypointSortMode;
+  flightTimeOrderEnabled?: () => boolean;
   maxSupplyDays?: () => number | undefined;
 }) {
   const selectedShips = computed(input.ships);
@@ -67,6 +74,102 @@ export function useChainPlanning(input: {
   // ── 环线计划（合并容量，单一路线） ───────────────────────────
   const planOrigin = computed(() =>
     selectedShips.value.length > 0 ? shipOriginNaturalId(selectedShips.value[0]!) : '',
+  );
+
+  // ── 按飞行时间排序的最优路径（时变动态轨道，异步） ───────────────
+  const flightTimeOrder = ref<
+    { key: string; order: string[]; hours: Record<string, Record<string, number>> } | undefined
+  >(undefined);
+  const flightTimeOrderStatus = ref<'idle' | 'computing' | 'ready' | 'error'>('idle');
+  const flightTimeOrderError = ref<string | undefined>(undefined);
+
+  const flightTimeOrderActive = computed(
+    () =>
+      input.waypointSortMode?.() === 'flight-time' &&
+      input.manualBaseOrder?.() !== true &&
+      input.flightTimeOrderEnabled?.() !== false &&
+      selectedShips.value.length > 0 &&
+      selectedBases.value.length > 1 &&
+      shipsStore.fetched.value,
+  );
+  const flightTimeGraphVersion = computed(() =>
+    flightTimeOrderActive.value
+      ? `${routesStore.version}|${starsStore.all.value?.length ?? 0}`
+      : '',
+  );
+  const flightTimeOrderKey = computed(() => {
+    if (!flightTimeOrderActive.value) {
+      return '';
+    }
+    const primary = selectedShips.value[0]!;
+    return JSON.stringify([
+      primary.ship.id,
+      primary.ship.blueprintNaturalId,
+      Math.round(primary.ship.condition * 1000),
+      planOrigin.value,
+      [...selectedBases.value.map(b => b.naturalId)].sort(),
+      flightTimeGraphVersion.value,
+    ]);
+  });
+
+  let flightTimeOrderToken = 0;
+  let flightTimeOrderAbort: AbortController | undefined;
+  watch(
+    flightTimeOrderKey,
+    async key => {
+      const token = ++flightTimeOrderToken;
+      flightTimeOrderAbort?.abort();
+      flightTimeOrderAbort = undefined;
+      if (key === '') {
+        flightTimeOrder.value = undefined;
+        flightTimeOrderStatus.value = 'idle';
+        flightTimeOrderError.value = undefined;
+        return;
+      }
+      const primary = selectedShips.value[0];
+      const stops = selectedBases.value.map(b => ({ naturalId: b.naturalId }));
+      const origin = planOrigin.value;
+      if (primary === undefined || stops.length < 2 || origin === '') {
+        flightTimeOrder.value = undefined;
+        flightTimeOrderStatus.value = 'idle';
+        flightTimeOrderError.value = undefined;
+        return;
+      }
+      const controller = new AbortController();
+      flightTimeOrderAbort = controller;
+      flightTimeOrderStatus.value = 'computing';
+      flightTimeOrderError.value = undefined;
+      try {
+        const res = await findOptimalFlightTimeOrder({
+          ship: primary.ship,
+          origin,
+          stops,
+          nativeRoute: false,
+          cacheVersion: flightTimeGraphVersion.value,
+          signal: controller.signal,
+        });
+        if (token !== flightTimeOrderToken) {
+          return;
+        }
+        if (res.ok && res.order.length === stops.length) {
+          flightTimeOrder.value = { key, order: res.order, hours: res.hours };
+          flightTimeOrderStatus.value = 'ready';
+          flightTimeOrderError.value = undefined;
+        } else {
+          flightTimeOrder.value = undefined;
+          flightTimeOrderStatus.value = 'error';
+          flightTimeOrderError.value = res.error ?? '飞行时间估算不完整';
+        }
+      } catch (e) {
+        if (token !== flightTimeOrderToken) {
+          return;
+        }
+        flightTimeOrder.value = undefined;
+        flightTimeOrderStatus.value = 'error';
+        flightTimeOrderError.value = e instanceof Error ? e.message : String(e);
+      }
+    },
+    { immediate: true },
   );
   const combinedOriginStock = computed(() => {
     const stock: Record<string, number> = {};
@@ -191,11 +294,17 @@ export function useChainPlanning(input: {
     if (!capacity) {
       return undefined;
     }
+    const matchedFlightOrder =
+      flightTimeOrderKey.value !== '' && flightTimeOrder.value?.key === flightTimeOrderKey.value
+        ? flightTimeOrder.value
+        : undefined;
     const route = {
       originNaturalId: planOrigin.value,
       capacity,
       manualBaseOrder: input.manualBaseOrder?.(),
       waypointSortMode: input.waypointSortMode?.(),
+      flightTimeOrder: matchedFlightOrder?.order,
+      flightTimeCosts: matchedFlightOrder?.hours,
       // The combined plan preserves stops supplied by any origin; subplans check actual stock.
       originStock: combinedOriginStock.value,
       arrivalHoursByNaturalId: arrivalHours,
@@ -306,6 +415,9 @@ export function useChainPlanning(input: {
   let allocToken = 0;
   async function computeTimeAlloc() {
     const token = ++allocToken;
+    if (flightTimeOrderStatus.value === 'computing') {
+      return;
+    }
     const p = basePlan.value;
     const ships = usableChainShips.value;
     if (!p || p.stops.length === 0 || ships.length < 2 || !shipsStore.fetched.value) {
@@ -412,7 +524,7 @@ export function useChainPlanning(input: {
   }
 
   watch(
-    [timingKey, allocationCapacityKey, () => shipsStore.fetched.value],
+    [timingKey, allocationCapacityKey, () => shipsStore.fetched.value, flightTimeOrderStatus],
     () => {
       void computeTimeAlloc();
     },
@@ -607,9 +719,13 @@ export function useChainPlanning(input: {
   let flightTimeToken = 0;
   function registerFlightTimeWatch() {
     watch(
-      [baseShipPlans, () => shipsStore.fetched.value],
-      async ([plans, shipsFetched]) => {
+      [baseShipPlans, () => shipsStore.fetched.value, flightTimeOrderStatus],
+      async ([plans, shipsFetched, orderStatus]) => {
         const token = ++flightTimeToken;
+        // 等待飞行时间排序完成再估时，避免在临时回退顺序上多算一轮。
+        if (orderStatus === 'computing') {
+          return;
+        }
         // 船数据未就绪时跳过（估算需读取飞船实时质量/加速度与蓝图）。
         if (!shipsFetched) {
           flightTimesLoading.value = false;
@@ -686,10 +802,15 @@ export function useChainPlanning(input: {
     allocToken++;
     timingCache = undefined;
     flightTimeToken++;
+    flightTimeOrderToken++;
+    flightTimeOrderAbort?.abort();
+    flightTimeOrderAbort = undefined;
   });
   return {
     flightEstimates,
     flightTimesLoading,
+    flightTimeOrderStatus,
+    flightTimeOrderError,
     allocStatus,
     timeAlloc,
     shipPlans,

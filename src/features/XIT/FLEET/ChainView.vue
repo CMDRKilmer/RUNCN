@@ -262,6 +262,8 @@ const {
   fittedSupplyDays,
   flightEstimates,
   flightTimesLoading,
+  flightTimeOrderStatus,
+  flightTimeOrderError,
   timeAlloc,
   shipPlans,
   loading,
@@ -273,6 +275,7 @@ const {
   bases: () => selectedBases.value,
   manualBaseOrder: () => manualWaypointIds.value !== undefined,
   waypointSortMode: () => waypointSortMode.value,
+  flightTimeOrderEnabled: () => !(chainLoopMode.value && selectedShips.value.length === 1),
   maxSupplyDays: () => chainSupplyDays.value,
 });
 
@@ -390,7 +393,11 @@ const nativeRouteCandidate = computed(() => {
     const plan = loopPlan.value?.plan;
     return loopActive.value && !loopComputing.value && ship && plan ? { ship, plan } : undefined;
   }
-  return !loading.value && shipPlans.value.length === 1 ? shipPlans.value[0] : undefined;
+  return !loading.value &&
+    flightTimeOrderStatus.value !== 'computing' &&
+    shipPlans.value.length === 1
+    ? shipPlans.value[0]
+    : undefined;
 });
 
 const nativeRouteDraft = computed(() => {
@@ -1950,7 +1957,9 @@ function flightTotalText(shipId: string): string {
               按产业链
             </button>
             <button
-              v-floating-tip="'按环线闭环最短路程排序（优先少跳数、短距离，同星系内保持上下游）'"
+              v-floating-tip="
+                '按环线闭环最短路程排序（跨星系优先少跳数/短距离，同星系按当前轨道距离排）'
+              "
               type="button"
               :class="[
                 $style.chip,
@@ -1959,6 +1968,21 @@ function flightTotalText(shipId: string): string {
               :aria-pressed="manualWaypointIds === undefined && waypointSortMode === 'distance'"
               @click="setWaypointSortMode('distance')">
               按距离
+            </button>
+            <button
+              v-floating-tip="
+                '按当前飞船闭环最短飞行时间排序（逐段递推动态轨道位置并自动对比是否启用网关）'
+              "
+              type="button"
+              :class="[
+                $style.chip,
+                manualWaypointIds === undefined &&
+                  waypointSortMode === 'flight-time' &&
+                  $style.chipOn,
+              ]"
+              :aria-pressed="manualWaypointIds === undefined && waypointSortMode === 'flight-time'"
+              @click="setWaypointSortMode('flight-time')">
+              按飞行时间
             </button>
           </div>
           <ol v-draggable="waypointDragBinding" :class="$style.waypointList">
@@ -2033,6 +2057,21 @@ function flightTotalText(shipId: string): string {
         </template>
         <template v-else>
           循环周期未估算：{{ loopError ?? '请在计划里分配 1 艘船并勾选至少 1 个基地。' }}
+        </template>
+      </div>
+
+      <div
+        v-if="
+          chainTab === 'plan' &&
+          !(chainLoopMode && loopShip !== undefined) &&
+          (flightTimeOrderStatus === 'computing' || flightTimeOrderStatus === 'error')
+        "
+        :class="$style.bannerWarn">
+        <template v-if="flightTimeOrderStatus === 'computing'">
+          正在估算最短飞行时间路径（自动对比启用/不启用网关耗时）…
+        </template>
+        <template v-else>
+          按飞行时间排序不可用（已暂按产业链排序）：{{ flightTimeOrderError }}
         </template>
       </div>
 

@@ -10,7 +10,7 @@ import { getBaseStorageAnalysis } from '@src/core/storage-analysis';
 import { findFlightRoute } from '@src/core/flight/route';
 import { materialsStore } from '@src/infrastructure/prun-api/data/materials';
 import { productionStore } from '@src/infrastructure/prun-api/data/production';
-import { gameNow, getStationSystem } from '@src/infrastructure/fio/orbit';
+import { gameNow, getStationSystem, predictPosition } from '@src/infrastructure/fio/orbit';
 import {
   routesStore,
   type GatewayConnection,
@@ -34,6 +34,7 @@ import type {
   ChainWaypointSortMode,
   RouteLegCost,
 } from './chain-types';
+import type { BodyPosition3D } from './chain-waypoint-order';
 import type { ChainPlanningSnapshot, ChainPlanningBase } from './chain-plan-core';
 
 export type ChainRouteInput = {
@@ -42,6 +43,8 @@ export type ChainRouteInput = {
   bases: ChainPlannerBase[];
   manualBaseOrder?: boolean;
   waypointSortMode?: ChainWaypointSortMode;
+  flightTimeOrder?: string[];
+  flightTimeCosts?: Record<string, Record<string, number>>;
   // 出发地空间站仓库库存（ticker → 数量），用于以「取货」补足组内产出的缺口。
   originStock?: Record<string, number>;
   // 组内产出 ticker 集合（多船分段时传全局集合，跨段产物在任何段都不纳入采购）。
@@ -478,28 +481,53 @@ function findOfflineHops(
 function collectDistanceSnapshot(
   originNaturalId: string,
   bases: readonly ChainPlannerBase[],
+  nowMs: number,
 ): {
   originSystem?: string;
   baseSystems: Record<string, string>;
   routeCosts: Record<string, Record<string, RouteLegCost>>;
+  bodyPositions: Record<string, BodyPosition3D>;
 } {
   const originSystem = resolveLocationSystem(originNaturalId);
   const baseSystems: Record<string, string> = {};
   const uniqueSet = new Set<string>();
+  const systemBodyCounts = new Map<string, number>();
   if (originSystem !== undefined) {
     uniqueSet.add(originSystem);
+    systemBodyCounts.set(originSystem, 1);
   }
   for (const base of bases) {
     const sys = resolveLocationSystem(base.naturalId, base.site.address);
     if (sys !== undefined) {
       baseSystems[base.naturalId] = sys;
       uniqueSet.add(sys);
+      systemBodyCounts.set(sys, (systemBodyCounts.get(sys) ?? 0) + 1);
+    }
+  }
+  const bodyPositions: Record<string, BodyPosition3D> = {};
+  const recordPosition = (id: string) => {
+    const key = id.trim().toUpperCase();
+    if (key === '' || bodyPositions[key] !== undefined) {
+      return;
+    }
+    const pos = predictPosition?.(id, nowMs);
+    if (pos !== undefined) {
+      bodyPositions[key] = { x: pos.x, y: pos.y, z: pos.z };
+    }
+  };
+  if (originSystem !== undefined && (systemBodyCounts.get(originSystem) ?? 0) >= 2) {
+    recordPosition(originNaturalId);
+  }
+  for (const base of bases) {
+    const sys = baseSystems[base.naturalId];
+    if (sys !== undefined && (systemBodyCounts.get(sys) ?? 0) >= 2) {
+      recordPosition(base.naturalId);
     }
   }
   const uniqueSystems = [...uniqueSet];
   const routeCosts: Record<string, Record<string, RouteLegCost>> = {};
   if (uniqueSystems.length < 2) {
-    return { originSystem, baseSystems, routeCosts };
+    return { originSystem, baseSystems, routeCosts, bodyPositions };
   }
 
   const graph = getRouteGraphCache();
@@ -555,7 +583,7 @@ function collectDistanceSnapshot(
     }
   }
 
-  return { originSystem, baseSystems, routeCosts };
+  return { originSystem, baseSystems, routeCosts, bodyPositions };
 }
 
 export function collectChainPlanningSnapshot(
@@ -661,7 +689,7 @@ export function collectChainPlanningSnapshot(
   }
   const distanceSnapshot =
     !input.manualBaseOrder && input.waypointSortMode === 'distance'
-      ? collectDistanceSnapshot(input.originNaturalId, input.bases)
+      ? collectDistanceSnapshot(input.originNaturalId, input.bases, now)
       : undefined;
   return {
     originNaturalId: input.originNaturalId,
@@ -675,6 +703,9 @@ export function collectChainPlanningSnapshot(
     originSystem: distanceSnapshot?.originSystem,
     baseSystems: distanceSnapshot?.baseSystems,
     routeCosts: distanceSnapshot?.routeCosts,
+    bodyPositions: distanceSnapshot?.bodyPositions,
+    flightTimeOrder: input.flightTimeOrder,
+    flightTimeCosts: input.flightTimeCosts,
     originStock: { ...input.originStock },
     purchaseStock,
     groupProducedTickers:

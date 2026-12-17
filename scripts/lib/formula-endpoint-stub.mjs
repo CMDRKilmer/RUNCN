@@ -56,6 +56,12 @@ export const getEntityNaturalIdFromAddress = value =>
 
 export const getSystemLineFromAddress = value => value?.lines?.find(x => x.type === 'SYSTEM');
 
+// Local stores stay empty by default so existing NOMENCLATURE tests exercise resolveEntity.
+export const sitesStore = { getByPlanetNaturalId: () => undefined };
+export const stationsStore = { getByNaturalId: () => undefined };
+export const warehousesStore = { getByEntityNaturalId: () => undefined };
+export const shipsStore = { all: { value: [] } };
+
 // './route-model'
 export function lookupStationInSystem(systemId) {
   const upper = systemId?.trim().toUpperCase();
