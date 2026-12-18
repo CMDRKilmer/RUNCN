@@ -6,6 +6,7 @@ xit.add({
   name: 'REFINED PRUN 设置',
   description: 'Refined PrUn 设置。',
   optionalParameters: '设置选项卡标识符',
+  bufferSize: [660, 830],
   component: parameters => {
     switch (parameters[0]?.toUpperCase()) {
       case 'PMMG':
