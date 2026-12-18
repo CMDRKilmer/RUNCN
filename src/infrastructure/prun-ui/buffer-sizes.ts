@@ -98,7 +98,7 @@ const defaultBufferSizes: Record<string, [number, number]> = {
   PRODCO: [415, 600],
   PRODQ: [650, 300],
   SFC: [600, 700],
-  SHP: [450, 450],
+  SHP: [450, 500],
   SHY: [450, 450],
   STEAM: [300, 450],
   STNS: [400, 280],
