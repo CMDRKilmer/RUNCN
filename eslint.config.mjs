@@ -112,7 +112,7 @@ export default ts.config(
         {
           patterns: [
             {
-              group: ['@src/features/*', '**/features/*'],
+              group: ['@src/features', '@src/features/**', '**/features', '**/features/**'],
               message: 'core/ and infrastructure/ must not import features/.',
             },
           ],
