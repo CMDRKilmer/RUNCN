@@ -171,7 +171,9 @@ function syncColumnHeaders(
   // 否则 layoutShipTable 已把网格重置成 1 栏 2 行，而残留的 1~2 份克隆表头
   // 还留在 tbody 里，界面上就是重复表头，多出来的那份还会撑出一列。
   if (visible.length === 0) {
-    heads.forEach(h => h.remove());
+    for (const head of heads) {
+      head.remove();
+    }
     return;
   }
   // 实际分出的栏数：每栏 perColumn 行时能铺满几栏。
@@ -192,7 +194,9 @@ function syncColumnHeaders(
   if (ok) {
     return;
   }
-  heads.forEach(h => h.remove());
+  for (const head of heads) {
+    head.remove();
+  }
   const makeHead = () => {
     const head = theadRow.cloneNode(true) as HTMLTableRowElement;
     head.classList.add(COLHEAD);
@@ -262,7 +266,7 @@ function markTileInner(tile: PrunTile) {
   // 匹配条件：航线列为 "--"（空闲、未分配航线）且船停靠地点 = 路径点1。
   const allShips = shipsStore.all.value ?? [];
   const rows = table.querySelectorAll<HTMLTableRowElement>(`tbody tr:not(.${COLHEAD})`);
-  rows.forEach(tr => {
+  for (const tr of rows) {
     const cells = tr.querySelectorAll('td');
     const route = cells[1]?.textContent?.trim() ?? '';
     const name = cells[0]?.textContent?.trim() ?? '';
@@ -282,20 +286,20 @@ function markTileInner(tile: PrunTile) {
       shipNaturalId?.toUpperCase() === wp1NaturalId.toUpperCase();
     tr.classList.toggle(MATCH_ROW, match);
     tr.classList.toggle(OTHER_ROW, !match);
-  });
+  }
   // 指令列：已分配到其它航线（或不在起点）的行，把游戏给的可点「分配」按钮改成禁用灰；
   // 单路径点航线游戏根本不渲染「分配」按钮，此时保持完全空白，不补任何占位内容。
   // 已分配船只的「执行」按钮属于有效操作，保持原样不动。
-  rows.forEach(tr => {
+  for (const tr of rows) {
     const cells = tr.querySelectorAll('td');
     // 行结构异常（不足三列）时跳过，避免读到 undefined。
     if (cells.length < 3) {
-      return;
+      continue;
     }
     const cell = cells[2];
     const btn = cell.querySelector<HTMLButtonElement>('button');
     if (!btn) {
-      return;
+      continue;
     }
     // 清掉本功能加上的置灰（重绘复用节点时不残留禁用态）。
     const clearDisabled = () => {
@@ -307,7 +311,7 @@ function markTileInner(tile: PrunTile) {
     if (tr.classList.contains(MATCH_ROW)) {
       // 可分配：确保可点击。
       clearDisabled();
-      return;
+      continue;
     }
     if (btn.textContent?.trim() === '分配') {
       // 不在起点的船：禁用「分配」，避免误点。
@@ -319,7 +323,7 @@ function markTileInner(tile: PrunTile) {
       // 否则合法的「执行」按钮会残留 disabled=true 而点不动。
       clearDisabled();
     }
-  });
+  }
 
   // 开关状态固化到 localStorage：刷新/重开界面后保持，直到用户主动取消。
   // 必须先应用筛选 class 再排版，否则会按「全部行」分栏，第二栏表头错位。

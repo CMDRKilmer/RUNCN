@@ -309,7 +309,7 @@ check('⑤ 成因①+②（勾「使用跃迁点」+ 星系 id 目的地）→ �
   expectCondition(f, '报缺', text.includes('轨道距离') === true, '含「轨道距离」', text);
   expectCondition(f, '点明系内飞行', text.includes('系内飞行') === true, '含「系内飞行」', text);
   expectCondition(f, '点明星系 id', text.includes('星系 id') === true, '含「星系 id」', text);
-  // 该操作**无效**（系内计划永远是「转移」段，见 guides/how-to-collect-btf-data.md），
+  // 该操作**无效**（系内计划永远是「转移」段），
   // 文案改为「勾选/取消不改变系内航线的路程，换模式无用」+ 手动设置。
   expectCondition(
     f,

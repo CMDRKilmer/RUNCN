@@ -1,4 +1,5 @@
 // 验证新模型（当前 STL 余量替代罐容量）vs 实测
+// Usage: node --experimental-strip-types scripts/verify-stl-fuel-model.mjs
 // LCB 罐容量=3500, standard 引擎, f_cap=0.164
 // 实测数据: [stl余量, f, 离港燃料, 进近燃料, 离港时间s, 进近距离km, 进近时间s, 离港距离km]
 const CAP = 3500;

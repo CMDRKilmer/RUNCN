@@ -51,8 +51,8 @@ function init() {
   // 不用 display:none —— react-autosuggest 的 listbox portal 在 display:none 祖先下
   // 测不到几何位置,server query 响应丢失,selectAddress 失败。
   // 改用 transform 移出屏幕:容器仍参与渲染、可接收 focus、可发起/接收 listbox portal,
-  // 视觉上完全不可见 (translate(-200vw, -200vh) 是 docs/feature-patterns.md 推荐的
-  // "离屏窗口"做法,FTC 自动设置 SFC 滑块时也用同样手法)。
+  // 视觉上完全不可见 (translate(-200vw, -200vh) 是离屏窗口的做法，FTC 自动设置 SFC
+  // 滑块时也用同样手法)。
   const style = document.createElement('style');
   style.id = 'rp-screen-variables-hide';
   // position:absolute 让 bar 脱离父 flex 布局(原本占的 24px 行高不会留空白),

@@ -5,7 +5,7 @@
 //   - 基建表 UPKEEP_BUILDINGS / 权重 HAPPINESS_WEIGHTS：外部基建计算器的 infra-data
 //   - 求解算法 computeCheapestFulfillment：外部基建计算器的 governor-calc
 //   - 计算示例：外部基建计算器的 governor-helper 示例
-// 抓取日期 2026-11-10，与 docs/game/governor-helper-plan.md 同步维护。
+// 抓取日期 2026-11-10。
 //
 // 本文件只放纯数据与纯函数：不 import Vue / DOM / FIO / 游戏 store。
 // 运行时输入全部由 govh-dom.ts（POPR / POPI / POPID DOM）与调用方

@@ -160,7 +160,7 @@ function sanitizeModuleClassname(name: string, filename: string | undefined): st
   const baseFilename = lastSegment.replace(/(\.vue|\.module)?(\.\w+)$/, '');
 
   const classname = `${baseFilename}__${name}`;
-  const hash = getHash(`${classname}`);
+  const hash = getHash(classname);
 
   return `rp-${classname}___${hash}`;
 }

@@ -48,7 +48,9 @@ function abbreviate(summary: HTMLElement) {
 }
 
 function abbreviateAll(tile: PrunTile) {
-  tile.anchor.querySelectorAll<HTMLElement>('[class*="Step__summary"]').forEach(abbreviate);
+  for (const summary of tile.anchor.querySelectorAll<HTMLElement>('[class*="Step__summary"]')) {
+    abbreviate(summary);
+  }
 }
 
 // 每个 anchor 当前的观察器。同一磁贴重复激活时先断开旧的，保证始终只有一个在跑。

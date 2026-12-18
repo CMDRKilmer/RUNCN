@@ -13,7 +13,7 @@
 ## 非目标
 
 - 不自动在 CX 买卖、不自动维修、不自动处理船况。
-- 不做后台轮询；所有服务端请求仍由点击触发（`../contributing.md` 的 ToS 规则）。
+- 不做后台轮询；所有服务端请求仍由点击触发。
 - v1 不支持多船分配到同一条循环航线，也不支持多船各自生成循环 RT。
 - v1 不支持用 Wait 步骤拉长周期；周期等于飞行周期。
 
@@ -163,7 +163,7 @@
 5. `use-native-route-generation.ts` 后台 socket 写入并开启 Loop；`ChainView.vue` 点生成后直接跳「运行中」对应航线（其他卡片默认折叠），完成后显示「分配船只」按钮。
 6. `native-route-registry.ts` / `native-route-game.ts` 记录并合并循环状态；`native-route-rte.ts` 解析阻塞状态。
 7. `ChainView.vue` 运行中卡片显示循环状态、补货与预检。
-8. 更新 `../feature-patterns.md` 的 Chain Planner 一节和 `../architecture.md`（模块边界）。
+8. 更新相关设计说明与模块边界记录。
 
 ## 不采用
 
@@ -194,4 +194,7 @@
 - `UNLOAD_ALL` 在目标仓库空间不足时的执行结果待实机确认。尚未解析 `UNLOAD_FUEL`/`WAIT`/`LOAD_SHIPMENT`/`UNLOAD_SHIPMENT`。
 - （可选）`CREATE_ROUTE` 是否能直接带 `repeats`：已有独立 `SET_REPEAT`，非必需。
 
-> 已实采（2026-11-19，prun-client-log / prun-log）：WAIT 协议 `EDIT_WAIT_STEP {amount, unit:'MINUTES'}`、REFUEL `source:'LOCAL_STORE'`+CAPACITY、UNLOAD_FUEL 协议、LOAD/UNLOAD `min=0` 对称回显。详见 feature-patterns socket 表。
+> 已实采（2026-11-19，prun-client-log / prun-log）：
+> - WAIT：`SHIP_ROUTES_ADD_STEP`（`type: 'WAIT'`）+ `SHIP_ROUTES_EDIT_WAIT_STEP`，payload `{ routeId, waypointId, stepId, amount, unit: 'MINUTES', actionId }`；服务端步骤回 `{ amount, unit }`。RPrun 不写。
+> - UNLOAD_FUEL：`SHIP_ROUTES_ADD_STEP`（`type: 'UNLOAD_FUEL'`）+ `SHIP_ROUTES_EDIT_UNLOAD_FUEL_STEP`，payload `{ routeId, waypointId, stepId, fuel, minimum: { type: 'CAPACITY', units: 0 }, maximum: {…}, actionId }`。RPrun 不写。
+> - REFUEL `source: 'LOCAL_STORE'` + `CAPACITY`；LOAD/UNLOAD `min=0` 对称回显。

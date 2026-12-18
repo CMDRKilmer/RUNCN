@@ -17,6 +17,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           lfs: 'true'
+          fetch-depth: 0
 
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
@@ -26,8 +27,14 @@ jobs:
 
       - run: pnpm install --frozen-lockfile
 
-      - run: pnpm compile && pnpm lint
+      - name: Reject forbidden file changes
+        if: github.event_name == 'pull_request'
+        run: |
+          set -euo pipefail
+          git diff --no-renames --name-only "${{ github.event.pull_request.base.sha }}...HEAD" > changed-files.txt
+          if grep -Eq '^(CHANGELOG\.md|PROJECT_MEMORY\.md|MEMORY\.md)$' changed-files.txt; then
+            echo '::error::Do not modify CHANGELOG.md or memory files in pull requests.'
+            exit 1
+          fi
 
-      - run: pnpm test
-
-      - run: pnpm run verify:ci
+      - run: pnpm run check

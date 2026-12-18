@@ -22,7 +22,7 @@
 1. **容器自适应，不是屏幕自适应**：XIT 窗口是可拖拽的 tile，宽高任意。一律用 CSS 容器查询（`container-type: inline-size`）和 `cqi` 单位，禁用 `@media` 做布局。
 2. **先看结论，再看明细**：每个标签顶部是 1 行「结论卡」，下面才是表。
 3. **宽屏多栏、窄屏单栏、永不横向滚动**：最小支持宽度 280px。表格只作为最后手段放进 `overflow-x: auto` 容器。
-4. **数字不缩写**：`docs/game/ui-concepts.md` 要求数字用用户 locale 完整格式。窄屏靠字号缩放和换行，不用 K/M 缩写。
+4. **数字不缩写**：数字用用户 locale 完整格式。窄屏靠字号缩放和换行，不用 K/M 缩写。
 5. **颜色只表达语义**：正负用 `C.ColoredValue`；估算 / 差异用统一琥珀色；其余只用中性灰叠层。沿用现有「背景图而非 `background-color`」的做法（主题引擎会改写带色背景）。
 6. **复用游戏原生控件**：标签用 `src/components/Tabs.vue`，下拉用 `SelectInput.vue`，按钮用 `PrunButton.vue`，气泡用 `Tooltip.vue` / `vFloatingTip`。不新造。
 

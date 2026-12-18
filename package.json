@@ -10,6 +10,7 @@
   },
   "scripts": {
     "compile": "vue-tsc --noEmit",
+    "check": "pnpm run compile && pnpm run lint && pnpm test && pnpm run verify:ci",
     "test": "vitest run",
     "verify:ci": "node scripts/run-ci-checks.mjs",
     "verify:themes": "node scripts/verify-theme-palette.mjs",

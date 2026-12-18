@@ -1,4 +1,5 @@
-// 主题色板自检：`pnpm run verify:themes`
+// 主题色板自检。
+// Usage: pnpm run verify:themes
 //
 // 检查 src/features/basic/themes/<id>.css 的 token 色板是否仍然完整、可读、可用：
 //   1) 结构：每个 token 主题一个精确块，块内只声明自定义属性；

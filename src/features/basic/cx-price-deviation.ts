@@ -60,7 +60,7 @@ function onTileReady(tile: PrunTile) {
       }
 
       if (dev === 0) {
-        change.textContent = `${formatPrice(vwap7d)}`;
+        change.textContent = formatPrice(vwap7d);
         return;
       }
 
