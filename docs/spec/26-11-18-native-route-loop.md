@@ -194,4 +194,7 @@
 - `UNLOAD_ALL` 在目标仓库空间不足时的执行结果待实机确认。尚未解析 `UNLOAD_FUEL`/`WAIT`/`LOAD_SHIPMENT`/`UNLOAD_SHIPMENT`。
 - （可选）`CREATE_ROUTE` 是否能直接带 `repeats`：已有独立 `SET_REPEAT`，非必需。
 
-> 已实采（2026-11-19，prun-client-log / prun-log）：WAIT 协议 `EDIT_WAIT_STEP {amount, unit:'MINUTES'}`、REFUEL `source:'LOCAL_STORE'`+CAPACITY、UNLOAD_FUEL 协议、LOAD/UNLOAD `min=0` 对称回显。详见 feature-patterns socket 表。
+> 已实采（2026-11-19，prun-client-log / prun-log）：
+> - WAIT：`SHIP_ROUTES_ADD_STEP`（`type: 'WAIT'`）+ `SHIP_ROUTES_EDIT_WAIT_STEP`，payload `{ routeId, waypointId, stepId, amount, unit: 'MINUTES', actionId }`；服务端步骤回 `{ amount, unit }`。RPrun 不写。
+> - UNLOAD_FUEL：`SHIP_ROUTES_ADD_STEP`（`type: 'UNLOAD_FUEL'`）+ `SHIP_ROUTES_EDIT_UNLOAD_FUEL_STEP`，payload `{ routeId, waypointId, stepId, fuel, minimum: { type: 'CAPACITY', units: 0 }, maximum: {…}, actionId }`。RPrun 不写。
+> - REFUEL `source: 'LOCAL_STORE'` + `CAPACITY`；LOAD/UNLOAD `min=0` 对称回显。

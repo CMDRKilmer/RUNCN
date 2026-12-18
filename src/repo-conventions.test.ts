@@ -1,24 +1,26 @@
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
+// Files excluded from repository-wide content scans.
+const skippedEntries = new Set([
+  'node_modules',
+  '.git',
+  'dist',
+  'dist-firefox',
+  '.tmp',
+  '.worktrees',
+  'CHANGELOG.md',
+  'MEMORY.md',
+  'PROJECT_MEMORY.md',
+]);
+
 function walk(dir: string, files: string[] = []): string[] {
   for (const entry of readdirSync(join(repoRoot, dir), { withFileTypes: true })) {
-    if (
-      [
-        'node_modules',
-        '.git',
-        'dist',
-        'dist-firefox',
-        '.tmp',
-        '.worktrees',
-        'PROJECT_MEMORY.md',
-        'MEMORY.md',
-      ].includes(entry.name)
-    ) {
+    if (skippedEntries.has(entry.name)) {
       continue;
     }
     const rel = join(dir, entry.name);
@@ -31,8 +33,72 @@ function walk(dir: string, files: string[] = []): string[] {
   return files;
 }
 
+const IMPORT_RE = /(?:import|export)\s+(?!type\b)(?:[^'"]*?\sfrom\s+)?['"]([^'"]+)['"]/g;
+
+function resolveModule(fromFile: string, specifier: string): string | undefined {
+  let base: string;
+  if (specifier.startsWith('.')) {
+    base = resolve(dirname(fromFile), specifier);
+  } else if (specifier.startsWith('@src/')) {
+    base = resolve(repoRoot, 'src', specifier.slice('@src/'.length));
+  } else {
+    return undefined;
+  }
+  const candidates = [base, `${base}.ts`, `${base}.tsx`, `${base}.vue`, join(base, 'index.ts')];
+  for (const candidate of candidates) {
+    if (existsSync(candidate) && statSync(candidate).isFile()) {
+      return candidate;
+    }
+  }
+  return undefined;
+}
+
+function collectReachable(entry: string, scopeDir: string): Set<string> {
+  const scope = resolve(scopeDir);
+  const seen = new Set<string>();
+  const queue = [resolve(entry)];
+  while (queue.length > 0) {
+    const file = queue.pop()!;
+    if (seen.has(file)) {
+      continue;
+    }
+    seen.add(file);
+    for (const match of readFileSync(file, 'utf8').matchAll(IMPORT_RE)) {
+      const target = resolveModule(file, match[1]);
+      if (target !== undefined && target.startsWith(scope + sep)) {
+        queue.push(target);
+      }
+    }
+  }
+  return seen;
+}
+
+function collectRegisteredFiles(dir: string, marker: string): string[] {
+  const result: string[] = [];
+  const visit = (current: string) => {
+    for (const entry of readdirSync(current, { withFileTypes: true })) {
+      if (skippedEntries.has(entry.name)) {
+        continue;
+      }
+      const full = join(current, entry.name);
+      if (entry.isDirectory()) {
+        visit(full);
+      } else if (
+        /\.(ts|tsx|vue)$/.test(entry.name) &&
+        !/\.test\.|\.d\.ts$/.test(entry.name) &&
+        entry.name !== 'index.ts' &&
+        readFileSync(full, 'utf8').includes(marker)
+      ) {
+        result.push(full);
+      }
+    }
+  };
+  visit(resolve(repoRoot, dir));
+  return result;
+}
+
 describe('repository conventions', () => {
-  it('imports every registered feature from its index', () => {
+  it('loads every registered feature from its index', () => {
     const targets = [
       ['src/features/basic', 'src/features/basic/index.ts', 'features.add('],
       ['src/features/advanced', 'src/features/advanced/index.ts', 'features.add('],
@@ -40,12 +106,11 @@ describe('repository conventions', () => {
     ] as const;
 
     for (const [dir, indexFile, marker] of targets) {
-      const index = readFileSync(join(repoRoot, indexFile), 'utf8');
-      const registered = readdirSync(join(repoRoot, dir))
-        .filter(f => /\.(ts|tsx)$/.test(f) && !f.endsWith('.test.ts') && f !== 'index.ts')
-        .filter(f => readFileSync(join(repoRoot, dir, f), 'utf8').includes(marker));
-      const missing = registered.filter(f => !index.includes(`./${f.replace(/\.(ts|tsx)$/, '')}`));
-      expect(missing, `${dir} files missing from ${indexFile}`).toEqual([]);
+      const reachable = collectReachable(join(repoRoot, indexFile), join(repoRoot, dir));
+      const missing = collectRegisteredFiles(dir, marker)
+        .filter(file => !reachable.has(file))
+        .map(file => relative(repoRoot, file).replace(/\\/g, '/'));
+      expect(missing, `${dir} files not loaded from ${indexFile}`).toEqual([]);
     }
   });
 
@@ -67,9 +132,14 @@ describe('repository conventions', () => {
     const broken: string[] = [];
     for (const file of walk('.')) {
       const text = readFileSync(join(repoRoot, file), 'utf8');
-      const matches = text.match(/docs\/[A-Za-z0-9_./-]+\.(md|csv)/g) ?? [];
+      const matches =
+        text.match(/(?:(?:docs|guides)\/|\.\.?\/)[A-Za-z0-9_./-]+\.(?:md|csv)/g) ?? [];
       for (const match of matches) {
-        if (!existsSync(join(repoRoot, match))) {
+        const target =
+          match.startsWith('docs/') || match.startsWith('guides/')
+            ? join(repoRoot, match)
+            : resolve(dirname(join(repoRoot, file)), match);
+        if (!existsSync(target)) {
           broken.push(`${file}: ${match}`);
         }
       }

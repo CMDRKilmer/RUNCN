@@ -30,7 +30,9 @@ jobs:
       - name: Reject forbidden file changes
         if: github.event_name == 'pull_request'
         run: |
-          if git diff --name-only "${{ github.event.pull_request.base.sha }}...HEAD" | grep -Eq '^(CHANGELOG\.md|PROJECT_MEMORY\.md|MEMORY\.md)$'; then
+          set -euo pipefail
+          git diff --no-renames --name-only "${{ github.event.pull_request.base.sha }}...HEAD" > changed-files.txt
+          if grep -Eq '^(CHANGELOG\.md|PROJECT_MEMORY\.md|MEMORY\.md)$' changed-files.txt; then
             echo '::error::Do not modify CHANGELOG.md or memory files in pull requests.'
             exit 1
           fi
