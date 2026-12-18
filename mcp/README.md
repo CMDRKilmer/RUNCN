@@ -101,6 +101,36 @@ Add to `.cursor/mcp.json` (workspace) or `~/.cursor/mcp.json` (global):
 }
 ```
 
+### Visual Studio Code (GitHub Copilot)
+
+Add to `.vscode/mcp.json` (workspace):
+
+```json
+{
+  "inputs": [
+    {
+      "type": "promptString",
+      "id": "rprun-mcp-token",
+      "description": "Refined PrUn MCP token (from XIT SET -> MCP in game)",
+      "password": true
+    }
+  ],
+  "servers": {
+    "refined-prun": {
+      "type": "stdio",
+      "command": "node",
+      "args": ["${workspaceFolder}/mcp/dist/index.js"],
+      "env": {
+        "RPRUN_MCP_PORT": "24785",
+        "RPRUN_MCP_TOKEN": "${input:rprun-mcp-token}"
+      }
+    }
+  }
+}
+```
+
+VS Code prompts for the token on first start and stores it securely, so the token never has to be committed. This repository already ships this configuration in `.vscode/mcp.json`.
+
 ## Environment Variables
 
 | Variable | Default | Description |
@@ -122,9 +152,9 @@ Add to `.cursor/mcp.json` (workspace) or `~/.cursor/mcp.json` (global):
 
 - **Connection & Bases**:
   - `prun_status` — Bridge connection status, extension version, company identity, `allowWrite` state, and store readiness (also works while disconnected).
-  - `prun_get_bases` — Query player bases: planet metadata, buildings, workforce, production lines & orders, storage/capacity analysis, produced materials, and BURN days-left.
+  - `prun_get_bases` — Query player bases: planet metadata, building summary, workforce, aggregated production orders, storage/capacity analysis, and BURN days-left. Returns a compact summary by default (buildings grouped per ticker, identical production orders grouped by recipe with `count`/`active`/`nextCompletion`, storage items without derivable weight/volume, BURN with `minDaysLeft` + `lowMaterials` at or below the burn yellow threshold). Opt in with `detailedBuildings`, `includeReclaimable`, `aggregateOrders: false`, or `includeBurnMaterials` for full detail.
 - **FLEET State & Planning (Read-Only)**:
-  - `prun_fleet_get_state` — FLEET dispatch config, base groups, ship-base mappings, fleet ships (location, cargo, STL/FTL fuel, active flight), origin warehouse stock, and registered/live native routes.
+  - `prun_fleet_get_state` — FLEET dispatch config, base groups, ship-base mappings, fleet ships (location, cargo, STL/FTL fuel, active flight), origin warehouse stock, and native routes. `routes.list` merges registered and live routes into one entry per route with `registered`/`running` flags (opaque waypoint `encoded` blobs dropped); game server `definitions` and per-tile `fleetTiles` config are opt-in via `includeDefinitions` / `includeFleetTiles`.
   - `prun_fleet_plan_chain` — Plan a single-trip FLEET chain route (cargo unload/load/purchase bills, origin readiness gaps, capacity utilization, optional flight-time & fuel estimate).
   - `prun_fleet_plan_loop` — Plan a closed-loop native RT route (converged cycle hours, first-round vs steady-state bills, origin shortfall, per-leg waypoint fuel/reactor settings, fuel per round).
 - **FLEET Route Management, Purchasing & Config**:

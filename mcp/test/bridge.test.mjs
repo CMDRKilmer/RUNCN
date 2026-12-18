@@ -303,9 +303,32 @@ test('Full MCP + WS bridge E2E: handshake, 9 tools, prun_status, RPC roundtrip, 
     const actualNames = listResult.tools.map(t => t.name);
     assert.deepEqual(actualNames, EXPECTED_TOOLS);
 
-    // 2. Verify prun_status works while disconnected (non-error response).
+    const toolsByName = new Map(listResult.tools.map(t => [t.name, t]));
+    for (const param of [
+      'includeBuildings',
+      'includeReclaimable',
+      'detailedBuildings',
+      'aggregateOrders',
+      'includeBurnMaterials',
+    ]) {
+      assert.equal(
+        param in toolsByName.get('prun_get_bases').inputSchema.properties,
+        true,
+        `prun_get_bases should expose ${param}`,
+      );
+    }
+    for (const param of ['includeDefinitions', 'includeFleetTiles']) {
+      assert.equal(
+        param in toolsByName.get('prun_fleet_get_state').inputSchema.properties,
+        true,
+        `prun_fleet_get_state should expose ${param}`,
+      );
+    }
+
+    // 2. Verify prun_status works while disconnected (non-error response) and serializes compact JSON.
     const disconnectedRes = await client.callTool({ name: 'prun_status', arguments: {} });
     assert.equal(disconnectedRes.isError ?? false, false);
+    assert.equal(disconnectedRes.content[0].text.includes('\n'), false);
     const disconnectedPayload = JSON.parse(disconnectedRes.content[0].text);
     assert.equal(disconnectedPayload.connected, false);
     assert.equal(disconnectedPayload.port, bridge.getPort());
@@ -431,6 +454,7 @@ test('Full MCP + WS bridge E2E: handshake, 9 tools, prun_status, RPC roundtrip, 
       arguments: { planet: 'Montem', includeBurn: true, includeStorage: true },
     });
     assert.equal(basesRes.isError ?? false, false);
+    assert.equal(basesRes.content[0].text.includes('\n'), false);
     const basesPayload = JSON.parse(basesRes.content[0].text);
     assert.equal(basesPayload.tab, 1);
     assert.deepEqual(basesPayload.filter, {

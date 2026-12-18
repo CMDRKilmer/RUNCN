@@ -653,7 +653,7 @@ export function createFleetActionTools(): McpToolDefinition[] {
               warnings.push(assignBlocked.message);
             }
             if (!assignCheckFailed && alreadyAssigned) {
-              assignedShip = ship.registration;
+              assignedShip = ship.id;
             } else if (!assignCheckFailed) {
               const stockCheck = checkRouteOriginStock(createdRecord, ship);
               if (Object.keys(stockCheck.shortfall).length > 0 && !forceAssign) {
@@ -671,7 +671,7 @@ export function createFleetActionTools(): McpToolDefinition[] {
               } else {
                 try {
                   await socketAssignRoute(ship.id, writeResult.routeId);
-                  assignedShip = ship.registration;
+                  assignedShip = ship.id;
                 } catch (err) {
                   const message = err instanceof Error ? err.message : String(err);
                   assignBlocked = {
@@ -818,7 +818,7 @@ export function createFleetActionTools(): McpToolDefinition[] {
             routeId: target.serverRouteId,
             naturalId: target.naturalId,
             alreadyAssigned,
-            ship: { id: ship.id, registration: ship.registration, name: ship.name },
+            ship: { id: ship.id, name: ship.name },
           });
         }
 
@@ -1675,7 +1675,7 @@ export function createFleetActionTools(): McpToolDefinition[] {
           return sanitizeJson({
             ok: true,
             action,
-            ship: { id: ship.id, registration: ship.registration, name: ship.name },
+            ship: { id: ship.id, name: ship.name },
             updatedFields,
             fuelTarget: userData.settings.nx.targets[ship.registration] ?? null,
           });

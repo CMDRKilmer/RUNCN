@@ -22,23 +22,51 @@ export const TOOL_SPECS: readonly ToolSpec[] = [
   {
     name: 'prun_get_bases',
     description:
-      'Query player base information: planet metadata, buildings, workforce, production lines and active orders, storage/capacity analysis, produced materials, and BURN days-left.',
+      'Query player base information: planet metadata, building summary, workforce, aggregated production orders, storage/capacity analysis, and BURN days-left. Returns a compact summary by default: buildings grouped per ticker (name/type derive from ticker), identical production orders grouped by recipe (count/active/nextCompletion), storage items without derivable weight/volume, and BURN with minDaysLeft plus lowMaterials at or below the burn yellow threshold. Opt in with detailedBuildings / includeReclaimable / aggregateOrders:false / includeBurnMaterials for full detail.',
     inputSchema: {
       siteId: z.string().optional().describe('Exact site ID filter.'),
       planet: z.string().optional().describe('Planet name or naturalId filter (case-insensitive).'),
+      includeBuildings: z
+        .boolean()
+        .optional()
+        .describe('Include buildings summary grouped per ticker (default true).'),
+      includeReclaimable: z
+        .boolean()
+        .optional()
+        .describe(
+          'Include reclaimable materials (summed per ticker group, or per building with detailedBuildings; default false).',
+        ),
+      detailedBuildings: z
+        .boolean()
+        .optional()
+        .describe(
+          'Return one entry per building (id, ticker, condition, area) instead of per-ticker groups (default false).',
+        ),
       includeProduction: z
         .boolean()
         .optional()
-        .describe('Include production lines and active/recurring orders (default true).'),
+        .describe('Include production lines and orders (default true).'),
+      aggregateOrders: z
+        .boolean()
+        .optional()
+        .describe(
+          'Group identical orders by recipe into count/active/nextCompletion rows (default true). Set false for raw order rows with order ids and timestamps.',
+        ),
       includeWorkforce: z
         .boolean()
         .optional()
-        .describe('Include workforce populations and satisfaction (default true).'),
+        .describe('Include populated workforce tiers and their needs (default true).'),
       includeBurn: z
         .boolean()
         .optional()
         .describe(
-          'Include daily material burn rates, days left, and base products (default true).',
+          'Include BURN summary: minDaysLeft, resupplyDays, configuredProducts and lowMaterials (default true).',
+        ),
+      includeBurnMaterials: z
+        .boolean()
+        .optional()
+        .describe(
+          'Include the full per-material burn map instead of only lowMaterials (default false).',
         ),
       includeStorage: z
         .boolean()
@@ -50,7 +78,7 @@ export const TOOL_SPECS: readonly ToolSpec[] = [
   {
     name: 'prun_fleet_get_state',
     description:
-      'Read FLEET overview: dispatch config, base groups, ship-base mappings, fleet ships (location, cargo capacity/used, STL/FTL fuel, active flight), origin station warehouse stock, and registered/live native routes.',
+      'Read FLEET overview: dispatch config, base groups, ship-base mappings, fleet ships (location, cargo capacity/used, STL/FTL fuel, active flight), origin station warehouse stock, and native routes. routes.list merges registered and live routes into one entry per route with registered/running flags and drops opaque waypoint encoding; game server definitions and fleet tile config are opt-in.',
     inputSchema: {
       refreshRoutes: z
         .boolean()
@@ -60,6 +88,16 @@ export const TOOL_SPECS: readonly ToolSpec[] = [
         ),
       ship: z.string().optional().describe('Optional ship registration, name, or shipId filter.'),
       routeId: z.string().optional().describe('Optional native route ID or naturalId filter.'),
+      includeDefinitions: z
+        .boolean()
+        .optional()
+        .describe('Include full game server route definitions (large; default false).'),
+      includeFleetTiles: z
+        .boolean()
+        .optional()
+        .describe(
+          'Include per-tile FLEET dispatch config such as baseConfigs and chain settings (default false).',
+        ),
     },
     annotations: { readOnlyHint: false },
   },
@@ -283,7 +321,7 @@ export const TOOL_SPECS: readonly ToolSpec[] = [
         .optional()
         .describe('Origin station/CX naturalId or name (when supplying a manual bill).'),
       bill: z
-        .record(z.number())
+        .record(z.string(), z.number())
         .optional()
         .describe(
           'Manual material bill mapping ticker to quantity (e.g. { "RAT": 500, "DW": 500 }).',
@@ -343,7 +381,7 @@ export const TOOL_SPECS: readonly ToolSpec[] = [
         .optional()
         .describe('Target ship registration, name, or shipId (for set_ship_config).'),
       config: z
-        .record(z.unknown())
+        .record(z.string(), z.unknown())
         .optional()
         .describe('Configuration object for set_base_config, set_ship_config, or set_settings.'),
     },
@@ -352,7 +390,7 @@ export const TOOL_SPECS: readonly ToolSpec[] = [
 ];
 
 function formatSuccess(payload: unknown): CallToolResult {
-  const serialized = payload === undefined ? 'null' : JSON.stringify(payload, null, 2);
+  const serialized = payload === undefined ? 'null' : JSON.stringify(payload);
   return {
     content: [
       {
@@ -370,17 +408,13 @@ function formatError(err: unknown): CallToolResult {
       content: [
         {
           type: 'text',
-          text: JSON.stringify(
-            {
-              error: {
-                code: err.code,
-                message: err.message,
-                ...(err.details !== undefined ? { details: err.details } : {}),
-              },
+          text: JSON.stringify({
+            error: {
+              code: err.code,
+              message: err.message,
+              ...(err.details !== undefined ? { details: err.details } : {}),
             },
-            null,
-            2,
-          ),
+          }),
         },
       ],
     };
@@ -392,16 +426,12 @@ function formatError(err: unknown): CallToolResult {
     content: [
       {
         type: 'text',
-        text: JSON.stringify(
-          {
-            error: {
-              code: 'INTERNAL_ERROR',
-              message,
-            },
+        text: JSON.stringify({
+          error: {
+            code: 'INTERNAL_ERROR',
+            message,
           },
-          null,
-          2,
-        ),
+        }),
       },
     ],
   };
