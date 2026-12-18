@@ -40,7 +40,7 @@ interface ShowBufferOptions {
   autoClose?: boolean;
   closeWhen?: Ref<boolean>;
   /**
-   * 窗口建好后强制设成这个尺寸。
+   * 窗口建好或复用已有窗口时强制设成这个尺寸。
    *
    * 命令由本函数代填时，游戏的「新建空窗口」会先按屏幕空位给一个大尺寸，
    * 之后 tiles.ts 的默认尺寸又因为磁贴已经激活过而不再介入，结果窗口尺寸
@@ -59,11 +59,13 @@ export async function showBuffer(command: string, options?: ShowBufferOptions) {
     const window = existing?.frame.closest<HTMLDivElement>(`.${C.Window.window}`);
     if (existing && window) {
       const command = UI_WINDOWS_REQUEST_FOCUS(existing.id);
-      if (dispatchClientPrunMessage(command)) {
-        return window;
+      if (!dispatchClientPrunMessage(command)) {
+        const header = _$(window, C.Window.header);
+        void clickElement(header);
       }
-      const header = _$(window, C.Window.header);
-      void clickElement(header);
+      if (options?.size) {
+        setBufferSize(existing.id, options.size[0], options.size[1]);
+      }
       return window;
     }
   }
