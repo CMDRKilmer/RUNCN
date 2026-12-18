@@ -1,6 +1,7 @@
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { Linter } from 'eslint';
 import { describe, expect, it } from 'vitest';
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -112,6 +113,38 @@ describe('repository conventions', () => {
         .map(file => relative(repoRoot, file).replace(/\\/g, '/'));
       expect(missing, `${dir} files not loaded from ${indexFile}`).toEqual([]);
     }
+  });
+
+  it('blocks feature imports from core and infrastructure in eslint config', async () => {
+    const configs = (await import('../eslint.config.mjs')).default as Array<{
+      rules?: Record<string, unknown>;
+    }>;
+    const restricted = configs.find(entry => entry.rules?.['no-restricted-imports']);
+    expect(restricted).toBeDefined();
+    const config: Linter.Config = {
+      files: ['**/*.ts'],
+      languageOptions: { ecmaVersion: 'latest', sourceType: 'module' },
+      rules: {
+        'no-restricted-imports': restricted!.rules!['no-restricted-imports'] as Linter.RuleEntry,
+      },
+    };
+    const linter = new Linter();
+    const imports = [
+      "import { a } from '@src/features';",
+      "import { b } from '../features';",
+      "import { c } from '@src/features/XIT/FLEET/chain-plan-core';",
+      "import { d } from '../features/basic/parse-safe-image';",
+    ];
+    const messages = linter.verify(imports.join('\n'), config, { filename: 'src/core/probe.ts' });
+    expect(messages.map(message => `${message.ruleId}:${message.line}`)).toEqual(
+      imports.map((_, index) => `no-restricted-imports:${index + 1}`),
+    );
+    const clean = linter.verify(
+      "import { a } from '@src/core/profitability';\nexport const x = a;\n",
+      config,
+      { filename: 'src/core/probe.ts' },
+    );
+    expect(clean).toEqual([]);
   });
 
   it('documents usage in every verify regression script', () => {
