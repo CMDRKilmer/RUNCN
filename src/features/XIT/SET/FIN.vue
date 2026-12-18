@@ -18,6 +18,14 @@ import { objectId } from '@src/utils/object-id';
 import RadioItem from '@src/components/forms/RadioItem.vue';
 
 const sortedData = computed(() => balanceHistory.value.slice().reverse());
+const VISIBLE_DATA_POINTS = 10;
+const showAllData = ref(false);
+const visibleData = computed(() =>
+  showAllData.value ? sortedData.value : sortedData.value.slice(0, VISIBLE_DATA_POINTS),
+);
+const hiddenDataPointCount = computed(() =>
+  Math.max(0, sortedData.value.length - VISIBLE_DATA_POINTS),
+);
 
 function confirmDataPointDelete(ev: Event, index: number) {
   index = balanceHistory.value.length - index - 1;
@@ -121,7 +129,7 @@ const priceTooltips = computed({
       </tr>
     </thead>
     <tbody>
-      <tr v-for="(balance, i) in sortedData" :key="objectId(balance)">
+      <tr v-for="(balance, i) in visibleData" :key="objectId(balance)">
         <td>{{ hhmm(balance.timestamp) }} {{ ddmmyyyy(balance.timestamp) }}</td>
         <td>{{ formatValue(calcEquity(balance)) }}</td>
         <td>
@@ -130,6 +138,11 @@ const priceTooltips = computed({
       </tr>
     </tbody>
   </table>
+  <div v-if="hiddenDataPointCount > 0" :class="$style.more">
+    <PrunButton dark inline :aria-expanded="showAllData" @click="showAllData = !showAllData">
+      {{ showAllData ? '收起更早的数据点' : `展开更早的数据点（${hiddenDataPointCount}）` }}
+    </PrunButton>
+  </div>
   <SectionHeader>
     危险区域
     <Tooltip :class="$style.tooltip" tooltip="清除所有历史财务数据" />
@@ -146,5 +159,9 @@ const priceTooltips = computed({
   float: revert;
   font-size: 12px;
   margin-top: -4px;
+}
+
+.more {
+  margin-top: 4px;
 }
 </style>
