@@ -177,6 +177,39 @@ export async function computeLoopPlan(
     cycleHours: verifiedFallback!.cycleHours,
     estimate: verifiedFallback!.estimate,
   });
+  const mergeFlightTimeCosts = (
+    base: Record<string, Record<string, number>> | undefined,
+    estimate: ChainFlightEstimate | undefined,
+  ): Record<string, Record<string, number>> | undefined => {
+    if (estimate === undefined) {
+      return base;
+    }
+    const next: Record<string, Record<string, number>> = {};
+    if (base !== undefined) {
+      for (const [from, row] of Object.entries(base)) {
+        const target: Record<string, number> = (next[from.toUpperCase()] ??= {});
+        for (const [to, value] of Object.entries(row)) {
+          if (Number.isFinite(value)) {
+            target[to.toUpperCase()] = value;
+          }
+        }
+      }
+    }
+    for (const leg of estimate.legs) {
+      if (
+        !leg.ok ||
+        !Number.isFinite(leg.hours) ||
+        leg.hours <= 0 ||
+        typeof leg.from !== 'string' ||
+        typeof leg.to !== 'string'
+      ) {
+        continue;
+      }
+      const row: Record<string, number> = (next[leg.from.toUpperCase()] ??= {});
+      row[leg.to.toUpperCase()] = leg.hours;
+    }
+    return Object.keys(next).length > 0 ? next : base;
+  };
   while (iterations < MAX_ESTIMATES) {
     if (input.signal?.aborted) {
       return { ok: false, reasons: ['已取消估算'] };
@@ -191,6 +224,7 @@ export async function computeLoopPlan(
       ...snapshot,
       bases: snapshot.bases.map(base => ({ ...base, days, bill: loopBurnBill(base.burn, days) })),
       flightTimeOrder,
+      flightTimeCosts,
     };
     let plan = computeChainPlan(cargoSnapshot, fixed0);
     if (plan === undefined) {
@@ -292,23 +326,23 @@ export async function computeLoopPlan(
       if (
         !snapshot.manualBaseOrder &&
         snapshot.waypointSortMode === 'flight-time' &&
-        snapshot.flightTimeOrder !== undefined &&
-        snapshot.flightTimeOrder.length > 0
+        cargoSnapshot.flightTimeOrder !== undefined &&
+        cargoSnapshot.flightTimeOrder.length > 0
       ) {
-        const pos = new Map(snapshot.flightTimeOrder.map((id, i) => [id, i] as const));
+        const pos = new Map(cargoSnapshot.flightTimeOrder.map((id, i) => [id, i] as const));
         stops.sort(
           (a, b) => (pos.get(a.naturalId) ?? stops.length) - (pos.get(b.naturalId) ?? stops.length),
         );
       } else if (
         !snapshot.manualBaseOrder &&
         snapshot.waypointSortMode === 'flight-time' &&
-        snapshot.flightTimeCosts !== undefined &&
-        Object.keys(snapshot.flightTimeCosts).length > 0
+        cargoSnapshot.flightTimeCosts !== undefined &&
+        Object.keys(cargoSnapshot.flightTimeCosts).length > 0
       ) {
         const ordered = orderWaypointsByFlightTime({
           ids: stops.map(x => x.naturalId),
           originNaturalId: input.origin,
-          legHours: snapshot.flightTimeCosts,
+          legHours: cargoSnapshot.flightTimeCosts,
           edges: [],
           comparePlanets: (a, b) => snapshot.planetRanks[a]! - snapshot.planetRanks[b]!,
         });
@@ -384,6 +418,7 @@ export async function computeLoopPlan(
           .map(base => base.naturalId)
           .filter(id => !plan.stops.some(stop => stop.naturalId === id)),
       ];
+      let bestCosts = flightTimeCosts ?? snapshot.flightTimeCosts;
       if (
         !input.manualBaseOrder &&
         input.waypointSortMode === 'flight-time' &&
@@ -463,6 +498,7 @@ export async function computeLoopPlan(
             bestPlan = candidatePlan;
             bestEstimate = candidateEstimate;
             bestOrder = candidateOrder;
+            bestCosts = mergeFlightTimeCosts(flightTimeCosts, candidateEstimate);
           }
         }
       }
@@ -471,6 +507,7 @@ export async function computeLoopPlan(
         previousTiming = { supplyDays: days, flightHours: bestEstimate.totalHours };
         days = bestDays;
         flightTimeOrder = bestOrder;
+        flightTimeCosts = bestCosts;
         preserveActiveOrder = true;
         continue;
       }

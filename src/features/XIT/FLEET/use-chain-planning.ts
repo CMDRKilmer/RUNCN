@@ -498,7 +498,13 @@ export function useChainPlanning(input: {
         return undefined;
       }
       for (const leg of est.legs) {
-        if (!leg.ok || !Number.isFinite(leg.hours) || leg.hours <= 0) {
+        if (
+          !leg.ok ||
+          !Number.isFinite(leg.hours) ||
+          leg.hours <= 0 ||
+          typeof leg.from !== 'string' ||
+          typeof leg.to !== 'string'
+        ) {
           continue;
         }
         const row: Record<string, number> = (hours[leg.from.toUpperCase()] ??= {});
