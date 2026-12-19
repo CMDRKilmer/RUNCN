@@ -388,9 +388,30 @@ describe('mcp-bridge/base-tools prun_get_bases', () => {
   it('supports detailed buildings and summed reclaimable materials', async () => {
     const detailed = (await queryBases({ detailedBuildings: true })).bases[0].buildings;
     expect(detailed).toEqual([
-      { id: 'plat-1', ticker: 'FS', condition: 0.9, area: 25 },
-      { id: 'plat-2', ticker: 'FS', condition: 0.8, area: 25 },
-      { id: 'plat-3', ticker: 'SME', condition: 0.5, area: 17 },
+      {
+        id: 'plat-1',
+        ticker: 'FS',
+        name: 'fineSmithy',
+        type: 'PRODUCTION',
+        condition: 0.9,
+        area: 25,
+      },
+      {
+        id: 'plat-2',
+        ticker: 'FS',
+        name: 'fineSmithy',
+        type: 'PRODUCTION',
+        condition: 0.8,
+        area: 25,
+      },
+      {
+        id: 'plat-3',
+        ticker: 'SME',
+        name: 'smelter',
+        type: 'PRODUCTION',
+        condition: 0.5,
+        area: 17,
+      },
     ]);
 
     const withReclaimable = (await queryBases({ includeReclaimable: true })).bases[0].buildings;

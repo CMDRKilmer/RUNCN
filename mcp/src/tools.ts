@@ -22,7 +22,7 @@ export const TOOL_SPECS: readonly ToolSpec[] = [
   {
     name: 'prun_get_bases',
     description:
-      'Query player base information: planet metadata, building summary, workforce, aggregated production orders, storage/capacity analysis, and BURN days-left. Returns a compact summary by default: buildings grouped per ticker (name/type derive from ticker), identical production orders grouped by recipe (count/active/nextCompletion, halted orders excluded from active), storage items without derivable weight/volume, and BURN with minDaysLeft plus lowMaterials at or below the burn yellow threshold. Production lines keep their line id and storage keeps storeId so the same resources can be correlated across snapshots. Opt in with detailedBuildings / includeReclaimable / aggregateOrders:false / includeBurnMaterials for full detail.',
+      'Query player base information: planet metadata, building summary, workforce, aggregated production orders, storage/capacity analysis, and BURN days-left. Returns a compact summary by default: buildings grouped per ticker, identical production orders grouped by recipe (count/active/nextCompletion, halted orders excluded from active), storage items without derivable weight/volume, and BURN with minDaysLeft plus lowMaterials at or below the burn yellow threshold. Production lines keep their line id and storage keeps storeId so the same resources can be correlated across snapshots. Opt in with detailedBuildings (per-building id/name/type) / includeReclaimable / aggregateOrders:false / includeBurnMaterials for full detail.',
     inputSchema: {
       siteId: z.string().optional().describe('Exact site ID filter.'),
       planet: z.string().optional().describe('Planet name or naturalId filter (case-insensitive).'),
@@ -40,7 +40,7 @@ export const TOOL_SPECS: readonly ToolSpec[] = [
         .boolean()
         .optional()
         .describe(
-          'Return one entry per building (id, ticker, condition, area) instead of per-ticker groups (default false).',
+          'Return one entry per building (id, ticker, name, type, condition, area) instead of per-ticker groups (default false).',
         ),
       includeProduction: z
         .boolean()

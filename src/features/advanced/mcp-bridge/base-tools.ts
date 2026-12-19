@@ -39,6 +39,8 @@ function summarizeBuildings(site: PrunApi.Site, detailed: boolean, includeReclai
     return site.platforms.map(platform => ({
       id: platform.id,
       ticker: platform.module.reactorTicker,
+      name: platform.module.reactorName,
+      type: platform.module.type,
       condition: roundNumber(platform.condition, 3),
       area: platform.area,
       ...(includeReclaimable
