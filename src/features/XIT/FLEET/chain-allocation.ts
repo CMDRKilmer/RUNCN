@@ -463,6 +463,7 @@ export function splitChainPlanAcrossShips(
     includeEmptyPlans?: boolean;
     manualBaseOrder?: boolean;
     waypointSortMode?: ChainWaypointSortMode;
+    buyGap?: boolean;
   },
 ): ShipChainPlan[] {
   const byId = new Map(bases.map(b => [b.naturalId, b] as const));
@@ -557,6 +558,7 @@ export function splitChainPlanAcrossShips(
       originStock: stock,
       purchaseStock: supply,
       groupProducedTickers,
+      buyGap: options?.buyGap,
       exchangeCode: ship.exchangeCode,
       ...(arrivalHoursByNaturalId !== undefined ? { arrivalHoursByNaturalId } : {}),
     });
