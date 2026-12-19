@@ -563,7 +563,7 @@ export function useChainPlanning(input: {
       order,
       hours: seedHours,
     };
-    const fitted = fitChainRoute(undefined, orderSelection);
+    const fitted = fitChainRoute(arrivalHoursByNaturalId.value, orderSelection);
     if (fitted === undefined || fitted.plan === undefined || fitted.snapshot === undefined) {
       return undefined;
     }
@@ -596,12 +596,13 @@ export function useChainPlanning(input: {
       );
     const measureParts = async (
       parts: ReturnType<typeof splitForCapacity>,
-      abortAfterHours?: number,
+      maxShipHours?: number,
     ) => {
       const estimates: ChainFlightEstimate[] = [];
       const arrivalHours = new Map<string, number>();
       let maxHours = 0;
       let sumHours = 0;
+      // 每个分船独立估时与剪枝：阈值按单船最大航时传入，不跨船累加。
       for (const part of activePartsOf(parts)) {
         if (signal.aborted || token !== flightTimeOrderToken) {
           return undefined;
@@ -621,14 +622,15 @@ export function useChainPlanning(input: {
           autoGateway: true,
           startAtMs,
           signal,
-          ...(abortAfterHours === undefined ? {} : { abortAfterHours }),
+          ...(maxShipHours === undefined ? {} : { abortAfterHours: maxShipHours }),
         });
         if (
           signal.aborted ||
           token !== flightTimeOrderToken ||
           !est.ok ||
           !Number.isFinite(est.totalHours) ||
-          est.totalHours <= 0
+          est.totalHours <= 0 ||
+          (maxShipHours !== undefined && est.totalHours > maxShipHours + 1e-9)
         ) {
           return undefined;
         }
