@@ -228,6 +228,9 @@ export async function computeLoopPlan(
     };
     let plan = computeChainPlan(cargoSnapshot, fixed0);
     if (plan === undefined) {
+      if (verifiedFallback !== undefined) {
+        return fallbackResult();
+      }
       return { ok: false, reasons: ['无法生成环线计划。'] };
     }
     // If no-op stops were filtered out in flight-time mode, re-solve the time-dependent order
