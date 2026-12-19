@@ -700,6 +700,66 @@ await check('耗时矩阵：自动对比启用/不启用网关取最短时间，
   );
 });
 
+await check('耗时矩阵：单边方案不可行时不采用并保留另一模式错误', async failures => {
+  const baseInput = {
+    ship: { ...ship, id: 'S-FEAS' },
+    origin: 'O',
+    stops: [{ naturalId: 'A' }],
+    startAtMs: 1_000_000,
+  };
+  const gatewayInfeasible = await estimateChainFlightTimeMatrix(baseInput, async req => {
+    if (req.useGateway) {
+      return {
+        ok: true,
+        best: { totalHours: 2, feasible: false },
+        route: [{ gate: { id: 'G1' } }],
+      };
+    }
+    return {
+      ok: false,
+      message: '自然航线缺输入',
+    };
+  });
+  expect(
+    failures,
+    '不可行网关方案不被采用',
+    gatewayInfeasible.ok === false,
+    `actual=${JSON.stringify(gatewayInfeasible)}`,
+  );
+  expect(
+    failures,
+    '保留自然航线错误',
+    (gatewayInfeasible.error ?? '').includes('自然航线缺输入'),
+    `actual=${JSON.stringify(gatewayInfeasible)}`,
+  );
+
+  const naturalInfeasible = await estimateChainFlightTimeMatrix(baseInput, async req => {
+    if (req.useGateway) {
+      return {
+        ok: false,
+        message: '网关航线缺输入',
+      };
+    }
+    return {
+      ok: true,
+      best: { totalHours: 2, feasible: false },
+      route: [{ gate: undefined }],
+    };
+  });
+  expect(
+    failures,
+    '不可行自然方案不被采用',
+    naturalInfeasible.ok === false,
+    `actual=${JSON.stringify(naturalInfeasible)}`,
+  );
+  expect(
+    failures,
+    '保留网关航线错误',
+    (naturalInfeasible.error ?? '').includes('网关航线缺输入'),
+    `actual=${JSON.stringify(naturalInfeasible)}`,
+  );
+});
+
 await check('时变最优路径：逐段递推 departAtMs 应对星系内运动行星并对比网关', async failures => {
   const startAtMs = 1_000_000;
   const seenDepartTimes = [];

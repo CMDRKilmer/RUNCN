@@ -39,6 +39,8 @@ type FlightOrderSelection = {
   hours: Record<string, Record<string, number>>;
 };
 
+const FLIGHT_TIME_ORDER_DEBOUNCE_MS = 250;
+
 function fitsChainPlan(plan: ChainPlan) {
   return !plan.overCapacity && plan.hasUnmetChainDemand !== true;
 }
@@ -177,9 +179,17 @@ export function useChainPlanning(input: {
 
   let flightTimeOrderToken = 0;
   let flightTimeOrderAbort: AbortController | undefined;
+  let flightTimeOrderDebounce: ReturnType<typeof setTimeout> | undefined;
+  const clearFlightTimeOrderDebounce = () => {
+    if (flightTimeOrderDebounce !== undefined) {
+      clearTimeout(flightTimeOrderDebounce);
+      flightTimeOrderDebounce = undefined;
+    }
+  };
   watch(
     flightTimeOrderKey,
-    async key => {
+    (key, oldKey) => {
+      clearFlightTimeOrderDebounce();
       const token = ++flightTimeOrderToken;
       flightTimeOrderAbort?.abort();
       flightTimeOrderAbort = undefined;
@@ -199,53 +209,66 @@ export function useChainPlanning(input: {
         flightTimeOrderError.value = undefined;
         return;
       }
-      const controller = new AbortController();
-      flightTimeOrderAbort = controller;
       flightTimeOrderStatus.value = 'computing';
       flightTimeOrderError.value = undefined;
-      try {
-        const startAtMs = gameNow();
-        const res = await findOptimalFlightTimeOrder({
-          ship: primary.ship,
-          origin,
-          stops,
-          edges,
-          comparePlanets,
-          nativeRoute: false,
-          startAtMs,
-          cacheVersion: flightTimeGraphVersion.value,
-          signal: controller.signal,
-        });
+      const run = async () => {
         if (token !== flightTimeOrderToken) {
           return;
         }
-        if (res.ok && res.order.length === stops.length) {
-          const seed = { key, order: res.order, hours: res.hours };
-          const refined = await refineFlightTimeOrder(
-            key,
-            seed,
-            controller.signal,
-            token,
+        const controller = new AbortController();
+        flightTimeOrderAbort = controller;
+        try {
+          const startAtMs = gameNow();
+          const res = await findOptimalFlightTimeOrder({
+            ship: primary.ship,
+            origin,
+            stops,
+            edges,
+            comparePlanets,
+            nativeRoute: false,
             startAtMs,
-          );
-          if (token !== flightTimeOrderToken || controller.signal.aborted) {
+            cacheVersion: flightTimeGraphVersion.value,
+            signal: controller.signal,
+          });
+          if (token !== flightTimeOrderToken) {
             return;
           }
-          flightTimeOrder.value = refined;
-          flightTimeOrderStatus.value = 'ready';
-          flightTimeOrderError.value = undefined;
-        } else {
+          if (res.ok && res.order.length === stops.length) {
+            const seed = { key, order: res.order, hours: res.hours };
+            const refined = await refineFlightTimeOrder(
+              key,
+              seed,
+              controller.signal,
+              token,
+              startAtMs,
+            );
+            if (token !== flightTimeOrderToken || controller.signal.aborted) {
+              return;
+            }
+            flightTimeOrder.value = refined;
+            flightTimeOrderStatus.value = 'ready';
+            flightTimeOrderError.value = undefined;
+          } else {
+            flightTimeOrder.value = undefined;
+            flightTimeOrderStatus.value = 'error';
+            flightTimeOrderError.value = res.error ?? '飞行时间估算不完整';
+          }
+        } catch (e) {
+          if (token !== flightTimeOrderToken) {
+            return;
+          }
           flightTimeOrder.value = undefined;
           flightTimeOrderStatus.value = 'error';
-          flightTimeOrderError.value = res.error ?? '飞行时间估算不完整';
+          flightTimeOrderError.value = e instanceof Error ? e.message : String(e);
         }
-      } catch (e) {
-        if (token !== flightTimeOrderToken) {
-          return;
-        }
-        flightTimeOrder.value = undefined;
-        flightTimeOrderStatus.value = 'error';
-        flightTimeOrderError.value = e instanceof Error ? e.message : String(e);
+      };
+      if (oldKey === undefined) {
+        void run();
+      } else {
+        flightTimeOrderDebounce = setTimeout(() => {
+          flightTimeOrderDebounce = undefined;
+          void run();
+        }, FLIGHT_TIME_ORDER_DEBOUNCE_MS);
       }
     },
     { immediate: true },
@@ -1062,6 +1085,7 @@ export function useChainPlanning(input: {
     timingCache = undefined;
     flightTimeToken++;
     flightTimeOrderToken++;
+    clearFlightTimeOrderDebounce();
     flightTimeOrderAbort?.abort();
     flightTimeOrderAbort = undefined;
   });

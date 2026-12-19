@@ -242,7 +242,9 @@ export async function estimateChainFlightTimes(
         gwPlan.ok && isValidHours(gwPlan.best?.totalHours) ? gwPlan.best.totalHours : undefined;
       const natHours =
         natPlan.ok && isValidHours(natPlan.best?.totalHours) ? natPlan.best.totalHours : undefined;
-      if (gwHours !== undefined && natHours !== undefined) {
+      const gwUsable = gwHours !== undefined && gwPlan.best?.feasible !== false;
+      const natUsable = natHours !== undefined && natPlan.best?.feasible !== false;
+      if (gwUsable && natUsable) {
         const gwFeasible = gwPlan.best?.feasible === true;
         const natFeasible = natPlan.best?.feasible === true;
         if (gwFeasible !== natFeasible) {
@@ -250,14 +252,22 @@ export async function estimateChainFlightTimes(
         } else {
           plan = gwHours < natHours ? gwPlan : natPlan;
         }
-      } else if (gwHours !== undefined) {
+      } else if (gwUsable) {
         plan = gwPlan;
-      } else if (natHours !== undefined) {
+      } else if (natUsable) {
         plan = natPlan;
       } else {
-        const natHasMissing = (natPlan.inputIncomplete?.length ?? 0) > 0;
-        const gwHasMissing = (gwPlan.inputIncomplete?.length ?? 0) > 0;
-        plan = natHasMissing ? natPlan : gwHasMissing ? gwPlan : natPlan;
+        const gwFailed = !gwPlan.ok || gwPlan.best === undefined;
+        const natFailed = !natPlan.ok || natPlan.best === undefined;
+        if (gwFailed && !natFailed) {
+          plan = gwPlan;
+        } else if (natFailed && !gwFailed) {
+          plan = natPlan;
+        } else {
+          const natHasMissing = (natPlan.inputIncomplete?.length ?? 0) > 0;
+          const gwHasMissing = (gwPlan.inputIncomplete?.length ?? 0) > 0;
+          plan = natHasMissing ? natPlan : gwHasMissing ? gwPlan : natPlan;
+        }
       }
     } else {
       plan = await planFor(forcedGateway);
@@ -270,6 +280,10 @@ export async function estimateChainFlightTimes(
       const items = plan.inputIncomplete ?? [];
       leg.missingInputs = items.length > 0 ? items : undefined;
       leg.error = items.length > 0 ? '缺规划输入' : plan.message;
+      return { leg };
+    }
+    if (plan.best.feasible === false) {
+      leg.error = plan.message || '油量不足，无法执行该航线。';
       return { leg };
     }
     const hours = plan.best.totalHours;
@@ -573,11 +587,12 @@ function createShortestLegEvaluator(
     }
     const gwOk = gwPlan.ok && isValidHours(gwPlan.best?.totalHours);
     const gwHours = gwOk ? gwPlan.best!.totalHours : undefined;
+    const gwUsable = gwHours !== undefined && gwPlan.best?.feasible !== false;
     const usedGateway = gwPlan.route?.some(leg => leg.gate !== undefined) === true;
 
     let natHours: number | undefined;
     let natPlan: Awaited<ReturnType<typeof planFormulaFlight>> | undefined;
-    if (!gwOk || usedGateway) {
+    if (!gwUsable || usedGateway) {
       natPlan = await evalSingle(from, to, false, departAtMs);
       if (input.signal?.aborted) {
         firstError ??= '已取消估算';
@@ -587,12 +602,20 @@ function createShortestLegEvaluator(
         natHours = natPlan.best!.totalHours;
       }
     }
+    const natUsable = natHours !== undefined && natPlan?.best?.feasible !== false;
 
     let bestHours: number | undefined;
-    if (gwHours !== undefined && natHours !== undefined) {
-      bestHours = Math.min(gwHours, natHours);
+    if (gwUsable && natUsable) {
+      const gwFeasible = gwPlan.best?.feasible === true;
+      const natFeasible = natPlan?.best?.feasible === true;
+      bestHours =
+        gwFeasible !== natFeasible
+          ? gwFeasible
+            ? gwHours
+            : natHours
+          : Math.min(gwHours!, natHours!);
     } else {
-      bestHours = gwHours ?? natHours;
+      bestHours = gwUsable ? gwHours : natUsable ? natHours : undefined;
     }
 
     if (bestHours !== undefined) {
@@ -606,13 +629,25 @@ function createShortestLegEvaluator(
     }
 
     if (firstError === undefined) {
-      const source = natPlan ?? gwPlan;
+      const gwFailed = !gwPlan.ok || gwHours === undefined;
+      const natFailed = natPlan !== undefined && (!natPlan.ok || natHours === undefined);
+      let source = natPlan ?? gwPlan;
+      if (gwFailed && !natFailed) {
+        source = gwPlan;
+      } else if (natFailed && !gwFailed && natPlan !== undefined) {
+        source = natPlan;
+      }
       const items = source.inputIncomplete ?? gwPlan.inputIncomplete ?? [];
       firstMissing = items.length > 0 ? items : undefined;
+      const infeasible = gwPlan.best?.feasible === false || natPlan?.best?.feasible === false;
       firstError =
         items.length > 0
           ? `${from} → ${to} 缺规划输入（${items.join('、')}）`
-          : `${from} → ${to}：${source.message || gwPlan.message || '无法估算飞行时长'}`;
+          : `${from} → ${to}：${
+              source.message ||
+              gwPlan.message ||
+              (infeasible ? '油量不足，无法执行该航线。' : '无法估算飞行时长')
+            }`;
     }
     return {};
   }

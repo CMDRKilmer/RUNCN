@@ -691,8 +691,10 @@ export async function createFastFormulaHoursEvaluator(
       }
     }
 
+    const gwUsable = gwHours !== undefined && gw.feasible !== false;
+    const natUsable = natHours !== undefined && nat?.feasible !== false;
     let bestHours: number | undefined;
-    if (gwHours !== undefined && natHours !== undefined) {
+    if (gwUsable && natUsable) {
       const gwFeasible = gw.feasible === true;
       const natFeasible = nat?.feasible === true;
       bestHours =
@@ -700,9 +702,9 @@ export async function createFastFormulaHoursEvaluator(
           ? gwFeasible
             ? gwHours
             : natHours
-          : Math.min(gwHours, natHours);
+          : Math.min(gwHours!, natHours!);
     } else {
-      bestHours = gwHours ?? natHours;
+      bestHours = gwUsable ? gwHours : natUsable ? natHours : undefined;
     }
     if (bestHours !== undefined) {
       // If feasible time-invariant natural FTL already beats the gateway route's irreducible
@@ -724,10 +726,21 @@ export async function createFastFormulaHoursEvaluator(
       return { ok: true, hours: bestHours, timeDependent };
     }
 
-    const source = nat ?? gw;
+    const gwFailed = !gw.ok || gwHours === undefined;
+    const natFailed = nat !== undefined && (!nat.ok || natHours === undefined);
+    let source = nat ?? gw;
+    if (gwFailed && !natFailed) {
+      source = gw;
+    } else if (natFailed && !gwFailed && nat !== undefined) {
+      source = nat;
+    }
+    const infeasible = gw.feasible === false || nat?.feasible === false;
     return {
       ok: false,
-      message: source.message ?? gw.message,
+      message:
+        source.message ||
+        (source === nat ? gw.message : nat?.message) ||
+        (infeasible ? '油量不足，无法执行该航线。' : undefined),
       inputIncomplete: source.inputIncomplete ?? gw.inputIncomplete,
     };
   };

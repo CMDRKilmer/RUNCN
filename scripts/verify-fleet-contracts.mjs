@@ -4924,13 +4924,13 @@ await check(
     const waitForReady = async (beforeCalls, label) => {
       for (
         let i = 0;
-        i < 40 &&
+        i < 80 &&
         (estimation.matrixCalls.length === beforeCalls ||
           state.flightTimeOrderStatus.value !== 'ready');
         i++
       ) {
         await nextTick();
-        await new Promise(resolve => setImmediate(resolve));
+        await new Promise(resolve => setTimeout(resolve, 10));
       }
       assert.ok(
         estimation.matrixCalls.length > beforeCalls,
@@ -4969,6 +4969,15 @@ await check(
     const daysCalls = estimation.matrixCalls.length;
     maxDays.value = 5;
     await waitForReady(daysCalls, 'max supply days change');
+
+    const burstCalls = estimation.matrixCalls.length;
+    fixture.burns.A.burn.RAT.inventory = 6;
+    basesRef.value = [...group];
+    await nextTick();
+    fixture.burns.A.burn.RAT.inventory = 7;
+    basesRef.value = [...group];
+    await waitForReady(burstCalls, 'rapid inventory changes');
+    assert.equal(estimation.matrixCalls.length, burstCalls + 1);
 
     scope.stop();
   },
