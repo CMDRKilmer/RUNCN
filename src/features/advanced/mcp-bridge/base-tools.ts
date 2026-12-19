@@ -103,7 +103,7 @@ function summarizeBuildings(site: PrunApi.Site, detailed: boolean, includeReclai
   }));
 }
 
-function summarizeBaseStorage(site: PrunApi.Site, includeItemDetails: boolean) {
+function summarizeBaseStorage(site: PrunApi.Site, includeDetails: boolean) {
   const store = storagesStore.getByAddressableId(site.siteId)?.find(x => x.type === 'STORE');
   const analysis = getBaseStorageAnalysis(site);
   const alarm = getStorageAlarmLevel(site);
@@ -115,7 +115,7 @@ function summarizeBaseStorage(site: PrunApi.Site, includeItemDetails: boolean) {
         items.push({
           ticker: item.quantity.material.ticker,
           amount: item.quantity.amount,
-          ...(includeItemDetails ? { weight: item.weight, volume: item.volume } : {}),
+          ...(includeDetails ? { weight: item.weight, volume: item.volume } : {}),
         });
       }
     }
@@ -131,14 +131,16 @@ function summarizeBaseStorage(site: PrunApi.Site, includeItemDetails: boolean) {
     items,
     analysis:
       analysis !== undefined
-        ? {
-            fillPercentWeight: roundNumber(analysis.fillPercentWeight, 3),
-            fillPercentVolume: roundNumber(analysis.fillPercentVolume, 3),
-            needFillRatio: roundNumber(analysis.needFillRatio, 3),
-            daysUntilFull: roundNumber(analysis.daysUntilFull, 1),
-            suppliesCapDays: roundNumber(analysis.suppliesCapDays, 1),
-            bindingLimit: analysis.bindingLimit ?? null,
-          }
+        ? includeDetails
+          ? sanitizeJson(analysis)
+          : {
+              fillPercentWeight: roundNumber(analysis.fillPercentWeight, 3),
+              fillPercentVolume: roundNumber(analysis.fillPercentVolume, 3),
+              needFillRatio: roundNumber(analysis.needFillRatio, 3),
+              daysUntilFull: roundNumber(analysis.daysUntilFull, 1),
+              suppliesCapDays: roundNumber(analysis.suppliesCapDays, 1),
+              bindingLimit: analysis.bindingLimit ?? null,
+            }
         : null,
     alarm: alarm !== undefined ? sanitizeJson(alarm) : null,
   };
@@ -219,10 +221,28 @@ function summarizeProduction(siteId: string, aggregateOrders: boolean) {
   }));
 }
 
-function summarizeWorkforce(siteId: string) {
+function summarizeWorkforce(siteId: string, includeDetails: boolean) {
   const entry = workforcesStore.getById(siteId);
   if (entry === undefined) {
     return null;
+  }
+  if (includeDetails) {
+    return entry.workforces.map(wf => ({
+      level: wf.level,
+      population: wf.population,
+      reserve: wf.reserve,
+      capacity: wf.capacity,
+      required: wf.required,
+      satisfaction: roundNumber(wf.satisfaction, 3),
+      needs: wf.needs.map(need => ({
+        category: need.category,
+        essential: need.essential,
+        ticker: need.material.ticker,
+        satisfaction: roundNumber(need.satisfaction, 3),
+        unitsPerInterval: roundNumber(need.unitsPerInterval, 3),
+        remainingAllocation: roundNumber(need.remainingAllocation ?? 0, 3),
+      })),
+    }));
   }
   return entry.workforces
     .filter(wf => wf.population > 0 || wf.required > 0 || wf.reserve > 0)
@@ -341,6 +361,7 @@ export function createBaseTools(): McpToolDefinition[] {
         const includeReclaimable = optBoolean(params, 'includeReclaimable') ?? false;
         const detailedBuildings = optBoolean(params, 'detailedBuildings') ?? false;
         const includeWorkforce = optBoolean(params, 'includeWorkforce') ?? true;
+        const includeWorkforceDetails = optBoolean(params, 'includeWorkforceDetails') ?? false;
         const includeProduction = optBoolean(params, 'includeProduction') ?? true;
         const aggregateOrders = optBoolean(params, 'aggregateOrders') ?? true;
         const includeBurn = optBoolean(params, 'includeBurn') ?? true;
@@ -381,7 +402,7 @@ export function createBaseTools(): McpToolDefinition[] {
             entry.buildings = summarizeBuildings(site, detailedBuildings, includeReclaimable);
           }
           if (includeWorkforce) {
-            entry.workforce = summarizeWorkforce(site.siteId);
+            entry.workforce = summarizeWorkforce(site.siteId, includeWorkforceDetails);
           }
           if (includeProduction) {
             entry.production = summarizeProduction(site.siteId, aggregateOrders);

@@ -22,7 +22,7 @@ export const TOOL_SPECS: readonly ToolSpec[] = [
   {
     name: 'prun_get_bases',
     description:
-      'Query player base information: planet metadata, building summary, workforce, aggregated production orders, storage/capacity analysis, and BURN days-left. Returns a compact summary by default: buildings grouped per ticker, identical production orders grouped by recipe (count/active/nextCompletion, halted orders excluded from active), storage items without derivable weight/volume, and BURN with minDaysLeft plus lowMaterials at or below the burn yellow threshold. Production lines keep their line id and storage keeps storeId so the same resources can be correlated across snapshots. Opt in with detailedBuildings (per-building id/name/type) / includeReclaimable / aggregateOrders:false / includeStorageDetails (per-item weight/volume) / includeBurnMaterials for full detail.',
+      'Query player base information: planet metadata, building summary, workforce, aggregated production orders, storage/capacity analysis, and BURN days-left. Returns a compact summary by default: buildings grouped per ticker, identical production orders grouped by recipe (count/active/nextCompletion, halted orders excluded from active), populated workforce tiers and consumed needs without category/remainingAllocation, storage items without weight/volume and slim storage analysis, and BURN with minDaysLeft plus lowMaterials at or below the burn yellow threshold. Production lines keep their line id and storage keeps storeId so the same resources can be correlated across snapshots. Opt in with detailedBuildings (per-building id/name/type) / includeReclaimable / aggregateOrders:false / includeWorkforceDetails (all tiers, category, remainingAllocation) / includeStorageDetails (per-item weight/volume and full analysis) / includeBurnMaterials for full detail.',
     inputSchema: {
       siteId: z.string().optional().describe('Exact site ID filter.'),
       planet: z.string().optional().describe('Planet name or naturalId filter (case-insensitive).'),
@@ -56,6 +56,12 @@ export const TOOL_SPECS: readonly ToolSpec[] = [
         .boolean()
         .optional()
         .describe('Include populated workforce tiers and their needs (default true).'),
+      includeWorkforceDetails: z
+        .boolean()
+        .optional()
+        .describe(
+          'Include all workforce tiers and full needs (category, satisfaction, remainingAllocation) instead of filtering empty tiers/needs (default false).',
+        ),
       includeBurn: z
         .boolean()
         .optional()
@@ -77,7 +83,9 @@ export const TOOL_SPECS: readonly ToolSpec[] = [
       includeStorageDetails: z
         .boolean()
         .optional()
-        .describe('Include per-item weight and volume in base storage items (default false).'),
+        .describe(
+          'Include per-item weight/volume in base storage items and the full storage analysis object (default false).',
+        ),
     },
     annotations: { readOnlyHint: true },
   },

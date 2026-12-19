@@ -544,6 +544,64 @@ describe('mcp-bridge/base-tools prun_get_bases', () => {
     ]);
   });
 
+  it('returns all workforce tiers and full needs when includeWorkforceDetails is true', async () => {
+    const workforce = (await queryBases({ includeWorkforceDetails: true })).bases[0].workforce;
+    expect(workforce).toEqual([
+      {
+        level: 'PIONEER',
+        population: 500,
+        reserve: 0,
+        capacity: 500,
+        required: 500,
+        satisfaction: 1,
+        needs: [
+          {
+            category: 'FOOD',
+            essential: true,
+            ticker: 'RAT',
+            satisfaction: 1,
+            unitsPerInterval: 20,
+            remainingAllocation: 0.277,
+          },
+          {
+            category: 'WATER',
+            essential: true,
+            ticker: 'DW',
+            satisfaction: 0.5,
+            unitsPerInterval: 2.5,
+            remainingAllocation: 0,
+          },
+          {
+            category: 'WATER',
+            essential: false,
+            ticker: 'COF',
+            satisfaction: 1,
+            unitsPerInterval: 0,
+            remainingAllocation: 0,
+          },
+        ],
+      },
+      {
+        level: 'SCIENTIST',
+        population: 0,
+        reserve: 0,
+        capacity: 0,
+        required: 0,
+        satisfaction: 0,
+        needs: [
+          {
+            category: 'FOOD',
+            essential: true,
+            ticker: 'RAT',
+            satisfaction: 0,
+            unitsPerInterval: 0,
+            remainingAllocation: 0,
+          },
+        ],
+      },
+    ]);
+  });
+
   it('slims storage items and analysis while keeping storeId', async () => {
     const storage = (await queryBases()).bases[0].storage;
     expect(storage).toEqual({
@@ -566,9 +624,24 @@ describe('mcp-bridge/base-tools prun_get_bases', () => {
     });
   });
 
-  it('includes per-item weight and volume when includeStorageDetails is true', async () => {
-    const items = (await queryBases({ includeStorageDetails: true })).bases[0].storage?.items;
-    expect(items).toEqual([{ ticker: 'O', amount: 50, weight: 50, volume: 50 }]);
+  it('includes item weight/volume and full analysis when includeStorageDetails is true', async () => {
+    const storage = (await queryBases({ includeStorageDetails: true })).bases[0].storage;
+    expect(storage?.items).toEqual([{ ticker: 'O', amount: 50, weight: 50, volume: 50 }]);
+    expect(storage?.analysis).toMatchObject({
+      importWeight: 5,
+      importVolume: 2,
+      exportWeight: 1,
+      exportVolume: 1,
+      fillPercentWeightNoInf: 0.1,
+      fillPercentVolumeNoInf: 0.06,
+      needFillPercentWeight: 0.5,
+      needFillPercentVolume: 0.4,
+      availableAfterShipOutWeight: 89.75,
+      availableAfterShipOutVolume: 74.5,
+      daysOfSuppliesFit: 10,
+      suppliesReserveFraction: 0.2,
+      daysUntilFull: null,
+    });
   });
 
   it('returns the BURN summary and only low materials by default', async () => {
