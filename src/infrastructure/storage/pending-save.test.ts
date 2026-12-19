@@ -173,4 +173,12 @@ describe('pending-save snapshot', () => {
     );
     expect(computeUserDataFingerprint({ a: 1 })).not.toBe(computeUserDataFingerprint({ a: 2 }));
   });
+
+  it('matches JSON storage semantics for undefined, function, and symbol values', () => {
+    const droppedKeys = computeUserDataFingerprint({ a: 1, b: undefined });
+    expect(droppedKeys).toBe(computeUserDataFingerprint({ a: 1 }));
+    expect(droppedKeys).toBe(computeUserDataFingerprint({ a: 1, fn: () => 1, sym: Symbol('x') }));
+    // Array elements are serialized as null by JSON, matching storage round-trips.
+    expect(computeUserDataFingerprint([1, undefined])).toBe(computeUserDataFingerprint([1, null]));
+  });
 });

@@ -49,6 +49,7 @@ let userDataPrimaryStorageEmpty = false;
 let extensionContextWatcherRegistered = false;
 let storedDataFingerprint: string | null = null;
 let lastSavedSnapshotFingerprint: string | null = null;
+let lastSavedSecretEntriesFingerprint: string | null = null;
 let pendingSnapshotStaged = false;
 let extensionSecretsUnsaved = false;
 
@@ -118,6 +119,9 @@ function enterReadOnlyMode(
   userDataLoadFailureReason = reason;
   userDataLoadedFromBackup = loadedFromBackup;
   userDataPrimaryStorageEmpty = primaryStorageEmpty;
+  lastSavedSecretEntriesFingerprint = computeUserDataFingerprint(
+    collectSecretEntries(deepToRaw(userData)),
+  );
   showStorageLoadError(reason, { loadedFromBackup, primaryStorageEmpty });
 }
 
@@ -129,6 +133,7 @@ export function loadUserData() {
   userDataPrimaryStorageEmpty = false;
   storedDataFingerprint = null;
   lastSavedSnapshotFingerprint = null;
+  lastSavedSecretEntriesFingerprint = null;
   pendingSnapshotStaged = false;
   extensionSecretsUnsaved = false;
   clearStorageLoadError();
@@ -214,6 +219,9 @@ function watchUserData() {
   }
   watchingUserData = true;
   lastSavedSnapshotFingerprint = computeUserDataFingerprint(getSanitizedUserDataSnapshot());
+  lastSavedSecretEntriesFingerprint = computeUserDataFingerprint(
+    collectSecretEntries(deepToRaw(userData)),
+  );
   let saveQueued = false;
 
   watch(
@@ -307,6 +315,14 @@ function watchExtensionContextInvalidation() {
 
 type PendingSnapshotStageResult = 'staged' | 'unchanged' | 'failed';
 
+function hasUnsavedSecretChanges(data: unknown): boolean {
+  const rawSecretEntries = collectSecretEntries(data);
+  if (lastSavedSecretEntriesFingerprint === null) {
+    return Object.keys(rawSecretEntries).length > 0;
+  }
+  return computeUserDataFingerprint(rawSecretEntries) !== lastSavedSecretEntriesFingerprint;
+}
+
 function stageCurrentSnapshot(): PendingSnapshotStageResult {
   try {
     const snapshot = getSanitizedUserDataSnapshot();
@@ -352,7 +368,10 @@ function handleReloadRequest() {
     const stagingResult = stageCurrentSnapshot();
     if (stagingResult === 'failed') {
       updateExtensionReloadNotice('failed');
-      return;
+      const confirmed = window.confirm('未能暂存未保存的更改。确定已导出数据备份并刷新页面吗？');
+      if (!confirmed) {
+        return;
+      }
     }
   }
   window.location.reload();
@@ -419,7 +438,9 @@ async function persistUserDataSnapshot(
     });
     if (!userDataResult.ok) {
       if (userDataResult.contextInvalidated === true) {
-        handleExtensionContextInvalidated();
+        handleExtensionContextInvalidated({
+          secretsFailed: !skipSecretKeysSave && hasUnsavedSecretChanges(data),
+        });
       } else {
         showStorageSaveError(userDataResult.error ?? 'Unknown storage error');
       }
@@ -474,6 +495,9 @@ async function persistUserDataSnapshot(
             return false;
           }
           pageHoldsSecrets = !isClear;
+          lastSavedSecretEntriesFingerprint = computeUserDataFingerprint(
+            collectSecretEntries(data),
+          );
           if (allowSecretKeysOverwrite) {
             secretsRecovered = true;
           }
@@ -486,7 +510,9 @@ async function persistUserDataSnapshot(
     return true;
   } catch (error) {
     if (isExtensionContextInvalidatedError(error)) {
-      handleExtensionContextInvalidated();
+      handleExtensionContextInvalidated({
+        secretsFailed: !skipSecretKeysSave && hasUnsavedSecretChanges(data),
+      });
     } else {
       const message = error instanceof Error ? error.message : String(error);
       showStorageSaveError(message);

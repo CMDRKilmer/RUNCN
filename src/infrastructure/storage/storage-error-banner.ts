@@ -155,7 +155,7 @@ export function showExtensionReloadingNotice(options: ExtensionReloadNoticeOptio
     const secretSuffix = options.secretsFailed
       ? '，且 API Key/密钥更改未能保存（为安全不会暂存密钥）'
       : '';
-    text = `Refined PrUn 扩展已更新或重新加载，未能暂存未保存的更改${secretSuffix}。请先在 XIT SET 中导出数据备份，再点击“立即刷新”或手动刷新页面。`;
+    text = `Refined PrUn 扩展已更新或重新加载，未能暂存未保存的更改${secretSuffix}。请先在 XIT SET 中导出数据备份，再点击“立即刷新”并确认刷新，或手动刷新页面。`;
   } else if (options.secretsFailed) {
     const stagedSuffix = options.hasStagedSnapshot
       ? '其他未保存的设置已暂存，刷新后会自动恢复；'

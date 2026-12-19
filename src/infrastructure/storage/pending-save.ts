@@ -43,7 +43,12 @@ function stableStringify(value: unknown): string {
     return `[${value.map(item => stableStringify(item)).join(',')}]`;
   }
   const record = value as Record<string, unknown>;
-  const keys = Object.keys(record).sort();
+  const keys = Object.keys(record)
+    .filter(key => {
+      const entry = record[key];
+      return entry !== undefined && typeof entry !== 'function' && typeof entry !== 'symbol';
+    })
+    .sort();
   return `{${keys.map(key => `${JSON.stringify(key)}:${stableStringify(record[key])}`).join(',')}}`;
 }
 
