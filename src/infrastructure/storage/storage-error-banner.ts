@@ -1,6 +1,7 @@
 const CONTAINER_ID = 'rp-storage-error-banner-container';
 const SAVE_ERROR_BANNER_ID = 'rp-storage-save-error-banner';
 const LOAD_ERROR_BANNER_ID = 'rp-storage-load-error-banner';
+const EXTENSION_RELOAD_BANNER_ID = 'rp-extension-reload-banner';
 
 export interface StorageLoadErrorOptions {
   loadedFromBackup?: boolean;
@@ -109,6 +110,15 @@ function clearStorageBanner(id: string) {
 export function showStorageSaveError(reason: string) {
   const text = `Refined PrUn 数据保存失败：${reason}（请尽快在 XIT SET 中导出数据备份，避免刷新后丢失更改）`;
   showStorageBanner(SAVE_ERROR_BANNER_ID, text);
+}
+
+export function showExtensionReloadingNotice(hasStagedSnapshot: boolean) {
+  const suffix = hasStagedSnapshot ? '，未保存的更改已暂存，刷新后会自动恢复' : '';
+  showStorageBanner(
+    EXTENSION_RELOAD_BANNER_ID,
+    `Refined PrUn 扩展已更新或重新加载，正在刷新页面${suffix}…`,
+    false,
+  );
 }
 
 export function clearStorageSaveError() {

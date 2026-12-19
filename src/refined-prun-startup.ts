@@ -5,6 +5,11 @@ import {
   loadStoredSecrets,
 } from './infrastructure/storage/ipc-host';
 import { S3_SECRET_KEY_ID } from './infrastructure/storage/secret-fields';
+import { isExtensionContextValid } from './infrastructure/storage/extension-context';
+import {
+  clearPendingUserDataSnapshot,
+  readPendingUserDataSnapshot,
+} from './infrastructure/storage/pending-save';
 import { needsStartupMarker } from './features/basic/theme-registry';
 import { applyThemeAppearance } from './features/basic/theme-appearance';
 
@@ -14,21 +19,12 @@ import { applyThemeAppearance } from './features/basic/theme-appearance';
 // with a real key.
 const ENCRYPTED_API_KEY_PREFIX = '__rpenc__:';
 
-function isExtensionContext(): boolean {
-  return (
-    typeof chrome !== 'undefined' &&
-    typeof chrome.runtime !== 'undefined' &&
-    typeof chrome.runtime.id === 'string' &&
-    chrome.runtime.id.length > 0
-  );
-}
-
 async function startup() {
   if (document.documentElement.classList.contains('refined-prun')) {
     window.postMessage({ type: 'rp-reload-page' }, '*');
     return;
   }
-  if (!isExtensionContext()) {
+  if (!isExtensionContextValid()) {
     return;
   }
   const ipcNonce = generateIpcNonce();
@@ -147,6 +143,19 @@ interface StartupLoadResult {
   secretsLoadFailed: boolean;
 }
 
+async function recoverPendingUserData(userDataKey: string): Promise<void> {
+  const pending = readPendingUserDataSnapshot();
+  if (pending === null) {
+    return;
+  }
+  try {
+    await chrome.storage.local.set({ [userDataKey]: pending.data });
+    clearPendingUserDataSnapshot();
+  } catch (error) {
+    console.warn('refined-prun: Failed to recover pending user data snapshot', error);
+  }
+}
+
 async function loadUserData(ipcNonce: string): Promise<StartupLoadResult> {
   const userDataKey = 'rp-user-data';
   const secretKeysKey = 'rp-secret-keys';
@@ -161,6 +170,7 @@ async function loadUserData(ipcNonce: string): Promise<StartupLoadResult> {
     } catch {
       console.warn('refined-prun: Failed to load session key');
     }
+    await recoverPendingUserData(userDataKey);
 
     const stored = await chrome.storage.local.get([userDataKey, secretKeysKey]);
     userData = stored[userDataKey];

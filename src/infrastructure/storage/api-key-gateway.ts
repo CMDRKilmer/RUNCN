@@ -51,6 +51,7 @@ export function isEncryptedApiKeyValue(value: unknown): boolean {
 export interface StorageSaveResult {
   ok: boolean;
   error?: string;
+  contextInvalidated?: boolean;
 }
 
 export interface SaveSecretKeysOptions {
@@ -88,7 +89,11 @@ function toSaveResult(reply: Record<string, unknown> | null): StorageSaveResult 
       typeof reply.error === 'string' && reply.error.length > 0
         ? reply.error
         : 'Unknown storage error';
-    return { ok: false, error };
+    return {
+      ok: false,
+      error,
+      ...(reply.contextInvalidated === true ? { contextInvalidated: true } : {}),
+    };
   }
   return { ok: true };
 }
