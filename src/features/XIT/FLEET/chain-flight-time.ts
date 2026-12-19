@@ -334,6 +334,7 @@ export async function estimateChainFlightTimes(
           ship,
           naturalIds: [origin, ...stops.map(s => s.naturalId)],
           selection: input.nativeRoute ? 'value' : 'balance',
+          // autoGateway 保持 useGateway 为 undefined，让快速评估器同样逐段自动比较网关/自然航线。
           ...(autoGateway ? {} : { useGateway: forcedGateway }),
           preloadedBatch,
           ...(initialFuel.stl === undefined ? {} : { stlFuel: initialFuel.stl }),

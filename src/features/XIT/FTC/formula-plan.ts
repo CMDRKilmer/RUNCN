@@ -386,6 +386,7 @@ export async function createFastFormulaHoursEvaluator(
     minPossibleHours?: number;
     usedGateway: boolean;
     timeDependent: boolean;
+    feasible?: boolean;
     message?: string;
     inputIncomplete?: string[];
   };
@@ -600,6 +601,7 @@ export async function createFastFormulaHoursEvaluator(
         minPossibleHours: res.minPossibleHours,
         usedGateway,
         timeDependent: res.timeDependent,
+        feasible: res.feasible,
       };
       if (!res.timeDependent) {
         modeInvariantCache.set(modeKey, success);
@@ -689,10 +691,19 @@ export async function createFastFormulaHoursEvaluator(
       }
     }
 
-    const bestHours =
-      gwHours !== undefined && natHours !== undefined
-        ? Math.min(gwHours, natHours)
-        : (gwHours ?? natHours);
+    let bestHours: number | undefined;
+    if (gwHours !== undefined && natHours !== undefined) {
+      const gwFeasible = gw.feasible === true;
+      const natFeasible = nat?.feasible === true;
+      bestHours =
+        gwFeasible !== natFeasible
+          ? gwFeasible
+            ? gwHours
+            : natHours
+          : Math.min(gwHours, natHours);
+    } else {
+      bestHours = gwHours ?? natHours;
+    }
     if (bestHours !== undefined) {
       // If time-invariant natural FTL already beats the gateway route's irreducible fixed floor,
       // gateway can never win at any orbital phase, so cache the pair permanently.

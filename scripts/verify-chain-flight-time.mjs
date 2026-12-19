@@ -518,6 +518,35 @@ await check('原生循环：网关、逐段档位、时长和备货油量使用�
   const auto = await estimateChainFlightTimes({ ...route, autoGateway: true });
   assert.equal(auto.ok, true, JSON.stringify(auto.legs));
   assert.equal(auto.totalHours > 0, true);
+  const fastAuto = await createFastFormulaHoursEvaluator({
+    ship: gatewayShip,
+    naturalIds: [origin, destination],
+    payload: row.request.payload,
+    selection: 'value',
+    stlFuel: row.request.stlFuel,
+    ftlFuel: 0,
+  });
+  const autoLeg = fastAuto.ok
+    ? fastAuto.evaluateShortestLeg(origin, destination, row.gameTimeMs)
+    : { ok: false };
+  assert.equal(
+    fastAuto.ok && autoLeg.ok && autoLeg.hours > 0,
+    true,
+    'endpoint evaluator auto-compares gateway and natural routes',
+  );
+  const fastNat = await createFastFormulaHoursEvaluator({
+    ship: gatewayShip,
+    naturalIds: [origin, destination],
+    payload: row.request.payload,
+    selection: 'value',
+    stlFuel: row.request.stlFuel,
+    ftlFuel: 0,
+    useGateway: false,
+  });
+  const natLeg = fastNat.ok
+    ? fastNat.evaluateShortestLeg(origin, destination, row.gameTimeMs)
+    : { ok: false };
+  assert.equal(natLeg.ok, false, 'natural-only endpoint evaluator should fail with zero FTL fuel');
   const loop = await estimateChainFlightTimes({ ...route, nativeRoute: true });
   assert.equal(loop.ok, true, JSON.stringify(loop.legs));
   assert.equal(loop.legs[1].departAtMs, loop.legs[0].arriveAtMs);
