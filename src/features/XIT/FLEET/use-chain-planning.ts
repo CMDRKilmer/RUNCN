@@ -427,7 +427,14 @@ export function useChainPlanning(input: {
     signal: AbortSignal,
     token: number,
     currentBest?: { maxHours: number; sumHours: number },
-  ): Promise<{ maxHours: number; sumHours: number } | undefined> {
+  ): Promise<
+    | {
+        maxHours: number;
+        sumHours: number;
+        hours: Record<string, Record<string, number>>;
+      }
+    | undefined
+  > {
     if (signal.aborted || token !== flightTimeOrderToken) {
       return undefined;
     }
@@ -447,6 +454,15 @@ export function useChainPlanning(input: {
     const activeParts = parts.filter(part => part.plan.stops.length > 0);
     if (activeParts.length === 0 || !parts.every(part => fitsChainPlan(part.plan))) {
       return undefined;
+    }
+    const hours: Record<string, Record<string, number>> = {};
+    for (const [from, row] of Object.entries(seedHours)) {
+      const target: Record<string, number> = (hours[from.toUpperCase()] ??= {});
+      for (const [to, value] of Object.entries(row)) {
+        if (Number.isFinite(value)) {
+          target[to.toUpperCase()] = value;
+        }
+      }
     }
     let maxHours = 0;
     let sumHours = 0;
@@ -479,6 +495,13 @@ export function useChainPlanning(input: {
       ) {
         return undefined;
       }
+      for (const leg of est.legs) {
+        if (!leg.ok || !Number.isFinite(leg.hours) || leg.hours <= 0) {
+          continue;
+        }
+        const row: Record<string, number> = (hours[leg.from.toUpperCase()] ??= {});
+        row[leg.to.toUpperCase()] = leg.hours;
+      }
       maxHours = Math.max(maxHours, est.totalHours);
       sumHours += est.totalHours;
       if (currentBest !== undefined) {
@@ -493,7 +516,7 @@ export function useChainPlanning(input: {
         }
       }
     }
-    return { maxHours, sumHours };
+    return { maxHours, sumHours, hours };
   }
 
   async function refineFlightTimeOrder(
@@ -513,12 +536,25 @@ export function useChainPlanning(input: {
     const candidates = flightTimeOrderCandidates(allIds, seed.order, distanceOrder, 8, [
       chainOrder,
     ]);
-    let best: { order: string[]; maxHours: number; sumHours: number } | undefined;
+    let best:
+      | {
+          order: string[];
+          maxHours: number;
+          sumHours: number;
+          hours: Record<string, Record<string, number>>;
+        }
+      | undefined;
     for (const order of candidates) {
       if (signal.aborted || token !== flightTimeOrderToken) {
         return seed;
       }
-      let score: { maxHours: number; sumHours: number } | undefined;
+      let score:
+        | {
+            maxHours: number;
+            sumHours: number;
+            hours: Record<string, Record<string, number>>;
+          }
+        | undefined;
       try {
         score = await scoreFlightOrder(order, seed.hours, signal, token, best);
       } catch (e) {
@@ -539,7 +575,7 @@ export function useChainPlanning(input: {
     if (best === undefined) {
       return seed;
     }
-    return { key, order: best.order, hours: seed.hours };
+    return { key, order: best.order, hours: best.hours };
   }
 
   // 基础规划（未含到达时刻产出）：决定站点顺序，供飞行预估与「站→船」映射。
