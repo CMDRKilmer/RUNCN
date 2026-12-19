@@ -509,9 +509,11 @@ export async function computeLoopPlan(
       if (bestDays !== days) {
         previousTiming = { supplyDays: days, flightHours: bestEstimate.totalHours };
         days = bestDays;
-        flightTimeOrder = bestOrder;
-        flightTimeCosts = bestCosts;
-        preserveActiveOrder = true;
+        if (candidateAdopted) {
+          flightTimeOrder = bestOrder;
+          flightTimeCosts = bestCosts;
+          preserveActiveOrder = true;
+        }
         continue;
       }
       let validatedSnapshot = cargoSnapshot;
