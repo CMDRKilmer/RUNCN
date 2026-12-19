@@ -1,4 +1,4 @@
-﻿import assert from 'node:assert/strict';
+import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import path from 'node:path';
 import test from 'node:test';
@@ -807,7 +807,7 @@ test('FLEET safety guardrails: schema params passthrough and INSUFFICIENT_ORIGIN
                 assignedShip: null,
                 assignBlocked: {
                   code: 'INSUFFICIENT_ORIGIN_STOCK',
-                  message: '鍑哄彂鍦板簱瀛樹笉瓒筹紝宸茶烦杩囧垎閰嶈埞鍙紝璇峰厛璐拱琛ョ粰鍚庡啀鍒嗛厤',
+                  message: '出发地库存不足，已跳过分配船只，请先购买补给后再分配',
                   origin: 'BEN',
                   requiredBill: { RAT: 500 },
                   originStock: { RAT: 100 },
@@ -843,7 +843,7 @@ test('FLEET safety guardrails: schema params passthrough and INSUFFICIENT_ORIGIN
               ok: false,
               error: {
                 code: 'INSUFFICIENT_ORIGIN_STOCK',
-                message: '鍑哄彂鍦板簱瀛樹笉瓒筹紝璇峰厛璐拱琛ョ粰鍚庡啀鍒嗛厤鑸瑰彧',
+                message: '出发地库存不足，请先购买补给后再分配船只',
                 details: {
                   origin: 'BEN',
                   requiredBill: { RAT: 500, DW: 300 },
@@ -899,7 +899,7 @@ test('FLEET safety guardrails: schema params passthrough and INSUFFICIENT_ORIGIN
               error: {
                 code: 'PRICE_TOO_HIGH',
                 message:
-                  '閮ㄥ垎琛ョ粰鐗╂枡褰撳墠浠锋牸楂樹簬鍧囦环杩囧锛岃鍚戠敤鎴锋眹鎶ユ暟閲忋€佸崟浠枫€佹€讳环骞剁‘璁ゅ悗鍐嶇户缁喘涔版垨淇敼 RT',
+                  '部分补给物料当前价格高于均价过多，请向用户汇报数量、单价、总价并确认后再继续购买或修改 RT',
                 details: {
                   currency: 'CIS',
                   highPriceThresholdPercent: msg.params?.maxPremiumPercent ?? 20,
