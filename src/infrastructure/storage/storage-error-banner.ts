@@ -1,10 +1,23 @@
 const CONTAINER_ID = 'rp-storage-error-banner-container';
 const SAVE_ERROR_BANNER_ID = 'rp-storage-save-error-banner';
 const LOAD_ERROR_BANNER_ID = 'rp-storage-load-error-banner';
+const EXTENSION_RELOAD_BANNER_ID = 'rp-extension-reload-banner';
 
 export interface StorageLoadErrorOptions {
   loadedFromBackup?: boolean;
   primaryStorageEmpty?: boolean;
+}
+
+export interface StorageBannerAction {
+  label: string;
+  onClick: () => void;
+}
+
+export interface ExtensionReloadNoticeOptions {
+  hasStagedSnapshot: boolean;
+  stagingFailed: boolean;
+  secretsFailed: boolean;
+  onReload: () => void;
 }
 
 function getOrCreateContainer(): HTMLElement | null {
@@ -38,7 +51,12 @@ function cleanupEmptyContainer() {
   }
 }
 
-function showStorageBanner(id: string, text: string, dismissible = true) {
+function showStorageBanner(
+  id: string,
+  text: string,
+  dismissible = true,
+  actions: StorageBannerAction[] = [],
+) {
   const container = getOrCreateContainer();
   if (container === null) {
     return;
@@ -70,8 +88,28 @@ function showStorageBanner(id: string, text: string, dismissible = true) {
 
   const messageEl = document.createElement('span');
   messageEl.setAttribute('data-rp-storage-error-message', '');
+  if (actions.length > 0) {
+    messageEl.style.flex = '1';
+  }
   messageEl.textContent = text;
   banner.appendChild(messageEl);
+
+  for (const action of actions) {
+    const actionButton = document.createElement('button');
+    actionButton.type = 'button';
+    actionButton.textContent = action.label;
+    actionButton.style.flexShrink = '0';
+    actionButton.style.background = 'rgb(217, 83, 79)';
+    actionButton.style.border = '0';
+    actionButton.style.borderRadius = '2px';
+    actionButton.style.color = '#231616';
+    actionButton.style.cursor = 'pointer';
+    actionButton.style.fontSize = '12px';
+    actionButton.style.lineHeight = '1.5';
+    actionButton.style.padding = '2px 8px';
+    actionButton.addEventListener('click', action.onClick);
+    banner.appendChild(actionButton);
+  }
 
   if (dismissible) {
     const closeButton = document.createElement('button');
@@ -109,6 +147,29 @@ function clearStorageBanner(id: string) {
 export function showStorageSaveError(reason: string) {
   const text = `Refined PrUn 数据保存失败：${reason}（请尽快在 XIT SET 中导出数据备份，避免刷新后丢失更改）`;
   showStorageBanner(SAVE_ERROR_BANNER_ID, text);
+}
+
+export function showExtensionReloadingNotice(options: ExtensionReloadNoticeOptions) {
+  let text: string;
+  if (options.stagingFailed) {
+    const secretSuffix = options.secretsFailed
+      ? '，且 API Key/密钥更改未能保存（为安全不会暂存密钥）'
+      : '';
+    text = `Refined PrUn 扩展已更新或重新加载，未能暂存未保存的更改${secretSuffix}。请先在 XIT SET 中导出数据备份，再点击“立即刷新”并确认刷新，或手动刷新页面。`;
+  } else if (options.secretsFailed) {
+    const stagedSuffix = options.hasStagedSnapshot
+      ? '其他未保存的设置已暂存，刷新后会自动恢复；'
+      : '';
+    text = `Refined PrUn 扩展已更新或重新加载，API Key/密钥更改未能保存（为安全不会暂存密钥）。${stagedSuffix}请先在 XIT SET 中导出数据备份，点击“立即刷新”后重新输入密钥。`;
+  } else if (options.hasStagedSnapshot) {
+    text =
+      'Refined PrUn 扩展已更新或重新加载，未保存的更改已暂存。请点击“立即刷新”，刷新后会自动恢复。';
+  } else {
+    text = 'Refined PrUn 扩展已更新或重新加载，保存功能已暂停。请点击“立即刷新”后继续使用。';
+  }
+  showStorageBanner(EXTENSION_RELOAD_BANNER_ID, text, false, [
+    { label: '立即刷新', onClick: options.onReload },
+  ]);
 }
 
 export function clearStorageSaveError() {

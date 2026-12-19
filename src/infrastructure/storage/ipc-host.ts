@@ -20,6 +20,7 @@ import {
 } from './crypto-secrets';
 import { decryptWithSessionKey } from './session-key';
 import { computeIpcAuthProof, constantTimeEqual } from './ipc-auth';
+import { isExtensionContextInvalidatedError, isExtensionContextValid } from './extension-context';
 import { createMcpWsRelay } from '../mcp/ws-relay';
 import type { IpcMcpResponseMessage, McpConfigPayload, McpErrorPayload } from '../mcp/protocol';
 
@@ -194,8 +195,26 @@ export function installStorageIpcHost(options: StorageIpcHostOptions): StorageIp
   let secretsLoadFailed = options.secretsLoadFailed === true;
   let authenticatedPort: MessagePort | null = null;
   let disposed = false;
+  let extensionContextLost = false;
   const pendingCandidates = new Set<MessagePort>();
   const candidateTimers = new Map<MessagePort, ReturnType<typeof setTimeout>>();
+
+  // Extension context invalidation is checked only at existing event points
+  // (port authentication, incoming messages, and storage writes) instead of
+  // adding a background poll.
+  const checkExtensionContext = (notify: boolean): boolean => {
+    if (extensionContextLost) {
+      return true;
+    }
+    if (isExtensionContextValid()) {
+      return false;
+    }
+    extensionContextLost = true;
+    if (notify && authenticatedPort !== null) {
+      authenticatedPort.postMessage({ type: 'rp-extension-context-invalidated' });
+    }
+    return true;
+  };
 
   const mcpRelay = createMcpWsRelay({
     onStatus: (status, error) => {
@@ -227,6 +246,10 @@ export function installStorageIpcHost(options: StorageIpcHostOptions): StorageIp
     }
     const requestId = data.requestId;
     const type = data.type;
+    const isSaveRequest = type === 'rp-save-user-data' || type === 'rp-save-secret-keys';
+    if (!isSaveRequest) {
+      checkExtensionContext(true);
+    }
 
     if (type === 'rp-save-user-data') {
       const allowOverwrite = data.allowOverwrite === true;
@@ -242,17 +265,32 @@ export function installStorageIpcHost(options: StorageIpcHostOptions): StorageIp
       const userData = data.userData;
       let ok = true;
       let errorMessage: string | undefined;
-      try {
-        await chrome.storage.local.set({ [userDataKey]: userData });
-        if (allowOverwrite) {
-          userDataLoadFailed = false;
-        }
-      } catch (error) {
+      if (checkExtensionContext(false)) {
         ok = false;
-        errorMessage = error instanceof Error ? error.message : String(error);
-        console.warn('refined-prun: Failed to save user data to storage', error);
+        errorMessage = 'Extension context invalidated';
+      } else {
+        try {
+          await chrome.storage.local.set({ [userDataKey]: userData });
+          if (allowOverwrite) {
+            userDataLoadFailed = false;
+          }
+        } catch (error) {
+          ok = false;
+          errorMessage = error instanceof Error ? error.message : String(error);
+          if (isExtensionContextInvalidatedError(error)) {
+            extensionContextLost = true;
+          } else if (!checkExtensionContext(false)) {
+            console.warn('refined-prun: Failed to save user data to storage', error);
+          }
+        }
       }
-      port.postMessage({ type: 'rp-user-data-saved', requestId, ok, error: errorMessage });
+      port.postMessage({
+        type: 'rp-user-data-saved',
+        requestId,
+        ok,
+        error: errorMessage,
+        contextInvalidated: extensionContextLost,
+      });
       return;
     }
 
@@ -290,28 +328,43 @@ export function installStorageIpcHost(options: StorageIpcHostOptions): StorageIp
       }
       let ok = true;
       let errorMessage: string | undefined;
-      try {
-        await withSecretsWriteLock(async () => {
-          if (isEmpty) {
-            await chrome.storage.local.remove(secretKeysKey);
-            return;
-          }
-          // encryptSecretsStable re-encrypts when the stored device secret
-          // rotates underneath us (a normal and an incognito window do not
-          // share the Web Lock scope), so the ciphertext always matches the
-          // device secret that is actually in storage.
-          const encrypted = await encryptSecretsStable(JSON.stringify(sanitized));
-          await chrome.storage.local.set({ [secretKeysKey]: encrypted });
-        });
-        if (allowOverwrite) {
-          secretsLoadFailed = false;
-        }
-      } catch (error) {
+      if (checkExtensionContext(false)) {
         ok = false;
-        errorMessage = error instanceof Error ? error.message : String(error);
-        console.warn('refined-prun: Failed to save secret keys to storage', error);
+        errorMessage = 'Extension context invalidated';
+      } else {
+        try {
+          await withSecretsWriteLock(async () => {
+            if (isEmpty) {
+              await chrome.storage.local.remove(secretKeysKey);
+              return;
+            }
+            // encryptSecretsStable re-encrypts when the stored device secret
+            // rotates underneath us (a normal and an incognito window do not
+            // share the Web Lock scope), so the ciphertext always matches the
+            // device secret that is actually in storage.
+            const encrypted = await encryptSecretsStable(JSON.stringify(sanitized));
+            await chrome.storage.local.set({ [secretKeysKey]: encrypted });
+          });
+          if (allowOverwrite) {
+            secretsLoadFailed = false;
+          }
+        } catch (error) {
+          ok = false;
+          errorMessage = error instanceof Error ? error.message : String(error);
+          if (isExtensionContextInvalidatedError(error)) {
+            extensionContextLost = true;
+          } else if (!checkExtensionContext(false)) {
+            console.warn('refined-prun: Failed to save secret keys to storage', error);
+          }
+        }
       }
-      port.postMessage({ type: 'rp-secret-keys-saved', requestId, ok, error: errorMessage });
+      port.postMessage({
+        type: 'rp-secret-keys-saved',
+        requestId,
+        ok,
+        error: errorMessage,
+        contextInvalidated: extensionContextLost,
+      });
       return;
     }
 
@@ -462,7 +515,11 @@ export function installStorageIpcHost(options: StorageIpcHostOptions): StorageIp
         candidatePort.onmessage = (portEvent: MessageEvent) => {
           void handleAuthenticatedMessage(candidatePort, portEvent);
         };
+        checkExtensionContext(false);
         candidatePort.postMessage({ type: 'rp-ipc-ready' });
+        if (extensionContextLost) {
+          candidatePort.postMessage({ type: 'rp-extension-context-invalidated' });
+        }
         const mcpStatus = mcpRelay.getStatus();
         candidatePort.postMessage({
           type: 'rp-mcp-status',
