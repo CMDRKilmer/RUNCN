@@ -454,15 +454,13 @@ export async function computeLoopPlan(
           if (candidateOrder.every((id, index) => id === bestOrder[index])) {
             continue;
           }
-          const candidatePlan = computeChainPlan(
-            { ...cargoSnapshot, flightTimeOrder: candidateOrder },
-            fixed0,
-          );
+          const candidateSnapshot = { ...cargoSnapshot, flightTimeOrder: candidateOrder };
+          const candidatePlan = computeChainPlan(candidateSnapshot, fixed0);
           if (
             candidatePlan === undefined ||
             candidatePlan.overCapacity ||
             candidatePlan.stops.length === 0 ||
-            validateLoopTransfers(candidatePlan, cargoSnapshot).length > 0
+            validateLoopTransfers(candidatePlan, candidateSnapshot).length > 0
           ) {
             continue;
           }
