@@ -59,6 +59,7 @@ vi.mock('@src/infrastructure/prun-api/data/planets', () => ({
 vi.mock('@src/infrastructure/prun-api/data/addresses', () => ({
   getEntityNameFromAddress: () => 'Montem',
   getEntityNaturalIdFromAddress: () => 'OT-580b',
+  getLocationLineFromAddress: () => ({ entity: { id: 42 } }),
 }));
 vi.mock('@src/core/burn', () => ({
   getPlanetBurn: () => mockData.planetBurn,
@@ -370,13 +371,13 @@ describe('mcp-bridge/base-tools prun_get_bases', () => {
     const base = (await queryBases()).bases[0];
     expect(base).toMatchObject({
       siteId: 'site-1',
+      planetId: 42,
       planetNaturalId: 'OT-580b',
       planetName: 'Montem',
       alias: 'MTM',
       groups: ['Group A'],
       area: 500,
     });
-    expect('planetId' in base).toBe(false);
     expect('buildingCount' in base).toBe(false);
     expect(base.buildings).toEqual([
       { ticker: 'FS', count: 2, area: 50, minCondition: 0.8, maxCondition: 0.9 },

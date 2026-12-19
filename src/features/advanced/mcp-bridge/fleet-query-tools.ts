@@ -261,6 +261,7 @@ export function createFleetQueryTools(): McpToolDefinition[] {
         return sanitizeJson({
           config: {
             baseGroups: buildGroupedBasesSnapshot(),
+            baseGroupsBySiteId: userData.baseGroups,
             baseProducts: userData.baseProducts,
             baseAliases: userData.baseAliases,
             shipsAtBase: shipsAtBaseMap.value,

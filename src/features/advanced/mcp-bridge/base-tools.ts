@@ -13,6 +13,7 @@ import { planetsStore } from '@src/infrastructure/prun-api/data/planets';
 import {
   getEntityNameFromAddress,
   getEntityNaturalIdFromAddress,
+  getLocationLineFromAddress,
 } from '@src/infrastructure/prun-api/data/addresses';
 import { type BurnValues, getMinDaysLeft, getPlanetBurn, getResupplyDays } from '@src/core/burn';
 import { getBaseStorageAnalysis, getStorageAlarmLevel } from '@src/core/storage-analysis';
@@ -384,11 +385,13 @@ export function createBaseTools(): McpToolDefinition[] {
             }
           }
 
+          const location = getLocationLineFromAddress(site.address);
           const planetNaturalId = getEntityNaturalIdFromAddress(site.address);
           const planetName = getEntityNameFromAddress(site.address);
 
           const entry: Record<string, unknown> = {
             siteId: site.siteId,
+            planetId: location?.entity.id ?? null,
             planetNaturalId: planetNaturalId ?? null,
             planetName: planetName ?? null,
             alias: getBaseAlias(site.siteId) ?? null,
