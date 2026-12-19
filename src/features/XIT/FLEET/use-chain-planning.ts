@@ -226,14 +226,17 @@ export function useChainPlanning(input: {
   let flightTimeOrderToken = 0;
   let flightTimeOrderAbort: AbortController | undefined;
   let flightTimeOrderDebounce: ReturnType<typeof setTimeout> | undefined;
-  let flightTimeOrderInFlight = false;
-  let flightTimeOrderQueued = false;
   const clearFlightTimeOrderDebounce = () => {
     if (flightTimeOrderDebounce !== undefined) {
       clearTimeout(flightTimeOrderDebounce);
       flightTimeOrderDebounce = undefined;
     }
   };
+  function cancelFlightTimeOrder() {
+    flightTimeOrderToken++;
+    flightTimeOrderAbort?.abort();
+    flightTimeOrderAbort = undefined;
+  }
   function startFlightTimeOrder(key: string) {
     const primary = selectedShips.value[0];
     const stops = selectedBases.value.map(b => ({ naturalId: b.naturalId }));
@@ -244,10 +247,8 @@ export function useChainPlanning(input: {
       return;
     }
     clearFlightTimeOrderDebounce();
-    const token = ++flightTimeOrderToken;
-    flightTimeOrderAbort?.abort();
-    flightTimeOrderInFlight = true;
-    flightTimeOrderQueued = false;
+    cancelFlightTimeOrder();
+    const token = flightTimeOrderToken;
     flightTimeOrderStatus.value = 'computing';
     flightTimeOrderError.value = undefined;
     const controller = new AbortController();
@@ -304,15 +305,7 @@ export function useChainPlanning(input: {
         flightTimeOrderError.value = e instanceof Error ? e.message : String(e);
       } finally {
         if (token === flightTimeOrderToken) {
-          flightTimeOrderInFlight = false;
           flightTimeOrderAbort = undefined;
-          if (flightTimeOrderQueued) {
-            flightTimeOrderQueued = false;
-            const latestKey = flightTimeOrderKey.value;
-            if (latestKey !== '' && latestKey !== key) {
-              scheduleFlightTimeOrder(latestKey, true);
-            }
-          }
         }
       }
     })();
@@ -333,11 +326,7 @@ export function useChainPlanning(input: {
     }
   }
   function resetFlightTimeOrder() {
-    flightTimeOrderToken++;
-    flightTimeOrderAbort?.abort();
-    flightTimeOrderAbort = undefined;
-    flightTimeOrderInFlight = false;
-    flightTimeOrderQueued = false;
+    cancelFlightTimeOrder();
     flightTimeOrder.value = undefined;
     flightTimeOrderStatus.value = 'idle';
     flightTimeOrderError.value = undefined;
@@ -357,10 +346,9 @@ export function useChainPlanning(input: {
         resetFlightTimeOrder();
         return;
       }
-      if (flightTimeOrderInFlight) {
-        flightTimeOrderQueued = true;
-        return;
-      }
+      cancelFlightTimeOrder();
+      flightTimeOrderStatus.value = 'computing';
+      flightTimeOrderError.value = undefined;
       scheduleFlightTimeOrder(key, oldKey !== undefined);
     },
     { immediate: true },
