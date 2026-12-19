@@ -4927,6 +4927,10 @@ await check(
       estimation.calls.some(call => call.autoGateway === true),
       true,
     );
+    const scoredCalls = estimation.calls.filter(call => call.abortAfterHours !== undefined);
+    assert.ok(scoredCalls.length > 0);
+    assert.ok(scoredCalls.every(call => call.startAtMs === scoredCalls[0].startAtMs));
+    assert.ok(estimation.calls.every(call => typeof call.startAtMs === 'number'));
 
     const stockCalls = estimation.matrixCalls.length;
     fixture.burns.A.burn.RAT.inventory = 5;

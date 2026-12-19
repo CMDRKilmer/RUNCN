@@ -204,6 +204,7 @@ export function useChainPlanning(input: {
       flightTimeOrderStatus.value = 'computing';
       flightTimeOrderError.value = undefined;
       try {
+        const startAtMs = gameNow();
         const res = await findOptimalFlightTimeOrder({
           ship: primary.ship,
           origin,
@@ -211,6 +212,7 @@ export function useChainPlanning(input: {
           edges,
           comparePlanets,
           nativeRoute: false,
+          startAtMs,
           cacheVersion: flightTimeGraphVersion.value,
           signal: controller.signal,
         });
@@ -219,7 +221,13 @@ export function useChainPlanning(input: {
         }
         if (res.ok && res.order.length === stops.length) {
           const seed = { key, order: res.order, hours: res.hours };
-          const refined = await refineFlightTimeOrder(key, seed, controller.signal, token);
+          const refined = await refineFlightTimeOrder(
+            key,
+            seed,
+            controller.signal,
+            token,
+            startAtMs,
+          );
           if (token !== flightTimeOrderToken || controller.signal.aborted) {
             return;
           }
@@ -426,6 +434,7 @@ export function useChainPlanning(input: {
     seedHours: Record<string, Record<string, number>>,
     signal: AbortSignal,
     token: number,
+    startAtMs: number,
     currentBest?: { maxHours: number; sumHours: number },
   ): Promise<
     | {
@@ -485,6 +494,7 @@ export function useChainPlanning(input: {
           legLoadWeight(part.plan, index + 1, legCount),
         ),
         autoGateway: true,
+        startAtMs,
         signal,
         ...(currentBest === undefined ? {} : { abortAfterHours: currentBest.maxHours }),
       });
@@ -532,6 +542,7 @@ export function useChainPlanning(input: {
     seed: FlightOrderSelection,
     signal: AbortSignal,
     token: number,
+    startAtMs: number,
   ): Promise<FlightOrderSelection> {
     if (!flightTimeOrderActive.value) {
       return seed;
@@ -564,7 +575,7 @@ export function useChainPlanning(input: {
           }
         | undefined;
       try {
-        score = await scoreFlightOrder(order, seed.hours, signal, token, best);
+        score = await scoreFlightOrder(order, seed.hours, signal, token, startAtMs, best);
       } catch (e) {
         console.warn('[XIT/FLEET] flight-time candidate estimate failed', e);
         score = undefined;
@@ -1013,9 +1024,10 @@ export function useChainPlanning(input: {
         }
         flightTimesLoading.value = true;
         const estimates = new Map<string, ChainFlightEstimate>(flightEstimates.value);
+        const startAtMs = gameNow();
         try {
           for (const [shipId, info] of entries) {
-            const est = await estimateChainFlightTimes({ ...info, autoGateway: true });
+            const est = await estimateChainFlightTimes({ ...info, startAtMs, autoGateway: true });
             if (token !== flightTimeToken) {
               return; // 计划已变化，丢弃过期结果。
             }

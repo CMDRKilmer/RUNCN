@@ -422,6 +422,7 @@ export async function computeLoopPlan(
           .filter(id => !plan.stops.some(stop => stop.naturalId === id)),
       ];
       let bestCosts = flightTimeCosts ?? snapshot.flightTimeCosts;
+      let candidateAdopted = false;
       if (
         !input.manualBaseOrder &&
         input.waypointSortMode === 'flight-time' &&
@@ -502,6 +503,7 @@ export async function computeLoopPlan(
             bestEstimate = candidateEstimate;
             bestOrder = candidateOrder;
             bestCosts = mergeFlightTimeCosts(flightTimeCosts, candidateEstimate);
+            candidateAdopted = true;
           }
         }
       }
@@ -513,6 +515,19 @@ export async function computeLoopPlan(
         flightTimeCosts = bestCosts;
         preserveActiveOrder = true;
         continue;
+      }
+      if (candidateAdopted) {
+        flightTimeOrder = bestOrder;
+        flightTimeCosts = bestCosts;
+        const refreshed = computeChainPlan(
+          { ...cargoSnapshot, flightTimeOrder: bestOrder, flightTimeCosts: bestCosts },
+          fixed0,
+        );
+        if (refreshed !== undefined && !refreshed.overCapacity && refreshed.stops.length > 0) {
+          bestPlan = refreshed;
+        } else if (verifiedFallback !== undefined) {
+          return fallbackResult();
+        }
       }
       const reasons = validateLoopTransfers(bestPlan, cargoSnapshot);
       if (reasons.length > 0 && verifiedFallback !== undefined) {
