@@ -444,6 +444,7 @@ export async function computeLoopPlan(
               startAtMs,
               refuelAtOrigin: true,
               nativeRoute: true,
+              abortAfterHours: bestEstimate.totalHours,
               ...(input.signal === undefined ? {} : { signal: input.signal }),
             });
           } catch (e) {

@@ -438,6 +438,8 @@ export function useChainPlanning(input: {
     if (signal.aborted || token !== flightTimeOrderToken) {
       return undefined;
     }
+    // 候选初算不传到达时刻，载重按当前库存计算；seedHours 仅在顺序不可用时作为兜底成本矩阵，
+    // 实际候选航时由下方 est.legs 汇总后写回 flightTimeOrder。
     const fitted = fitChainRoute(undefined, {
       key: flightTimeOrderKey.value,
       order,
