@@ -744,4 +744,64 @@ describe('XIT/FLEET/chain-plan-core', () => {
     expect(plan?.cxBill).toEqual({ RAW: 25 });
     expect(plan?.warnings.some(w => w.includes('订单簿供给未知'))).toBe(true);
   });
+
+  it('subtracts each stop’s own warehouse pickup when buying group-produced gaps', () => {
+    const rawNeed = {
+      dailyAmount: -10,
+      daysLeft: 0,
+      inventory: 0,
+      input: 10,
+      output: 0,
+      workforce: 0,
+      remainingAllocation: 0,
+      type: 'input' as const,
+    };
+    const plan = computeChainPlan(
+      {
+        originNaturalId: 'MOR',
+        capacity: { weight: 500, volume: 500, freeWeight: 500, freeVolume: 500 },
+        bases: [
+          {
+            naturalId: 'B',
+            planetName: 'B',
+            days: 1,
+            cxBuy: true,
+            burn: { RAW: rawNeed },
+            bill: { RAW: 10 },
+            products: [],
+            projectedStock: {},
+            daysUntilFull: 30,
+          },
+          {
+            naturalId: 'C',
+            planetName: 'C',
+            days: 1,
+            cxBuy: true,
+            burn: { RAW: { ...rawNeed } },
+            bill: { RAW: 10 },
+            products: [],
+            projectedStock: {},
+            daysUntilFull: 30,
+          },
+        ],
+        consumers: new Map(),
+        materials: { RAW: { weight: 1, volume: 1 } },
+        planetRanks: { MOR: 0, B: 1, C: 2 },
+        originStock: { RAW: 12 },
+        purchaseStock: { RAW: 100 },
+        groupProducedTickers: new Set(['RAW']),
+        buyGap: true,
+      },
+      x => String(x),
+    );
+    expect(plan).toBeDefined();
+    expect(plan?.stops.map(stop => [stop.naturalId, stop.unloadCx.RAW])).toEqual([
+      ['B', 10],
+      ['C', 10],
+    ]);
+    expect(plan?.originPickup).toEqual({ RAW: 12 });
+    expect(plan?.purchaseBill).toEqual({ RAW: 8 });
+    expect(plan?.cxBill).toEqual({ RAW: 20 });
+    expect(plan?.hasUnmetChainDemand).toBeUndefined();
+  });
 });
