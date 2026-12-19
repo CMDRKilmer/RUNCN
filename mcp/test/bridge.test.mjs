@@ -7,7 +7,13 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import WebSocket, { WebSocketServer } from 'ws';
-import { ALLOWED_ORIGIN, CLOSE_CODE_UNAUTHORIZED, SERVER_VERSION } from '../dist/protocol.js';
+import {
+  ALLOWED_ORIGIN,
+  CLOSE_CODE_UNAUTHORIZED,
+  CLOSE_CODE_UNSUPPORTED_PROTOCOL,
+  PROTOCOL_VERSION,
+  SERVER_VERSION,
+} from '../dist/protocol.js';
 import { createPrunMcpServer } from '../dist/tools.js';
 import {
   computeMcpAuthProof,
@@ -110,7 +116,7 @@ async function connectAndAuthenticate(port, token, overrides = {}) {
   ws.send(
     JSON.stringify({
       type: 'hello',
-      protocolVersion: 1,
+      protocolVersion: PROTOCOL_VERSION,
       role,
       clientNonce,
       clientProof,
@@ -206,7 +212,7 @@ test('Invalid client token (same length and different length) closes with 4001',
     ws1.send(
       JSON.stringify({
         type: 'hello',
-        protocolVersion: 1,
+        protocolVersion: PROTOCOL_VERSION,
         role: 'extension',
         clientNonce: nonce1,
         clientProof: computeMcpAuthProof(
@@ -232,7 +238,7 @@ test('Invalid client token (same length and different length) closes with 4001',
     ws2.send(
       JSON.stringify({
         type: 'hello',
-        protocolVersion: 1,
+        protocolVersion: PROTOCOL_VERSION,
         role: 'client',
         clientNonce: nonce2,
         clientProof: computeMcpAuthProof(
@@ -257,7 +263,7 @@ test('Invalid client token (same length and different length) closes with 4001',
     ws3.send(
       JSON.stringify({
         type: 'hello',
-        protocolVersion: 1,
+        protocolVersion: PROTOCOL_VERSION,
         role: 'extension',
         clientNonce: nonce2,
         clientProof: computeMcpAuthProof(
@@ -272,6 +278,47 @@ test('Invalid client token (same length and different length) closes with 4001',
       }),
     );
     assert.equal((await close3).code, CLOSE_CODE_UNAUTHORIZED);
+  } finally {
+    await bridge.close();
+  }
+});
+
+test('Rejects extension with unsupported protocol version (4002)', async () => {
+  const bridge = new WsBridge({
+    port: 0,
+    token: 'abcdef0123456789',
+    allowAnyOrigin: false,
+    log: () => {},
+  });
+  await bridge.start();
+
+  try {
+    const ws = await connectWs(`ws://127.0.0.1:${bridge.getPort()}`, {
+      Origin: ALLOWED_ORIGIN,
+    });
+    const challenge = await nextJsonMessage(ws);
+    assert.equal(challenge.type, 'challenge');
+    assert.equal(challenge.protocolVersion, PROTOCOL_VERSION);
+    const close = waitForClose(ws);
+    const clientNonce = crypto.randomBytes(32).toString('hex');
+    ws.send(
+      JSON.stringify({
+        type: 'hello',
+        protocolVersion: PROTOCOL_VERSION - 1,
+        role: 'extension',
+        clientNonce,
+        clientProof: computeMcpAuthProof(
+          'abcdef0123456789',
+          'client',
+          'extension',
+          challenge.serverNonce,
+          clientNonce,
+        ),
+        extensionVersion: '1.0.0',
+        allowWrite: false,
+      }),
+    );
+    assert.equal((await close).code, CLOSE_CODE_UNSUPPORTED_PROTOCOL);
   } finally {
     await bridge.close();
   }
@@ -303,9 +350,44 @@ test('Full MCP + WS bridge E2E: handshake, 9 tools, prun_status, RPC roundtrip, 
     const actualNames = listResult.tools.map(t => t.name);
     assert.deepEqual(actualNames, EXPECTED_TOOLS);
 
-    // 2. Verify prun_status works while disconnected (non-error response).
+    const toolsByName = new Map(listResult.tools.map(t => [t.name, t]));
+    for (const param of [
+      'includeBuildings',
+      'includeReclaimable',
+      'detailedBuildings',
+      'aggregateOrders',
+      'includeBurnMaterials',
+      'includeStorageDetails',
+      'includeWorkforceDetails',
+    ]) {
+      assert.equal(
+        param in toolsByName.get('prun_get_bases').inputSchema.properties,
+        true,
+        `prun_get_bases should expose ${param}`,
+      );
+    }
+    for (const param of [
+      'includeDefinitions',
+      'includeFleetTiles',
+      'includeRegistered',
+      'includeEncodedWaypoints',
+      'includeShipDetails',
+    ]) {
+      assert.equal(
+        param in toolsByName.get('prun_fleet_get_state').inputSchema.properties,
+        true,
+        `prun_fleet_get_state should expose ${param}`,
+      );
+    }
+    assert.equal(
+      toolsByName.get('prun_fleet_get_state').description.includes('one entry per route and ship'),
+      true,
+    );
+
+    // 2. Verify prun_status works while disconnected (non-error response) and serializes compact JSON.
     const disconnectedRes = await client.callTool({ name: 'prun_status', arguments: {} });
     assert.equal(disconnectedRes.isError ?? false, false);
+    assert.equal(disconnectedRes.content[0].text.includes('\n'), false);
     const disconnectedPayload = JSON.parse(disconnectedRes.content[0].text);
     assert.equal(disconnectedPayload.connected, false);
     assert.equal(disconnectedPayload.port, bridge.getPort());
@@ -431,6 +513,7 @@ test('Full MCP + WS bridge E2E: handshake, 9 tools, prun_status, RPC roundtrip, 
       arguments: { planet: 'Montem', includeBurn: true, includeStorage: true },
     });
     assert.equal(basesRes.isError ?? false, false);
+    assert.equal(basesRes.content[0].text.includes('\n'), false);
     const basesPayload = JSON.parse(basesRes.content[0].text);
     assert.equal(basesPayload.tab, 1);
     assert.deepEqual(basesPayload.filter, {
@@ -524,7 +607,7 @@ test('RPC timeout rejects with TIMEOUT and allowAnyOrigin allows non-APEX origin
     ws.send(
       JSON.stringify({
         type: 'hello',
-        protocolVersion: 1,
+        protocolVersion: PROTOCOL_VERSION,
         role: 'extension',
         clientNonce,
         clientProof: computeMcpAuthProof(
@@ -1023,7 +1106,7 @@ test('Client mode never sends plaintext token and rejects rogue host with invali
     ws.send(
       JSON.stringify({
         type: 'challenge',
-        protocolVersion: 1,
+        protocolVersion: PROTOCOL_VERSION,
         serverNonce: rogueServerNonce,
       }),
     );

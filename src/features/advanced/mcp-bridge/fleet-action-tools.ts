@@ -653,7 +653,7 @@ export function createFleetActionTools(): McpToolDefinition[] {
               warnings.push(assignBlocked.message);
             }
             if (!assignCheckFailed && alreadyAssigned) {
-              assignedShip = ship.registration;
+              assignedShip = ship.id;
             } else if (!assignCheckFailed) {
               const stockCheck = checkRouteOriginStock(createdRecord, ship);
               if (Object.keys(stockCheck.shortfall).length > 0 && !forceAssign) {
@@ -671,7 +671,7 @@ export function createFleetActionTools(): McpToolDefinition[] {
               } else {
                 try {
                   await socketAssignRoute(ship.id, writeResult.routeId);
-                  assignedShip = ship.registration;
+                  assignedShip = ship.id;
                 } catch (err) {
                   const message = err instanceof Error ? err.message : String(err);
                   assignBlocked = {

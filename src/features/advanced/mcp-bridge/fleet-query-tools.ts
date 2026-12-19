@@ -33,6 +33,7 @@ import { gameRouteDefinitions, liveNativeRoutes } from '@src/features/XIT/FLEET/
 import { socketGetRoutes } from '@src/features/XIT/FLEET/native-route-socket';
 import type { ChainCapacity } from '@src/features/XIT/FLEET/chain-types';
 import { gameNow } from '@src/infrastructure/fio/orbit';
+import { roundNumber } from '@src/utils/round-number';
 import {
   optBoolean,
   optNumber,
@@ -51,8 +52,8 @@ import {
   resolveChainBases,
   resolveOrigin,
   resolveShipExchangeCode,
-  sameIdIgnoreCase,
 } from './fleet-shared';
+import { buildRouteList, matchesRouteQuery, summarizeRouteRecord } from './route-summary';
 
 function buildGroupedBasesSnapshot() {
   const byGroup: Record<string, { siteId: string; naturalId: string; planetName: string }[]> = {};
@@ -73,7 +74,7 @@ function buildGroupedBasesSnapshot() {
   return byGroup;
 }
 
-function summarizeShip(ship: PrunApi.Ship) {
+function summarizeShip(ship: PrunApi.Ship, includeDetails: boolean) {
   const cargo = getShipCargoStore(ship);
   const fuel = shipFuelRemainingFor(ship);
   const addr = ship.address ?? undefined;
@@ -82,15 +83,14 @@ function summarizeShip(ship: PrunApi.Ship) {
       ? flightsStore.getById(ship.flightId)
       : undefined;
 
-  const cargoItems: { ticker: string; amount: number; weight: number; volume: number }[] = [];
+  const cargoItems: { ticker: string; amount: number; weight?: number; volume?: number }[] = [];
   if (cargo !== undefined) {
     for (const item of cargo.items) {
       if (item.quantity) {
         cargoItems.push({
           ticker: item.quantity.material.ticker,
           amount: item.quantity.amount,
-          weight: item.weight,
-          volume: item.volume,
+          ...(includeDetails ? { weight: item.weight, volume: item.volume } : {}),
         });
       }
     }
@@ -100,8 +100,8 @@ function summarizeShip(ship: PrunApi.Ship) {
     id: ship.id,
     registration: ship.registration,
     name: ship.name,
-    blueprintNaturalId: ship.blueprintNaturalId,
-    condition: ship.condition,
+    ...(includeDetails ? { blueprintNaturalId: ship.blueprintNaturalId } : {}),
+    condition: roundNumber(ship.condition, 3),
     status: ship.status,
     assignedRoute: ship.assignedRoute ?? null,
     location: {
@@ -111,12 +111,18 @@ function summarizeShip(ship: PrunApi.Ship) {
     exchangeCode: resolveShipExchangeCode(ship),
     cargo: {
       storeId: cargo?.id ?? null,
-      weightLoad: cargo?.weightLoad ?? 0,
+      weightLoad: roundNumber(cargo?.weightLoad ?? 0, 2),
       weightCapacity: cargo?.weightCapacity ?? 0,
-      freeWeight: cargo !== undefined ? Math.max(0, cargo.weightCapacity - cargo.weightLoad) : 0,
-      volumeLoad: cargo?.volumeLoad ?? 0,
+      freeWeight:
+        cargo !== undefined
+          ? roundNumber(Math.max(0, cargo.weightCapacity - cargo.weightLoad), 2)
+          : 0,
+      volumeLoad: roundNumber(cargo?.volumeLoad ?? 0, 2),
       volumeCapacity: cargo?.volumeCapacity ?? 0,
-      freeVolume: cargo !== undefined ? Math.max(0, cargo.volumeCapacity - cargo.volumeLoad) : 0,
+      freeVolume:
+        cargo !== undefined
+          ? roundNumber(Math.max(0, cargo.volumeCapacity - cargo.volumeLoad), 2)
+          : 0,
       items: cargoItems,
     },
     fuel: {
@@ -163,9 +169,9 @@ function summarizeWarehouse(warehouse: PrunApi.Warehouse) {
     name,
     exchangeCode:
       naturalId !== null ? (exchangesStore.getByNaturalId(naturalId)?.code ?? null) : null,
-    weightLoad: store?.weightLoad ?? 0,
+    weightLoad: roundNumber(store?.weightLoad ?? 0, 2),
     weightCapacity: store?.weightCapacity ?? warehouse.weightCapacity,
-    volumeLoad: store?.volumeLoad ?? 0,
+    volumeLoad: roundNumber(store?.volumeLoad ?? 0, 2),
     volumeCapacity: store?.volumeCapacity ?? warehouse.volumeCapacity,
     itemCount: Object.keys(items).length,
     items,
@@ -190,6 +196,11 @@ export function createFleetQueryTools(): McpToolDefinition[] {
         const refreshRoutes = optBoolean(params, 'refreshRoutes') ?? false;
         const shipFilter = optString(params, 'ship');
         const routeIdFilter = optString(params, 'routeId');
+        const includeDefinitions = optBoolean(params, 'includeDefinitions') ?? false;
+        const includeFleetTiles = optBoolean(params, 'includeFleetTiles') ?? false;
+        const includeRegistered = optBoolean(params, 'includeRegistered') ?? false;
+        const includeEncodedWaypoints = optBoolean(params, 'includeEncodedWaypoints') ?? false;
+        const includeShipDetails = optBoolean(params, 'includeShipDetails') ?? false;
 
         if (refreshRoutes && !ctx.allowWrite) {
           throw new McpBridgeError(
@@ -218,36 +229,34 @@ export function createFleetQueryTools(): McpToolDefinition[] {
 
         const warehouses = (warehousesStore.all.value ?? []).map(x => summarizeWarehouse(x));
 
-        let registered = Object.values(nativeRouteRecords.value);
-        let live = liveNativeRoutes.value;
-        let definitions = gameRouteDefinitions.value ?? [];
+        const registeredRecords = Object.values(nativeRouteRecords.value).filter(
+          x => routeIdFilter === undefined || matchesRouteQuery(x, routeIdFilter),
+        );
+        const routeOptions = { includeEncoded: includeEncodedWaypoints };
+        const routeList = buildRouteList(
+          registeredRecords,
+          liveNativeRoutes.value,
+          routeIdFilter,
+          routeOptions,
+        );
+        const registeredSnapshots = includeRegistered
+          ? registeredRecords.map(x => summarizeRouteRecord(x, routeOptions))
+          : undefined;
+        const definitions = (gameRouteDefinitions.value ?? []).filter(
+          x => routeIdFilter === undefined || matchesRouteQuery(x, routeIdFilter),
+        );
 
-        if (routeIdFilter !== undefined) {
-          registered = registered.filter(
-            x =>
-              sameIdIgnoreCase(x.routeId, routeIdFilter) ||
-              sameIdIgnoreCase(x.naturalId, routeIdFilter),
-          );
-          live = live.filter(
-            x =>
-              sameIdIgnoreCase(x.record.routeId, routeIdFilter) ||
-              sameIdIgnoreCase(x.record.naturalId, routeIdFilter),
-          );
-          definitions = definitions.filter(
-            x =>
-              sameIdIgnoreCase(x.id, routeIdFilter) || sameIdIgnoreCase(x.naturalId, routeIdFilter),
-          );
-        }
-
-        const fleetTileConfigs = getFleetTileStates().map(({ tileId, state }) => ({
-          tileId,
-          chainGroup: state.chainGroup ?? null,
-          chainShipIds: state.chainShipIds ?? [],
-          chainLoopMode: state.chainLoopMode ?? false,
-          chainAllowPartialCargo: state.chainAllowPartialCargo ?? false,
-          chainSupplyDays: state.chainSupplyDays ?? null,
-          baseConfigs: state.baseConfigs ?? {},
-        }));
+        const fleetTileConfigs = includeFleetTiles
+          ? getFleetTileStates().map(({ tileId, state }) => ({
+              tileId,
+              chainGroup: state.chainGroup ?? null,
+              chainShipIds: state.chainShipIds ?? [],
+              chainLoopMode: state.chainLoopMode ?? false,
+              chainAllowPartialCargo: state.chainAllowPartialCargo ?? false,
+              chainSupplyDays: state.chainSupplyDays ?? null,
+              baseConfigs: state.baseConfigs ?? {},
+            }))
+          : undefined;
 
         return sanitizeJson({
           config: {
@@ -258,16 +267,16 @@ export function createFleetQueryTools(): McpToolDefinition[] {
             shipsAtBase: shipsAtBaseMap.value,
             burnSettings: userData.settings.burn,
             nxFuelTargets: userData.settings.nx,
-            fleetTiles: fleetTileConfigs,
+            ...(fleetTileConfigs !== undefined ? { fleetTiles: fleetTileConfigs } : {}),
           },
-          ships: filteredShips.map(x => summarizeShip(x)),
+          ships: filteredShips.map(x => summarizeShip(x, includeShipDetails)),
           warehouses,
           routes: {
             refreshed,
             ...(refreshError !== undefined ? { refreshError } : {}),
-            registered,
-            live,
-            definitions,
+            list: routeList,
+            ...(registeredSnapshots !== undefined ? { registered: registeredSnapshots } : {}),
+            ...(includeDefinitions ? { definitions } : {}),
           },
         });
       },
