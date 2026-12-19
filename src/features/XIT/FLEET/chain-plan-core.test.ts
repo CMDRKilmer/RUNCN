@@ -641,4 +641,93 @@ describe('XIT/FLEET/chain-plan-core', () => {
     expect(plan?.stops.map(s => s.naturalId)).toEqual(['B', 'A']);
     expect(plan?.filteredStops?.map(s => s.naturalId)).toEqual(['X']);
   });
+
+  const groupProducedGapSnapshot = (): ChainPlanningSnapshot => ({
+    originNaturalId: 'MOR',
+    capacity: { weight: 500, volume: 500, freeWeight: 500, freeVolume: 500 },
+    bases: [
+      {
+        naturalId: 'A',
+        planetName: 'A',
+        days: 1,
+        cxBuy: true,
+        burn: {
+          RAW: {
+            dailyAmount: 5,
+            daysLeft: Infinity,
+            inventory: 0,
+            input: 0,
+            output: 5,
+            workforce: 0,
+            remainingAllocation: 0,
+            type: 'output',
+          },
+        },
+        bill: {},
+        products: ['RAW'],
+        projectedStock: { RAW: 5 },
+        daysUntilFull: 30,
+      },
+      {
+        naturalId: 'B',
+        planetName: 'B',
+        days: 1,
+        cxBuy: true,
+        burn: {
+          RAW: {
+            dailyAmount: -30,
+            daysLeft: 0,
+            inventory: 0,
+            input: 30,
+            output: 0,
+            workforce: 0,
+            remainingAllocation: 0,
+            type: 'input',
+          },
+        },
+        bill: { RAW: 30 },
+        products: [],
+        projectedStock: {},
+        daysUntilFull: 30,
+      },
+    ],
+    consumers: new Map([['RAW', ['B']]]),
+    materials: { RAW: { weight: 1, volume: 1 } },
+    planetRanks: { MOR: 0, A: 0, B: 1 },
+    originStock: { RAW: 10 },
+    purchaseStock: { RAW: 100 },
+  });
+
+  it('leaves group-produced gaps unpurchased by default', () => {
+    const plan = computeChainPlan(groupProducedGapSnapshot(), x => String(x));
+    expect(plan).toBeDefined();
+    expect(plan?.hasUnmetChainDemand).toBe(true);
+    expect(plan?.purchaseBill).toEqual({});
+    expect(plan?.originPickup).toEqual({ RAW: 10 });
+    expect(plan?.cxBill).toEqual({ RAW: 10 });
+    expect(plan?.warnings.some(w => w.includes('不再从 CX 采购'))).toBe(true);
+  });
+
+  it('purchases group-produced gaps from CX when buyGap is enabled', () => {
+    const plan = computeChainPlan({ ...groupProducedGapSnapshot(), buyGap: true }, x => String(x));
+    expect(plan).toBeDefined();
+    expect(plan?.hasUnmetChainDemand).toBeUndefined();
+    expect(plan?.purchaseBill).toEqual({ RAW: 15 });
+    expect(plan?.originPickup).toEqual({ RAW: 10 });
+    expect(plan?.cxBill).toEqual({ RAW: 25 });
+    expect(plan?.warnings.some(w => w.includes('不再从 CX 采购'))).toBe(false);
+  });
+
+  it('caps purchased group-produced gaps at market supply and warns', () => {
+    const plan = computeChainPlan(
+      { ...groupProducedGapSnapshot(), buyGap: true, purchaseStock: { RAW: 7 } },
+      x => String(x),
+    );
+    expect(plan).toBeDefined();
+    expect(plan?.hasUnmetChainDemand).toBeUndefined();
+    expect(plan?.purchaseBill).toEqual({ RAW: 7 });
+    expect(plan?.originPickup).toEqual({ RAW: 10 });
+    expect(plan?.cxBill).toEqual({ RAW: 17 });
+    expect(plan?.warnings.some(w => w.includes('订单簿供应不足（可购 7 / 需 15）'))).toBe(true);
+  });
 });

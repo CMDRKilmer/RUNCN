@@ -57,6 +57,8 @@ export interface ChainPlanningSnapshot {
   originStock: Record<string, number>;
   purchaseStock: Record<string, number>;
   groupProducedTickers?: Set<string>;
+  // 允许从 CX 采购组内产出、但未被上游产量或空间站库存补足的缺口。
+  buyGap?: boolean;
   // 循环模式：need/账单按周期净缺口（天数 × (日耗 − 日产)，不减库存），
   // 自产材料基地自留一轮生产所需；avail/提取按周期净余量补偿回本轮送达，
   // 不用到港预计库存。固定步骤每轮重复执行，减库存或装尽库存都会让基地逐轮饿死/库存漂移。
@@ -482,6 +484,12 @@ export function computeChainPlan(
         byTicker[ticker] = pickup;
         originPickupByStop.set(id, byTicker);
         remainingOriginStock.set(ticker, stock - pickup);
+      }
+      // 允许购买缺口：保留完整账单进入 CX 采购分配，取货部分在汇总时扣减。
+      if (input.buyGap === true && base.cxBuy) {
+        continue;
+      }
+      if (pickup > 0) {
         bill[ticker] = pickup;
       } else {
         delete bill[ticker];

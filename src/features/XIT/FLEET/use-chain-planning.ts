@@ -58,6 +58,7 @@ export function useChainPlanning(input: {
   waypointSortMode?: () => ChainWaypointSortMode;
   flightTimeOrderEnabled?: () => boolean;
   maxSupplyDays?: () => number | undefined;
+  buyGap?: () => boolean;
 }) {
   const selectedShips = computed(input.ships);
   const selectedBases = computed(input.bases);
@@ -118,6 +119,7 @@ export function useChainPlanning(input: {
       planOrigin.value,
       [...selectedBases.value.map(b => b.naturalId)].sort(),
       edgeDigest,
+      input.buyGap?.() ?? false,
       flightTimeGraphVersion.value,
     ]);
   });
@@ -210,6 +212,7 @@ export function useChainPlanning(input: {
       includeEmptyPlans: true,
       manualBaseOrder: input.manualBaseOrder?.(),
       waypointSortMode: input.waypointSortMode?.(),
+      buyGap: input.buyGap?.(),
     });
   }
 
@@ -321,6 +324,7 @@ export function useChainPlanning(input: {
       // The combined plan preserves stops supplied by any origin; subplans check actual stock.
       originStock: combinedOriginStock.value,
       arrivalHoursByNaturalId: arrivalHours,
+      buyGap: input.buyGap?.(),
     };
     const planAt = (days?: number) => {
       const fittedBases = bases.map(base =>

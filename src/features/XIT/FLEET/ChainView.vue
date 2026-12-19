@@ -125,6 +125,8 @@ function setWaypointSortMode(mode: ChainWaypointSortMode) {
 // 循环模式（原生 RT Loop，v1 仅单船）：开启后按飞行周期重算运量，生成时打开游戏 Loop。
 const chainLoopMode = useTileState<boolean>('chainLoopMode', false);
 const allowPartialCargo = useTileState<boolean>('chainAllowPartialCargo', false);
+// 允许从 CX 采购组内产出、但未被上游产量或空间站库存补足的缺口。
+const buyGap = useTileState<boolean>('chainBuyGap', false);
 // 单趟补给天数上限：undefined 沿用全局 BURN 补给天数；null 表示清空（自动按舱容与仓储上限适配）。
 const savedChainSupplyDays = useTileState<number | null | undefined>('chainSupplyDays', undefined);
 const chainSupplyDays = computed<number | undefined>({
@@ -277,6 +279,7 @@ const {
   waypointSortMode: () => waypointSortMode.value,
   flightTimeOrderEnabled: () => !(chainLoopMode.value && selectedShips.value.length === 1),
   maxSupplyDays: () => chainSupplyDays.value,
+  buyGap: () => buyGap.value,
 });
 
 const cappedSupplyDaysText = computed(() => {
@@ -1860,6 +1863,16 @@ function flightTotalText(shipId: string): string {
             @click="allowPartialCargo = !allowPartialCargo">
             <span v-if="allowPartialCargo" :class="$style.chipDot" aria-hidden="true" />
             最小最大模式
+          </button>
+          <button
+            v-if="!chainLoopMode"
+            v-floating-tip="'允许从 CX 采购组内产出、但未被空间站库存或上游产量补足的缺口物料。'"
+            type="button"
+            :class="[$style.chip, buyGap && $style.chipOn]"
+            :aria-pressed="buyGap"
+            @click="buyGap = !buyGap">
+            <span v-if="buyGap" :class="$style.chipDot" aria-hidden="true" />
+            购买缺口
           </button>
           <div v-if="!chainLoopMode" :class="$style.supplyDaysControl">
             <span :class="$style.barLabel">补给天数</span>

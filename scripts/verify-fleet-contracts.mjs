@@ -1141,6 +1141,43 @@ await check('zero market supply retains deliveries backed by warehouse stock', (
   assert.deepEqual(plans[0].plan.purchaseBill, {});
   assert.deepEqual(plans[0].plan.stops[0].unloadCx, { RAT: 10 });
 });
+await check('buy gap lets single-trip planning purchase a group-produced shortfall', async () => {
+  const bs = bases();
+  fixture.products.A = ['RAT'];
+  fixture.burns.A.burn.RAT = {
+    input: 0,
+    output: 2,
+    workforce: 0,
+    inventory: 0,
+    daysLeft: Infinity,
+  };
+  fixture.burns.B.burn.RAT = { input: 1, output: 0, workforce: 0, inventory: 0, daysLeft: 0 };
+  fixture.bills.A = {};
+  fixture.bills.B = config => (config.days > 0 ? { RAT: Math.ceil(config.days) } : {});
+  fixture.supply['RAT.AI1'] = 100;
+  const items = [{ quantity: { material: { ticker: 'RAT' }, amount: 4 } }];
+  const vessel = ship('S', items);
+  const buyGap = ref(false);
+  const scope = effectScope();
+  try {
+    const planning = scope.run(() =>
+      useChainPlanning({ ships: () => [vessel], bases: () => bs, buyGap: () => buyGap.value }),
+    );
+    const before = planning.shipPlans.value[0]?.plan;
+    assert.equal(before?.hasUnmetChainDemand, true);
+    assert.deepEqual(before?.purchaseBill, {});
+    buyGap.value = true;
+    await nextTick();
+    const after = planning.shipPlans.value[0]?.plan;
+    assert.equal(after?.hasUnmetChainDemand, undefined);
+    assert.deepEqual(after?.purchaseBill, { RAT: 6 });
+    assert.deepEqual(after?.originPickup, { RAT: 4 });
+    assert.deepEqual(after?.cxBill, { RAT: 10 });
+  } finally {
+    scope.stop();
+    await nextTick();
+  }
+});
 await check('clearing selection invalidates pending allocation and flight estimates', async () => {
   const bs = bases();
   const selected = ref([ship('S1'), ship('S2')]);
