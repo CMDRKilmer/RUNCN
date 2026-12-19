@@ -818,7 +818,7 @@ export function createFleetActionTools(): McpToolDefinition[] {
             routeId: target.serverRouteId,
             naturalId: target.naturalId,
             alreadyAssigned,
-            ship: { id: ship.id, name: ship.name },
+            ship: { id: ship.id, registration: ship.registration, name: ship.name },
           });
         }
 
@@ -1675,7 +1675,7 @@ export function createFleetActionTools(): McpToolDefinition[] {
           return sanitizeJson({
             ok: true,
             action,
-            ship: { id: ship.id, name: ship.name },
+            ship: { id: ship.id, registration: ship.registration, name: ship.name },
             updatedFields,
             fuelTarget: userData.settings.nx.targets[ship.registration] ?? null,
           });

@@ -408,6 +408,7 @@ describe('mcp-bridge/base-tools prun_get_bases', () => {
   it('aggregates identical production orders by recipe by default', async () => {
     const line = (await queryBases()).bases[0].production?.[0];
     expect(line).toMatchObject({
+      id: 'line-1',
       type: 'smelter',
       capacity: 10,
       slots: 20,
@@ -434,6 +435,56 @@ describe('mcp-bridge/base-tools prun_get_bases', () => {
         count: 1,
         active: 1,
         nextCompletion: 1500,
+      },
+    ]);
+  });
+
+  it('excludes halted orders from active count and nextCompletion', async () => {
+    mockData.production = [
+      {
+        id: 'line-2',
+        type: 'smelter',
+        capacity: 10,
+        slots: 20,
+        efficiency: 1,
+        condition: 1,
+        orders: [
+          order({
+            id: 'halted-1',
+            started: { timestamp: 100 },
+            completion: { timestamp: 200 },
+            halted: true,
+          }),
+          order({
+            id: 'active-1',
+            started: { timestamp: 300 },
+            completion: { timestamp: 400 },
+          }),
+        ],
+      },
+    ] as unknown as PrunApi.ProductionLine[];
+
+    const orders = (await queryBases()).bases[0].production?.[0].orders;
+    expect(orders).toEqual([
+      {
+        inputs: [{ ticker: 'O', amount: 10 }],
+        outputs: [{ ticker: 'CU', amount: 3 }],
+        durationMs: 5000,
+        recurring: true,
+        halted: true,
+        count: 1,
+        active: 0,
+        nextCompletion: null,
+      },
+      {
+        inputs: [{ ticker: 'O', amount: 10 }],
+        outputs: [{ ticker: 'CU', amount: 3 }],
+        durationMs: 5000,
+        recurring: true,
+        halted: false,
+        count: 1,
+        active: 1,
+        nextCompletion: 400,
       },
     ]);
   });
@@ -472,9 +523,10 @@ describe('mcp-bridge/base-tools prun_get_bases', () => {
     ]);
   });
 
-  it('slims storage items and analysis', async () => {
+  it('slims storage items and analysis while keeping storeId', async () => {
     const storage = (await queryBases()).bases[0].storage;
     expect(storage).toEqual({
+      storeId: 'store-1',
       weightLoad: 10.25,
       weightCapacity: 100,
       volumeLoad: 5.5,
@@ -491,7 +543,6 @@ describe('mcp-bridge/base-tools prun_get_bases', () => {
       },
       alarm: { level: 'yellow', reason: 'test alarm', days: 2 },
     });
-    expect('storeId' in (storage ?? {})).toBe(false);
   });
 
   it('returns the BURN summary and only low materials by default', async () => {
@@ -503,6 +554,23 @@ describe('mcp-bridge/base-tools prun_get_bases', () => {
       minDaysLeft: 2.3,
       lowMaterials: [{ ticker: 'O', dailyAmount: -10, inventory: 23, daysLeft: 2.3 }],
     });
+  });
+
+  it('returns an empty full burn materials map when burn data is not loaded', async () => {
+    mockData.planetBurn = undefined;
+
+    const burn = (await queryBases({ includeBurnMaterials: true })).bases[0].burn;
+    expect(burn).toEqual({
+      loaded: false,
+      resupplyDays: 16,
+      configuredProducts: ['BCO'],
+      minDaysLeft: null,
+      lowMaterials: [],
+      materials: {},
+    });
+
+    const defaultBurn = (await queryBases()).bases[0].burn;
+    expect('materials' in (defaultBurn ?? {})).toBe(false);
   });
 
   it('includes the full burn materials map when requested', async () => {

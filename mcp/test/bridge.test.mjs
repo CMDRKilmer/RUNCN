@@ -1,4 +1,4 @@
-import assert from 'node:assert/strict';
+﻿import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import path from 'node:path';
 import test from 'node:test';
@@ -7,7 +7,13 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import WebSocket, { WebSocketServer } from 'ws';
-import { ALLOWED_ORIGIN, CLOSE_CODE_UNAUTHORIZED, SERVER_VERSION } from '../dist/protocol.js';
+import {
+  ALLOWED_ORIGIN,
+  CLOSE_CODE_UNAUTHORIZED,
+  CLOSE_CODE_UNSUPPORTED_PROTOCOL,
+  PROTOCOL_VERSION,
+  SERVER_VERSION,
+} from '../dist/protocol.js';
 import { createPrunMcpServer } from '../dist/tools.js';
 import {
   computeMcpAuthProof,
@@ -110,7 +116,7 @@ async function connectAndAuthenticate(port, token, overrides = {}) {
   ws.send(
     JSON.stringify({
       type: 'hello',
-      protocolVersion: 1,
+      protocolVersion: PROTOCOL_VERSION,
       role,
       clientNonce,
       clientProof,
@@ -206,7 +212,7 @@ test('Invalid client token (same length and different length) closes with 4001',
     ws1.send(
       JSON.stringify({
         type: 'hello',
-        protocolVersion: 1,
+        protocolVersion: PROTOCOL_VERSION,
         role: 'extension',
         clientNonce: nonce1,
         clientProof: computeMcpAuthProof(
@@ -232,7 +238,7 @@ test('Invalid client token (same length and different length) closes with 4001',
     ws2.send(
       JSON.stringify({
         type: 'hello',
-        protocolVersion: 1,
+        protocolVersion: PROTOCOL_VERSION,
         role: 'client',
         clientNonce: nonce2,
         clientProof: computeMcpAuthProof(
@@ -257,7 +263,7 @@ test('Invalid client token (same length and different length) closes with 4001',
     ws3.send(
       JSON.stringify({
         type: 'hello',
-        protocolVersion: 1,
+        protocolVersion: PROTOCOL_VERSION,
         role: 'extension',
         clientNonce: nonce2,
         clientProof: computeMcpAuthProof(
@@ -272,6 +278,47 @@ test('Invalid client token (same length and different length) closes with 4001',
       }),
     );
     assert.equal((await close3).code, CLOSE_CODE_UNAUTHORIZED);
+  } finally {
+    await bridge.close();
+  }
+});
+
+test('Rejects extension with unsupported protocol version (4002)', async () => {
+  const bridge = new WsBridge({
+    port: 0,
+    token: 'abcdef0123456789',
+    allowAnyOrigin: false,
+    log: () => {},
+  });
+  await bridge.start();
+
+  try {
+    const ws = await connectWs(`ws://127.0.0.1:${bridge.getPort()}`, {
+      Origin: ALLOWED_ORIGIN,
+    });
+    const challenge = await nextJsonMessage(ws);
+    assert.equal(challenge.type, 'challenge');
+    assert.equal(challenge.protocolVersion, PROTOCOL_VERSION);
+    const close = waitForClose(ws);
+    const clientNonce = crypto.randomBytes(32).toString('hex');
+    ws.send(
+      JSON.stringify({
+        type: 'hello',
+        protocolVersion: PROTOCOL_VERSION - 1,
+        role: 'extension',
+        clientNonce,
+        clientProof: computeMcpAuthProof(
+          'abcdef0123456789',
+          'client',
+          'extension',
+          challenge.serverNonce,
+          clientNonce,
+        ),
+        extensionVersion: '1.0.0',
+        allowWrite: false,
+      }),
+    );
+    assert.equal((await close).code, CLOSE_CODE_UNSUPPORTED_PROTOCOL);
   } finally {
     await bridge.close();
   }
@@ -317,13 +364,23 @@ test('Full MCP + WS bridge E2E: handshake, 9 tools, prun_status, RPC roundtrip, 
         `prun_get_bases should expose ${param}`,
       );
     }
-    for (const param of ['includeDefinitions', 'includeFleetTiles']) {
+    for (const param of [
+      'includeDefinitions',
+      'includeFleetTiles',
+      'includeRegistered',
+      'includeEncodedWaypoints',
+      'includeShipDetails',
+    ]) {
       assert.equal(
         param in toolsByName.get('prun_fleet_get_state').inputSchema.properties,
         true,
         `prun_fleet_get_state should expose ${param}`,
       );
     }
+    assert.equal(
+      toolsByName.get('prun_fleet_get_state').description.includes('one entry per route and ship'),
+      true,
+    );
 
     // 2. Verify prun_status works while disconnected (non-error response) and serializes compact JSON.
     const disconnectedRes = await client.callTool({ name: 'prun_status', arguments: {} });
@@ -548,7 +605,7 @@ test('RPC timeout rejects with TIMEOUT and allowAnyOrigin allows non-APEX origin
     ws.send(
       JSON.stringify({
         type: 'hello',
-        protocolVersion: 1,
+        protocolVersion: PROTOCOL_VERSION,
         role: 'extension',
         clientNonce,
         clientProof: computeMcpAuthProof(
@@ -750,7 +807,7 @@ test('FLEET safety guardrails: schema params passthrough and INSUFFICIENT_ORIGIN
                 assignedShip: null,
                 assignBlocked: {
                   code: 'INSUFFICIENT_ORIGIN_STOCK',
-                  message: '出发地库存不足，已跳过分配船只，请先购买补给后再分配',
+                  message: '鍑哄彂鍦板簱瀛樹笉瓒筹紝宸茶烦杩囧垎閰嶈埞鍙紝璇峰厛璐拱琛ョ粰鍚庡啀鍒嗛厤',
                   origin: 'BEN',
                   requiredBill: { RAT: 500 },
                   originStock: { RAT: 100 },
@@ -786,7 +843,7 @@ test('FLEET safety guardrails: schema params passthrough and INSUFFICIENT_ORIGIN
               ok: false,
               error: {
                 code: 'INSUFFICIENT_ORIGIN_STOCK',
-                message: '出发地库存不足，请先购买补给后再分配船只',
+                message: '鍑哄彂鍦板簱瀛樹笉瓒筹紝璇峰厛璐拱琛ョ粰鍚庡啀鍒嗛厤鑸瑰彧',
                 details: {
                   origin: 'BEN',
                   requiredBill: { RAT: 500, DW: 300 },
@@ -842,7 +899,7 @@ test('FLEET safety guardrails: schema params passthrough and INSUFFICIENT_ORIGIN
               error: {
                 code: 'PRICE_TOO_HIGH',
                 message:
-                  '部分补给物料当前价格高于均价过多，请向用户汇报数量、单价、总价并确认后再继续购买或修改 RT',
+                  '閮ㄥ垎琛ョ粰鐗╂枡褰撳墠浠锋牸楂樹簬鍧囦环杩囧锛岃鍚戠敤鎴锋眹鎶ユ暟閲忋€佸崟浠枫€佹€讳环骞剁‘璁ゅ悗鍐嶇户缁喘涔版垨淇敼 RT',
                 details: {
                   currency: 'CIS',
                   highPriceThresholdPercent: msg.params?.maxPremiumPercent ?? 20,
@@ -1047,7 +1104,7 @@ test('Client mode never sends plaintext token and rejects rogue host with invali
     ws.send(
       JSON.stringify({
         type: 'challenge',
-        protocolVersion: 1,
+        protocolVersion: PROTOCOL_VERSION,
         serverNonce: rogueServerNonce,
       }),
     );

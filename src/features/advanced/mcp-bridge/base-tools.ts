@@ -119,6 +119,7 @@ function summarizeBaseStorage(site: PrunApi.Site) {
   }
 
   return {
+    storeId: store?.id ?? null,
     weightLoad: roundNumber(store?.weightLoad ?? 0, 2),
     weightCapacity: store?.weightCapacity ?? 0,
     volumeLoad: roundNumber(store?.volumeLoad ?? 0, 2),
@@ -188,15 +189,15 @@ function summarizeProductionOrders(orders: PrunApi.ProductionOrder[], aggregate:
       groups.set(key, group);
     }
     group.count++;
-    if (order.started?.timestamp !== undefined) {
+    if (order.started?.timestamp !== undefined && !order.halted) {
       group.active++;
-    }
-    const completion = order.completion?.timestamp ?? null;
-    if (
-      completion !== null &&
-      (group.nextCompletion === null || completion < group.nextCompletion)
-    ) {
-      group.nextCompletion = completion;
+      const completion = order.completion?.timestamp ?? null;
+      if (
+        completion !== null &&
+        (group.nextCompletion === null || completion < group.nextCompletion)
+      ) {
+        group.nextCompletion = completion;
+      }
     }
   }
   return Array.from(groups.values());
@@ -205,6 +206,7 @@ function summarizeProductionOrders(orders: PrunApi.ProductionOrder[], aggregate:
 function summarizeProduction(siteId: string, aggregateOrders: boolean) {
   const lines = productionStore.getBySiteId(siteId) ?? [];
   return lines.map(line => ({
+    id: line.id,
     type: line.type,
     capacity: line.capacity,
     slots: line.slots,
@@ -271,6 +273,7 @@ function summarizeBurn(
       configuredProducts,
       minDaysLeft: null,
       lowMaterials: [],
+      ...(includeMaterials ? { materials: {} } : {}),
     };
   }
   const minDays = getMinDaysLeft(planetBurn.burn);

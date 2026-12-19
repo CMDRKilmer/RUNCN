@@ -4,10 +4,6 @@
 
 > 本节内容在下次发布时会被移入版本号段。当前为空时不发布。
 
-### 🔧 Improvements
-
-- **`MCP`** 精简 `prun_get_bases` 与 `prun_fleet_get_state` 默认输出：工具结果改为紧凑 JSON；建筑按 ticker 汇总（`minCondition`/`maxCondition`）、相同生产订单按配方聚合（`count`/`active`/`nextCompletion`）、去掉 `remainingAllocation`/可推导的 `weight`/`volume` 与只读无用的不透明 ID；飞船去掉 `registration` 与 `blueprintNaturalId`（`create_route` 的 `assignedShip` 改为 `shipId`，其余 `ship` 对象只保留 `id`/`name`）；BURN 默认只给 `minDaysLeft` 与不高于预警阈值的 `lowMaterials`；`routes` 将 `registered` 与 `live` 合并为 `routes.list`（带 `registered`/`running` 标记，去掉航点 `encoded`），`definitions` 与 `fleetTiles` 改为按需开启；新增 `includeBuildings`、`detailedBuildings`、`includeReclaimable`、`aggregateOrders`、`includeBurnMaterials`、`includeDefinitions`、`includeFleetTiles` 参数按需取全量。
-
 ---
 
 ## [26.12.18] - 2026-12-18

@@ -53,7 +53,7 @@ import {
   resolveOrigin,
   resolveShipExchangeCode,
 } from './fleet-shared';
-import { buildRouteList, matchesRouteQuery } from './route-summary';
+import { buildRouteList, matchesRouteQuery, summarizeRouteRecord } from './route-summary';
 
 function buildGroupedBasesSnapshot() {
   const byGroup: Record<string, { siteId: string; naturalId: string; planetName: string }[]> = {};
@@ -74,7 +74,7 @@ function buildGroupedBasesSnapshot() {
   return byGroup;
 }
 
-function summarizeShip(ship: PrunApi.Ship) {
+function summarizeShip(ship: PrunApi.Ship, includeDetails: boolean) {
   const cargo = getShipCargoStore(ship);
   const fuel = shipFuelRemainingFor(ship);
   const addr = ship.address ?? undefined;
@@ -97,7 +97,9 @@ function summarizeShip(ship: PrunApi.Ship) {
 
   return {
     id: ship.id,
+    registration: ship.registration,
     name: ship.name,
+    ...(includeDetails ? { blueprintNaturalId: ship.blueprintNaturalId } : {}),
     condition: roundNumber(ship.condition, 3),
     status: ship.status,
     assignedRoute: ship.assignedRoute ?? null,
@@ -195,6 +197,9 @@ export function createFleetQueryTools(): McpToolDefinition[] {
         const routeIdFilter = optString(params, 'routeId');
         const includeDefinitions = optBoolean(params, 'includeDefinitions') ?? false;
         const includeFleetTiles = optBoolean(params, 'includeFleetTiles') ?? false;
+        const includeRegistered = optBoolean(params, 'includeRegistered') ?? false;
+        const includeEncodedWaypoints = optBoolean(params, 'includeEncodedWaypoints') ?? false;
+        const includeShipDetails = optBoolean(params, 'includeShipDetails') ?? false;
 
         if (refreshRoutes && !ctx.allowWrite) {
           throw new McpBridgeError(
@@ -223,11 +228,19 @@ export function createFleetQueryTools(): McpToolDefinition[] {
 
         const warehouses = (warehousesStore.all.value ?? []).map(x => summarizeWarehouse(x));
 
+        const registeredRecords = Object.values(nativeRouteRecords.value).filter(
+          x => routeIdFilter === undefined || matchesRouteQuery(x, routeIdFilter),
+        );
+        const routeOptions = { includeEncoded: includeEncodedWaypoints };
         const routeList = buildRouteList(
-          Object.values(nativeRouteRecords.value),
+          registeredRecords,
           liveNativeRoutes.value,
           routeIdFilter,
+          routeOptions,
         );
+        const registeredSnapshots = includeRegistered
+          ? registeredRecords.map(x => summarizeRouteRecord(x, routeOptions))
+          : undefined;
         const definitions = (gameRouteDefinitions.value ?? []).filter(
           x => routeIdFilter === undefined || matchesRouteQuery(x, routeIdFilter),
         );
@@ -254,12 +267,13 @@ export function createFleetQueryTools(): McpToolDefinition[] {
             nxFuelTargets: userData.settings.nx,
             ...(fleetTileConfigs !== undefined ? { fleetTiles: fleetTileConfigs } : {}),
           },
-          ships: filteredShips.map(x => summarizeShip(x)),
+          ships: filteredShips.map(x => summarizeShip(x, includeShipDetails)),
           warehouses,
           routes: {
             refreshed,
             ...(refreshError !== undefined ? { refreshError } : {}),
             list: routeList,
+            ...(registeredSnapshots !== undefined ? { registered: registeredSnapshots } : {}),
             ...(includeDefinitions ? { definitions } : {}),
           },
         });
@@ -393,7 +407,10 @@ export function createFleetQueryTools(): McpToolDefinition[] {
         return sanitizeJson({
           origin: originNaturalId,
           exchangeCode: exchangeCode ?? null,
-          ship: ship !== undefined ? { id: ship.id, name: ship.name } : null,
+          ship:
+            ship !== undefined
+              ? { id: ship.id, registration: ship.registration, name: ship.name }
+              : null,
           fittedSupplyDays: fittedSupplyDays ?? null,
           plan: finalPlan,
           originStock,
@@ -459,7 +476,7 @@ export function createFleetQueryTools(): McpToolDefinition[] {
           reasons: result.reasons,
           origin: originNaturalId,
           exchangeCode: exchangeCode ?? null,
-          ship: { id: ship.id, name: ship.name },
+          ship: { id: ship.id, registration: ship.registration, name: ship.name },
           supplyDays: result.supplyDays ?? null,
           cycleHours: result.cycleHours ?? null,
           fuelPerRound: fuel ?? null,

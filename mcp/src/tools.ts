@@ -22,7 +22,7 @@ export const TOOL_SPECS: readonly ToolSpec[] = [
   {
     name: 'prun_get_bases',
     description:
-      'Query player base information: planet metadata, building summary, workforce, aggregated production orders, storage/capacity analysis, and BURN days-left. Returns a compact summary by default: buildings grouped per ticker (name/type derive from ticker), identical production orders grouped by recipe (count/active/nextCompletion), storage items without derivable weight/volume, and BURN with minDaysLeft plus lowMaterials at or below the burn yellow threshold. Opt in with detailedBuildings / includeReclaimable / aggregateOrders:false / includeBurnMaterials for full detail.',
+      'Query player base information: planet metadata, building summary, workforce, aggregated production orders, storage/capacity analysis, and BURN days-left. Returns a compact summary by default: buildings grouped per ticker (name/type derive from ticker), identical production orders grouped by recipe (count/active/nextCompletion, halted orders excluded from active), storage items without derivable weight/volume, and BURN with minDaysLeft plus lowMaterials at or below the burn yellow threshold. Production lines keep their line id and storage keeps storeId so the same resources can be correlated across snapshots. Opt in with detailedBuildings / includeReclaimable / aggregateOrders:false / includeBurnMaterials for full detail.',
     inputSchema: {
       siteId: z.string().optional().describe('Exact site ID filter.'),
       planet: z.string().optional().describe('Planet name or naturalId filter (case-insensitive).'),
@@ -66,19 +66,21 @@ export const TOOL_SPECS: readonly ToolSpec[] = [
         .boolean()
         .optional()
         .describe(
-          'Include the full per-material burn map instead of only lowMaterials (default false).',
+          'Include the full per-material burn map instead of only lowMaterials (an empty map when BURN data is not loaded; default false).',
         ),
       includeStorage: z
         .boolean()
         .optional()
-        .describe('Include base storage inventory, capacity, and storage analysis (default true).'),
+        .describe(
+          'Include base storage inventory, capacity, storage analysis, and storeId (default true).',
+        ),
     },
     annotations: { readOnlyHint: true },
   },
   {
     name: 'prun_fleet_get_state',
     description:
-      'Read FLEET overview: dispatch config, base groups, ship-base mappings, fleet ships (location, cargo capacity/used, STL/FTL fuel, active flight), origin station warehouse stock, and native routes. routes.list merges registered and live routes into one entry per route with registered/running flags and drops opaque waypoint encoding; game server definitions and fleet tile config are opt-in.',
+      'Read FLEET overview: dispatch config, base groups, ship-base mappings, fleet ships (id, registration, name, location, cargo capacity/used, STL/FTL fuel, active flight), origin station warehouse stock, and native routes. routes.list has one entry per route and ship (routeId is not unique across ships): live rows carry the current shipId and source/registered/running flags plus registeredShipId when a local plan snapshot matches, while opaque waypoint encoding is dropped by default. Opt in with includeRegistered for separate local planning snapshots, includeEncodedWaypoints for encoded waypoints, includeShipDetails for blueprintNaturalId, and includeDefinitions / includeFleetTiles for game server definitions and per-tile config.',
     inputSchema: {
       refreshRoutes: z
         .boolean()
@@ -97,6 +99,22 @@ export const TOOL_SPECS: readonly ToolSpec[] = [
         .optional()
         .describe(
           'Include per-tile FLEET dispatch config such as baseConfigs and chain settings (default false).',
+        ),
+      includeRegistered: z
+        .boolean()
+        .optional()
+        .describe(
+          'Include the separate local planning snapshots (routes.registered) alongside routes.list (default false).',
+        ),
+      includeEncodedWaypoints: z
+        .boolean()
+        .optional()
+        .describe('Keep opaque waypoint encoded blobs in route outputs (default false).'),
+      includeShipDetails: z
+        .boolean()
+        .optional()
+        .describe(
+          'Include extra ship fields such as blueprintNaturalId; registration is always included for config mapping (default false).',
         ),
     },
     annotations: { readOnlyHint: false },

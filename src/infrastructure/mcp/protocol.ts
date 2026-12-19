@@ -1,8 +1,11 @@
-export const MCP_PROTOCOL_VERSION = 1 as const;
+// Bump when the MCP tool contract (parameters/result shapes) changes so mismatched
+// extension and server versions are rejected during the hello handshake.
+export const MCP_PROTOCOL_VERSION = 2 as const;
 export const MCP_DEFAULT_PORT = 24785;
 export const MCP_MIN_PORT = 1024;
 export const MCP_MAX_PORT = 65535;
 export const MCP_WS_AUTH_FAILED_CLOSE_CODE = 4001;
+export const MCP_WS_UNSUPPORTED_PROTOCOL_CLOSE_CODE = 4002;
 export const MCP_AUTH_CLIENT_PREFIX = 'rprun-mcp-client:';
 export const MCP_AUTH_SERVER_PREFIX = 'rprun-mcp-server:';
 export const MCP_MIN_NONCE_LENGTH = 16;

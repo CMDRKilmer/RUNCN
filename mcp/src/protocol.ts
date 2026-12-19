@@ -1,4 +1,6 @@
-export const PROTOCOL_VERSION = 1;
+// Bump when the MCP tool contract (parameters/result shapes) changes so mismatched
+// extension and server versions are rejected during the hello handshake.
+export const PROTOCOL_VERSION = 2;
 export const SERVER_VERSION = '0.1.0';
 export const DEFAULT_PORT = 24785;
 export const ALLOWED_ORIGIN = 'https://apex.prosperousuniverse.com';

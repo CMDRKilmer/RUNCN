@@ -16,7 +16,9 @@ import { createMcpWsRelay } from './ws-relay';
 import {
   MCP_AUTH_CLIENT_PREFIX,
   MCP_AUTH_SERVER_PREFIX,
+  MCP_PROTOCOL_VERSION,
   MCP_WS_AUTH_FAILED_CLOSE_CODE,
+  MCP_WS_UNSUPPORTED_PROTOCOL_CLOSE_CODE,
   type IpcMcpRequestMessage,
 } from './protocol';
 import { computeIpcAuthProof } from '@src/infrastructure/storage/ipc-auth';
@@ -388,13 +390,13 @@ describe('createMcpWsRelay', () => {
     expect(ws.sent).toHaveLength(0);
 
     const serverNonce = 'fedcba9876543210fedcba9876543210';
-    ws.emitMessage({ type: 'challenge', protocolVersion: 1, serverNonce });
+    ws.emitMessage({ type: 'challenge', protocolVersion: MCP_PROTOCOL_VERSION, serverNonce });
     await vi.waitFor(() => {
       expect(ws.sent).toHaveLength(1);
     });
     const hello = JSON.parse(ws.sent[0]) as Record<string, unknown>;
     expect(hello.type).toBe('hello');
-    expect(hello.protocolVersion).toBe(1);
+    expect(hello.protocolVersion).toBe(MCP_PROTOCOL_VERSION);
     expect(hello.role).toBe('extension');
     expect('token' in hello).toBe(false);
     expect(typeof hello.clientNonce).toBe('string');
@@ -486,7 +488,7 @@ describe('createMcpWsRelay', () => {
     ws.emitOpen();
     ws.emitMessage({
       type: 'challenge',
-      protocolVersion: 1,
+      protocolVersion: MCP_PROTOCOL_VERSION,
       serverNonce: '00112233445566778899aabbccddeeff',
     });
     await vi.waitFor(() => {
@@ -542,6 +544,82 @@ describe('createMcpWsRelay', () => {
     expect(statuses[statuses.length - 1]?.status).toBe('disconnected');
 
     vi.advanceTimersByTime(2_000);
+    expect(FakeWebSocket.instances).toHaveLength(2);
+    relay.dispose();
+  });
+
+  it('rejects a mismatched server protocol version on challenge without sending hello', () => {
+    vi.useFakeTimers();
+    const statuses: { status: string; error?: string }[] = [];
+
+    const relay = createMcpWsRelay(
+      {
+        onStatus: (status, error) => statuses.push({ status, error }),
+        onRequest: () => {},
+      },
+      { createWebSocket: url => new FakeWebSocket(url) as unknown as WebSocket },
+    );
+
+    relay.updateConfig({
+      enabled: true,
+      port: 24785,
+      token: 'secret-token',
+      extensionVersion: '26.12.15',
+      allowWrite: false,
+    });
+
+    const first = FakeWebSocket.instances[0];
+    first.emitOpen();
+    first.emitMessage({
+      type: 'challenge',
+      protocolVersion: MCP_PROTOCOL_VERSION - 1,
+      serverNonce: 'fedcba9876543210fedcba9876543210',
+    });
+
+    expect(first.sent).toHaveLength(0);
+    expect(first.closed).toBe(true);
+    expect(statuses[statuses.length - 1]?.status).toBe('disconnected');
+    expect(statuses[statuses.length - 1]?.error).toContain('协议版本不匹配');
+
+    vi.advanceTimersByTime(60_000);
+    expect(FakeWebSocket.instances).toHaveLength(1);
+
+    relay.reconnect();
+    expect(FakeWebSocket.instances).toHaveLength(2);
+    relay.dispose();
+  });
+
+  it('stops auto-reconnect on close code 4002 until reconnect() is called', () => {
+    vi.useFakeTimers();
+    const statuses: { status: string; error?: string }[] = [];
+
+    const relay = createMcpWsRelay(
+      {
+        onStatus: (status, error) => statuses.push({ status, error }),
+        onRequest: () => {},
+      },
+      { createWebSocket: url => new FakeWebSocket(url) as unknown as WebSocket },
+    );
+
+    relay.updateConfig({
+      enabled: true,
+      port: 24785,
+      token: 'secret-token',
+      extensionVersion: '26.12.15',
+      allowWrite: false,
+    });
+
+    const first = FakeWebSocket.instances[0];
+    first.emitOpen();
+    first.emitClose(MCP_WS_UNSUPPORTED_PROTOCOL_CLOSE_CODE, 'Unsupported protocol version');
+
+    expect(statuses[statuses.length - 1]?.status).toBe('disconnected');
+    expect(statuses[statuses.length - 1]?.error).toContain('协议版本不匹配');
+
+    vi.advanceTimersByTime(60_000);
+    expect(FakeWebSocket.instances).toHaveLength(1);
+
+    relay.reconnect();
     expect(FakeWebSocket.instances).toHaveLength(2);
     relay.dispose();
   });
