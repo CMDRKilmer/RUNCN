@@ -83,13 +83,14 @@ function summarizeShip(ship: PrunApi.Ship, includeDetails: boolean) {
       ? flightsStore.getById(ship.flightId)
       : undefined;
 
-  const cargoItems: { ticker: string; amount: number }[] = [];
+  const cargoItems: { ticker: string; amount: number; weight?: number; volume?: number }[] = [];
   if (cargo !== undefined) {
     for (const item of cargo.items) {
       if (item.quantity) {
         cargoItems.push({
           ticker: item.quantity.material.ticker,
           amount: item.quantity.amount,
+          ...(includeDetails ? { weight: item.weight, volume: item.volume } : {}),
         });
       }
     }

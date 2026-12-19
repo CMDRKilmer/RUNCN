@@ -103,18 +103,19 @@ function summarizeBuildings(site: PrunApi.Site, detailed: boolean, includeReclai
   }));
 }
 
-function summarizeBaseStorage(site: PrunApi.Site) {
+function summarizeBaseStorage(site: PrunApi.Site, includeItemDetails: boolean) {
   const store = storagesStore.getByAddressableId(site.siteId)?.find(x => x.type === 'STORE');
   const analysis = getBaseStorageAnalysis(site);
   const alarm = getStorageAlarmLevel(site);
 
-  const items: { ticker: string; amount: number }[] = [];
+  const items: { ticker: string; amount: number; weight?: number; volume?: number }[] = [];
   if (store !== undefined) {
     for (const item of store.items) {
       if (item.quantity) {
         items.push({
           ticker: item.quantity.material.ticker,
           amount: item.quantity.amount,
+          ...(includeItemDetails ? { weight: item.weight, volume: item.volume } : {}),
         });
       }
     }
@@ -254,6 +255,7 @@ function summarizeBurnMaterials(burn: BurnValues) {
       input: roundNumber(mat.input, 2),
       output: roundNumber(mat.output, 2),
       workforce: roundNumber(mat.workforce, 2),
+      remainingAllocation: roundNumber(mat.remainingAllocation ?? 0, 3),
       type: mat.type,
     };
   }
@@ -344,6 +346,7 @@ export function createBaseTools(): McpToolDefinition[] {
         const includeBurn = optBoolean(params, 'includeBurn') ?? true;
         const includeBurnMaterials = optBoolean(params, 'includeBurnMaterials') ?? false;
         const includeStorage = optBoolean(params, 'includeStorage') ?? true;
+        const includeStorageDetails = optBoolean(params, 'includeStorageDetails') ?? false;
 
         const sites = sitesStore.all.value ?? [];
         const bases: Record<string, unknown>[] = [];
@@ -384,7 +387,7 @@ export function createBaseTools(): McpToolDefinition[] {
             entry.production = summarizeProduction(site.siteId, aggregateOrders);
           }
           if (includeStorage) {
-            entry.storage = summarizeBaseStorage(site);
+            entry.storage = summarizeBaseStorage(site, includeStorageDetails);
           }
           if (includeBurn) {
             entry.burn = summarizeBurn(site, planetNaturalId, includeBurnMaterials);

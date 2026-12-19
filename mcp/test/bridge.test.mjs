@@ -357,6 +357,7 @@ test('Full MCP + WS bridge E2E: handshake, 9 tools, prun_status, RPC roundtrip, 
       'detailedBuildings',
       'aggregateOrders',
       'includeBurnMaterials',
+      'includeStorageDetails',
     ]) {
       assert.equal(
         param in toolsByName.get('prun_get_bases').inputSchema.properties,

@@ -566,6 +566,11 @@ describe('mcp-bridge/base-tools prun_get_bases', () => {
     });
   });
 
+  it('includes per-item weight and volume when includeStorageDetails is true', async () => {
+    const items = (await queryBases({ includeStorageDetails: true })).bases[0].storage?.items;
+    expect(items).toEqual([{ ticker: 'O', amount: 50, weight: 50, volume: 50 }]);
+  });
+
   it('returns the BURN summary and only low materials by default', async () => {
     const burn = (await queryBases()).bases[0].burn;
     expect(burn).toEqual({
@@ -604,6 +609,7 @@ describe('mcp-bridge/base-tools prun_get_bases', () => {
         input: 10,
         output: 0,
         workforce: 0,
+        remainingAllocation: 0,
         type: 'input',
       },
       C: {
@@ -613,6 +619,7 @@ describe('mcp-bridge/base-tools prun_get_bases', () => {
         input: 0,
         output: 0,
         workforce: 1,
+        remainingAllocation: 0,
         type: 'workforce',
       },
       FE: {
@@ -622,9 +629,9 @@ describe('mcp-bridge/base-tools prun_get_bases', () => {
         input: 0,
         output: 5,
         workforce: 0,
+        remainingAllocation: 0,
         type: 'output',
       },
     });
-    expect('remainingAllocation' in (burn?.materials?.O ?? {})).toBe(false);
   });
 });
