@@ -92,6 +92,10 @@ export interface ChainFlightTimeInput {
   useGateway?: boolean;
   // 单趟规划按航段自动比较启用/不启用网关，取更短耗时的方案。
   autoGateway?: boolean;
+  // 可选取消信号：在航段之间协作式停止后续估算。
+  signal?: AbortSignal;
+  // 候选评分剪枝：累计飞行时长超过该阈值时提前终止（不用于最终展示估时）。
+  abortAfterHours?: number;
   nativeRoute?: boolean;
 }
 
@@ -132,6 +136,10 @@ export async function estimateChainFlightTimes(
   input: ChainFlightTimeInput,
 ): Promise<ChainFlightEstimate> {
   const { ship, origin, stops } = input;
+  const signal = input.signal;
+  if (signal?.aborted) {
+    return { ok: false, shipRegistration: ship.registration, legs: [], totalHours: 0 };
+  }
   const startAtMs = input.startAtMs ?? gameNow();
   const prices = {
     stl: input.stlPrice ?? 0,
@@ -189,6 +197,10 @@ export async function estimateChainFlightTimes(
       leg.ftlUsed = 0;
       return { leg };
     }
+    if (signal?.aborted) {
+      leg.error = '已取消估算';
+      return { leg };
+    }
     const payload = input.legPayloads?.[legIndex];
     const fromKey = from.trim().toUpperCase();
     const toKey = to.trim().toUpperCase();
@@ -217,18 +229,42 @@ export async function estimateChainFlightTimes(
     let plan: Awaited<ReturnType<typeof planFormulaFlight>>;
     if (autoGateway) {
       const gwPlan = await planFor(true);
+      if (signal?.aborted) {
+        leg.error = '已取消估算';
+        return { leg };
+      }
       const natPlan = await planFor(false);
-      const gwOk = gwPlan.ok && isValidHours(gwPlan.best?.totalHours);
-      const natOk = natPlan.ok && isValidHours(natPlan.best?.totalHours);
-      if (gwOk && natOk) {
-        plan = gwPlan.best!.totalHours < natPlan.best!.totalHours ? gwPlan : natPlan;
-      } else if (gwOk) {
+      if (signal?.aborted) {
+        leg.error = '已取消估算';
+        return { leg };
+      }
+      const gwHours =
+        gwPlan.ok && isValidHours(gwPlan.best?.totalHours) ? gwPlan.best.totalHours : undefined;
+      const natHours =
+        natPlan.ok && isValidHours(natPlan.best?.totalHours) ? natPlan.best.totalHours : undefined;
+      if (gwHours !== undefined && natHours !== undefined) {
+        const gwFeasible = gwPlan.best?.feasible === true;
+        const natFeasible = natPlan.best?.feasible === true;
+        if (gwFeasible !== natFeasible) {
+          plan = gwFeasible ? gwPlan : natPlan;
+        } else {
+          plan = gwHours < natHours ? gwPlan : natPlan;
+        }
+      } else if (gwHours !== undefined) {
         plan = gwPlan;
-      } else {
+      } else if (natHours !== undefined) {
         plan = natPlan;
+      } else {
+        const natHasMissing = (natPlan.inputIncomplete?.length ?? 0) > 0;
+        const gwHasMissing = (gwPlan.inputIncomplete?.length ?? 0) > 0;
+        plan = natHasMissing ? natPlan : gwHasMissing ? gwPlan : natPlan;
       }
     } else {
       plan = await planFor(forcedGateway);
+      if (signal?.aborted) {
+        leg.error = '已取消估算';
+        return { leg };
+      }
     }
     if (!plan.ok || plan.best === undefined) {
       const items = plan.inputIncomplete ?? [];
@@ -262,7 +298,12 @@ export async function estimateChainFlightTimes(
   const legs: ChainFlightLeg[] = [];
   let departAtMs = startAtMs;
   let fuel = initialFuel;
+  let aborted = false;
   for (let i = 0; i <= stops.length; i++) {
+    if (signal?.aborted) {
+      aborted = true;
+      break;
+    }
     const from = i === 0 ? origin : stops[i - 1]!.naturalId;
     const to = i === stops.length ? origin : stops[i]!.naturalId;
     const result = await estimateLeg(from, to, departAtMs, i, fuel);
@@ -271,6 +312,16 @@ export async function estimateChainFlightTimes(
     if (result.remaining !== undefined) {
       fuel = result.remaining;
     }
+    if (input.abortAfterHours !== undefined) {
+      const totalHours = legs.reduce((sum, l) => sum + (l.ok ? l.hours : 0), 0);
+      if (totalHours > input.abortAfterHours + 1e-9) {
+        return { ok: false, shipRegistration: ship.registration, legs, totalHours };
+      }
+    }
+  }
+  if (aborted || signal?.aborted) {
+    const totalHours = legs.reduce((sum, l) => sum + (l.ok ? l.hours : 0), 0);
+    return { ok: false, shipRegistration: ship.registration, legs, totalHours };
   }
 
   let endpointHours: ChainFlightEstimate['endpointHours'];
@@ -290,6 +341,10 @@ export async function estimateChainFlightTimes(
         })
       : undefined;
     for (const [index, stop] of stops.entries()) {
+      if (signal?.aborted) {
+        const totalHours = legs.reduce((sum, l) => sum + (l.ok ? l.hours : 0), 0);
+        return { ok: false, shipRegistration: ship.registration, legs, totalHours };
+      }
       if (fastEndpointEval?.ok) {
         let outHours: number | undefined;
         let outArriveAtMs: number;

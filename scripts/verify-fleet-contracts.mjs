@@ -3633,6 +3633,115 @@ await check('loop declines conflicting day estimates and loads that no longer fi
 });
 
 await check(
+  'loop flight-time refinement recovers after a candidate changes to a previously tried day',
+  async () => {
+    const bs = bases();
+    const result = await computeLoopPlan(
+      { ...loopInput(bs), waypointSortMode: 'flight-time' },
+      input => fakeEstimate(() => (input.stops[0]?.naturalId === 'B' ? 20 : 30))(input),
+      async () => ({
+        ok: true,
+        order: ['A', 'B'],
+        totalHours: 3,
+        hours: {
+          CX: { A: 1, B: 2 },
+          A: { CX: 1, B: 2 },
+          B: { CX: 1, A: 2 },
+        },
+      }),
+    );
+    assert.equal(result.ok, true);
+    assert.equal(result.supplyDays, 1);
+    assert.equal(result.cycleHours, 20);
+    assert.deepEqual(
+      result.plan.stops.map(stop => stop.naturalId),
+      ['B', 'A'],
+    );
+  },
+);
+
+await check(
+  'loop flight-time refinement keeps the accepted active-stop order with filtered bases',
+  async () => {
+    const bs = bases();
+    const siteC = { siteId: 'C', address: { id: 'C' } };
+    sitesStore.all.value.push(siteC);
+    fixture.burns.C = { burn: {} };
+    fixture.bills.C = {};
+    bs.push({
+      siteId: 'C',
+      naturalId: 'C',
+      planetName: 'C',
+      site: siteC,
+      config: { days: 10, cxBuy: true },
+    });
+    const result = await computeLoopPlan(
+      { ...loopInput(bs), waypointSortMode: 'flight-time' },
+      input => fakeEstimate(() => (input.stops[0]?.naturalId === 'B' ? 20 : 30))(input),
+      async input => ({
+        ok: true,
+        order: input.stops.map(stop => stop.naturalId).sort(),
+        totalHours: 3,
+        hours: {},
+      }),
+    );
+    assert.equal(result.ok, true);
+    assert.equal(result.supplyDays, 1);
+    assert.equal(result.cycleHours, 20);
+    assert.deepEqual(
+      result.plan.stops.map(stop => stop.naturalId),
+      ['B', 'A'],
+    );
+  },
+);
+
+await check(
+  'loop candidate estimate failures are skipped without discarding the converged plan',
+  async () => {
+    const bs = bases();
+    const result = await computeLoopPlan(
+      { ...loopInput(bs), waypointSortMode: 'flight-time' },
+      input => {
+        if (input.stops[0]?.naturalId === 'B') {
+          throw new Error('candidate estimate failed');
+        }
+        return fakeEstimate(() => 12)(input);
+      },
+      async () => ({
+        ok: true,
+        order: ['A', 'B'],
+        totalHours: 3,
+        hours: {},
+      }),
+    );
+    assert.equal(result.ok, true);
+    assert.equal(result.cycleHours, 12);
+    assert.deepEqual(
+      result.plan.stops.map(stop => stop.naturalId),
+      ['A', 'B'],
+    );
+  },
+);
+
+await check('loop flight-time refinement respects an aborted signal', async () => {
+  const bs = bases();
+  const controller = new AbortController();
+  controller.abort();
+  const result = await computeLoopPlan(
+    { ...loopInput(bs), waypointSortMode: 'flight-time', signal: controller.signal },
+    async () => assert.fail('aborted loop should not estimate'),
+    async () => ({
+      ok: true,
+      order: ['A', 'B'],
+      totalHours: 3,
+      hours: {},
+    }),
+  );
+  assert.equal(result.ok, false);
+  assert.match(result.reasons.join(' '), /取消/);
+});
+
+await check(
   'loop rejects a one-day load that exceeds free cargo capacity before estimation',
   async () => {
     const result = await computeLoopPlan(
@@ -4740,6 +4849,8 @@ await check(
   'single-trip flight-time sort refines candidate order using actual loaded estimates',
   async () => {
     const group = bases();
+    const basesRef = ref(group);
+    const maxDays = ref(undefined);
     estimation.matrixResult = () => ({
       ok: true,
       order: ['A', 'B'],
@@ -4776,10 +4887,28 @@ await check(
     const state = scope.run(() =>
       useChainPlanning({
         ships: () => [ship('S1')],
-        bases: () => group,
+        bases: () => basesRef.value,
         waypointSortMode: () => 'flight-time',
+        maxSupplyDays: () => maxDays.value,
       }),
     );
+    const waitForReady = async (beforeCalls, label) => {
+      for (
+        let i = 0;
+        i < 40 &&
+        (estimation.matrixCalls.length === beforeCalls ||
+          state.flightTimeOrderStatus.value !== 'ready');
+        i++
+      ) {
+        await nextTick();
+        await new Promise(resolve => setImmediate(resolve));
+      }
+      assert.ok(
+        estimation.matrixCalls.length > beforeCalls,
+        `${label} should invalidate the cached flight-time order`,
+      );
+      assert.equal(state.flightTimeOrderStatus.value, 'ready');
+    };
     for (let i = 0; i < 20 && state.flightTimeOrderStatus.value !== 'ready'; i++) {
       await nextTick();
       await new Promise(resolve => setImmediate(resolve));
@@ -4798,6 +4927,16 @@ await check(
       estimation.calls.some(call => call.autoGateway === true),
       true,
     );
+
+    const stockCalls = estimation.matrixCalls.length;
+    fixture.burns.A.burn.RAT.inventory = 5;
+    basesRef.value = [...group];
+    await waitForReady(stockCalls, 'base inventory change');
+
+    const daysCalls = estimation.matrixCalls.length;
+    maxDays.value = 5;
+    await waitForReady(daysCalls, 'max supply days change');
+
     scope.stop();
   },
 );

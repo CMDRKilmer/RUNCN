@@ -28,7 +28,9 @@ import { routesStore } from '@src/infrastructure/fio/routes';
 import { fixed0 } from '@src/utils/format';
 import { gameNow, orbitVersion } from '@src/infrastructure/fio/orbit';
 import { comparePlanets } from '@src/core/game-lookups';
-import { collectSupplyChainEdges } from './chain-data';
+import { getBaseProducts } from '@src/core/base-products';
+import { getBaseStorageAnalysis } from '@src/core/storage-analysis';
+import { collectSupplyChainEdges, effectiveBurn } from './chain-data';
 import { flightTimeOrderCandidates, topologicalOrder } from './chain-waypoint-order';
 
 type FlightOrderSelection = {
@@ -117,6 +119,7 @@ export function useChainPlanning(input: {
     const edgeDigest = flightTimeSupplyEdges.value.map(e => `${e.from}>${e.to}`).sort();
     const shipDigest = selectedShips.value.map(ship => {
       const cap = shipChainCapacity(ship);
+      const stock = shipWarehouseStock(ship);
       return [
         ship.ship.id,
         shipOriginNaturalId(ship),
@@ -124,26 +127,47 @@ export function useChainPlanning(input: {
         Math.round((ship.ship.condition ?? 0) * 1000),
         cap?.freeWeight ?? null,
         cap?.freeVolume ?? null,
+        stock === undefined ? null : Object.entries(stock).sort(([a], [b]) => a.localeCompare(b)),
       ];
     });
     const baseDigest = [...selectedBases.value]
       .sort((a, b) => a.naturalId.localeCompare(b.naturalId))
-      .map(base => [
-        base.naturalId,
-        base.config.days,
-        base.config.cxBuy,
-        base.config.resupply,
-        base.config.repair,
-        base.config.repAdvance,
-        base.config.consumablesOnly,
-        base.config.includeConsumables,
-      ]);
+      .map(base => {
+        const burn = effectiveBurn(base.siteId);
+        const burnDigest =
+          burn === undefined
+            ? null
+            : Object.entries(burn)
+                .sort(([a], [b]) => a.localeCompare(b))
+                .map(([ticker, value]) => [
+                  ticker,
+                  value.input,
+                  value.output,
+                  value.workforce,
+                  value.inventory,
+                  value.daysLeft,
+                ]);
+        return [
+          base.naturalId,
+          base.config.days,
+          base.config.cxBuy,
+          base.config.resupply,
+          base.config.repair,
+          base.config.repAdvance,
+          base.config.consumablesOnly,
+          base.config.includeConsumables,
+          burnDigest,
+          [...(getBaseProducts(base.siteId) ?? [])].sort(),
+          getBaseStorageAnalysis(base.site)?.daysUntilFull ?? null,
+        ];
+      });
     return JSON.stringify([
       primary.ship.id,
       primary.ship.blueprintNaturalId,
       bpReady ? 1 : 0,
       Math.round(primary.ship.condition * 1000),
       planOrigin.value,
+      input.maxSupplyDays?.() ?? null,
       shipDigest,
       baseDigest,
       edgeDigest,
@@ -402,6 +426,7 @@ export function useChainPlanning(input: {
     seedHours: Record<string, Record<string, number>>,
     signal: AbortSignal,
     token: number,
+    currentBest?: { maxHours: number; sumHours: number },
   ): Promise<{ maxHours: number; sumHours: number } | undefined> {
     if (signal.aborted || token !== flightTimeOrderToken) {
       return undefined;
@@ -420,7 +445,7 @@ export function useChainPlanning(input: {
     }
     const parts = splitForCapacity(plan, fitted.bases);
     const activeParts = parts.filter(part => part.plan.stops.length > 0);
-    if (activeParts.length === 0 || !activeParts.every(part => fitsChainPlan(part.plan))) {
+    if (activeParts.length === 0 || !parts.every(part => fitsChainPlan(part.plan))) {
       return undefined;
     }
     let maxHours = 0;
@@ -442,6 +467,8 @@ export function useChainPlanning(input: {
           legLoadWeight(part.plan, index + 1, legCount),
         ),
         autoGateway: true,
+        signal,
+        ...(currentBest === undefined ? {} : { abortAfterHours: currentBest.maxHours }),
       });
       if (
         signal.aborted ||
@@ -454,6 +481,17 @@ export function useChainPlanning(input: {
       }
       maxHours = Math.max(maxHours, est.totalHours);
       sumHours += est.totalHours;
+      if (currentBest !== undefined) {
+        if (maxHours > currentBest.maxHours + 1e-9) {
+          return undefined;
+        }
+        if (
+          Math.abs(maxHours - currentBest.maxHours) <= 1e-9 &&
+          sumHours >= currentBest.sumHours - 1e-9
+        ) {
+          return undefined;
+        }
+      }
     }
     return { maxHours, sumHours };
   }
@@ -472,7 +510,7 @@ export function useChainPlanning(input: {
     const distanceOrder =
       fitChainRoute(undefined, undefined, 'distance')?.plan?.stops.map(stop => stop.naturalId) ??
       chainOrder;
-    const candidates = flightTimeOrderCandidates(allIds, seed.order, distanceOrder, 12, [
+    const candidates = flightTimeOrderCandidates(allIds, seed.order, distanceOrder, 8, [
       chainOrder,
     ]);
     let best: { order: string[]; maxHours: number; sumHours: number } | undefined;
@@ -482,7 +520,7 @@ export function useChainPlanning(input: {
       }
       let score: { maxHours: number; sumHours: number } | undefined;
       try {
-        score = await scoreFlightOrder(order, seed.hours, signal, token);
+        score = await scoreFlightOrder(order, seed.hours, signal, token, best);
       } catch (e) {
         console.warn('[XIT/FLEET] flight-time candidate estimate failed', e);
         score = undefined;

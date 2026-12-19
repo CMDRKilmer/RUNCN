@@ -190,6 +190,25 @@ await check('单段：时长来自公式模型，到达时刻 = 出发 + 时长'
   );
 });
 
+await check('取消信号：已取消时不再加载或估算', async failures => {
+  useFixture();
+  const controller = new AbortController();
+  controller.abort();
+  const est = await estimateChainFlightTimes({
+    ship,
+    origin: 'A',
+    stops,
+    signal: controller.signal,
+  });
+  expect(failures, 'ok=false', est.ok === false, `actual=${JSON.stringify(est)}`);
+  expect(
+    failures,
+    '未加载输入',
+    stub.state.loads.length === 0,
+    `actual=${stub.state.loads.length}`,
+  );
+});
+
 await check('逐段 SF 预计油耗与每轮燃料对账', async failures => {
   useFixture({ stlRemaining: 3000 });
   const est = await estimateChainFlightTimes({
