@@ -496,6 +496,9 @@ await check('原生循环：网关、逐段档位、时长和备货油量使用�
     legPayloads: [row.request.payload, row.request.payload + 10],
   };
   assert.equal((await estimateChainFlightTimes(route)).ok, false, 'needs gateway data');
+  const auto = await estimateChainFlightTimes({ ...route, autoGateway: true });
+  assert.equal(auto.ok, true, JSON.stringify(auto.legs));
+  assert.equal(auto.totalHours > 0, true);
   const loop = await estimateChainFlightTimes({ ...route, nativeRoute: true });
   assert.equal(loop.ok, true, JSON.stringify(loop.legs));
   assert.equal(loop.legs[1].departAtMs, loop.legs[0].arriveAtMs);

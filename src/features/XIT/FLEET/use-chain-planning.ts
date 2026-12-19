@@ -29,6 +29,13 @@ import { fixed0 } from '@src/utils/format';
 import { gameNow, orbitVersion } from '@src/infrastructure/fio/orbit';
 import { comparePlanets } from '@src/core/game-lookups';
 import { collectSupplyChainEdges } from './chain-data';
+import { flightTimeOrderCandidates, topologicalOrder } from './chain-waypoint-order';
+
+type FlightOrderSelection = {
+  key: string;
+  order: string[];
+  hours: Record<string, Record<string, number>>;
+};
 
 function fitsChainPlan(plan: ChainPlan) {
   return !plan.overCapacity && plan.hasUnmetChainDemand !== true;
@@ -80,9 +87,7 @@ export function useChainPlanning(input: {
   );
 
   // ── 按飞行时间排序的最优路径（时变动态轨道，异步） ───────────────
-  const flightTimeOrder = ref<
-    { key: string; order: string[]; hours: Record<string, Record<string, number>> } | undefined
-  >(undefined);
+  const flightTimeOrder = ref<FlightOrderSelection | undefined>(undefined);
   const flightTimeOrderStatus = ref<'idle' | 'computing' | 'ready' | 'error'>('idle');
   const flightTimeOrderError = ref<string | undefined>(undefined);
 
@@ -110,13 +115,37 @@ export function useChainPlanning(input: {
     const primary = selectedShips.value[0]!;
     const bpReady = blueprintsStore.getByNaturalId(primary.ship.blueprintNaturalId) !== undefined;
     const edgeDigest = flightTimeSupplyEdges.value.map(e => `${e.from}>${e.to}`).sort();
+    const shipDigest = selectedShips.value.map(ship => {
+      const cap = shipChainCapacity(ship);
+      return [
+        ship.ship.id,
+        shipOriginNaturalId(ship),
+        ship.ship.blueprintNaturalId,
+        Math.round((ship.ship.condition ?? 0) * 1000),
+        cap?.freeWeight ?? null,
+        cap?.freeVolume ?? null,
+      ];
+    });
+    const baseDigest = [...selectedBases.value]
+      .sort((a, b) => a.naturalId.localeCompare(b.naturalId))
+      .map(base => [
+        base.naturalId,
+        base.config.days,
+        base.config.cxBuy,
+        base.config.resupply,
+        base.config.repair,
+        base.config.repAdvance,
+        base.config.consumablesOnly,
+        base.config.includeConsumables,
+      ]);
     return JSON.stringify([
       primary.ship.id,
       primary.ship.blueprintNaturalId,
       bpReady ? 1 : 0,
       Math.round(primary.ship.condition * 1000),
       planOrigin.value,
-      [...selectedBases.value.map(b => b.naturalId)].sort(),
+      shipDigest,
+      baseDigest,
       edgeDigest,
       flightTimeGraphVersion.value,
     ]);
@@ -165,7 +194,12 @@ export function useChainPlanning(input: {
           return;
         }
         if (res.ok && res.order.length === stops.length) {
-          flightTimeOrder.value = { key, order: res.order, hours: res.hours };
+          const seed = { key, order: res.order, hours: res.hours };
+          const refined = await refineFlightTimeOrder(key, seed, controller.signal, token);
+          if (token !== flightTimeOrderToken || controller.signal.aborted) {
+            return;
+          }
+          flightTimeOrder.value = refined;
           flightTimeOrderStatus.value = 'ready';
           flightTimeOrderError.value = undefined;
         } else {
@@ -297,7 +331,11 @@ export function useChainPlanning(input: {
 
   // 规划环线（可选传入各站预计到达小时数）：取货量按到达时预计库存计算——
   // 飞行期间基地继续生产，到港时实际可提取量 = 当前库存 + 日均净变化 × 到达前小时数。
-  function fitChainRoute(arrivalHours?: Map<string, number>) {
+  function fitChainRoute(
+    arrivalHours?: Map<string, number>,
+    orderOverride?: FlightOrderSelection,
+    sortModeOverride?: ChainWaypointSortMode,
+  ) {
     const bases = selectedBases.value;
     const ships = selectedShips.value;
     if (bases.length === 0 || ships.length === 0) {
@@ -307,15 +345,19 @@ export function useChainPlanning(input: {
     if (!capacity) {
       return undefined;
     }
+    const sortMode = sortModeOverride ?? input.waypointSortMode?.();
     const matchedFlightOrder =
-      flightTimeOrderKey.value !== '' && flightTimeOrder.value?.key === flightTimeOrderKey.value
+      orderOverride ??
+      (sortMode === 'flight-time' &&
+      flightTimeOrderKey.value !== '' &&
+      flightTimeOrder.value?.key === flightTimeOrderKey.value
         ? flightTimeOrder.value
-        : undefined;
+        : undefined);
     const route = {
       originNaturalId: planOrigin.value,
       capacity,
       manualBaseOrder: input.manualBaseOrder?.(),
-      waypointSortMode: input.waypointSortMode?.(),
+      waypointSortMode: sortMode,
       flightTimeOrder: matchedFlightOrder?.order,
       flightTimeCosts: matchedFlightOrder?.hours,
       // The combined plan preserves stops supplied by any origin; subplans check actual stock.
@@ -353,6 +395,113 @@ export function useChainPlanning(input: {
       );
     });
     return { ...planAt(days), fittedDays: days };
+  }
+
+  async function scoreFlightOrder(
+    order: string[],
+    seedHours: Record<string, Record<string, number>>,
+    signal: AbortSignal,
+    token: number,
+  ): Promise<{ maxHours: number; sumHours: number } | undefined> {
+    if (signal.aborted || token !== flightTimeOrderToken) {
+      return undefined;
+    }
+    const fitted = fitChainRoute(undefined, {
+      key: flightTimeOrderKey.value,
+      order,
+      hours: seedHours,
+    });
+    if (fitted === undefined) {
+      return undefined;
+    }
+    const plan = fitted.plan;
+    if (plan === undefined || plan.stops.length === 0 || !fitsChainPlan(plan)) {
+      return undefined;
+    }
+    const parts = splitForCapacity(plan, fitted.bases);
+    const activeParts = parts.filter(part => part.plan.stops.length > 0);
+    if (activeParts.length === 0 || !activeParts.every(part => fitsChainPlan(part.plan))) {
+      return undefined;
+    }
+    let maxHours = 0;
+    let sumHours = 0;
+    for (const part of activeParts) {
+      if (signal.aborted || token !== flightTimeOrderToken) {
+        return undefined;
+      }
+      const stops = part.plan.stops.map(stop => ({
+        naturalId: stop.naturalId,
+        planetName: stop.planetName,
+      }));
+      const legCount = stops.length + 1;
+      const est = await estimateChainFlightTimes({
+        ship: part.ship.ship,
+        origin: part.plan.originNaturalId,
+        stops,
+        legPayloads: Array.from({ length: legCount }, (_, index) =>
+          legLoadWeight(part.plan, index + 1, legCount),
+        ),
+        autoGateway: true,
+      });
+      if (
+        signal.aborted ||
+        token !== flightTimeOrderToken ||
+        !est.ok ||
+        !Number.isFinite(est.totalHours) ||
+        est.totalHours <= 0
+      ) {
+        return undefined;
+      }
+      maxHours = Math.max(maxHours, est.totalHours);
+      sumHours += est.totalHours;
+    }
+    return { maxHours, sumHours };
+  }
+
+  async function refineFlightTimeOrder(
+    key: string,
+    seed: FlightOrderSelection,
+    signal: AbortSignal,
+    token: number,
+  ): Promise<FlightOrderSelection> {
+    if (!flightTimeOrderActive.value) {
+      return seed;
+    }
+    const allIds = selectedBases.value.map(base => base.naturalId);
+    const chainOrder = topologicalOrder(allIds, flightTimeSupplyEdges.value, comparePlanets).order;
+    const distanceOrder =
+      fitChainRoute(undefined, undefined, 'distance')?.plan?.stops.map(stop => stop.naturalId) ??
+      chainOrder;
+    const candidates = flightTimeOrderCandidates(allIds, seed.order, distanceOrder, 12, [
+      chainOrder,
+    ]);
+    let best: { order: string[]; maxHours: number; sumHours: number } | undefined;
+    for (const order of candidates) {
+      if (signal.aborted || token !== flightTimeOrderToken) {
+        return seed;
+      }
+      let score: { maxHours: number; sumHours: number } | undefined;
+      try {
+        score = await scoreFlightOrder(order, seed.hours, signal, token);
+      } catch (e) {
+        console.warn('[XIT/FLEET] flight-time candidate estimate failed', e);
+        score = undefined;
+      }
+      if (score === undefined) {
+        continue;
+      }
+      if (
+        best === undefined ||
+        score.maxHours < best.maxHours - 1e-9 ||
+        (Math.abs(score.maxHours - best.maxHours) <= 1e-9 && score.sumHours < best.sumHours - 1e-9)
+      ) {
+        best = { order, ...score };
+      }
+    }
+    if (best === undefined) {
+      return seed;
+    }
+    return { key, order: best.order, hours: seed.hours };
   }
 
   // 基础规划（未含到达时刻产出）：决定站点顺序，供飞行预估与「站→船」映射。
@@ -411,6 +560,7 @@ export function useChainPlanning(input: {
         stops,
         startAtMs,
         includeEndpointHours: true,
+        autoGateway: true,
       });
       if (timingCache?.key !== key) {
         break;
@@ -783,7 +933,7 @@ export function useChainPlanning(input: {
         const estimates = new Map<string, ChainFlightEstimate>(flightEstimates.value);
         try {
           for (const [shipId, info] of entries) {
-            const est = await estimateChainFlightTimes(info);
+            const est = await estimateChainFlightTimes({ ...info, autoGateway: true });
             if (token !== flightTimeToken) {
               return; // 计划已变化，丢弃过期结果。
             }

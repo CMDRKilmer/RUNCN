@@ -4649,42 +4649,41 @@ await check(
       },
       async input => {
         estimateCallCount++;
-        assert.deepEqual(
-          input.stops.map(s => s.naturalId),
-          ['B', 'A'],
-        );
+        const order = input.stops.map(s => s.naturalId);
+        const fasterOrder = order.join(',') === 'B,A';
+        const legHours = fasterOrder ? 10 : 11;
         return {
           ok: true,
           shipRegistration: 'S1',
-          totalHours: estimateCallCount === 1 ? 30 : 30,
+          totalHours: legHours * 3,
           legs: [
             {
               from: 'CX',
-              to: 'B',
+              to: order[0],
               ok: true,
-              hours: 10,
+              hours: legHours,
               departAtMs: 0,
-              arriveAtMs: 10,
+              arriveAtMs: legHours,
               stlUsed: 5,
               ftlUsed: 0,
             },
             {
-              from: 'B',
-              to: 'A',
+              from: order[0],
+              to: order[1],
               ok: true,
-              hours: 10,
-              departAtMs: 10,
-              arriveAtMs: 20,
+              hours: legHours,
+              departAtMs: legHours,
+              arriveAtMs: legHours * 2,
               stlUsed: 5,
               ftlUsed: 0,
             },
             {
-              from: 'A',
+              from: order[1],
               to: 'CX',
               ok: true,
-              hours: 10,
-              departAtMs: 20,
-              arriveAtMs: 30,
+              hours: legHours,
+              departAtMs: legHours * 2,
+              arriveAtMs: legHours * 3,
               stlUsed: 5,
               ftlUsed: 0,
             },
@@ -4708,7 +4707,7 @@ await check(
     );
     assert.equal(loopRes.ok, true);
     assert.equal(matrixCallCount, 1);
-    assert.equal(estimateCallCount, 2);
+    assert.equal(estimateCallCount, 3);
     assert.deepEqual(
       loopRes.plan.stops.map(s => s.naturalId),
       ['B', 'A'],
@@ -4733,6 +4732,72 @@ await check(
       true,
     );
 
+    scope.stop();
+  },
+);
+
+await check(
+  'single-trip flight-time sort refines candidate order using actual loaded estimates',
+  async () => {
+    const group = bases();
+    estimation.matrixResult = () => ({
+      ok: true,
+      order: ['A', 'B'],
+      totalHours: 3,
+      hours: {
+        CX: { A: 1, B: 2 },
+        A: { CX: 1, B: 2 },
+        B: { CX: 1, A: 2 },
+      },
+    });
+    estimation.result = input => {
+      const order = input.stops.map(stop => stop.naturalId);
+      const faster = order.join(',') === 'B,A';
+      const legHours = faster ? 1 : 2;
+      const legs = [input.origin, ...order, input.origin].slice(1).map((to, index, list) => {
+        const from = index === 0 ? input.origin : list[index - 1];
+        return {
+          from,
+          to,
+          ok: true,
+          hours: legHours,
+          departAtMs: 1_000_000 + index * legHours * 3600000,
+          arriveAtMs: 1_000_000 + (index + 1) * legHours * 3600000,
+        };
+      });
+      return {
+        ok: true,
+        shipRegistration: 'S1',
+        totalHours: legHours * 3,
+        legs,
+      };
+    };
+    const scope = effectScope();
+    const state = scope.run(() =>
+      useChainPlanning({
+        ships: () => [ship('S1')],
+        bases: () => group,
+        waypointSortMode: () => 'flight-time',
+      }),
+    );
+    for (let i = 0; i < 20 && state.flightTimeOrderStatus.value !== 'ready'; i++) {
+      await nextTick();
+      await new Promise(resolve => setImmediate(resolve));
+    }
+    for (let i = 0; i < 20 && !state.flightEstimates.value.has('S1'); i++) {
+      await nextTick();
+      await new Promise(resolve => setImmediate(resolve));
+    }
+    assert.equal(state.flightTimeOrderStatus.value, 'ready');
+    assert.deepEqual(
+      state.shipPlans.value[0].plan.stops.map(stop => stop.naturalId),
+      ['B', 'A'],
+    );
+    assert.equal(state.flightEstimates.value.get('S1').totalHours, 3);
+    assert.equal(
+      estimation.calls.some(call => call.autoGateway === true),
+      true,
+    );
     scope.stop();
   },
 );

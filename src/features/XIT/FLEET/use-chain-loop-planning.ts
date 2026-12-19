@@ -19,7 +19,12 @@ import {
   MIN_LOOP_SUPPLY_DAYS,
 } from './native-route-loop';
 import { shipChainCapacity, shipOriginNaturalId } from './chain-allocation';
-import { orderWaypointsByDistance, orderWaypointsByFlightTime } from './chain-waypoint-order';
+import {
+  flightTimeOrderCandidates,
+  orderWaypointsByDistance,
+  orderWaypointsByFlightTime,
+  topologicalOrder,
+} from './chain-waypoint-order';
 import type {
   ChainPlannerBase,
   ChainPlan,
@@ -164,6 +169,7 @@ export async function computeLoopPlan(
     const cargoSnapshot = {
       ...snapshot,
       bases: snapshot.bases.map(base => ({ ...base, days, bill: loopBurnBill(base.burn, days) })),
+      flightTimeOrder,
     };
     let plan = computeChainPlan(cargoSnapshot, fixed0);
     if (plan === undefined) {
@@ -332,14 +338,97 @@ export async function computeLoopPlan(
     }
     const nextDays = loopSupplyDays(est.totalHours);
     if (nextDays === days) {
-      const reasons = validateLoopTransfers(plan, cargoSnapshot);
+      let bestPlan = plan;
+      let bestEstimate = est;
+      let bestOrder = [
+        ...plan.stops.map(stop => stop.naturalId),
+        ...input.bases
+          .map(base => base.naturalId)
+          .filter(id => !plan.stops.some(stop => stop.naturalId === id)),
+      ];
+      if (
+        !input.manualBaseOrder &&
+        input.waypointSortMode === 'flight-time' &&
+        plan.stops.length > 1
+      ) {
+        const allIds = input.bases.map(base => base.naturalId);
+        const distanceOrder = orderWaypointsByDistance({
+          ids: allIds,
+          originNaturalId: snapshot.originNaturalId,
+          originSystem: snapshot.originSystem,
+          baseSystems: snapshot.baseSystems ?? {},
+          routeCosts: snapshot.routeCosts ?? {},
+          bodyPositions: snapshot.bodyPositions,
+          edges: [],
+          comparePlanets: (a, b) => snapshot.planetRanks[a]! - snapshot.planetRanks[b]!,
+        });
+        const chainOrder = topologicalOrder(
+          allIds,
+          collectSupplyChainEdges(input.bases, true),
+          comparePlanets,
+        ).order;
+        const candidates = flightTimeOrderCandidates(allIds, bestOrder, distanceOrder, 12, [
+          chainOrder,
+        ]);
+        for (const candidateOrder of candidates) {
+          if (candidateOrder.every((id, index) => id === bestOrder[index])) {
+            continue;
+          }
+          const candidatePlan = computeChainPlan(
+            { ...cargoSnapshot, flightTimeOrder: candidateOrder },
+            fixed0,
+          );
+          if (
+            candidatePlan === undefined ||
+            candidatePlan.overCapacity ||
+            candidatePlan.stops.length === 0 ||
+            validateLoopTransfers(candidatePlan, cargoSnapshot).length > 0
+          ) {
+            continue;
+          }
+          const candidateStops = candidatePlan.stops.map(({ naturalId, planetName }) => ({
+            naturalId,
+            planetName,
+          }));
+          const candidateLegCount = candidateStops.length + 1;
+          const candidateEstimate = await estimate({
+            ship,
+            origin: input.origin,
+            stops: candidateStops,
+            legPayloads: Array.from({ length: candidateLegCount }, (_, index) =>
+              legLoadWeight(candidatePlan, index + 1, candidateLegCount),
+            ),
+            startAtMs,
+            refuelAtOrigin: true,
+            nativeRoute: true,
+          });
+          if (
+            candidateEstimate.ok &&
+            Number.isFinite(candidateEstimate.totalHours) &&
+            candidateEstimate.totalHours > 0 &&
+            candidateEstimate.totalHours < bestEstimate.totalHours
+          ) {
+            bestPlan = candidatePlan;
+            bestEstimate = candidateEstimate;
+            bestOrder = candidateOrder;
+          }
+        }
+      }
+      const bestDays = loopSupplyDays(bestEstimate.totalHours);
+      if (bestDays !== days) {
+        previousTiming = { supplyDays: days, flightHours: bestEstimate.totalHours };
+        days = bestDays;
+        flightTimeOrder = bestOrder;
+        continue;
+      }
+      const reasons = validateLoopTransfers(bestPlan, cargoSnapshot);
       return {
         ok: reasons.length === 0,
         reasons,
-        plan,
+        plan: bestPlan,
         supplyDays: days,
-        cycleHours: est.totalHours,
-        estimate: est,
+        cycleHours: bestEstimate.totalHours,
+        estimate: bestEstimate,
       };
     }
     previousTiming = { supplyDays: days, flightHours: est.totalHours };

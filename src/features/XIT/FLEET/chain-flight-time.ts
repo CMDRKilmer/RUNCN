@@ -90,6 +90,8 @@ export interface ChainFlightTimeInput {
   timeValue?: number;
   // 是否走网关航线（缺省 false：环线实际用自然航线飞行）。
   useGateway?: boolean;
+  // 单趟规划按航段自动比较启用/不启用网关，取更短耗时的方案。
+  autoGateway?: boolean;
   nativeRoute?: boolean;
 }
 
@@ -136,7 +138,10 @@ export async function estimateChainFlightTimes(
     ftl: input.ftlPrice ?? 0,
     time: input.timeValue ?? 0,
   };
-  const useGateway = input.nativeRoute === true || input.useGateway === true;
+  const forcedGateway = input.nativeRoute === true || input.useGateway === true;
+  const autoGateway =
+    input.nativeRoute !== true && input.useGateway === undefined && input.autoGateway === true;
+  const loadGateways = forcedGateway || autoGateway;
 
   const nameOf = new Map<string, string>();
   nameOf.set(origin.toUpperCase(), origin);
@@ -153,7 +158,7 @@ export async function estimateChainFlightTimes(
     try {
       preloadedBatch = await loadFormulaBatchInputs(
         [origin, ...stops.map(s => s.naturalId)],
-        useGateway,
+        loadGateways,
       );
     } catch {
       preloadedBatch = undefined;
@@ -195,19 +200,36 @@ export async function estimateChainFlightTimes(
       !preloadedBatch.errors.has(toKey) &&
       preloadedBatch.endpoints.has(fromKey) &&
       preloadedBatch.endpoints.has(toKey);
-    const plan = await planFormulaFlight({
-      ship,
-      from,
-      to,
-      useGateway,
-      atMs: departAtMs,
-      prices,
-      selection: input.nativeRoute ? 'value' : 'balance',
-      ...(batchHasBoth ? { preloadedBatch } : {}),
-      ...(payload === undefined ? {} : { payload }),
-      ...(fuel.stl === undefined ? {} : { stlFuel: fuel.stl }),
-      ...(fuel.ftl === undefined ? {} : { ftlFuel: fuel.ftl }),
-    });
+    const planFor = (useGateway: boolean) =>
+      planFormulaFlight({
+        ship,
+        from,
+        to,
+        useGateway,
+        atMs: departAtMs,
+        prices,
+        selection: input.nativeRoute ? 'value' : 'balance',
+        ...(batchHasBoth ? { preloadedBatch } : {}),
+        ...(payload === undefined ? {} : { payload }),
+        ...(fuel.stl === undefined ? {} : { stlFuel: fuel.stl }),
+        ...(fuel.ftl === undefined ? {} : { ftlFuel: fuel.ftl }),
+      });
+    let plan: Awaited<ReturnType<typeof planFormulaFlight>>;
+    if (autoGateway) {
+      const gwPlan = await planFor(true);
+      const natPlan = await planFor(false);
+      const gwOk = gwPlan.ok && isValidHours(gwPlan.best?.totalHours);
+      const natOk = natPlan.ok && isValidHours(natPlan.best?.totalHours);
+      if (gwOk && natOk) {
+        plan = gwPlan.best!.totalHours < natPlan.best!.totalHours ? gwPlan : natPlan;
+      } else if (gwOk) {
+        plan = gwPlan;
+      } else {
+        plan = natPlan;
+      }
+    } else {
+      plan = await planFor(forcedGateway);
+    }
     if (!plan.ok || plan.best === undefined) {
       const items = plan.inputIncomplete ?? [];
       leg.missingInputs = items.length > 0 ? items : undefined;
@@ -261,7 +283,7 @@ export async function estimateChainFlightTimes(
           ship,
           naturalIds: [origin, ...stops.map(s => s.naturalId)],
           selection: input.nativeRoute ? 'value' : 'balance',
-          useGateway,
+          ...(autoGateway ? {} : { useGateway: forcedGateway }),
           preloadedBatch,
           ...(initialFuel.stl === undefined ? {} : { stlFuel: initialFuel.stl }),
           ...(initialFuel.ftl === undefined ? {} : { ftlFuel: initialFuel.ftl }),
