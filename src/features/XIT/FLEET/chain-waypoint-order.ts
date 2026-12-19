@@ -654,6 +654,59 @@ export function orderWaypointsByFlightTime(input: FlightTimeOrderInput): string[
   return tour.map(idx => orderedIds[idx]!);
 }
 
+export function flightTimeOrderCandidates(
+  ids: readonly string[],
+  preferredOrder: readonly string[],
+  fallbackOrder: readonly string[],
+  limit = 12,
+  extraOrders: readonly (readonly string[])[] = [],
+): string[][] {
+  const allowed = new Set(ids);
+  const normalize = (order: readonly string[]) => {
+    const seen = new Set<string>();
+    const result = order.filter(id => {
+      if (!allowed.has(id) || seen.has(id)) {
+        return false;
+      }
+      seen.add(id);
+      return true;
+    });
+    result.push(...ids.filter(id => !seen.has(id)));
+    return result;
+  };
+  const candidates: string[][] = [];
+  const seen = new Set<string>();
+  const add = (order: readonly string[]) => {
+    if (candidates.length >= limit) {
+      return;
+    }
+    const normalized = normalize(order);
+    const key = normalized.join('\u0000');
+    if (!seen.has(key)) {
+      candidates.push(normalized);
+      seen.add(key);
+    }
+  };
+
+  const preferred = normalize(preferredOrder);
+  const seeds = [fallbackOrder, ...extraOrders].map(normalize);
+  add(preferred);
+  add([...preferred].reverse());
+  for (const seed of seeds) {
+    add(seed);
+    add([...seed].reverse());
+  }
+  for (let i = 0; i < preferred.length - 1 && candidates.length < limit; i++) {
+    const swapped = [...preferred];
+    [swapped[i], swapped[i + 1]] = [swapped[i + 1]!, swapped[i]!];
+    add(swapped);
+  }
+  for (let i = 1; i < preferred.length && candidates.length < limit; i++) {
+    add([...preferred.slice(i), ...preferred.slice(0, i)]);
+  }
+  return candidates;
+}
+
 interface TdTourEval {
   order: number[];
   unreachable: number;

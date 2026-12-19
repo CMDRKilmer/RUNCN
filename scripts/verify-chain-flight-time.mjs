@@ -190,6 +190,25 @@ await check('单段：时长来自公式模型，到达时刻 = 出发 + 时长'
   );
 });
 
+await check('取消信号：已取消时不再加载或估算', async failures => {
+  useFixture();
+  const controller = new AbortController();
+  controller.abort();
+  const est = await estimateChainFlightTimes({
+    ship,
+    origin: 'A',
+    stops,
+    signal: controller.signal,
+  });
+  expect(failures, 'ok=false', est.ok === false, `actual=${JSON.stringify(est)}`);
+  expect(
+    failures,
+    '未加载输入',
+    stub.state.loads.length === 0,
+    `actual=${stub.state.loads.length}`,
+  );
+});
+
 await check('逐段 SF 预计油耗与每轮燃料对账', async failures => {
   useFixture({ stlRemaining: 3000 });
   const est = await estimateChainFlightTimes({
@@ -496,6 +515,72 @@ await check('原生循环：网关、逐段档位、时长和备货油量使用�
     legPayloads: [row.request.payload, row.request.payload + 10],
   };
   assert.equal((await estimateChainFlightTimes(route)).ok, false, 'needs gateway data');
+  const auto = await estimateChainFlightTimes({ ...route, autoGateway: true });
+  assert.equal(auto.ok, true, JSON.stringify(auto.legs));
+  assert.equal(auto.totalHours > 0, true);
+  const fastAuto = await createFastFormulaHoursEvaluator({
+    ship: gatewayShip,
+    naturalIds: [origin, destination],
+    payload: row.request.payload,
+    selection: 'value',
+    stlFuel: row.request.stlFuel,
+    ftlFuel: 0,
+  });
+  const autoLeg = fastAuto.ok
+    ? fastAuto.evaluateShortestLeg(origin, destination, row.gameTimeMs)
+    : { ok: false };
+  assert.equal(
+    fastAuto.ok && autoLeg.ok && autoLeg.hours > 0,
+    true,
+    'endpoint evaluator auto-compares gateway and natural routes',
+  );
+  const fastNat = await createFastFormulaHoursEvaluator({
+    ship: gatewayShip,
+    naturalIds: [origin, destination],
+    payload: row.request.payload,
+    selection: 'value',
+    stlFuel: row.request.stlFuel,
+    ftlFuel: 0,
+    useGateway: false,
+  });
+  const natLeg = fastNat.ok
+    ? fastNat.evaluateShortestLeg(origin, destination, row.gameTimeMs)
+    : { ok: false };
+  assert.equal(natLeg.ok, false, 'natural-only endpoint evaluator should fail with zero FTL fuel');
+  const balanceBase = {
+    ship: gatewayShip,
+    naturalIds: [origin, destination],
+    payload: row.request.payload,
+    selection: 'balance',
+    stlFuel: row.request.stlFuel,
+    ftlFuel: 0,
+  };
+  const fastGwBalance = await createFastFormulaHoursEvaluator({
+    ...balanceBase,
+    useGateway: true,
+  });
+  const fastAutoBalance = await createFastFormulaHoursEvaluator(balanceBase);
+  const gwBalanceLeg = fastGwBalance.ok
+    ? fastGwBalance.evaluateShortestLeg(origin, destination, row.gameTimeMs)
+    : { ok: false };
+  const autoBalanceLeg = fastAutoBalance.ok
+    ? fastAutoBalance.evaluateShortestLeg(origin, destination, row.gameTimeMs)
+    : { ok: false };
+  assert.equal(
+    gwBalanceLeg.ok && autoBalanceLeg.ok && autoBalanceLeg.hours === gwBalanceLeg.hours,
+    true,
+    'auto balance evaluation should prefer the feasible gateway plan',
+  );
+  for (const offsetHours of [6, 12, 24, 48]) {
+    const laterAt = row.gameTimeMs + offsetHours * 3600000;
+    const gwLater = fastGwBalance.evaluateShortestLeg(origin, destination, laterAt);
+    const autoLater = fastAutoBalance.evaluateShortestLeg(origin, destination, laterAt);
+    assert.equal(
+      gwLater.ok && autoLater.ok && autoLater.hours === gwLater.hours,
+      true,
+      `auto balance evaluation should match gateway at +${offsetHours}h`,
+    );
+  }
   const loop = await estimateChainFlightTimes({ ...route, nativeRoute: true });
   assert.equal(loop.ok, true, JSON.stringify(loop.legs));
   assert.equal(loop.legs[1].departAtMs, loop.legs[0].arriveAtMs);
@@ -612,6 +697,66 @@ await check('耗时矩阵：自动对比启用/不启用网关取最短时间，
     '缺蓝图早退只调用 1 次',
     missingCalls.length === 1,
     `calls=${JSON.stringify(missingCalls)}`,
+  );
+});
+
+await check('耗时矩阵：单边方案不可行时不采用并保留另一模式错误', async failures => {
+  const baseInput = {
+    ship: { ...ship, id: 'S-FEAS' },
+    origin: 'O',
+    stops: [{ naturalId: 'A' }],
+    startAtMs: 1_000_000,
+  };
+  const gatewayInfeasible = await estimateChainFlightTimeMatrix(baseInput, async req => {
+    if (req.useGateway) {
+      return {
+        ok: true,
+        best: { totalHours: 2, feasible: false },
+        route: [{ gate: { id: 'G1' } }],
+      };
+    }
+    return {
+      ok: false,
+      message: '自然航线缺输入',
+    };
+  });
+  expect(
+    failures,
+    '不可行网关方案不被采用',
+    gatewayInfeasible.ok === false,
+    `actual=${JSON.stringify(gatewayInfeasible)}`,
+  );
+  expect(
+    failures,
+    '保留自然航线错误',
+    (gatewayInfeasible.error ?? '').includes('自然航线缺输入'),
+    `actual=${JSON.stringify(gatewayInfeasible)}`,
+  );
+
+  const naturalInfeasible = await estimateChainFlightTimeMatrix(baseInput, async req => {
+    if (req.useGateway) {
+      return {
+        ok: false,
+        message: '网关航线缺输入',
+      };
+    }
+    return {
+      ok: true,
+      best: { totalHours: 2, feasible: false },
+      route: [{ gate: undefined }],
+    };
+  });
+  expect(
+    failures,
+    '不可行自然方案不被采用',
+    naturalInfeasible.ok === false,
+    `actual=${JSON.stringify(naturalInfeasible)}`,
+  );
+  expect(
+    failures,
+    '保留网关航线错误',
+    (naturalInfeasible.error ?? '').includes('网关航线缺输入'),
+    `actual=${JSON.stringify(naturalInfeasible)}`,
   );
 });
 

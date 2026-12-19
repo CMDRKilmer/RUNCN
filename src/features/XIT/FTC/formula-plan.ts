@@ -386,6 +386,7 @@ export async function createFastFormulaHoursEvaluator(
     minPossibleHours?: number;
     usedGateway: boolean;
     timeDependent: boolean;
+    feasible?: boolean;
     message?: string;
     inputIncomplete?: string[];
   };
@@ -600,6 +601,7 @@ export async function createFastFormulaHoursEvaluator(
         minPossibleHours: res.minPossibleHours,
         usedGateway,
         timeDependent: res.timeDependent,
+        feasible: res.feasible,
       };
       if (!res.timeDependent) {
         modeInvariantCache.set(modeKey, success);
@@ -689,16 +691,28 @@ export async function createFastFormulaHoursEvaluator(
       }
     }
 
-    const bestHours =
-      gwHours !== undefined && natHours !== undefined
-        ? Math.min(gwHours, natHours)
-        : (gwHours ?? natHours);
+    const gwUsable = gwHours !== undefined && gw.feasible !== false;
+    const natUsable = natHours !== undefined && nat?.feasible !== false;
+    let bestHours: number | undefined;
+    if (gwUsable && natUsable) {
+      const gwFeasible = gw.feasible === true;
+      const natFeasible = nat?.feasible === true;
+      bestHours =
+        gwFeasible !== natFeasible
+          ? gwFeasible
+            ? gwHours
+            : natHours
+          : Math.min(gwHours!, natHours!);
+    } else {
+      bestHours = gwUsable ? gwHours : natUsable ? natHours : undefined;
+    }
     if (bestHours !== undefined) {
-      // If time-invariant natural FTL already beats the gateway route's irreducible fixed floor,
-      // gateway can never win at any orbital phase, so cache the pair permanently.
+      // If feasible time-invariant natural FTL already beats the gateway route's irreducible
+      // fixed floor, gateway can never win at any orbital phase, so cache the pair permanently.
       const natStrictlyDominatesGw =
         natHours !== undefined &&
         nat !== undefined &&
+        nat.feasible === true &&
         !nat.timeDependent &&
         gw.minPossibleHours !== undefined &&
         natHours <= gw.minPossibleHours;
@@ -712,10 +726,21 @@ export async function createFastFormulaHoursEvaluator(
       return { ok: true, hours: bestHours, timeDependent };
     }
 
-    const source = nat ?? gw;
+    const gwFailed = !gw.ok || gwHours === undefined;
+    const natFailed = nat !== undefined && (!nat.ok || natHours === undefined);
+    let source = nat ?? gw;
+    if (gwFailed && !natFailed) {
+      source = gw;
+    } else if (natFailed && !gwFailed && nat !== undefined) {
+      source = nat;
+    }
+    const infeasible = gw.feasible === false || nat?.feasible === false;
     return {
       ok: false,
-      message: source.message ?? gw.message,
+      message:
+        source.message ||
+        (source === nat ? gw.message : nat?.message) ||
+        (infeasible ? '油量不足，无法执行该航线。' : undefined),
       inputIncomplete: source.inputIncomplete ?? gw.inputIncomplete,
     };
   };
