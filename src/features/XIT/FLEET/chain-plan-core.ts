@@ -450,6 +450,10 @@ export function computeChainPlan(
   const originPickupByStop = new Map<string, Record<string, number>>();
   // 组内产出的缺口（需求超出上游可提取量且空间站库存不足）按 ticker 汇总，用于警告。
   const producedGap = new Map<string, number>();
+  // 开启购买缺口后，订单簿供给不足仍未补足的组内缺口（按 ticker 汇总），用于设置缺口标记。
+  const purchaseGapShortfall = new Map<string, number>();
+  // 开启购买缺口后，订单簿未加载（供给未知）的组内产出 ticker，用于提示备货时确认。
+  const unknownGapSupply = new Set<string>();
   for (const id of order) {
     const base = byNaturalId.get(id)!;
     const bill = { ...base.bill };
@@ -486,7 +490,7 @@ export function computeChainPlan(
         remainingOriginStock.set(ticker, stock - pickup);
       }
       // 允许购买缺口：保留完整账单进入 CX 采购分配，取货部分在汇总时扣减。
-      if (input.buyGap === true && base.cxBuy) {
+      if (input.buyGap === true && base.cxBuy && gap > 0) {
         continue;
       }
       if (pickup > 0) {
@@ -529,19 +533,29 @@ export function computeChainPlan(
       continue;
     }
     for (const [ticker, amount] of Object.entries(bill)) {
+      const pickup = originPickupByStop.get(id)?.[ticker] ?? 0;
+      const wanted = Math.max(0, amount - pickup);
       const supply = input.purchaseStock[ticker];
       if (supply === undefined) {
+        // 未取得订单簿沿用普通物料「未知供给保留需求」口径，仅提示备货时确认。
+        if (wanted > 0 && input.buyGap === true && groupProducedTickers.has(ticker)) {
+          unknownGapSupply.add(ticker);
+        }
         continue;
       }
       const available = remainingSupply.get(ticker) ?? Math.max(0, Math.floor(supply));
-      const pickup = originPickupByStop.get(id)?.[ticker] ?? 0;
-      const wanted = Math.max(0, amount - pickup);
       const buy = Math.min(wanted, available);
       remainingSupply.set(ticker, available - buy);
       if (buy < wanted) {
         warnings.push(
           `「${ticker}」订单簿供应不足（可购 ${formatAmount(buy)} / 需 ${formatAmount(wanted)}），已缩减本站配送量。`,
         );
+        if (input.buyGap === true && groupProducedTickers.has(ticker)) {
+          purchaseGapShortfall.set(
+            ticker,
+            (purchaseGapShortfall.get(ticker) ?? 0) + (wanted - buy),
+          );
+        }
         if (pickup + buy > 0) {
           bill[ticker] = pickup + buy;
         } else {
@@ -562,11 +576,21 @@ export function computeChainPlan(
     return Math.max(0, Math.floor(-cycleNetAmount(mat, targetDays.get(id)!) + delivered));
   };
 
-  if (producedGap.size > 0) {
+  if (producedGap.size > 0 || purchaseGapShortfall.size > 0) {
     plan.hasUnmetChainDemand = true;
   }
   for (const [ticker, gap] of producedGap) {
     warnings.push(`「${ticker}」为组内产出，缺口 ${gap} 未能由空间站库存补足，不再从 CX 采购。`);
+  }
+  for (const [ticker, gap] of purchaseGapShortfall) {
+    warnings.push(
+      `「${ticker}」为组内产出，订单簿可购量不足，缺口 ${formatAmount(gap)} 未能补足。`,
+    );
+  }
+  for (const ticker of unknownGapSupply) {
+    warnings.push(
+      `「${ticker}」为组内产出，订单簿供给未知，购买缺口已按可购规划，请在备货时确认。`,
+    );
   }
 
   // 最终产物提取列表语义：BSN 中配置的 ticker 是「可提取产物白名单」，

@@ -279,7 +279,7 @@ const {
   waypointSortMode: () => waypointSortMode.value,
   flightTimeOrderEnabled: () => !(chainLoopMode.value && selectedShips.value.length === 1),
   maxSupplyDays: () => chainSupplyDays.value,
-  buyGap: () => buyGap.value,
+  buyGap: () => !chainLoopMode.value && buyGap.value,
 });
 
 const cappedSupplyDaysText = computed(() => {

@@ -718,16 +718,30 @@ describe('XIT/FLEET/chain-plan-core', () => {
     expect(plan?.warnings.some(w => w.includes('不再从 CX 采购'))).toBe(false);
   });
 
-  it('caps purchased group-produced gaps at market supply and warns', () => {
+  it('caps purchased group-produced gaps at market supply and marks remaining demand unmet', () => {
     const plan = computeChainPlan(
       { ...groupProducedGapSnapshot(), buyGap: true, purchaseStock: { RAW: 7 } },
       x => String(x),
     );
     expect(plan).toBeDefined();
-    expect(plan?.hasUnmetChainDemand).toBeUndefined();
+    expect(plan?.hasUnmetChainDemand).toBe(true);
     expect(plan?.purchaseBill).toEqual({ RAW: 7 });
     expect(plan?.originPickup).toEqual({ RAW: 10 });
     expect(plan?.cxBill).toEqual({ RAW: 17 });
     expect(plan?.warnings.some(w => w.includes('订单簿供应不足（可购 7 / 需 15）'))).toBe(true);
+    expect(plan?.warnings.some(w => w.includes('缺口 8 未能补足'))).toBe(true);
+  });
+
+  it('warns instead of marking unmet when purchased gap supply is unknown', () => {
+    const plan = computeChainPlan(
+      { ...groupProducedGapSnapshot(), buyGap: true, purchaseStock: {} },
+      x => String(x),
+    );
+    expect(plan).toBeDefined();
+    expect(plan?.hasUnmetChainDemand).toBeUndefined();
+    expect(plan?.purchaseBill).toEqual({ RAW: 15 });
+    expect(plan?.originPickup).toEqual({ RAW: 10 });
+    expect(plan?.cxBill).toEqual({ RAW: 25 });
+    expect(plan?.warnings.some(w => w.includes('订单簿供给未知'))).toBe(true);
   });
 });
