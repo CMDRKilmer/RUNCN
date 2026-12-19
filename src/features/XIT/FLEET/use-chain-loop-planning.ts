@@ -516,20 +516,67 @@ export async function computeLoopPlan(
         preserveActiveOrder = true;
         continue;
       }
+      let validatedSnapshot = cargoSnapshot;
       if (candidateAdopted) {
-        flightTimeOrder = bestOrder;
-        flightTimeCosts = bestCosts;
-        const refreshed = computeChainPlan(
-          { ...cargoSnapshot, flightTimeOrder: bestOrder, flightTimeCosts: bestCosts },
-          fixed0,
-        );
-        if (refreshed !== undefined && !refreshed.overCapacity && refreshed.stops.length > 0) {
+        const candidateSnapshot = {
+          ...cargoSnapshot,
+          flightTimeOrder: bestOrder,
+          flightTimeCosts: bestCosts,
+        };
+        const refreshed = computeChainPlan(candidateSnapshot, fixed0);
+        let refreshedEstimate: ChainFlightEstimate | undefined;
+        if (
+          refreshed !== undefined &&
+          !refreshed.overCapacity &&
+          refreshed.stops.length > 0 &&
+          validateLoopTransfers(refreshed, candidateSnapshot).length === 0
+        ) {
+          const refreshedStops = refreshed.stops.map(({ naturalId, planetName }) => ({
+            naturalId,
+            planetName,
+          }));
+          const refreshedLegCount = refreshedStops.length + 1;
+          try {
+            const recalculated = await estimate({
+              ship,
+              origin: input.origin,
+              stops: refreshedStops,
+              legPayloads: Array.from({ length: refreshedLegCount }, (_, index) =>
+                legLoadWeight(refreshed, index + 1, refreshedLegCount),
+              ),
+              startAtMs,
+              refuelAtOrigin: true,
+              nativeRoute: true,
+              ...(input.signal === undefined ? {} : { signal: input.signal }),
+            });
+            if (input.signal?.aborted) {
+              return { ok: false, reasons: ['已取消估算'] };
+            }
+            if (
+              recalculated.ok &&
+              Number.isFinite(recalculated.totalHours) &&
+              recalculated.totalHours > 0 &&
+              loopSupplyDays(recalculated.totalHours) === days &&
+              recalculated.totalHours < est.totalHours
+            ) {
+              refreshedEstimate = recalculated;
+            }
+          } catch (e) {
+            console.warn('[XIT/FLEET] loop refreshed estimate failed', e);
+          }
+        }
+        if (refreshed !== undefined && refreshedEstimate !== undefined) {
+          flightTimeOrder = bestOrder;
+          flightTimeCosts = bestCosts;
           bestPlan = refreshed;
-        } else if (verifiedFallback !== undefined) {
-          return fallbackResult();
+          bestEstimate = refreshedEstimate;
+          validatedSnapshot = candidateSnapshot;
+        } else {
+          bestPlan = plan;
+          bestEstimate = est;
         }
       }
-      const reasons = validateLoopTransfers(bestPlan, cargoSnapshot);
+      const reasons = validateLoopTransfers(bestPlan, validatedSnapshot);
       if (reasons.length > 0 && verifiedFallback !== undefined) {
         return fallbackResult();
       }

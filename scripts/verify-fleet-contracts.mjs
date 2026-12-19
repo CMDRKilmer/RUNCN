@@ -3660,6 +3660,35 @@ await check(
   },
 );
 
+await check('loop re-estimates a refreshed candidate plan before reporting its cycle', async () => {
+  const bs = bases();
+  let baCalls = 0;
+  const result = await computeLoopPlan(
+    { ...loopInput(bs), waypointSortMode: 'flight-time' },
+    input => {
+      if (input.stops[0]?.naturalId === 'B') {
+        baCalls++;
+        return fakeEstimate(() => (baCalls === 1 ? 30 : 34))(input);
+      }
+      return fakeEstimate(() => 40)(input);
+    },
+    async () => ({
+      ok: true,
+      order: ['A', 'B'],
+      totalHours: 4,
+      hours: {},
+    }),
+  );
+  assert.equal(result.ok, true);
+  assert.equal(result.supplyDays, 2);
+  assert.equal(result.cycleHours, 34);
+  assert.equal(baCalls, 2);
+  assert.deepEqual(
+    result.plan.stops.map(stop => stop.naturalId),
+    ['B', 'A'],
+  );
+});
+
 await check(
   'loop flight-time refinement keeps the accepted active-stop order with filtered bases',
   async () => {
