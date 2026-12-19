@@ -705,11 +705,12 @@ export async function createFastFormulaHoursEvaluator(
       bestHours = gwHours ?? natHours;
     }
     if (bestHours !== undefined) {
-      // If time-invariant natural FTL already beats the gateway route's irreducible fixed floor,
-      // gateway can never win at any orbital phase, so cache the pair permanently.
+      // If feasible time-invariant natural FTL already beats the gateway route's irreducible
+      // fixed floor, gateway can never win at any orbital phase, so cache the pair permanently.
       const natStrictlyDominatesGw =
         natHours !== undefined &&
         nat !== undefined &&
+        nat.feasible === true &&
         !nat.timeDependent &&
         gw.minPossibleHours !== undefined &&
         natHours <= gw.minPossibleHours;

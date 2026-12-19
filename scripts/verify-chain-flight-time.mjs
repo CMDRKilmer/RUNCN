@@ -547,6 +547,40 @@ await check('原生循环：网关、逐段档位、时长和备货油量使用�
     ? fastNat.evaluateShortestLeg(origin, destination, row.gameTimeMs)
     : { ok: false };
   assert.equal(natLeg.ok, false, 'natural-only endpoint evaluator should fail with zero FTL fuel');
+  const balanceBase = {
+    ship: gatewayShip,
+    naturalIds: [origin, destination],
+    payload: row.request.payload,
+    selection: 'balance',
+    stlFuel: row.request.stlFuel,
+    ftlFuel: 0,
+  };
+  const fastGwBalance = await createFastFormulaHoursEvaluator({
+    ...balanceBase,
+    useGateway: true,
+  });
+  const fastAutoBalance = await createFastFormulaHoursEvaluator(balanceBase);
+  const gwBalanceLeg = fastGwBalance.ok
+    ? fastGwBalance.evaluateShortestLeg(origin, destination, row.gameTimeMs)
+    : { ok: false };
+  const autoBalanceLeg = fastAutoBalance.ok
+    ? fastAutoBalance.evaluateShortestLeg(origin, destination, row.gameTimeMs)
+    : { ok: false };
+  assert.equal(
+    gwBalanceLeg.ok && autoBalanceLeg.ok && autoBalanceLeg.hours === gwBalanceLeg.hours,
+    true,
+    'auto balance evaluation should prefer the feasible gateway plan',
+  );
+  for (const offsetHours of [6, 12, 24, 48]) {
+    const laterAt = row.gameTimeMs + offsetHours * 3600000;
+    const gwLater = fastGwBalance.evaluateShortestLeg(origin, destination, laterAt);
+    const autoLater = fastAutoBalance.evaluateShortestLeg(origin, destination, laterAt);
+    assert.equal(
+      gwLater.ok && autoLater.ok && autoLater.hours === gwLater.hours,
+      true,
+      `auto balance evaluation should match gateway at +${offsetHours}h`,
+    );
+  }
   const loop = await estimateChainFlightTimes({ ...route, nativeRoute: true });
   assert.equal(loop.ok, true, JSON.stringify(loop.legs));
   assert.equal(loop.legs[1].departAtMs, loop.legs[0].arriveAtMs);
