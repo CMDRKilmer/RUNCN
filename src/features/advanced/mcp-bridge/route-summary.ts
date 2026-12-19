@@ -80,7 +80,11 @@ function sameRouteIdentity(
   return sameId(a.routeId, b.routeId) || sameId(a.naturalId, b.naturalId);
 }
 
-// registered 与 live 里的同一航线只输出一条：以 live 行代表当前执行/定义状态，
+function sameShipKey(a: string, b: string) {
+  return a.trim().toUpperCase() === b.trim().toUpperCase();
+}
+
+// registered 与 live 里的同一航线（且同一艘船）只输出一条：以 live 行代表当前执行/定义状态，
 // 用 source/registered 标记来源，registeredShipId 保留原规划快照里的船以便比对。
 export function buildRouteList(
   registered: readonly NativeRouteRecord[],
@@ -98,7 +102,10 @@ export function buildRouteList(
       : live.filter(x => matchesRouteQuery(x.record, routeIdFilter));
 
   const entries: RouteSummaryEntry[] = filteredLive.map(x => {
-    const matched = filteredRegistered.find(y => sameRouteIdentity(y, x.record));
+    const matched =
+      filteredRegistered.find(
+        y => sameRouteIdentity(y, x.record) && sameShipKey(y.shipId, x.shipId),
+      ) ?? filteredRegistered.find(y => sameRouteIdentity(y, x.record));
     return {
       ...summarizeRouteRecord(x.record, options),
       shipId: x.shipId,
@@ -110,7 +117,8 @@ export function buildRouteList(
     };
   });
   for (const record of filteredRegistered) {
-    if (entries.some(x => sameRouteIdentity(x, record))) {
+    // 同航线可能被多艘船执行/规划：只有同航线且同一艘船已有条目时才跳过。
+    if (entries.some(x => sameRouteIdentity(x, record) && sameShipKey(x.shipId, record.shipId))) {
       continue;
     }
     entries.push({

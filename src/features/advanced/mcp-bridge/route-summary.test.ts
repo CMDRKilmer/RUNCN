@@ -107,7 +107,7 @@ describe('mcp-bridge/route-summary', () => {
   });
 
   it('keeps one entry per ship when two ships run the same route and uses live shipId', () => {
-    const registered = makeRecord({ shipId: 'plan-ship' });
+    const registered = makeRecord({ shipId: 'ship-1' });
     const live: LiveRouteRow[] = [
       { record: makeRecord({ shipId: 'stale-ship' }), shipId: 'ship-1', running: true },
       { record: makeRecord({ shipId: 'stale-ship' }), shipId: 'ship-2', running: true },
@@ -117,9 +117,51 @@ describe('mcp-bridge/route-summary', () => {
     expect(list.map(x => x.shipId)).toEqual(['ship-1', 'ship-2']);
     expect(
       list.every(
-        x => x.source === 'live' && x.registered && x.running && x.registeredShipId === 'plan-ship',
+        x => x.source === 'live' && x.registered && x.running && x.registeredShipId === 'ship-1',
       ),
     ).toBe(true);
+  });
+
+  it('keeps registered snapshots per ship when multiple registered records share a routeId', () => {
+    const registered = [
+      makeRecord({ shipId: 'ship-a', shipLabel: 'A' }),
+      makeRecord({ shipId: 'ship-b', shipLabel: 'B' }),
+    ];
+
+    const list = buildRouteList(registered, []);
+    expect(list.map(x => x.shipId)).toEqual(['ship-a', 'ship-b']);
+    expect(list.every(x => x.source === 'registered' && x.registered && !x.running)).toBe(true);
+  });
+
+  it('keeps remaining registered snapshots when only some ships have live rows', () => {
+    const registered = [makeRecord({ shipId: 'ship-a' }), makeRecord({ shipId: 'ship-b' })];
+    const live: LiveRouteRow[] = [
+      { record: makeRecord({ shipId: 'ship-a' }), shipId: 'ship-a', running: true },
+    ];
+
+    const list = buildRouteList(registered, live);
+    expect(list.map(x => [x.shipId, x.source])).toEqual([
+      ['ship-a', 'live'],
+      ['ship-b', 'registered'],
+    ]);
+  });
+
+  it('keeps the registered plan snapshot when a route has been reassigned to another ship', () => {
+    const registered = makeRecord({ shipId: 'plan-ship' });
+    const live: LiveRouteRow[] = [
+      { record: makeRecord({ shipId: 'current-ship' }), shipId: 'current-ship', running: true },
+    ];
+
+    const list = buildRouteList([registered], live);
+    expect(list.map(x => [x.shipId, x.source])).toEqual([
+      ['current-ship', 'live'],
+      ['plan-ship', 'registered'],
+    ]);
+    expect(list[0]).toMatchObject({
+      registered: true,
+      registeredShipId: 'plan-ship',
+      running: true,
+    });
   });
 
   it('filters live and registered routes by routeId or naturalId (case-insensitive)', () => {
