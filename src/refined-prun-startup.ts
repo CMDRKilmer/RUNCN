@@ -8,6 +8,7 @@ import { S3_SECRET_KEY_ID } from './infrastructure/storage/secret-fields';
 import { isExtensionContextValid } from './infrastructure/storage/extension-context';
 import {
   clearPendingUserDataSnapshot,
+  decidePendingSnapshotRecovery,
   readPendingUserDataSnapshot,
 } from './infrastructure/storage/pending-save';
 import { needsStartupMarker } from './features/basic/theme-registry';
@@ -149,7 +150,18 @@ async function recoverPendingUserData(userDataKey: string): Promise<void> {
     return;
   }
   try {
-    await chrome.storage.local.set({ [userDataKey]: pending.data });
+    const stored = await chrome.storage.local.get(userDataKey);
+    const decision = decidePendingSnapshotRecovery(pending, stored[userDataKey]);
+    if (decision === 'discard') {
+      console.warn(
+        'refined-prun: Discarding pending user data snapshot because stored data changed',
+      );
+      clearPendingUserDataSnapshot();
+      return;
+    }
+    if (decision === 'restore') {
+      await chrome.storage.local.set({ [userDataKey]: pending.data });
+    }
     clearPendingUserDataSnapshot();
   } catch (error) {
     console.warn('refined-prun: Failed to recover pending user data snapshot', error);

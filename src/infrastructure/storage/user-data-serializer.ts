@@ -27,12 +27,15 @@ import {
   hasSecretSlots,
   stripSecretsForStorage,
 } from './secret-fields';
-import { savePendingUserDataSnapshot } from './pending-save';
+import {
+  clearPendingUserDataSnapshot,
+  computeUserDataFingerprint,
+  savePendingUserDataSnapshot,
+} from './pending-save';
 import { isExtensionContextInvalidatedError } from './extension-context';
 
 const fileType = 'rp-user-data';
 const SAVE_TIMEOUT_MS = 10_000;
-const EXTENSION_RELOAD_DELAY_MS = 1_500;
 let nextSaveRequestId = 0;
 let saveQueue: Promise<boolean> = Promise.resolve(true);
 let userDataMutationEpoch = 0;
@@ -44,8 +47,10 @@ let userDataLoadFailureReason: string | undefined;
 let userDataLoadedFromBackup = false;
 let userDataPrimaryStorageEmpty = false;
 let extensionContextWatcherRegistered = false;
-let extensionReloadTimer: ReturnType<typeof setTimeout> | null = null;
-let lastSavedSnapshotJson: string | null = null;
+let storedDataFingerprint: string | null = null;
+let lastSavedSnapshotFingerprint: string | null = null;
+let pendingSnapshotStaged = false;
+let extensionSecretsUnsaved = false;
 
 export function isUserDataReadOnly(): boolean {
   return userDataReadOnly;
@@ -122,6 +127,10 @@ export function loadUserData() {
   userDataLoadFailureReason = undefined;
   userDataLoadedFromBackup = false;
   userDataPrimaryStorageEmpty = false;
+  storedDataFingerprint = null;
+  lastSavedSnapshotFingerprint = null;
+  pendingSnapshotStaged = false;
+  extensionSecretsUnsaved = false;
   clearStorageLoadError();
 
   // Primary storage read failed at startup: try localStorage backups for a
@@ -151,6 +160,7 @@ export function loadUserData() {
       return;
     }
     try {
+      storedDataFingerprint = computeUserDataFingerprint(config.userData);
       const migrated = migrateUserData(cloneUserData(config.userData));
       applyUserData(migrated);
       pageHoldsSecrets = hasAnyApiKey(userData);
@@ -203,7 +213,7 @@ function watchUserData() {
     return;
   }
   watchingUserData = true;
-  lastSavedSnapshotJson = JSON.stringify(getSanitizedUserDataSnapshot());
+  lastSavedSnapshotFingerprint = computeUserDataFingerprint(getSanitizedUserDataSnapshot());
   let saveQueued = false;
 
   watch(
@@ -295,53 +305,57 @@ function watchExtensionContextInvalidation() {
   });
 }
 
-function cancelScheduledExtensionReload() {
-  if (extensionReloadTimer !== null) {
-    clearTimeout(extensionReloadTimer);
-    extensionReloadTimer = null;
+type PendingSnapshotStageResult = 'staged' | 'unchanged' | 'failed';
+
+function stageCurrentSnapshot(): PendingSnapshotStageResult {
+  try {
+    const snapshot = getSanitizedUserDataSnapshot();
+    const fingerprint = computeUserDataFingerprint(snapshot);
+    if (lastSavedSnapshotFingerprint !== null && fingerprint === lastSavedSnapshotFingerprint) {
+      if (pendingSnapshotStaged) {
+        clearPendingUserDataSnapshot();
+        pendingSnapshotStaged = false;
+      }
+      return 'unchanged';
+    }
+    const staged = savePendingUserDataSnapshot(snapshot, { basedOn: storedDataFingerprint });
+    pendingSnapshotStaged = staged;
+    return staged ? 'staged' : 'failed';
+  } catch (error) {
+    console.warn('refined-prun: Failed to stage user data snapshot', error);
+    return 'failed';
   }
 }
 
-function scheduleExtensionReload(hasStagedSnapshot: boolean) {
-  if (extensionReloadTimer !== null) {
-    return;
+function updateExtensionReloadNotice(stagingResult: PendingSnapshotStageResult) {
+  showExtensionReloadingNotice({
+    hasStagedSnapshot: pendingSnapshotStaged,
+    stagingFailed: stagingResult === 'failed',
+    secretsFailed: extensionSecretsUnsaved,
+    onReload: handleReloadRequest,
+  });
+}
+
+function handleExtensionContextInvalidated(options?: { secretsFailed?: boolean }) {
+  if (options?.secretsFailed === true) {
+    extensionSecretsUnsaved = true;
   }
   clearStorageSaveError();
-  showExtensionReloadingNotice(hasStagedSnapshot);
-  extensionReloadTimer = setTimeout(() => {
-    extensionReloadTimer = null;
-    window.location.reload();
-  }, EXTENSION_RELOAD_DELAY_MS);
+  const stagingResult: PendingSnapshotStageResult = userDataReadOnly
+    ? 'unchanged'
+    : stageCurrentSnapshot();
+  updateExtensionReloadNotice(stagingResult);
 }
 
-function handleExtensionContextInvalidated() {
+function handleReloadRequest() {
   if (!userDataReadOnly) {
-    let staged = false;
-    try {
-      const snapshot = getSanitizedUserDataSnapshot();
-      const snapshotJson = JSON.stringify(snapshot);
-      if (lastSavedSnapshotJson !== null && snapshotJson === lastSavedSnapshotJson) {
-        scheduleExtensionReload(false);
-        return;
-      }
-      staged = savePendingUserDataSnapshot(snapshot);
-      if (staged) {
-        lastSavedSnapshotJson = snapshotJson;
-      }
-    } catch (error) {
-      console.warn('refined-prun: Failed to stage user data before extension reload', error);
-    }
-    if (!staged) {
-      cancelScheduledExtensionReload();
-      showStorageSaveError(
-        '扩展已更新或重新加载，且未能暂存未保存的更改；请先在 XIT SET 中导出数据备份，再手动刷新页面',
-      );
+    const stagingResult = stageCurrentSnapshot();
+    if (stagingResult === 'failed') {
+      updateExtensionReloadNotice('failed');
       return;
     }
-    scheduleExtensionReload(true);
-    return;
   }
-  scheduleExtensionReload(false);
+  window.location.reload();
 }
 
 async function persistUserDataSnapshot(
@@ -411,7 +425,12 @@ async function persistUserDataSnapshot(
       }
       return false;
     }
-    lastSavedSnapshotJson = JSON.stringify(persistedData);
+    storedDataFingerprint = computeUserDataFingerprint(persistedData);
+    lastSavedSnapshotFingerprint = storedDataFingerprint;
+    if (pendingSnapshotStaged) {
+      clearPendingUserDataSnapshot();
+      pendingSnapshotStaged = false;
+    }
     if (userDataReadOnly && allowOverwriteOnLoadFailure) {
       userDataReadOnly = false;
       userDataLoadFailureReason = undefined;
@@ -448,7 +467,7 @@ async function persistUserDataSnapshot(
           });
           if (!secretResult.ok) {
             if (secretResult.contextInvalidated === true) {
-              handleExtensionContextInvalidated();
+              handleExtensionContextInvalidated({ secretsFailed: true });
             } else {
               showStorageSaveError(secretResult.error ?? 'Unknown storage error');
             }

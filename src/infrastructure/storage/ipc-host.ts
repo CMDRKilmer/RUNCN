@@ -32,7 +32,6 @@ const IPC_NONCE_BYTES = 32;
 const IPC_AUTH_TIMEOUT_MS = 3_000;
 const SECRET_WRITE_LOCK_NAME = 'refined-prun:secret-migration';
 const SECRET_LOCK_TIMEOUT_MS = 5_000;
-const CONTEXT_CHECK_INTERVAL_MS = 1_000;
 
 async function withSecretsWriteLock<T>(
   fn: () => Promise<T>,
@@ -200,22 +199,22 @@ export function installStorageIpcHost(options: StorageIpcHostOptions): StorageIp
   const pendingCandidates = new Set<MessagePort>();
   const candidateTimers = new Map<MessagePort, ReturnType<typeof setTimeout>>();
 
-  const markExtensionContextLost = () => {
+  // Extension context invalidation is checked only at existing event points
+  // (port authentication, incoming messages, and storage writes) instead of
+  // adding a background poll.
+  const checkExtensionContext = (notify: boolean): boolean => {
     if (extensionContextLost) {
-      return;
+      return true;
+    }
+    if (isExtensionContextValid()) {
+      return false;
     }
     extensionContextLost = true;
-    if (authenticatedPort !== null) {
+    if (notify && authenticatedPort !== null) {
       authenticatedPort.postMessage({ type: 'rp-extension-context-invalidated' });
     }
+    return true;
   };
-
-  const contextCheckTimer = setInterval(() => {
-    if (!isExtensionContextValid()) {
-      clearInterval(contextCheckTimer);
-      markExtensionContextLost();
-    }
-  }, CONTEXT_CHECK_INTERVAL_MS);
 
   const mcpRelay = createMcpWsRelay({
     onStatus: (status, error) => {
@@ -247,6 +246,10 @@ export function installStorageIpcHost(options: StorageIpcHostOptions): StorageIp
     }
     const requestId = data.requestId;
     const type = data.type;
+    const isSaveRequest = type === 'rp-save-user-data' || type === 'rp-save-secret-keys';
+    if (!isSaveRequest) {
+      checkExtensionContext(true);
+    }
 
     if (type === 'rp-save-user-data') {
       const allowOverwrite = data.allowOverwrite === true;
@@ -262,10 +265,9 @@ export function installStorageIpcHost(options: StorageIpcHostOptions): StorageIp
       const userData = data.userData;
       let ok = true;
       let errorMessage: string | undefined;
-      if (extensionContextLost || !isExtensionContextValid()) {
+      if (checkExtensionContext(false)) {
         ok = false;
         errorMessage = 'Extension context invalidated';
-        markExtensionContextLost();
       } else {
         try {
           await chrome.storage.local.set({ [userDataKey]: userData });
@@ -275,9 +277,9 @@ export function installStorageIpcHost(options: StorageIpcHostOptions): StorageIp
         } catch (error) {
           ok = false;
           errorMessage = error instanceof Error ? error.message : String(error);
-          if (isExtensionContextInvalidatedError(error) || !isExtensionContextValid()) {
-            markExtensionContextLost();
-          } else {
+          if (isExtensionContextInvalidatedError(error)) {
+            extensionContextLost = true;
+          } else if (!checkExtensionContext(false)) {
             console.warn('refined-prun: Failed to save user data to storage', error);
           }
         }
@@ -326,10 +328,9 @@ export function installStorageIpcHost(options: StorageIpcHostOptions): StorageIp
       }
       let ok = true;
       let errorMessage: string | undefined;
-      if (extensionContextLost || !isExtensionContextValid()) {
+      if (checkExtensionContext(false)) {
         ok = false;
         errorMessage = 'Extension context invalidated';
-        markExtensionContextLost();
       } else {
         try {
           await withSecretsWriteLock(async () => {
@@ -350,9 +351,9 @@ export function installStorageIpcHost(options: StorageIpcHostOptions): StorageIp
         } catch (error) {
           ok = false;
           errorMessage = error instanceof Error ? error.message : String(error);
-          if (isExtensionContextInvalidatedError(error) || !isExtensionContextValid()) {
-            markExtensionContextLost();
-          } else {
+          if (isExtensionContextInvalidatedError(error)) {
+            extensionContextLost = true;
+          } else if (!checkExtensionContext(false)) {
             console.warn('refined-prun: Failed to save secret keys to storage', error);
           }
         }
@@ -514,6 +515,7 @@ export function installStorageIpcHost(options: StorageIpcHostOptions): StorageIp
         candidatePort.onmessage = (portEvent: MessageEvent) => {
           void handleAuthenticatedMessage(candidatePort, portEvent);
         };
+        checkExtensionContext(false);
         candidatePort.postMessage({ type: 'rp-ipc-ready' });
         if (extensionContextLost) {
           candidatePort.postMessage({ type: 'rp-extension-context-invalidated' });
@@ -534,7 +536,6 @@ export function installStorageIpcHost(options: StorageIpcHostOptions): StorageIp
   return {
     dispose: () => {
       disposed = true;
-      clearInterval(contextCheckTimer);
       mcpRelay.dispose();
       window.removeEventListener('message', onWindowMessage, true);
       for (const candidate of [...pendingCandidates]) {

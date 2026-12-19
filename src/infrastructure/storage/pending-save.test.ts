@@ -1,7 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   PENDING_SAVE_STORAGE_KEY,
+  PENDING_SNAPSHOT_MAX_AGE_MS,
+  PENDING_SNAPSHOT_VERSION,
   clearPendingUserDataSnapshot,
+  computeUserDataFingerprint,
+  decidePendingSnapshotRecovery,
   readPendingUserDataSnapshot,
   savePendingUserDataSnapshot,
 } from './pending-save';
@@ -37,9 +41,11 @@ describe('pending-save snapshot', () => {
     vi.unstubAllGlobals();
   });
 
-  it('stores a secret-stripped snapshot, reads it back, and clears it', () => {
+  it('stores a secret-stripped snapshot in sessionStorage, reads it back, and clears it', () => {
     memoryStorage = createMemoryStorage();
-    vi.stubGlobal('localStorage', memoryStorage);
+    vi.stubGlobal('sessionStorage', memoryStorage);
+    const localStorage = createMemoryStorage();
+    vi.stubGlobal('localStorage', localStorage);
 
     const data = {
       settings: {
@@ -56,13 +62,16 @@ describe('pending-save snapshot', () => {
       marker: 1,
     };
 
-    expect(savePendingUserDataSnapshot(data)).toBe(true);
+    expect(savePendingUserDataSnapshot(data, { basedOn: 'base-fingerprint' })).toBe(true);
     const raw = memoryStorage.getItem(PENDING_SAVE_STORAGE_KEY) ?? '';
     expect(raw).not.toContain('sk-secret-1');
     expect(raw).not.toContain('s3-secret-1');
+    expect(localStorage.length).toBe(0);
 
     const pending = readPendingUserDataSnapshot();
     expect(pending).not.toBeNull();
+    expect(pending?.version).toBe(PENDING_SNAPSHOT_VERSION);
+    expect(pending?.basedOn).toBe('base-fingerprint');
     expect(pending?.data).toEqual({
       settings: {
         theme: 'default',
@@ -84,26 +93,84 @@ describe('pending-save snapshot', () => {
     expect(readPendingUserDataSnapshot()).toBeNull();
   });
 
-  it('discards malformed snapshots instead of blocking recovery', () => {
+  it('discards malformed, unsupported-version, and expired snapshots', () => {
     memoryStorage = createMemoryStorage();
-    vi.stubGlobal('localStorage', memoryStorage);
+    vi.stubGlobal('sessionStorage', memoryStorage);
 
     memoryStorage.setItem(PENDING_SAVE_STORAGE_KEY, 'not-json');
     expect(readPendingUserDataSnapshot()).toBeNull();
     expect(memoryStorage.getItem(PENDING_SAVE_STORAGE_KEY)).toBeNull();
 
-    memoryStorage.setItem(PENDING_SAVE_STORAGE_KEY, JSON.stringify({ data: null, timestamp: 1 }));
+    memoryStorage.setItem(
+      PENDING_SAVE_STORAGE_KEY,
+      JSON.stringify({ version: PENDING_SNAPSHOT_VERSION, data: null, timestamp: Date.now() }),
+    );
+    expect(readPendingUserDataSnapshot()).toBeNull();
+    expect(memoryStorage.getItem(PENDING_SAVE_STORAGE_KEY)).toBeNull();
+
+    memoryStorage.setItem(
+      PENDING_SAVE_STORAGE_KEY,
+      JSON.stringify({
+        version: PENDING_SNAPSHOT_VERSION + 1,
+        data: { settings: {} },
+        timestamp: Date.now(),
+        basedOn: null,
+      }),
+    );
+    expect(readPendingUserDataSnapshot()).toBeNull();
+    expect(memoryStorage.getItem(PENDING_SAVE_STORAGE_KEY)).toBeNull();
+
+    memoryStorage.setItem(
+      PENDING_SAVE_STORAGE_KEY,
+      JSON.stringify({
+        version: PENDING_SNAPSHOT_VERSION,
+        data: { settings: {} },
+        timestamp: Date.now() - PENDING_SNAPSHOT_MAX_AGE_MS - 1,
+        basedOn: null,
+      }),
+    );
     expect(readPendingUserDataSnapshot()).toBeNull();
     expect(memoryStorage.getItem(PENDING_SAVE_STORAGE_KEY)).toBeNull();
   });
 
-  it('reports a failed staging write when localStorage quota is exceeded', () => {
+  it('reports a failed staging write when sessionStorage quota is exceeded', () => {
     memoryStorage = createMemoryStorage();
-    vi.stubGlobal('localStorage', memoryStorage);
+    vi.stubGlobal('sessionStorage', memoryStorage);
     vi.spyOn(memoryStorage, 'setItem').mockImplementation(() => {
       throw new Error('QuotaExceededError');
     });
 
-    expect(savePendingUserDataSnapshot({ settings: {} })).toBe(false);
+    expect(savePendingUserDataSnapshot({ settings: {} }, { basedOn: null })).toBe(false);
+  });
+
+  it('only restores a snapshot when storage still matches the fingerprint it was based on', () => {
+    const base = { settings: { theme: 'default' }, marker: 1 };
+    const updated = { settings: { theme: 'default' }, marker: 2 };
+    const newer = { settings: { theme: 'default' }, marker: 3 };
+    const baseFingerprint = computeUserDataFingerprint(base);
+    const snapshot = {
+      version: PENDING_SNAPSHOT_VERSION,
+      data: updated,
+      timestamp: Date.now(),
+      basedOn: baseFingerprint,
+    };
+
+    expect(decidePendingSnapshotRecovery(snapshot, base)).toBe('restore');
+    expect(decidePendingSnapshotRecovery(snapshot, updated)).toBe('already-applied');
+    // Another tab saved newer data after the snapshot was staged.
+    expect(decidePendingSnapshotRecovery(snapshot, newer)).toBe('discard');
+    // Storage became empty after being populated when the snapshot was staged.
+    expect(decidePendingSnapshotRecovery(snapshot, undefined)).toBe('discard');
+    // Fresh installs have no stored data yet and can restore a snapshot based on absence.
+    expect(decidePendingSnapshotRecovery({ ...snapshot, basedOn: null }, undefined)).toBe(
+      'restore',
+    );
+  });
+
+  it('computes the same fingerprint regardless of object property order', () => {
+    expect(computeUserDataFingerprint({ b: 1, a: { d: 2, c: 3 } })).toBe(
+      computeUserDataFingerprint({ a: { c: 3, d: 2 }, b: 1 }),
+    );
+    expect(computeUserDataFingerprint({ a: 1 })).not.toBe(computeUserDataFingerprint({ a: 2 }));
   });
 });
