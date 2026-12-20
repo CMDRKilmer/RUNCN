@@ -28,6 +28,8 @@ await build({
   banner: {
     js: "import { createRequire as __rprunCreateRequire } from 'node:module';const require = __rprunCreateRequire(import.meta.url);",
   },
-  legalComments: 'none',
+  // Keep bundled third-party license notices (ws/zod/@modelcontextprotocol/sdk
+  // are MIT/ISC); 'eof' appends them as a comment block at the end of the file.
+  legalComments: 'eof',
   logLevel: 'info',
 });

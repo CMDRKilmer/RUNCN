@@ -27,8 +27,11 @@ function run(args, label) {
   }
 }
 
-if (!existsSync(path.join(mcpDir, 'node_modules'))) {
-  console.log('[build-mcp] mcp/node_modules missing, installing dependencies...');
+// Check a direct build dependency rather than just the node_modules directory:
+// developers who already had mcp/node_modules from before esbuild was added
+// would otherwise skip the install and fail inside scripts/bundle.mjs.
+if (!existsSync(path.join(mcpDir, 'node_modules', 'esbuild'))) {
+  console.log('[build-mcp] mcp/node_modules incomplete, installing dependencies...');
   run(['install', '--frozen-lockfile'], 'pnpm install');
 }
 
