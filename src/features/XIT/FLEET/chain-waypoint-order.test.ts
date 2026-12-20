@@ -477,7 +477,7 @@ describe('XIT/FLEET/chain-waypoint-order', () => {
     expect(syncResult.totalHours).toBe(5);
   });
 
-  it('keeps same-system precedences acyclic and satisfiable when chain edges form a cycle', () => {
+  it('keeps same-system precedences acyclic and satisfiable when chain edges form a cycle', async () => {
     const ids = ['A', 'B', 'C'];
     const edges = [
       { from: 'A', to: 'B' },
@@ -506,18 +506,23 @@ describe('XIT/FLEET/chain-waypoint-order', () => {
     expect([...order].sort()).toEqual([...ids].sort());
     expect(respectsChainPrecedences(order, precedences)).toBe(true);
 
-    const solved = solveTimeDependentFlightOrderSync({
+    const solverInput = {
       ids,
       originNaturalId: 'O',
       startAtMs: 1_000_000,
       edges,
       baseSystems,
       comparePlanets: cmp,
-      evaluateLeg: (from, to) => ({ hours: legHours[from]?.[to] ?? 10 }),
-    });
-    expect(solved.ok).toBe(true);
-    expect([...solved.order].sort()).toEqual([...ids].sort());
-    expect(respectsChainPrecedences(solved.order, precedences)).toBe(true);
+      evaluateLeg: (from: string, to: string) => ({ hours: legHours[from]?.[to] ?? 10 }),
+    };
+    const asyncSolved = await solveTimeDependentFlightOrder(solverInput);
+    expect(asyncSolved.ok).toBe(true);
+    expect([...asyncSolved.order].sort()).toEqual([...ids].sort());
+    expect(respectsChainPrecedences(asyncSolved.order, precedences)).toBe(true);
+    const syncSolved = solveTimeDependentFlightOrderSync(solverInput);
+    expect(syncSolved.ok).toBe(true);
+    expect([...syncSolved.order].sort()).toEqual([...ids].sort());
+    expect(respectsChainPrecedences(syncSolved.order, precedences)).toBe(true);
   });
 
   it('solveTimeDependentFlightOrderSync keeps same-system chain order in heuristic mode', () => {
