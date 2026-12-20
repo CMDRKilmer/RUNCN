@@ -1,6 +1,7 @@
 import css from '@src/utils/css-utils.module.css';
 import $style from './hide-left-sidebar.module.css';
 import { mountOnce } from '@src/utils/mount-ui-once';
+import { userData } from '@src/store/user-data';
 
 const hiddenClass = 'rp-hide-left-sidebar';
 
@@ -20,7 +21,7 @@ function createMenuItem() {
   button.append(arrow, label);
 
   const update = () => {
-    const hidden = document.body.classList.contains(hiddenClass);
+    const hidden = userData.settings.hideLeftSidebar === true;
     arrow.textContent = hidden ? '▶' : '◀';
     label.textContent = hidden ? '显示左侧栏' : '隐藏左侧栏';
     button.title = label.textContent;
@@ -28,7 +29,8 @@ function createMenuItem() {
   };
 
   button.addEventListener('click', () => {
-    document.body.classList.toggle(hiddenClass);
+    userData.settings.hideLeftSidebar = !userData.settings.hideLeftSidebar;
+    document.body.classList.toggle(hiddenClass, userData.settings.hideLeftSidebar);
     update();
   });
 
@@ -39,6 +41,7 @@ function createMenuItem() {
 
 function init() {
   applyCssRule(`.${hiddenClass} .${C.Frame.sidebar}`, css.hidden);
+  document.body.classList.toggle(hiddenClass, userData.settings.hideLeftSidebar === true);
   subscribe($$(document, C.MenuHeadItem.menu), async menu => {
     const firstItem = await $(menu, C.MenuHeadItem.item);
     if (!menu.isConnected) {

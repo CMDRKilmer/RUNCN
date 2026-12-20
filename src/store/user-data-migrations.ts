@@ -176,6 +176,16 @@ function generateMcpTokenHex(): string {
 // 日期仅供参考，不影响迁移顺序。
 const migrations: MigrationEntry[] = [
   [
+    '20.12.2026 Persist hidden left sidebar',
+    userData => {
+      const settings = userData.settings;
+      if (settings === undefined || settings === null) {
+        return;
+      }
+      settings.hideLeftSidebar ??= false;
+    },
+  ],
+  [
     '17.12.2026 Add tile gap setting',
     userData => {
       const settings = userData.settings;
