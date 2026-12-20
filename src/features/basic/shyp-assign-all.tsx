@@ -1,7 +1,6 @@
 import PrunButton from '@src/components/PrunButton.vue';
 import { getI18nValue } from '@src/infrastructure/prun-ui/i18n';
 import { getSliderRange, setSliderValue } from '@src/infrastructure/prun-ui/utils/set-slider-value';
-import { clickElement } from '@src/utils/dom';
 import { hasMountedUi } from '@src/utils/mount-ui-once';
 import { refAnimationFrame } from '@src/utils/reactive-dom';
 
@@ -30,30 +29,15 @@ function findMaterialsTable(form: Element) {
   );
 }
 
-// 取刻度里数值最大的那个（不假定最后一个刻度就是最大值或刻度一定存在）。
-// 没有可用刻度时回退到点击轨道最右端 + End 键的通用写入逻辑。
+// 直接取滑块 aria-valuemax 作为目标值，交给共享的已验证写入器：
+// 不解析刻度显示文本（与本地化数字格式无关），写入器内部会校验写入结果并用
+// Home/End 与方向键补齐，不依赖“点击刻度必然改值”的假设。
 async function maximizeSlider(slider: HTMLElement) {
-  const mark = slider.getElementsByClassName('rc-slider-mark').item(0);
-  if (mark !== null) {
-    let maxMark: HTMLElement | undefined;
-    let maxValue = Number.NEGATIVE_INFINITY;
-    for (const item of Array.from(mark.children) as HTMLElement[]) {
-      const value = Number.parseFloat((item.textContent ?? '').replace(/,/g, ''));
-      if (!Number.isFinite(value) || value <= maxValue) {
-        continue;
-      }
-      maxValue = value;
-      maxMark = item;
-    }
-    if (maxMark) {
-      await clickElement(maxMark);
-      return;
-    }
-  }
   const range = getSliderRange(slider);
-  if (range) {
-    await setSliderValue(slider, range.max);
+  if (!range) {
+    return;
   }
+  await setSliderValue(slider, range.max);
 }
 
 function onTileReady(tile: PrunTile) {
