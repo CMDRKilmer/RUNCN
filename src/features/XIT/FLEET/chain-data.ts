@@ -480,6 +480,17 @@ function findOfflineHops(
   return undefined;
 }
 
+export function collectBaseSystems(bases: readonly ChainPlannerBase[]): Record<string, string> {
+  const baseSystems: Record<string, string> = {};
+  for (const base of bases) {
+    const sys = resolveLocationSystem(base.naturalId, base.site.address);
+    if (sys !== undefined) {
+      baseSystems[base.naturalId] = sys;
+    }
+  }
+  return baseSystems;
+}
+
 function collectDistanceSnapshot(
   originNaturalId: string,
   bases: readonly ChainPlannerBase[],
@@ -740,6 +751,11 @@ export function collectChainPlanningSnapshot(
     !input.manualBaseOrder && input.waypointSortMode === 'distance'
       ? collectDistanceSnapshot(input.originNaturalId, input.bases, now)
       : undefined;
+  const baseSystems =
+    distanceSnapshot?.baseSystems ??
+    (!input.manualBaseOrder && input.waypointSortMode === 'flight-time'
+      ? collectBaseSystems(input.bases)
+      : undefined);
   return {
     originNaturalId: input.originNaturalId,
     capacity: { ...input.capacity },
@@ -750,7 +766,7 @@ export function collectChainPlanningSnapshot(
     manualBaseOrder: input.manualBaseOrder,
     waypointSortMode: input.waypointSortMode,
     originSystem: distanceSnapshot?.originSystem,
-    baseSystems: distanceSnapshot?.baseSystems,
+    baseSystems,
     routeCosts: distanceSnapshot?.routeCosts,
     bodyPositions: distanceSnapshot?.bodyPositions,
     flightTimeOrder: input.flightTimeOrder,

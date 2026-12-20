@@ -222,6 +222,7 @@ export function computeChainPlan(
         legHours: input.flightTimeCosts!,
         edges: rawEdges,
         comparePlanets,
+        ...(input.baseSystems === undefined ? {} : { baseSystems: input.baseSystems }),
       }),
     );
     if (rawEdges.length > 0 && topologicalOrder(allIds, rawEdges, comparePlanets).hasCycle) {

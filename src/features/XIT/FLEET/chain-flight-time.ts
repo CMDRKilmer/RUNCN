@@ -450,6 +450,8 @@ export interface OptimalFlightTimeOrderInput {
   origin: string;
   stops: readonly { naturalId: string }[];
   edges?: readonly Pick<ChainFlow, 'from' | 'to'>[];
+  // 同星系产业链顺序约束：基地 naturalId → 星系 naturalId。
+  baseSystems?: Readonly<Record<string, string>>;
   comparePlanets?: (a: string, b: string) => number;
   startAtMs?: number;
   nativeRoute?: boolean;
@@ -882,6 +884,7 @@ export async function findOptimalFlightTimeOrder(
       startAtMs,
       edges: input.edges ?? [],
       comparePlanets: input.comparePlanets ?? ((a, b) => a.localeCompare(b)),
+      ...(input.baseSystems === undefined ? {} : { baseSystems: input.baseSystems }),
       evaluateLeg: evaluator.evaluateLeg,
       signal: input.signal,
     });
@@ -903,6 +906,7 @@ export async function findOptimalFlightTimeOrder(
     startAtMs,
     edges: input.edges ?? [],
     comparePlanets: input.comparePlanets ?? ((a, b) => a.localeCompare(b)),
+    ...(input.baseSystems === undefined ? {} : { baseSystems: input.baseSystems }),
     evaluateLeg: evaluator.evaluateLeg,
     signal: input.signal,
   });

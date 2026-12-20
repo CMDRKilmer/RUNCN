@@ -1,7 +1,12 @@
 // 原生 RT 循环执行的单船规划（XIT FLEET）。与多船时间均衡的 use-chain-planning 分离：
 // 配货天数按整趟飞行时长向上取整。跨到另一档时用新货量重新估时。
 import { ref, watch, onScopeDispose } from 'vue';
-import { collectChainPlanningSnapshot, collectSupplyChainEdges, loopBurnBill } from './chain-data';
+import {
+  collectBaseSystems,
+  collectChainPlanningSnapshot,
+  collectSupplyChainEdges,
+  loopBurnBill,
+} from './chain-data';
 import { computeChainPlan, type ChainPlanningSnapshot } from './chain-plan-core';
 import {
   estimateChainFlightTimes,
@@ -21,8 +26,10 @@ import {
 import { shipChainCapacity, shipOriginNaturalId } from './chain-allocation';
 import {
   flightTimeOrderCandidates,
+  intraSystemChainPrecedences,
   orderWaypointsByDistance,
   orderWaypointsByFlightTime,
+  respectsChainPrecedences,
   topologicalOrder,
 } from './chain-waypoint-order';
 import type {
@@ -111,6 +118,8 @@ export async function computeLoopPlan(
   }
   const startAtMs = gameNow();
   const ship = { ...input.ship };
+  const baseSystems = collectBaseSystems(input.bases);
+  const supplyEdges = collectSupplyChainEdges(input.bases, true);
   let flightTimeOrder: string[] | undefined;
   let flightTimeCosts: Record<string, Record<string, number>> | undefined;
   if (
@@ -124,7 +133,8 @@ export async function computeLoopPlan(
       ship,
       origin: input.origin,
       stops: input.bases.map(b => ({ naturalId: b.naturalId })),
-      edges: collectSupplyChainEdges(input.bases, true),
+      edges: supplyEdges,
+      baseSystems,
       comparePlanets,
       startAtMs,
       nativeRoute: true,
@@ -249,6 +259,7 @@ export async function computeLoopPlan(
         const activeBases = input.bases.filter(b => activeIdSet.has(b.naturalId));
         const res = await solveFlightOrder({
           ship,
+          baseSystems: collectBaseSystems(activeBases),
           origin: input.origin,
           stops: activeBases.map(b => ({ naturalId: b.naturalId })),
           edges: collectSupplyChainEdges(activeBases, true),
@@ -346,7 +357,8 @@ export async function computeLoopPlan(
           ids: stops.map(x => x.naturalId),
           originNaturalId: input.origin,
           legHours: cargoSnapshot.flightTimeCosts,
-          edges: [],
+          edges: supplyEdges,
+          baseSystems: snapshot.baseSystems ?? baseSystems,
           comparePlanets: (a, b) => snapshot.planetRanks[a]! - snapshot.planetRanks[b]!,
         });
         const pos = new Map(ordered.map((id, i) => [id, i] as const));
@@ -439,14 +451,19 @@ export async function computeLoopPlan(
           edges: [],
           comparePlanets: (a, b) => snapshot.planetRanks[a]! - snapshot.planetRanks[b]!,
         });
-        const chainOrder = topologicalOrder(
+        const chainOrder = topologicalOrder(allIds, supplyEdges, comparePlanets).order;
+        const precedences = intraSystemChainPrecedences(
           allIds,
-          collectSupplyChainEdges(input.bases, true),
+          baseSystems,
+          supplyEdges,
           comparePlanets,
-        ).order;
+        );
         const candidates = flightTimeOrderCandidates(allIds, bestOrder, distanceOrder, 12, [
           chainOrder,
-        ]);
+        ]).filter(order => respectsChainPrecedences(order, precedences));
+        if (candidates.length === 0) {
+          candidates.push(topologicalOrder(allIds, precedences, comparePlanets).order);
+        }
         for (const candidateOrder of candidates) {
           if (input.signal?.aborted) {
             return { ok: false, reasons: ['已取消估算'] };

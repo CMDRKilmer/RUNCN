@@ -31,8 +31,18 @@ import { gameNow, orbitVersion } from '@src/infrastructure/fio/orbit';
 import { comparePlanets } from '@src/core/game-lookups';
 import { getBaseProducts } from '@src/core/base-products';
 import { getBaseStorageAnalysis } from '@src/core/storage-analysis';
-import { collectChainPlanningSnapshot, collectSupplyChainEdges, effectiveBurn } from './chain-data';
-import { flightTimeOrderCandidates, topologicalOrder } from './chain-waypoint-order';
+import {
+  collectBaseSystems,
+  collectChainPlanningSnapshot,
+  collectSupplyChainEdges,
+  effectiveBurn,
+} from './chain-data';
+import {
+  flightTimeOrderCandidates,
+  intraSystemChainPrecedences,
+  respectsChainPrecedences,
+  topologicalOrder,
+} from './chain-waypoint-order';
 
 type FlightOrderSelection = {
   key: string;
@@ -263,6 +273,7 @@ export function useChainPlanning(input: {
           origin,
           stops,
           edges,
+          baseSystems: collectBaseSystems(selectedBases.value),
           comparePlanets,
           nativeRoute: false,
           startAtMs,
@@ -775,9 +786,18 @@ export function useChainPlanning(input: {
       fitChainRoute(arrivalHoursByNaturalId.value, undefined, 'distance')?.plan?.stops.map(
         stop => stop.naturalId,
       ) ?? chainOrder;
+    const precedences = intraSystemChainPrecedences(
+      allIds,
+      collectBaseSystems(selectedBases.value),
+      flightTimeSupplyEdges.value,
+      comparePlanets,
+    );
     const candidates = flightTimeOrderCandidates(allIds, seed.order, distanceOrder, 8, [
       chainOrder,
-    ]);
+    ]).filter(order => respectsChainPrecedences(order, precedences));
+    if (candidates.length === 0) {
+      candidates.push(topologicalOrder(allIds, precedences, comparePlanets).order);
+    }
     let best:
       | {
           order: string[];
