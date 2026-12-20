@@ -1080,7 +1080,7 @@ export async function solveTimeDependentFlightOrder(
 
     // Seed an initial complete tour via one greedy TD-NN rollout for tight exact B&B pruning.
     const seedRem = new Set<number>(Array.from({ length: k }, (_, i) => i));
-    const seedFirst = firstLegs[0]!;
+    const seedFirst = firstLegs.find(entry => predLists[entry.idx]!.length === 0) ?? firstLegs[0]!;
     seedRem.delete(seedFirst.idx);
     const seedVisited = new Array<boolean>(k).fill(false);
     seedVisited[seedFirst.idx] = true;
@@ -1192,6 +1192,9 @@ export async function solveTimeDependentFlightOrder(
     };
 
     for (const entry of firstLegs) {
+      if (precMasks !== undefined && precMasks[entry.idx] !== 0) {
+        continue;
+      }
       const h = entry.hours;
       const unreach = h === undefined ? 1 : 0;
       const elapsed = h ?? 0;
@@ -1555,7 +1558,8 @@ export function solveTimeDependentFlightOrderSync(
       const hb = b.hours ?? Number.MAX_SAFE_INTEGER;
       return ha !== hb ? ha - hb : a.idx - b.idx;
     });
-    seedGreedy(firstLegs[0]!.idx, firstLegs[0]!.hours);
+    const seedFirst = firstLegs.find(entry => predLists[entry.idx]!.length === 0) ?? firstLegs[0]!;
+    seedGreedy(seedFirst.idx, seedFirst.hours);
     if (aborted) {
       return { ok: false, order: sortedIds, totalHours: 0, staticLegHours };
     }
@@ -1619,6 +1623,9 @@ export function solveTimeDependentFlightOrderSync(
     };
 
     for (const entry of firstLegs) {
+      if (precMasks !== undefined && precMasks[entry.idx] !== 0) {
+        continue;
+      }
       const h = entry.hours;
       const unreach = h === undefined ? 1 : 0;
       const elapsed = h ?? 0;

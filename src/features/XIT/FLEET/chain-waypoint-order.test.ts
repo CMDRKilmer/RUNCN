@@ -447,6 +447,34 @@ describe('XIT/FLEET/chain-waypoint-order', () => {
     expect(syncResult.order).toEqual(['P1', 'P2']);
   });
 
+  it('solveTimeDependentFlightOrder exact DFS still explores downstream precedenced nodes', async () => {
+    const t0 = 1_000_000;
+    const legs: Record<string, Record<string, number>> = {
+      O: { X: 1, P1: 2, P2: 1 },
+      X: { O: 1, P1: 10, P2: 1 },
+      P1: { O: 1, X: 1, P2: 1 },
+      P2: { O: 1, X: 1, P1: 1 },
+    };
+    const evaluateLeg = (from: string, to: string) => ({ hours: legs[from]?.[to] ?? 20 });
+    const input = {
+      ids: ['P1', 'P2', 'X'],
+      originNaturalId: 'O',
+      startAtMs: t0,
+      edges: [{ from: 'P1', to: 'P2' }],
+      baseSystems: { P1: 'S', P2: 'S', X: 'T' },
+      comparePlanets: cmp,
+      evaluateLeg,
+    };
+    const asyncResult = await solveTimeDependentFlightOrder(input);
+    expect(asyncResult.ok).toBe(true);
+    expect(asyncResult.order).toEqual(['P1', 'P2', 'X']);
+    expect(asyncResult.totalHours).toBe(5);
+    const syncResult = solveTimeDependentFlightOrderSync(input);
+    expect(syncResult.ok).toBe(true);
+    expect(syncResult.order).toEqual(['P1', 'P2', 'X']);
+    expect(syncResult.totalHours).toBe(5);
+  });
+
   it('solveTimeDependentFlightOrderSync keeps same-system chain order in heuristic mode', () => {
     const ids = Array.from({ length: 14 }, (_, i) => `P${String(i + 1).padStart(2, '0')}`);
     const t0 = 1_000_000;
