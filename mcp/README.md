@@ -16,12 +16,26 @@ pnpm install
 pnpm build
 ```
 
+`pnpm build` type-checks with `tsc` and then bundles the server together with its
+runtime dependencies into a single self-contained ESM file: `mcp/dist/index.js`
+(~1.5 MB). Client configs can point at it directly without keeping
+`mcp/node_modules` around at runtime.
+
+The repository root `pnpm build` also runs `scripts/build-mcp.mjs`, which
+rebuilds `mcp/dist/index.js` (installing `mcp` dependencies first when
+`mcp/node_modules` is missing). This keeps the extension and the MCP server
+protocol version in sync: whenever the extension protocol version changes, a
+single root build refreshes both sides.
+
 Run tests:
 
 ```bash
 cd mcp
 pnpm test
 ```
+
+> After upgrading the repository, restart any MCP client (e.g. CherryStudio) that
+> launches `mcp/dist/index.js` so it picks up the new bundle.
 
 ## Extension Setup (in Prosperous Universe)
 
