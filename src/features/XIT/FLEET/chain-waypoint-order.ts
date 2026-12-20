@@ -1063,9 +1063,6 @@ export async function solveTimeDependentFlightOrder(
     // Pre-evaluate origin -> i once and visit closer first stops first for tighter B&B pruning.
     const firstLegs: { idx: number; hours: number | undefined }[] = [];
     for (let i = 0; i < k; i++) {
-      if (predLists[i]!.length > 0) {
-        continue;
-      }
       const h = await evalHours(originNaturalId, sortedIds[i]!, startAtMs);
       if (aborted) {
         return { ok: false, order: sortedIds, totalHours: 0, staticLegHours };
@@ -1544,9 +1541,6 @@ export function solveTimeDependentFlightOrderSync(
   if (k <= TD_EXACT_DFS_LIMIT) {
     const firstLegs: { idx: number; hours: number | undefined }[] = [];
     for (let i = 0; i < k; i++) {
-      if (predLists[i]!.length > 0) {
-        continue;
-      }
       const h = evalHours(originNaturalId, sortedIds[i]!, startAtMs);
       if (aborted) {
         return { ok: false, order: sortedIds, totalHours: 0, staticLegHours };
