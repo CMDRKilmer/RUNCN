@@ -9,6 +9,8 @@ export const initialUserData = deepFreeze({
     disabled: [] as string[],
     // XIT SET 功能页上次停留的分组标签（'all' 或 FeatureGroupId）。
     featureGroup: 'all' as string,
+    // 是否隐藏游戏左侧栏；由账号菜单按钮写入，刷新后保持。
+    hideLeftSidebar: false,
     time: 'DEFAULT' as UserData.TimeFormat,
     defaultChartType: 'SMOOTH' as UserData.ExchangeChartType,
     currency: {
