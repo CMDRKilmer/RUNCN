@@ -1,39 +1,24 @@
 <script setup lang="ts">
 import { computed, useCssModule } from 'vue';
-import { cxStore, TickerPriceInfo } from '@src/infrastructure/fio/cx';
 import { fixed01, formatCurrency, fixed0 } from '@src/utils/format';
 import MaterialIcon from '@src/components/MaterialIcon.vue';
 import { materialsStore } from '@src/infrastructure/prun-api/data/materials';
+import { askVs7DDeviation, getExchangePriceInfo } from '@src/features/XIT/ACT/actions/cx-buy/utils';
+import type { TickerPriceInfo } from '@src/infrastructure/fio/cx';
 
 const props = defineProps<{
   ticker: string;
   exchange: string;
 }>();
 
-const info = computed<TickerPriceInfo | undefined>(() => {
-  if (!props.ticker || !props.exchange || !cxStore.fetched) {
-    return undefined;
-  }
-  return cxStore.prices.get(props.exchange)?.get(props.ticker) as TickerPriceInfo | undefined;
-});
+const info = computed<TickerPriceInfo | undefined>(() =>
+  getExchangePriceInfo(props.ticker, props.exchange),
+);
 
 const material = computed(() => materialsStore.getByTicker(props.ticker));
 
 // Ask 与 7D 均价偏差百分比（正数=高于均价）
-const askVs7D = computed(() => deviation(info.value?.Ask, info.value?.VWAP7D));
-
-function deviation(current?: number | null, average?: number | null) {
-  if (current === undefined || current === null) {
-    return undefined;
-  }
-  if (average === undefined || average === null) {
-    return undefined;
-  }
-  if (average === 0) {
-    return undefined;
-  }
-  return (current - average) / average;
-}
+const askVs7D = computed(() => askVs7DDeviation(props.ticker, props.exchange));
 
 // Ask 与 7D 均价的偏离方向及是否触发高亮（>10%）
 const askVs7DSign = computed(() => {

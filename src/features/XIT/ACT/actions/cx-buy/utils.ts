@@ -1,5 +1,34 @@
 import { cxobStore } from '@src/infrastructure/prun-api/data/cxob';
 import { isFiniteOrder } from '@src/core/orders';
+import { cxStore, TickerPriceInfo } from '@src/infrastructure/fio/cx';
+
+// 对应市场的行情：按交易所自身的行情表取该 ticker 的数据，不回退到其他交易所或 UNIVERSE。
+export function getExchangePriceInfo(
+  ticker: string,
+  exchange: string,
+): TickerPriceInfo | undefined {
+  if (!ticker || !exchange || !cxStore.fetched) {
+    return undefined;
+  }
+  return cxStore.prices.get(exchange.trim().toUpperCase())?.get(ticker.trim().toUpperCase());
+}
+
+// Ask 相对对应市场 7D 均价的偏离比例（正数=高于均价）；缺少数据时返回 undefined。
+export function askVs7DDeviation(ticker: string, exchange: string): number | undefined {
+  const info = getExchangePriceInfo(ticker, exchange);
+  const ask = info?.Ask;
+  const average = info?.VWAP7D;
+  if (
+    ask === undefined ||
+    ask === null ||
+    average === undefined ||
+    average === null ||
+    average === 0
+  ) {
+    return undefined;
+  }
+  return (ask - average) / average;
+}
 
 export function fillAmount(cxTicker: string, amount: number, priceLimit: number) {
   const orderBook = cxobStore.getByTicker(cxTicker);
