@@ -378,6 +378,103 @@ describe('XIT/FLEET/chain-waypoint-order', () => {
     expect(order).toEqual(['P3', 'P1', 'P2']);
   });
 
+  it('orderWaypointsByFlightTime keeps same-system chain order even when time favors reverse', () => {
+    // Same system S: P1 feeds P2. Reverse loop is 3h vs forward 5h, but chain order is required.
+    const legHours = {
+      O: { P1: 3, P2: 1 },
+      P1: { O: 1, P2: 1 },
+      P2: { O: 1, P1: 1 },
+    };
+    const order = orderWaypointsByFlightTime({
+      ids: ['P1', 'P2'],
+      originNaturalId: 'O',
+      legHours,
+      edges: [{ from: 'P1', to: 'P2' }],
+      baseSystems: { P1: 'S', P2: 'S' },
+      comparePlanets: cmp,
+    });
+    expect(order).toEqual(['P1', 'P2']);
+  });
+
+  it('orderWaypointsByFlightTime does not force cross-system chain order', () => {
+    const legHours = {
+      O: { P1: 3, P2: 1 },
+      P1: { O: 1, P2: 1 },
+      P2: { O: 1, P1: 1 },
+    };
+    const order = orderWaypointsByFlightTime({
+      ids: ['P1', 'P2'],
+      originNaturalId: 'O',
+      legHours,
+      edges: [{ from: 'P1', to: 'P2' }],
+      baseSystems: { P1: 'S1', P2: 'S2' },
+      comparePlanets: cmp,
+    });
+    expect(order).toEqual(['P2', 'P1']);
+  });
+
+  it('solveTimeDependentFlightOrder keeps same-system chain order for async and sync solvers', async () => {
+    const t0 = 1_000_000;
+    const evaluateLeg = (from: string, to: string) => {
+      if (from === to) {
+        return { hours: 0 };
+      }
+      if (from === 'O' && to === 'P2') {
+        return { hours: 1 };
+      }
+      if (from === 'P2' && to === 'P1') {
+        return { hours: 1 };
+      }
+      if (from === 'P1' && to === 'O') {
+        return { hours: 1 };
+      }
+      return { hours: 5 };
+    };
+    const input = {
+      ids: ['P1', 'P2'],
+      originNaturalId: 'O',
+      startAtMs: t0,
+      edges: [{ from: 'P1', to: 'P2' }],
+      baseSystems: { P1: 'S', P2: 'S' },
+      comparePlanets: cmp,
+      evaluateLeg,
+    };
+    const asyncResult = await solveTimeDependentFlightOrder(input);
+    expect(asyncResult.ok).toBe(true);
+    expect(asyncResult.order).toEqual(['P1', 'P2']);
+    const syncResult = solveTimeDependentFlightOrderSync(input);
+    expect(syncResult.ok).toBe(true);
+    expect(syncResult.order).toEqual(['P1', 'P2']);
+  });
+
+  it('solveTimeDependentFlightOrderSync keeps same-system chain order in heuristic mode', () => {
+    const ids = Array.from({ length: 14 }, (_, i) => `P${String(i + 1).padStart(2, '0')}`);
+    const t0 = 1_000_000;
+    const order = ['O', ...ids];
+    const legIndex = new Map(order.map((id, i) => [id, i] as const));
+    const baseSystems = Object.fromEntries(ids.map(id => [id, 'S']));
+    const result = solveTimeDependentFlightOrderSync({
+      ids: [...ids].reverse(),
+      originNaturalId: 'O',
+      startAtMs: t0,
+      edges: [{ from: 'P14', to: 'P13' }],
+      baseSystems,
+      comparePlanets: cmp,
+      evaluateLeg: (from, to) => {
+        const fi = legIndex.get(from);
+        const ti = legIndex.get(to);
+        if (fi === undefined || ti === undefined || fi === ti) {
+          return { hours: 0 };
+        }
+        const forward = ti === (fi + 1) % order.length;
+        return { hours: forward ? 1 : 10 };
+      },
+    });
+    expect(result.ok).toBe(true);
+    expect([...result.order].sort()).toEqual([...ids].sort());
+    expect(result.order.indexOf('P14')).toBeLessThan(result.order.indexOf('P13'));
+  });
+
   it('builds bounded complete candidate orders for actual-load flight-time checks', () => {
     const ids = ['A', 'B', 'C', 'D'];
     const candidates = flightTimeOrderCandidates(
