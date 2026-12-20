@@ -11,7 +11,6 @@ import { showBuffer } from '@src/infrastructure/prun-ui/buffers';
 import { fixed0, fixed2 } from '@src/utils/format';
 import { vFloatingTip } from '@src/utils/floating-tooltip';
 import PrunButton from '@src/components/PrunButton.vue';
-import ProjectResupply from './ProjectResupply.vue';
 import { userData } from '@src/store/user-data';
 import { getWarehouseName } from '@src/features/XIT/CART/cart-utils';
 import { configurableValue } from '@src/features/XIT/ACT/shared-types';
@@ -32,7 +31,6 @@ import {
 } from './bp-inventory';
 
 const search = ref('');
-const projectMode = ref(false);
 
 // 蓝图列表按名称排序。访问 blueprintsStore.all 会触发一次 BLU 缓冲窗请求
 // （request-hooks 内部有 singleBufferRequest 守卫，只开一次）。
@@ -442,13 +440,7 @@ function isBest(component: { bestExchange?: string }, code: string) {
 </script>
 
 <template>
-  <div>
-    <PrunButton :primary="projectMode" :neutral="!projectMode" @click="projectMode = !projectMode">
-      造船项目补料
-    </PrunButton>
-    <ProjectResupply v-if="projectMode" />
-  </div>
-  <div v-if="!projectMode" :class="$style.page">
+  <div :class="$style.page">
     <div :class="$style.controls">
       <label :class="$style.control">
         <span :class="$style.controlLabel">蓝图</span>
