@@ -125,6 +125,7 @@ import './shp-generate-repair-act/shp-generate-repair-act';
 import './shpi-base-inv-button';
 import './shpi-header-actions';
 import './shpi-warehouse-button';
+import './shyp-assign-all';
 import './shipping-per-unit-price/shipping-per-unit-price';
 import './sidebar-contracts-details/sidebar-contracts-details';
 import './table-rows-alternating-colors';

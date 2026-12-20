@@ -62,6 +62,7 @@ const EXPLICIT: Readonly<Record<string, FeatureGroupId>> = {
   'custom-left-sidebar': 'ui',
   'hide-left-sidebar': 'ui',
   'shipping-per-unit-price': 'market',
+  'shyp-assign-all': 'inv',
   'sidebar-contracts-details': 'social',
 };
 
