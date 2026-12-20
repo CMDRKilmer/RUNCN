@@ -90,6 +90,12 @@ export interface ChainFlightTimeInput {
   timeValue?: number;
   // 是否走网关航线（缺省 false：环线实际用自然航线飞行）。
   useGateway?: boolean;
+  // 单趟规划按航段自动比较启用/不启用网关，取更短耗时的方案。
+  autoGateway?: boolean;
+  // 可选取消信号：在航段之间协作式停止后续估算。
+  signal?: AbortSignal;
+  // 候选评分剪枝：累计飞行时长超过该阈值时提前终止（不用于最终展示估时）。
+  abortAfterHours?: number;
   nativeRoute?: boolean;
 }
 
@@ -130,13 +136,20 @@ export async function estimateChainFlightTimes(
   input: ChainFlightTimeInput,
 ): Promise<ChainFlightEstimate> {
   const { ship, origin, stops } = input;
+  const signal = input.signal;
+  if (signal?.aborted) {
+    return { ok: false, shipRegistration: ship.registration, legs: [], totalHours: 0 };
+  }
   const startAtMs = input.startAtMs ?? gameNow();
   const prices = {
     stl: input.stlPrice ?? 0,
     ftl: input.ftlPrice ?? 0,
     time: input.timeValue ?? 0,
   };
-  const useGateway = input.nativeRoute === true || input.useGateway === true;
+  const forcedGateway = input.nativeRoute === true || input.useGateway === true;
+  const autoGateway =
+    input.nativeRoute !== true && input.useGateway === undefined && input.autoGateway === true;
+  const loadGateways = forcedGateway || autoGateway;
 
   const nameOf = new Map<string, string>();
   nameOf.set(origin.toUpperCase(), origin);
@@ -153,7 +166,7 @@ export async function estimateChainFlightTimes(
     try {
       preloadedBatch = await loadFormulaBatchInputs(
         [origin, ...stops.map(s => s.naturalId)],
-        useGateway,
+        loadGateways,
       );
     } catch {
       preloadedBatch = undefined;
@@ -184,6 +197,10 @@ export async function estimateChainFlightTimes(
       leg.ftlUsed = 0;
       return { leg };
     }
+    if (signal?.aborted) {
+      leg.error = '已取消估算';
+      return { leg };
+    }
     const payload = input.legPayloads?.[legIndex];
     const fromKey = from.trim().toUpperCase();
     const toKey = to.trim().toUpperCase();
@@ -195,23 +212,78 @@ export async function estimateChainFlightTimes(
       !preloadedBatch.errors.has(toKey) &&
       preloadedBatch.endpoints.has(fromKey) &&
       preloadedBatch.endpoints.has(toKey);
-    const plan = await planFormulaFlight({
-      ship,
-      from,
-      to,
-      useGateway,
-      atMs: departAtMs,
-      prices,
-      selection: input.nativeRoute ? 'value' : 'balance',
-      ...(batchHasBoth ? { preloadedBatch } : {}),
-      ...(payload === undefined ? {} : { payload }),
-      ...(fuel.stl === undefined ? {} : { stlFuel: fuel.stl }),
-      ...(fuel.ftl === undefined ? {} : { ftlFuel: fuel.ftl }),
-    });
+    const planFor = (useGateway: boolean) =>
+      planFormulaFlight({
+        ship,
+        from,
+        to,
+        useGateway,
+        atMs: departAtMs,
+        prices,
+        selection: input.nativeRoute ? 'value' : 'balance',
+        ...(batchHasBoth ? { preloadedBatch } : {}),
+        ...(payload === undefined ? {} : { payload }),
+        ...(fuel.stl === undefined ? {} : { stlFuel: fuel.stl }),
+        ...(fuel.ftl === undefined ? {} : { ftlFuel: fuel.ftl }),
+      });
+    let plan: Awaited<ReturnType<typeof planFormulaFlight>>;
+    if (autoGateway) {
+      const gwPlan = await planFor(true);
+      if (signal?.aborted) {
+        leg.error = '已取消估算';
+        return { leg };
+      }
+      const natPlan = await planFor(false);
+      if (signal?.aborted) {
+        leg.error = '已取消估算';
+        return { leg };
+      }
+      const gwHours =
+        gwPlan.ok && isValidHours(gwPlan.best?.totalHours) ? gwPlan.best.totalHours : undefined;
+      const natHours =
+        natPlan.ok && isValidHours(natPlan.best?.totalHours) ? natPlan.best.totalHours : undefined;
+      const gwUsable = gwHours !== undefined && gwPlan.best?.feasible !== false;
+      const natUsable = natHours !== undefined && natPlan.best?.feasible !== false;
+      if (gwUsable && natUsable) {
+        const gwFeasible = gwPlan.best?.feasible === true;
+        const natFeasible = natPlan.best?.feasible === true;
+        if (gwFeasible !== natFeasible) {
+          plan = gwFeasible ? gwPlan : natPlan;
+        } else {
+          plan = gwHours < natHours ? gwPlan : natPlan;
+        }
+      } else if (gwUsable) {
+        plan = gwPlan;
+      } else if (natUsable) {
+        plan = natPlan;
+      } else {
+        const gwFailed = !gwPlan.ok || gwPlan.best === undefined;
+        const natFailed = !natPlan.ok || natPlan.best === undefined;
+        if (gwFailed && !natFailed) {
+          plan = gwPlan;
+        } else if (natFailed && !gwFailed) {
+          plan = natPlan;
+        } else {
+          const natHasMissing = (natPlan.inputIncomplete?.length ?? 0) > 0;
+          const gwHasMissing = (gwPlan.inputIncomplete?.length ?? 0) > 0;
+          plan = natHasMissing ? natPlan : gwHasMissing ? gwPlan : natPlan;
+        }
+      }
+    } else {
+      plan = await planFor(forcedGateway);
+      if (signal?.aborted) {
+        leg.error = '已取消估算';
+        return { leg };
+      }
+    }
     if (!plan.ok || plan.best === undefined) {
       const items = plan.inputIncomplete ?? [];
       leg.missingInputs = items.length > 0 ? items : undefined;
       leg.error = items.length > 0 ? '缺规划输入' : plan.message;
+      return { leg };
+    }
+    if (plan.best.feasible === false) {
+      leg.error = plan.message || '油量不足，无法执行该航线。';
       return { leg };
     }
     const hours = plan.best.totalHours;
@@ -240,7 +312,12 @@ export async function estimateChainFlightTimes(
   const legs: ChainFlightLeg[] = [];
   let departAtMs = startAtMs;
   let fuel = initialFuel;
+  let aborted = false;
   for (let i = 0; i <= stops.length; i++) {
+    if (signal?.aborted) {
+      aborted = true;
+      break;
+    }
     const from = i === 0 ? origin : stops[i - 1]!.naturalId;
     const to = i === stops.length ? origin : stops[i]!.naturalId;
     const result = await estimateLeg(from, to, departAtMs, i, fuel);
@@ -249,6 +326,16 @@ export async function estimateChainFlightTimes(
     if (result.remaining !== undefined) {
       fuel = result.remaining;
     }
+    if (input.abortAfterHours !== undefined) {
+      const totalHours = legs.reduce((sum, l) => sum + (l.ok ? l.hours : 0), 0);
+      if (totalHours > input.abortAfterHours + 1e-9) {
+        return { ok: false, shipRegistration: ship.registration, legs, totalHours };
+      }
+    }
+  }
+  if (aborted || signal?.aborted) {
+    const totalHours = legs.reduce((sum, l) => sum + (l.ok ? l.hours : 0), 0);
+    return { ok: false, shipRegistration: ship.registration, legs, totalHours };
   }
 
   let endpointHours: ChainFlightEstimate['endpointHours'];
@@ -261,13 +348,18 @@ export async function estimateChainFlightTimes(
           ship,
           naturalIds: [origin, ...stops.map(s => s.naturalId)],
           selection: input.nativeRoute ? 'value' : 'balance',
-          useGateway,
+          // autoGateway 保持 useGateway 为 undefined，让快速评估器同样逐段自动比较网关/自然航线。
+          ...(autoGateway ? {} : { useGateway: forcedGateway }),
           preloadedBatch,
           ...(initialFuel.stl === undefined ? {} : { stlFuel: initialFuel.stl }),
           ...(initialFuel.ftl === undefined ? {} : { ftlFuel: initialFuel.ftl }),
         })
       : undefined;
     for (const [index, stop] of stops.entries()) {
+      if (signal?.aborted) {
+        const totalHours = legs.reduce((sum, l) => sum + (l.ok ? l.hours : 0), 0);
+        return { ok: false, shipRegistration: ship.registration, legs, totalHours };
+      }
       if (fastEndpointEval?.ok) {
         let outHours: number | undefined;
         let outArriveAtMs: number;
@@ -495,11 +587,12 @@ function createShortestLegEvaluator(
     }
     const gwOk = gwPlan.ok && isValidHours(gwPlan.best?.totalHours);
     const gwHours = gwOk ? gwPlan.best!.totalHours : undefined;
+    const gwUsable = gwHours !== undefined && gwPlan.best?.feasible !== false;
     const usedGateway = gwPlan.route?.some(leg => leg.gate !== undefined) === true;
 
     let natHours: number | undefined;
     let natPlan: Awaited<ReturnType<typeof planFormulaFlight>> | undefined;
-    if (!gwOk || usedGateway) {
+    if (!gwUsable || usedGateway) {
       natPlan = await evalSingle(from, to, false, departAtMs);
       if (input.signal?.aborted) {
         firstError ??= '已取消估算';
@@ -509,12 +602,20 @@ function createShortestLegEvaluator(
         natHours = natPlan.best!.totalHours;
       }
     }
+    const natUsable = natHours !== undefined && natPlan?.best?.feasible !== false;
 
     let bestHours: number | undefined;
-    if (gwHours !== undefined && natHours !== undefined) {
-      bestHours = Math.min(gwHours, natHours);
+    if (gwUsable && natUsable) {
+      const gwFeasible = gwPlan.best?.feasible === true;
+      const natFeasible = natPlan?.best?.feasible === true;
+      bestHours =
+        gwFeasible !== natFeasible
+          ? gwFeasible
+            ? gwHours
+            : natHours
+          : Math.min(gwHours!, natHours!);
     } else {
-      bestHours = gwHours ?? natHours;
+      bestHours = gwUsable ? gwHours : natUsable ? natHours : undefined;
     }
 
     if (bestHours !== undefined) {
@@ -528,13 +629,25 @@ function createShortestLegEvaluator(
     }
 
     if (firstError === undefined) {
-      const source = natPlan ?? gwPlan;
+      const gwFailed = !gwPlan.ok || gwHours === undefined;
+      const natFailed = natPlan !== undefined && (!natPlan.ok || natHours === undefined);
+      let source = natPlan ?? gwPlan;
+      if (gwFailed && !natFailed) {
+        source = gwPlan;
+      } else if (natFailed && !gwFailed && natPlan !== undefined) {
+        source = natPlan;
+      }
       const items = source.inputIncomplete ?? gwPlan.inputIncomplete ?? [];
       firstMissing = items.length > 0 ? items : undefined;
+      const infeasible = gwPlan.best?.feasible === false || natPlan?.best?.feasible === false;
       firstError =
         items.length > 0
           ? `${from} → ${to} 缺规划输入（${items.join('、')}）`
-          : `${from} → ${to}：${source.message || gwPlan.message || '无法估算飞行时长'}`;
+          : `${from} → ${to}：${
+              source.message ||
+              gwPlan.message ||
+              (infeasible ? '油量不足，无法执行该航线。' : '无法估算飞行时长')
+            }`;
     }
     return {};
   }

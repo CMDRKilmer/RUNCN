@@ -5,6 +5,7 @@ import {
   MCP_MIN_NONCE_LENGTH,
   MCP_PROTOCOL_VERSION,
   MCP_WS_AUTH_FAILED_CLOSE_CODE,
+  MCP_WS_UNSUPPORTED_PROTOCOL_CLOSE_CODE,
   generateMcpToken,
   isValidMcpPort,
   type IpcMcpRequestMessage,
@@ -57,6 +58,7 @@ export function createMcpWsRelay(
   let challengeReceived = false;
   let expectedServerProof: string | null = null;
   let authFailed = false;
+  let protocolFailed = false;
   let currentStatus: McpConnectionStatus = 'disabled';
   let currentError: string | undefined;
   let backoffMs = INITIAL_BACKOFF_MS;
@@ -135,7 +137,7 @@ export function createMcpWsRelay(
   };
 
   const scheduleReconnect = () => {
-    if (disposed || authFailed || config === null || !config.enabled) {
+    if (disposed || authFailed || protocolFailed || config === null || !config.enabled) {
       return;
     }
     if (reconnectTimer !== null) {
@@ -248,6 +250,27 @@ export function createMcpWsRelay(
       const type = parsed.type;
       if (type === 'challenge') {
         if (handshakeComplete || challengeReceived || config === null) {
+          return;
+        }
+        if (parsed.protocolVersion !== MCP_PROTOCOL_VERSION) {
+          clearHandshakeTimer();
+          expectedServerProof = null;
+          protocolFailed = true;
+          if (ws === socket) {
+            ws = null;
+            handshakeComplete = false;
+            challengeReceived = false;
+          }
+          clearPingTimer();
+          try {
+            socket.close(MCP_WS_UNSUPPORTED_PROTOCOL_CLOSE_CODE, 'Unsupported protocol version');
+          } catch {
+            // Ignore close errors.
+          }
+          setStatus(
+            'disconnected',
+            `MCP 协议版本不匹配（扩展 ${MCP_PROTOCOL_VERSION}），请同时更新浏览器扩展与 MCP Server`,
+          );
           return;
         }
         const serverNonce = parsed.serverNonce;
@@ -378,6 +401,11 @@ export function createMcpWsRelay(
         setStatus('auth_failed', reason);
         return;
       }
+      if (event.code === MCP_WS_UNSUPPORTED_PROTOCOL_CLOSE_CODE) {
+        protocolFailed = true;
+        setStatus('disconnected', 'MCP 协议版本不匹配，请同时更新浏览器扩展与 MCP Server');
+        return;
+      }
       const reason =
         typeof event.reason === 'string' && event.reason.length > 0 ? event.reason : undefined;
       setStatus('disconnected', reason);
@@ -395,6 +423,7 @@ export function createMcpWsRelay(
 
       if (!nextConfig.enabled) {
         authFailed = false;
+        protocolFailed = false;
         backoffMs = INITIAL_BACKOFF_MS;
         closeCurrentSocket();
         setStatus('disabled');
@@ -403,12 +432,14 @@ export function createMcpWsRelay(
 
       if (!isValidMcpPort(nextConfig.port)) {
         authFailed = false;
+        protocolFailed = false;
         closeCurrentSocket();
         setStatus('disconnected', '本地端口必须在 1024-65535 之间');
         return;
       }
       if (nextConfig.token.trim().length === 0) {
         authFailed = false;
+        protocolFailed = false;
         closeCurrentSocket();
         setStatus('disconnected', '鉴权 Token 不能为空');
         return;
@@ -422,6 +453,7 @@ export function createMcpWsRelay(
 
       if (connectionChanged) {
         authFailed = false;
+        protocolFailed = false;
         backoffMs = INITIAL_BACKOFF_MS;
         connect();
         return;
@@ -439,7 +471,7 @@ export function createMcpWsRelay(
         return;
       }
 
-      if (ws === null && !authFailed && reconnectTimer === null) {
+      if (ws === null && !authFailed && !protocolFailed && reconnectTimer === null) {
         connect();
       }
     },
@@ -476,6 +508,7 @@ export function createMcpWsRelay(
         return;
       }
       authFailed = false;
+      protocolFailed = false;
       backoffMs = INITIAL_BACKOFF_MS;
       connect();
     },

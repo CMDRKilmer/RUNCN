@@ -55,6 +55,8 @@ export type ChainRouteInput = {
   // 各站预计到达时刻（相对规划时刻的小时数）：飞行期间基地继续生产/消耗，
   // 取货量按到达时预计库存计算，否则到港时取货包装不完飞行期间的新增产出。
   arrivalHoursByNaturalId?: Map<string, number>;
+  // 允许从 CX 采购组内产出、但未被上游产量或空间站库存补足的缺口。
+  buyGap?: boolean;
   // 循环按 BURN 净额配货，不扣现有库存或读取单趟补给设置。
   loop?: boolean;
 };
@@ -757,6 +759,7 @@ export function collectChainPlanningSnapshot(
     purchaseStock,
     groupProducedTickers:
       input.groupProducedTickers === undefined ? undefined : new Set(input.groupProducedTickers),
+    buyGap: input.buyGap,
     loop: input.loop,
   };
 }

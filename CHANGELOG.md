@@ -6,6 +6,26 @@
 
 ---
 
+## [26.12.20] - 2026-12-20
+### ✨ Features
+
+- **界面** 右上角账号菜单新增「隐藏左侧栏 / 显示左侧栏」切换项（`◀ 隐藏左侧栏` / `▶ 显示左侧栏`）：点击隐藏整个左侧栏（含顶部游戏图标与底部标识），游戏内容区自动向左扩展，再次点击恢复；不写入用户配置，刷新页面后恢复显示。
+- **`XIT/FLEET`** 产业链环线单趟规划配置栏新增「购买缺口」勾选（循环模式不显示）：勾选后，组内产出但未被上游产量或空间站库存补足的缺口保留在 CX 采购账单中，按订单簿供给分配并计入采购；订单簿供给不足或未知时给出告警；未勾选维持原有告警且不从 CX 采购；支持多船拆分与飞行时间排序重算。
+
+### 🔧 Improvements
+
+- **`MCP`** `prun_get_bases` 与 `prun_fleet_get_state` 默认输出改为紧凑 JSON（无缩进）并精简：建筑按 ticker 汇总、相同配方生产订单聚合、劳动力仅保留有需求等级、仓储去掉可推导的重量 / 体积、BURN 默认只返回 `minDaysLeft` 与 `lowMaterials`、数值统一四舍五入；`prun_fleet_get_state` 将已登记与实时航线合并为 `routes.list`（带 `registered` / `running` 标记）、默认去掉航点 `encoded` 与飞船 `blueprintNaturalId` 等字段；新增 `includeBuildings` / `detailedBuildings` / `includeReclaimable` / `aggregateOrders` / `includeWorkforceDetails` / `includeStorageDetails` / `includeBurnMaterials` 及 `includeDefinitions` / `includeFleetTiles` / `includeRegistered` / `includeEncodedWaypoints` / `includeShipDetails` 按需取全量；`mcp/README.md` 补充 VS Code（GitHub Copilot）配置示例并新增 `.vscode/mcp.json`。
+
+### 🐞 Fixes
+
+- **`XIT/FLEET`** 「按飞行时间」排序改为按实际各段载重复核候选顺序，仅采纳可执行且总飞行时长更短的方案；单趟估时与排序统一为逐段自动比较网关 / 自然 FTL 跃迁（油量不足等不可行方案不再被采用），换船、载重或基地配置变化时自动重算；循环规划补充产业链顺序候选，并在候选或环线计划失败时回退已验证方案。
+- **窗口尺寸** 统一 `CXPO` 手动新建与 `INV` 物料图标入口尺寸为 550×420（移除订单簿功能对 `CXPO` 的 +60 宽度），并在 `showBuffer` 复用已有窗口时应用 `options.size`。
+- **存储** 扩展更新或重新加载导致上下文失效时，检测待保存数据与密钥变化，将未保存的用户数据（剥离全部密钥）暂存在当前标签页 `sessionStorage` 并显示「立即刷新」按钮；刷新后校验快照时效与基线指纹，自动恢复且不覆盖其他标签页的新数据；密钥保存失败时明确提示重新输入，暂存失败时提示先导出备份再确认刷新。
+
+---
+
+---
+
 ## [26.12.18] - 2026-12-18
 ### ✨ Features
 

@@ -76,7 +76,7 @@ const defaultBufferSizes: Record<string, [number, number]> = {
   CXL: [600, 180],
   CXM: [625, 300],
   CXOS: [750, 300],
-  CXPO: [450, 310],
+  CXPO: [550, 420],
   FLT: [650, 180],
   GOV: [470, 550],
   HQ: [450, 600],

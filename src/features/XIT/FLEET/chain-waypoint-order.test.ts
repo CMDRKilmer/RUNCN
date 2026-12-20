@@ -3,6 +3,7 @@ import fc from 'fast-check';
 import {
   orderWaypointsByDistance,
   orderWaypointsByFlightTime,
+  flightTimeOrderCandidates,
   solveTimeDependentFlightOrder,
   solveTimeDependentFlightOrderSync,
   topologicalOrder,
@@ -375,6 +376,29 @@ describe('XIT/FLEET/chain-waypoint-order', () => {
       comparePlanets: cmp,
     });
     expect(order).toEqual(['P3', 'P1', 'P2']);
+  });
+
+  it('builds bounded complete candidate orders for actual-load flight-time checks', () => {
+    const ids = ['A', 'B', 'C', 'D'];
+    const candidates = flightTimeOrderCandidates(
+      ids,
+      ['C', 'A', 'B', 'D'],
+      ['A', 'B', 'C', 'D'],
+      8,
+      [['A', 'C', 'B', 'D']],
+    );
+
+    expect(candidates).toHaveLength(8);
+    expect(candidates[0]).toEqual(['C', 'A', 'B', 'D']);
+    expect(candidates[1]).toEqual(['D', 'B', 'A', 'C']);
+    expect(candidates[2]).toEqual(['A', 'B', 'C', 'D']);
+    expect(candidates[3]).toEqual(['D', 'C', 'B', 'A']);
+    expect(candidates[4]).toEqual(['A', 'C', 'B', 'D']);
+    expect(candidates[5]).toEqual(['D', 'B', 'C', 'A']);
+    for (const candidate of candidates) {
+      expect([...candidate].sort()).toEqual([...ids].sort());
+    }
+    expect(new Set(candidates.map(candidate => candidate.join('|'))).size).toBe(candidates.length);
   });
 
   it('orderWaypointsByFlightTime heuristic handles > 12 bases with asymmetric legs', () => {

@@ -60,6 +60,7 @@ const EXPLICIT: Readonly<Record<string, FeatureGroupId>> = {
   'audio-volume-slider': 'ui',
   'close-all-buffers': 'ui',
   'custom-left-sidebar': 'ui',
+  'hide-left-sidebar': 'ui',
   'shipping-per-unit-price': 'market',
   'sidebar-contracts-details': 'social',
 };

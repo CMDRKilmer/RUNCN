@@ -67,6 +67,7 @@ import './header-duplicate-button';
 import './header-hide-controls-button';
 import './hq-upgrade-bulk-controls';
 import './hide-inactive-close-button';
+import './hide-left-sidebar';
 import './highlight-own-exchange-orders';
 import './highlight-production-order-error';
 import './input-math';

@@ -19,7 +19,12 @@ import {
   MIN_LOOP_SUPPLY_DAYS,
 } from './native-route-loop';
 import { shipChainCapacity, shipOriginNaturalId } from './chain-allocation';
-import { orderWaypointsByDistance, orderWaypointsByFlightTime } from './chain-waypoint-order';
+import {
+  flightTimeOrderCandidates,
+  orderWaypointsByDistance,
+  orderWaypointsByFlightTime,
+  topologicalOrder,
+} from './chain-waypoint-order';
 import type {
   ChainPlannerBase,
   ChainPlan,
@@ -153,25 +158,85 @@ export async function computeLoopPlan(
     return { ok: false, reasons: ['缺少基地生产或消耗数据。'] };
   }
   let days = MIN_LOOP_SUPPLY_DAYS;
-  const triedDays = new Set<number>();
+  const triedStates = new Set<string>();
   const resolvedActiveOrders = new Map<
     string,
     { order: string[]; hours: Record<string, Record<string, number>> }
   >();
   let previousTiming: LoopPlanResult['previousTiming'];
-  while (triedDays.size < MAX_ESTIMATES && !triedDays.has(days)) {
-    triedDays.add(days);
+  let preserveActiveOrder = false;
+  let iterations = 0;
+  let verifiedFallback:
+    | { plan: ChainPlan; estimate: ChainFlightEstimate; days: number; cycleHours: number }
+    | undefined;
+  const fallbackResult = (): LoopPlanResult => ({
+    ok: true,
+    reasons: [],
+    plan: verifiedFallback!.plan,
+    supplyDays: verifiedFallback!.days,
+    cycleHours: verifiedFallback!.cycleHours,
+    estimate: verifiedFallback!.estimate,
+  });
+  const mergeFlightTimeCosts = (
+    base: Record<string, Record<string, number>> | undefined,
+    estimate: ChainFlightEstimate | undefined,
+  ): Record<string, Record<string, number>> | undefined => {
+    if (estimate === undefined) {
+      return base;
+    }
+    const next: Record<string, Record<string, number>> = {};
+    if (base !== undefined) {
+      for (const [from, row] of Object.entries(base)) {
+        const target: Record<string, number> = (next[from.toUpperCase()] ??= {});
+        for (const [to, value] of Object.entries(row)) {
+          if (Number.isFinite(value)) {
+            target[to.toUpperCase()] = value;
+          }
+        }
+      }
+    }
+    for (const leg of estimate.legs) {
+      if (
+        !leg.ok ||
+        !Number.isFinite(leg.hours) ||
+        leg.hours <= 0 ||
+        typeof leg.from !== 'string' ||
+        typeof leg.to !== 'string'
+      ) {
+        continue;
+      }
+      const row: Record<string, number> = (next[leg.from.toUpperCase()] ??= {});
+      row[leg.to.toUpperCase()] = leg.hours;
+    }
+    return Object.keys(next).length > 0 ? next : base;
+  };
+  while (iterations < MAX_ESTIMATES) {
+    if (input.signal?.aborted) {
+      return { ok: false, reasons: ['已取消估算'] };
+    }
+    const stateKey = `${days}|${flightTimeOrder?.join('>') ?? ''}|${preserveActiveOrder ? 1 : 0}`;
+    if (triedStates.has(stateKey)) {
+      break;
+    }
+    triedStates.add(stateKey);
+    iterations++;
     const cargoSnapshot = {
       ...snapshot,
       bases: snapshot.bases.map(base => ({ ...base, days, bill: loopBurnBill(base.burn, days) })),
+      flightTimeOrder,
+      flightTimeCosts,
     };
     let plan = computeChainPlan(cargoSnapshot, fixed0);
     if (plan === undefined) {
+      if (verifiedFallback !== undefined) {
+        return fallbackResult();
+      }
       return { ok: false, reasons: ['无法生成环线计划。'] };
     }
     // If no-op stops were filtered out in flight-time mode, re-solve the time-dependent order
     // over only the remaining active stops so dropped bases do not skew departure timestamps.
     if (
+      !preserveActiveOrder &&
       !input.manualBaseOrder &&
       input.waypointSortMode === 'flight-time' &&
       (plan.filteredStops?.length ?? 0) > 0 &&
@@ -243,6 +308,9 @@ export async function computeLoopPlan(
       }
     }
     if (plan.overCapacity) {
+      if (verifiedFallback !== undefined) {
+        return fallbackResult();
+      }
       return {
         ok: false,
         reasons: [`按 ${days} 天配货的必需补给超过飞船剩余舱容。`],
@@ -261,23 +329,23 @@ export async function computeLoopPlan(
       if (
         !snapshot.manualBaseOrder &&
         snapshot.waypointSortMode === 'flight-time' &&
-        snapshot.flightTimeOrder !== undefined &&
-        snapshot.flightTimeOrder.length > 0
+        cargoSnapshot.flightTimeOrder !== undefined &&
+        cargoSnapshot.flightTimeOrder.length > 0
       ) {
-        const pos = new Map(snapshot.flightTimeOrder.map((id, i) => [id, i] as const));
+        const pos = new Map(cargoSnapshot.flightTimeOrder.map((id, i) => [id, i] as const));
         stops.sort(
           (a, b) => (pos.get(a.naturalId) ?? stops.length) - (pos.get(b.naturalId) ?? stops.length),
         );
       } else if (
         !snapshot.manualBaseOrder &&
         snapshot.waypointSortMode === 'flight-time' &&
-        snapshot.flightTimeCosts !== undefined &&
-        Object.keys(snapshot.flightTimeCosts).length > 0
+        cargoSnapshot.flightTimeCosts !== undefined &&
+        Object.keys(cargoSnapshot.flightTimeCosts).length > 0
       ) {
         const ordered = orderWaypointsByFlightTime({
           ids: stops.map(x => x.naturalId),
           originNaturalId: input.origin,
-          legHours: snapshot.flightTimeCosts,
+          legHours: cargoSnapshot.flightTimeCosts,
           edges: [],
           comparePlanets: (a, b) => snapshot.planetRanks[a]! - snapshot.planetRanks[b]!,
         });
@@ -307,6 +375,9 @@ export async function computeLoopPlan(
       }
     }
     const legCount = stops.length + 1;
+    if (input.signal?.aborted) {
+      return { ok: false, reasons: ['已取消估算'] };
+    }
     const est = await estimate({
       ship,
       origin: input.origin,
@@ -317,8 +388,15 @@ export async function computeLoopPlan(
       startAtMs,
       refuelAtOrigin: true,
       nativeRoute: true,
+      ...(input.signal === undefined ? {} : { signal: input.signal }),
     });
+    if (input.signal?.aborted) {
+      return { ok: false, reasons: ['已取消估算'] };
+    }
     if (!est.ok || !Number.isFinite(est.totalHours) || est.totalHours <= 0) {
+      if (verifiedFallback !== undefined) {
+        return fallbackResult();
+      }
       const failures = est.legs
         .filter(leg => !leg.ok)
         .map(leg => `${leg.from} → ${leg.to}：${leg.missingInputs?.join('；') ?? leg.error}`);
@@ -332,18 +410,190 @@ export async function computeLoopPlan(
     }
     const nextDays = loopSupplyDays(est.totalHours);
     if (nextDays === days) {
-      const reasons = validateLoopTransfers(plan, cargoSnapshot);
+      if (validateLoopTransfers(plan, cargoSnapshot).length === 0) {
+        verifiedFallback = { plan, estimate: est, days, cycleHours: est.totalHours };
+      }
+      let bestPlan = plan;
+      let bestEstimate = est;
+      let bestOrder = [
+        ...plan.stops.map(stop => stop.naturalId),
+        ...input.bases
+          .map(base => base.naturalId)
+          .filter(id => !plan.stops.some(stop => stop.naturalId === id)),
+      ];
+      let bestCosts = flightTimeCosts ?? snapshot.flightTimeCosts;
+      let candidateAdopted = false;
+      if (
+        !input.manualBaseOrder &&
+        input.waypointSortMode === 'flight-time' &&
+        plan.stops.length > 1
+      ) {
+        const allIds = input.bases.map(base => base.naturalId);
+        const distanceOrder = orderWaypointsByDistance({
+          ids: allIds,
+          originNaturalId: snapshot.originNaturalId,
+          originSystem: snapshot.originSystem,
+          baseSystems: snapshot.baseSystems ?? {},
+          routeCosts: snapshot.routeCosts ?? {},
+          bodyPositions: snapshot.bodyPositions,
+          edges: [],
+          comparePlanets: (a, b) => snapshot.planetRanks[a]! - snapshot.planetRanks[b]!,
+        });
+        const chainOrder = topologicalOrder(
+          allIds,
+          collectSupplyChainEdges(input.bases, true),
+          comparePlanets,
+        ).order;
+        const candidates = flightTimeOrderCandidates(allIds, bestOrder, distanceOrder, 12, [
+          chainOrder,
+        ]);
+        for (const candidateOrder of candidates) {
+          if (input.signal?.aborted) {
+            return { ok: false, reasons: ['已取消估算'] };
+          }
+          if (candidateOrder.every((id, index) => id === bestOrder[index])) {
+            continue;
+          }
+          const candidateSnapshot = { ...cargoSnapshot, flightTimeOrder: candidateOrder };
+          const candidatePlan = computeChainPlan(candidateSnapshot, fixed0);
+          if (
+            candidatePlan === undefined ||
+            candidatePlan.overCapacity ||
+            candidatePlan.stops.length === 0 ||
+            validateLoopTransfers(candidatePlan, candidateSnapshot).length > 0
+          ) {
+            continue;
+          }
+          const candidateStops = candidatePlan.stops.map(({ naturalId, planetName }) => ({
+            naturalId,
+            planetName,
+          }));
+          const candidateLegCount = candidateStops.length + 1;
+          let candidateEstimate: ChainFlightEstimate;
+          try {
+            candidateEstimate = await estimate({
+              ship,
+              origin: input.origin,
+              stops: candidateStops,
+              legPayloads: Array.from({ length: candidateLegCount }, (_, index) =>
+                legLoadWeight(candidatePlan, index + 1, candidateLegCount),
+              ),
+              startAtMs,
+              refuelAtOrigin: true,
+              nativeRoute: true,
+              abortAfterHours: bestEstimate.totalHours,
+              ...(input.signal === undefined ? {} : { signal: input.signal }),
+            });
+          } catch (e) {
+            console.warn('[XIT/FLEET] loop candidate estimate failed', e);
+            continue;
+          }
+          if (input.signal?.aborted) {
+            return { ok: false, reasons: ['已取消估算'] };
+          }
+          if (
+            candidateEstimate.ok &&
+            Number.isFinite(candidateEstimate.totalHours) &&
+            candidateEstimate.totalHours > 0 &&
+            candidateEstimate.totalHours < bestEstimate.totalHours
+          ) {
+            bestPlan = candidatePlan;
+            bestEstimate = candidateEstimate;
+            bestOrder = candidateOrder;
+            bestCosts = mergeFlightTimeCosts(flightTimeCosts, candidateEstimate);
+            candidateAdopted = true;
+          }
+        }
+      }
+      const bestDays = loopSupplyDays(bestEstimate.totalHours);
+      if (bestDays !== days) {
+        previousTiming = { supplyDays: days, flightHours: bestEstimate.totalHours };
+        days = bestDays;
+        if (candidateAdopted) {
+          flightTimeOrder = bestOrder;
+          flightTimeCosts = bestCosts;
+          preserveActiveOrder = true;
+        }
+        continue;
+      }
+      let validatedSnapshot = cargoSnapshot;
+      if (candidateAdopted) {
+        const candidateSnapshot = {
+          ...cargoSnapshot,
+          flightTimeOrder: bestOrder,
+          flightTimeCosts: bestCosts,
+        };
+        const refreshed = computeChainPlan(candidateSnapshot, fixed0);
+        let refreshedEstimate: ChainFlightEstimate | undefined;
+        if (
+          refreshed !== undefined &&
+          !refreshed.overCapacity &&
+          refreshed.stops.length > 0 &&
+          validateLoopTransfers(refreshed, candidateSnapshot).length === 0
+        ) {
+          const refreshedStops = refreshed.stops.map(({ naturalId, planetName }) => ({
+            naturalId,
+            planetName,
+          }));
+          const refreshedLegCount = refreshedStops.length + 1;
+          try {
+            const recalculated = await estimate({
+              ship,
+              origin: input.origin,
+              stops: refreshedStops,
+              legPayloads: Array.from({ length: refreshedLegCount }, (_, index) =>
+                legLoadWeight(refreshed, index + 1, refreshedLegCount),
+              ),
+              startAtMs,
+              refuelAtOrigin: true,
+              nativeRoute: true,
+              ...(input.signal === undefined ? {} : { signal: input.signal }),
+            });
+            if (input.signal?.aborted) {
+              return { ok: false, reasons: ['已取消估算'] };
+            }
+            if (
+              recalculated.ok &&
+              Number.isFinite(recalculated.totalHours) &&
+              recalculated.totalHours > 0 &&
+              loopSupplyDays(recalculated.totalHours) === days &&
+              recalculated.totalHours < est.totalHours
+            ) {
+              refreshedEstimate = recalculated;
+            }
+          } catch (e) {
+            console.warn('[XIT/FLEET] loop refreshed estimate failed', e);
+          }
+        }
+        if (refreshed !== undefined && refreshedEstimate !== undefined) {
+          flightTimeOrder = bestOrder;
+          flightTimeCosts = bestCosts;
+          bestPlan = refreshed;
+          bestEstimate = refreshedEstimate;
+          validatedSnapshot = candidateSnapshot;
+        } else {
+          bestPlan = plan;
+          bestEstimate = est;
+        }
+      }
+      const reasons = validateLoopTransfers(bestPlan, validatedSnapshot);
+      if (reasons.length > 0 && verifiedFallback !== undefined) {
+        return fallbackResult();
+      }
       return {
         ok: reasons.length === 0,
         reasons,
-        plan,
+        plan: bestPlan,
         supplyDays: days,
-        cycleHours: est.totalHours,
-        estimate: est,
+        cycleHours: bestEstimate.totalHours,
+        estimate: bestEstimate,
       };
     }
     previousTiming = { supplyDays: days, flightHours: est.totalHours };
     days = nextDays;
+  }
+  if (verifiedFallback !== undefined) {
+    return fallbackResult();
   }
   return { ok: false, reasons: ['配货天数与装载后的预计飞行时长未收敛。'] };
 }

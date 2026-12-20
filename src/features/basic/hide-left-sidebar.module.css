@@ -1,0 +1,29 @@
+.menuButton {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 6px;
+  width: 100%;
+  min-width: 100px;
+  margin: 0;
+  padding: 4px 6px;
+  border: 0;
+  border-radius: 3px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 12px;
+  line-height: 1.4;
+  text-align: left;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.menuButton:hover {
+  background: var(--rp-skin-hover, rgba(128, 128, 128, 0.2));
+}
+
+.arrow {
+  font-size: 10px;
+  line-height: 1;
+}
