@@ -789,6 +789,8 @@ export function orderWaypointsByFlightTime(input: FlightTimeOrderInput): string[
     }
     return comparePlanets(a, b);
   });
+  // NOTE: intraSystemChainPrecedences keeps only forward edges of each system's topological
+  // order, so the precedence graph is acyclic and at least one source node always exists.
 
   const k = orderedIds.length;
   const idIndex = new Map(orderedIds.map((id, i) => [id, i] as const));

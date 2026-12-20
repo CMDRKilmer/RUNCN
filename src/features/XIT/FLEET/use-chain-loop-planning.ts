@@ -461,6 +461,9 @@ export async function computeLoopPlan(
         const candidates = flightTimeOrderCandidates(allIds, bestOrder, distanceOrder, 12, [
           chainOrder,
         ]).filter(order => respectsChainPrecedences(order, precedences));
+        if (candidates.length === 0) {
+          candidates.push(topologicalOrder(allIds, precedences, comparePlanets).order);
+        }
         for (const candidateOrder of candidates) {
           if (input.signal?.aborted) {
             return { ok: false, reasons: ['已取消估算'] };

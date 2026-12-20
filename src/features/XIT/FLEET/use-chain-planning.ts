@@ -795,6 +795,9 @@ export function useChainPlanning(input: {
     const candidates = flightTimeOrderCandidates(allIds, seed.order, distanceOrder, 8, [
       chainOrder,
     ]).filter(order => respectsChainPrecedences(order, precedences));
+    if (candidates.length === 0) {
+      candidates.push(topologicalOrder(allIds, precedences, comparePlanets).order);
+    }
     let best:
       | {
           order: string[];
