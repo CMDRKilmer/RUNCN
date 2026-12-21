@@ -83,8 +83,9 @@ function previewStepDeviation(step: CxpoBuyPreviewStep, exchange: string): numbe
     } else {
       const cxTicker = `${step.ticker.trim().toUpperCase()}.${exchange}`;
       const filled = fillAmount(cxTicker, step.amount, limit);
-      const priceLimit = filled?.priceLimit ?? limit;
-      effectivePrice = Number.isFinite(priceLimit) ? priceLimit : undefined;
+      const fillPrice = filled?.priceLimit;
+      effectivePrice =
+        typeof fillPrice === 'number' && Number.isFinite(fillPrice) ? fillPrice : undefined;
     }
   }
   return askVs7DDeviation(step.ticker, exchange, effectivePrice);

@@ -168,4 +168,17 @@ describe('XIT/ACT cx-buy deviation sorting', () => {
     const preview = sortPreviewStepsByDeviation(steps);
     expect(preview.map(s => s.ticker)).toEqual(['RAT', 'DW']);
   });
+
+  it('falls back to cached FIO Ask instead of user priceLimit when cxob data is missing', () => {
+    // RAT has FIO Ask +5% (105/100) and DW has FIO Ask +30% (130/100).
+    // Even with a finite priceLimit of 150 on RAT, without cxob data and allowUnfilled=false,
+    // preview should sort using cached FIO Ask (DW before RAT).
+    const steps: TestBuyStep[] = [
+      { type: 'CXPO_BUY', exchange: 'NC1', ticker: 'RAT', amount: 10, priceLimit: 150 },
+      { type: 'CXPO_BUY', exchange: 'NC1', ticker: 'DW', amount: 10, priceLimit: Infinity },
+    ];
+
+    const preview = sortPreviewStepsByDeviation(steps);
+    expect(preview.map(s => s.ticker)).toEqual(['DW', 'RAT']);
+  });
 });

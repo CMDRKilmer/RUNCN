@@ -33,6 +33,22 @@ describe('comex-socket', () => {
       expect(formatComexLimitAmount(0.5)).toBe('0.50');
       expect(formatComexLimitAmount(0.05)).toBe('0.05');
     });
+
+    it('rounds conservatively by order direction so limits are never exceeded', () => {
+      // Buying (floor): never rounds above user limit
+      expect(formatComexLimitAmount(149.9, 2, 'floor')).toBe('149');
+      expect(formatComexLimitAmount(1069, 2, 'floor')).toBe('1.06e+3');
+      expect(formatComexLimitAmount(14.99, 2, 'floor')).toBe('14.9');
+      expect(formatComexLimitAmount(0.159, 2, 'floor')).toBe('0.15');
+      // Exact values remain unchanged
+      expect(formatComexLimitAmount(1060, 2, 'floor')).toBe('1.06e+3');
+      expect(formatComexLimitAmount(0.29, 2, 'floor')).toBe('0.29');
+      // Selling (ceil): never rounds below user limit
+      expect(formatComexLimitAmount(149.1, 2, 'ceil')).toBe('150');
+      expect(formatComexLimitAmount(1061, 2, 'ceil')).toBe('1.07e+3');
+      expect(formatComexLimitAmount(0.151, 2, 'ceil')).toBe('0.16');
+      expect(formatComexLimitAmount(1060, 2, 'ceil')).toBe('1.06e+3');
+    });
   });
 
   describe('socketGetBrokerData', () => {

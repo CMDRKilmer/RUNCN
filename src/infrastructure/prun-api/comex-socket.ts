@@ -127,16 +127,40 @@ function extractAckMessage(message: unknown): string | undefined {
   return undefined;
 }
 
+const ROUND_EPS = 1e-9;
+
+function roundConservatively(value: number, mode: 'floor' | 'ceil' | 'round'): number {
+  if (mode === 'floor') {
+    return Math.floor(value + ROUND_EPS);
+  }
+  if (mode === 'ceil') {
+    return Math.ceil(value - ROUND_EPS);
+  }
+  return Math.round(value);
+}
+
 /**
  * 格式化 COMEX_PLACE_ORDER 的 limit.amount：
  * 游戏客户端对 >= 1 的价格使用 3 位有效数字（如 "1.06e+3"、"51.0"、"141"、"14.9"），
  * 对 < 1 的价格按币种小数位格式化（避免超过允许小数位）。
+ * 支持按委托方向保守舍入（买单 floor 不高于限价，卖单 ceil 不低于限价）。
  */
-export function formatComexLimitAmount(price: number, decimals = 2): string {
+export function formatComexLimitAmount(
+  price: number,
+  decimals = 2,
+  rounding: 'floor' | 'ceil' | 'round' = 'round',
+): string {
   if (price < 1) {
-    return price.toFixed(decimals);
+    const factor = 10 ** decimals;
+    const rounded = roundConservatively(price * factor, rounding) / factor;
+    return rounded.toFixed(decimals);
   }
-  return Number(price.toFixed(decimals)).toPrecision(3);
+  const exp = Math.floor(Math.log10(price));
+  const sigDigits = Math.min(decimals, Math.max(0, 2 - exp));
+  const stepPower = Math.max(exp - 2, -decimals);
+  const scale = 10 ** -stepPower;
+  const rounded = roundConservatively(price * scale, rounding) / scale;
+  return Number(rounded.toFixed(sigDigits)).toPrecision(3);
 }
 
 /** 通过游戏 socket 拉取指定 ticker（如 "KOM.IC1"）的最新订单簿。 */
@@ -198,7 +222,11 @@ export function socketPlaceComexOrder(
         type: params.type,
         amount: params.amount,
         limit: {
-          amount: formatComexLimitAmount(params.price, params.currencyDecimals),
+          amount: formatComexLimitAmount(
+            params.price,
+            params.currencyDecimals,
+            params.type === 'BUYING' ? 'floor' : 'ceil',
+          ),
           currency: params.currency,
         },
         storeId: params.storeId,
