@@ -12,6 +12,7 @@ export interface PlatformProduction {
   reactorTicker: string;
   capacity: number;
   activeCapacity: number;
+  effectiveActiveOrders: number;
   inactiveCapacity: number;
   condition: number;
   efficiency: number;
@@ -28,6 +29,21 @@ export interface PlanetProduction {
   site: PrunApi.Site;
   platforms: PrunApi.Platform[];
   lines: PrunApi.ProductionLine[];
+}
+
+// 循环订单会自动铺满这类工厂的生产序列；旧流程结束后会按原序列自动补回，
+// 换单过程中 active 会暂时下降。全部订单 recurring 且没有 halted 时按满容量计；
+// 原材料不足时订单会 halted，仍按实际活跃数显示。
+export function isAutoCyclingProduction(line: PrunApi.ProductionLine) {
+  return line.orders.length > 0 && line.orders.every(x => x.recurring && !x.halted);
+}
+
+function activeOrderCount(line: PrunApi.ProductionLine) {
+  return line.orders.filter(x => x.started !== null && !x.halted).length;
+}
+
+export function getEffectiveActiveOrderCount(line: PrunApi.ProductionLine) {
+  return isAutoCyclingProduction(line) ? line.capacity : activeOrderCount(line);
 }
 
 const productionMap = computed(() => {
@@ -54,6 +70,7 @@ const productionMap = computed(() => {
         reactorTicker: platform?.module.reactorTicker ?? line.type,
         capacity: line.capacity,
         activeCapacity: activeOrders.length,
+        effectiveActiveOrders: getEffectiveActiveOrderCount(line),
         inactiveCapacity: Math.max(0, line.capacity - activeOrders.length),
         condition: line.condition,
         efficiency: line.efficiency,

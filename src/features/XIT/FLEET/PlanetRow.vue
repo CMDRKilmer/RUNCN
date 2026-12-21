@@ -254,7 +254,7 @@ const prodTotals = computed(() => {
     return undefined;
   }
   return {
-    orders: sumBy(prod.production, x => x.orders.length),
+    orders: sumBy(prod.production, x => x.effectiveActiveOrders),
     capacity: sumBy(prod.production, x => x.capacity),
   };
 });
