@@ -887,6 +887,25 @@ check('固定性价比不随库存、待补量或补满范围变化', () => {
   assert.equal(a.efficiency, b.efficiency);
 });
 
+check('维持列：倒计时未知时仍保留低库存警示', () => {
+  const option = solve({
+    ...baseInput(),
+    selected: new Set(),
+    facilityStocks: {
+      SST: {
+        DW: {
+          nextConsumption: 0,
+          reserve: 50,
+          nextCapacity: 100,
+          reserveCapacity: 600,
+        },
+      },
+    },
+  }).options.find(o => o.key === 'SST.DW');
+  assert.equal(option.maintenanceDays, undefined);
+  assert.equal(option.maintenanceLow, true);
+});
+
 check('ignoreStock：推荐与最终预览都不把未选库存当作免费提供量', () => {
   const base = baseInput();
   const noStock = solve({ ...base, ignoreStock: true });

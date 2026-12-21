@@ -708,8 +708,14 @@ const materialRows = computed<MaterialRow[]>(() => {
     }
     const stockOnHand = option.stockNextConsumption + option.stockReserve;
     const maintenance =
-      stockOnHand > 0 && option.maintenanceDays !== undefined
-        ? { text: formatMaintenance(option.maintenanceDays), short: option.maintenanceLow }
+      stockOnHand > 0
+        ? {
+            text:
+              option.maintenanceDays !== undefined
+                ? formatMaintenance(option.maintenanceDays)
+                : '—',
+            short: option.maintenanceLow,
+          }
         : undefined;
     rows.push({
       option,
