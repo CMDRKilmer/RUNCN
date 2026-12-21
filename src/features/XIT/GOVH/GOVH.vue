@@ -1128,7 +1128,6 @@ onUnmounted(() => {
           <PrunButton primary :disabled="loading || planetInput === ''" @click="refreshData(true)">
             {{ loading ? '读取中…' : '刷新数据' }}
           </PrunButton>
-          <PrunButton primary :disabled="!snapshot" @click="refreshPrices">更新价格</PrunButton>
         </div>
       </div>
 
@@ -1401,6 +1400,14 @@ onUnmounted(() => {
             <span :class="$style.selectedCount">
               已选 {{ result.selected.size }} / {{ result.options.length }} 项
             </span>
+            <PrunButton
+              :class="$style.priceRefreshButton"
+              primary
+              inline
+              :disabled="!snapshot"
+              @click="refreshPrices"
+              >更新价格</PrunButton
+            >
           </div>
           <div :class="$style.tableWrap">
             <table :class="[$style.table, $style.supplyTable]">
@@ -2182,6 +2189,8 @@ onUnmounted(() => {
 .selectedCount {
   color: rgb(167, 176, 183);
   font-size: 11px;
+}
+.priceRefreshButton {
   margin-left: auto;
 }
 /* 14 座建筑小卡片压到约 8 个汉字宽（11px × 8 ≈ 88px），一行能排更多、少占面板高度。
