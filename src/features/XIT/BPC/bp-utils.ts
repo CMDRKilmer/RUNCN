@@ -137,6 +137,40 @@ export function collectBlueprintNeeds(blueprint?: PrunApi.Blueprint): BpcMateria
   return Array.from(byTicker.values());
 }
 
+export interface BpcUpgradeNeed extends BpcMaterialNeed {
+  originAmount: number;
+  targetAmount: number;
+}
+
+// 升级材料按旧/新蓝图 BOM 的逐物料正差额计算：
+//   need = max(target - origin, 0)
+// 只返回需要补的正差额；旧物料不返还，不能抵扣其他物料。
+export function diffBlueprintNeeds(
+  origin?: PrunApi.Blueprint,
+  target?: PrunApi.Blueprint,
+): BpcUpgradeNeed[] {
+  const originNeeds = new Map(collectBlueprintNeeds(origin).map(x => [x.ticker, x]));
+  const targetNeeds = new Map(collectBlueprintNeeds(target).map(x => [x.ticker, x]));
+  // 按目标蓝图顺序返回需要补的正差额项。
+  const tickers = new Set([...targetNeeds.keys(), ...originNeeds.keys()]);
+  const rows: BpcUpgradeNeed[] = [];
+  for (const ticker of tickers) {
+    const oldItem = originNeeds.get(ticker);
+    const newItem = targetNeeds.get(ticker);
+    const originAmount = oldItem?.amount ?? 0;
+    const targetAmount = newItem?.amount ?? 0;
+    const amount = Math.max(targetAmount - originAmount, 0);
+    rows.push({
+      ticker,
+      name: newItem?.name ?? oldItem?.name ?? ticker,
+      originAmount,
+      targetAmount,
+      amount,
+    });
+  }
+  return rows.filter(x => x.amount > 0);
+}
+
 // 计算每种配件在各交易所的买入价及全市场最优价。
 export function computeComponents(
   needs: BpcMaterialNeed[],
