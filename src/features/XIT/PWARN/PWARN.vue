@@ -16,6 +16,7 @@ import PrunLink from '@src/components/PrunLink.vue';
 import { storagesStore } from '@src/infrastructure/prun-api/data/storage';
 import { fixed02 } from '@src/utils/format';
 import { findNextBatchShortages } from './next-batch';
+import { isAutoCyclingProduction } from '@src/core/production';
 
 interface WarningRow {
   planetName: string;
@@ -50,6 +51,11 @@ const rows = computed<WarningRow[] | undefined>(() => {
     const naturalId = getEntityNaturalIdFromAddress(site.address) ?? '';
 
     for (const line of lines) {
+      // 全部由循环订单组成且没有 halted：整条线正在自动换批/续产，
+      // active 在换单期间会暂时掉下去，但不是停机。
+      if (isAutoCyclingProduction(line)) {
+        continue;
+      }
       const activeOrders = line.orders.filter(x => x.started !== null && !x.halted);
       const queuedOrders = line.orders.filter(x => x.started === null || x.halted);
       const active = activeOrders.length;
