@@ -6,6 +6,21 @@ import {
 import { companyContextId } from '@src/infrastructure/prun-api/data/user-data';
 import { sendServerMessage } from '@src/infrastructure/prun-api/socket-io-middleware';
 
+/**
+ * 交易所（COMEX）WebSocket 协议封装。
+ *
+ * 协议字段均来自游戏实采（2026-12-21，IC1 交易所 35 笔真实买单录制）：
+ * 1. 拉取订单簿：
+ *    请求 `{ to: 'comex-registry', messageType: 'COMEX_GET_BROKER_DATA', payload: { ticker, actionId }, contextId }`
+ *    回执 `ACTION_COMPLETED { actionId, status: 0, message: { messageType: 'COMEX_BROKER_DATA', payload } }`
+ * 2. 提交订单：
+ *    请求 `{ messageType: 'COMEX_PLACE_ORDER', payload: { comExId, material, type, amount, limit: { amount, currency }, storeId, actionId }, contextId }`
+ *    注意：实采中 `COMEX_PLACE_ORDER` 不带 `to` 字段，`actionId` 为 UUID 位于 `payload` 内，
+ *    `limit.amount` 为字符串（>= 1 价格为 3 位有效数字，如 `"1.06e+3"`、`"51.0"`、`"141"`、`"14.9"`）。
+ *    回执 `ACTION_COMPLETED { actionId, status: 0, message: null }`，随后服务端推送
+ *    `COMEX_TRADER_ORDER_ADDED` / `COMEX_TRADER_ORDER_UPDATED` / `STORAGE_CHANGE`。
+ */
+
 const COMEX_TIMEOUT_MS = 15000;
 
 export interface ComexPlaceOrderParams {

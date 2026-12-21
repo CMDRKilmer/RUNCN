@@ -72,18 +72,17 @@ function isCxpoBuyStep(step: ActionStep): step is CxpoBuyPreviewStep {
   );
 }
 
-// 与 CXPO_BUY.description 一致：优先使用实时订单簿的成交价（fillAmount）计算偏离，
-// 避免 socket 预加载订单簿后展示的偏离百分比与 FIO 缓存 Ask 排序口径不一致。
+// 与 CXPO_BUY 下单口径一致：allowUnfilled 时始终按委托限价计算偏离；
+// 否则优先使用实时订单簿的成交价（fillAmount），缺失时回退到 FIO 缓存 Ask。
 function previewStepDeviation(step: CxpoBuyPreviewStep, exchange: string): number | undefined {
   let effectivePrice: number | undefined;
   if (typeof step.amount === 'number') {
     const limit = typeof step.priceLimit === 'number' ? step.priceLimit : Infinity;
-    const cxTicker = `${step.ticker.trim().toUpperCase()}.${exchange}`;
-    const filled = fillAmount(cxTicker, step.amount, limit);
-    const willFillCompletely = filled && filled.amount === step.amount;
-    if (!willFillCompletely && (step.allowUnfilled ?? false)) {
+    if (step.allowUnfilled ?? false) {
       effectivePrice = Number.isFinite(limit) ? limit : undefined;
     } else {
+      const cxTicker = `${step.ticker.trim().toUpperCase()}.${exchange}`;
+      const filled = fillAmount(cxTicker, step.amount, limit);
       const priceLimit = filled?.priceLimit ?? limit;
       effectivePrice = Number.isFinite(priceLimit) ? priceLimit : undefined;
     }

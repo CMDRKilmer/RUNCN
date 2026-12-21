@@ -144,4 +144,28 @@ describe('XIT/ACT cx-buy deviation sorting', () => {
     const preview = sortPreviewStepsByDeviation(steps);
     expect(preview.map(s => s.ticker)).toEqual(['RAT', 'DW']);
   });
+
+  it('uses step priceLimit when allowUnfilled is true even if order book can fill completely', () => {
+    mockCxob.set('RAT.NC1', {
+      sellingOrders: [{ amount: 100, limit: { amount: 110, currency: 'NCC' } }],
+    } as PrunApi.CXBroker);
+    mockCxob.set('DW.NC1', {
+      sellingOrders: [{ amount: 100, limit: { amount: 130, currency: 'NCC' } }],
+    } as PrunApi.CXBroker);
+
+    const steps: TestBuyStep[] = [
+      { type: 'CXPO_BUY', exchange: 'NC1', ticker: 'DW', amount: 10, priceLimit: Infinity },
+      {
+        type: 'CXPO_BUY',
+        exchange: 'NC1',
+        ticker: 'RAT',
+        amount: 10,
+        priceLimit: 150,
+        allowUnfilled: true,
+      },
+    ];
+
+    const preview = sortPreviewStepsByDeviation(steps);
+    expect(preview.map(s => s.ticker)).toEqual(['RAT', 'DW']);
+  });
 });
