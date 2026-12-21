@@ -15,6 +15,7 @@ import { sleep } from '@src/utils/sleep';
 import { cxobStore } from '@src/infrastructure/prun-api/data/cxob';
 import { exchangesStore } from '@src/infrastructure/prun-api/data/exchanges';
 import { fixed0, fixed2 } from '@src/utils/format';
+import { sortPreviewStepsByDeviation } from '@src/features/XIT/ACT/actions/cx-buy/utils';
 
 interface ActionRunnerOptions {
   tile: PrunTile;
@@ -145,8 +146,9 @@ export class ActionRunner {
       }
       this.log.summary(`转移：${transferParts.join('，')}`);
     }
-    // 再显示每个步骤的详情
-    for (const step of steps) {
+    // 再显示每个步骤的详情（仅在预览展示层对同交易所连续 CXPO_BUY 步骤按价格偏离排序，
+    // 不改变实际执行顺序）
+    for (const step of sortPreviewStepsByDeviation(steps)) {
       const stepInfo = act.getActionStepInfo(step.type);
       this.log.action(stepInfo.description(step));
     }

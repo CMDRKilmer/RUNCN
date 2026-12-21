@@ -2,7 +2,7 @@ import { act } from '@src/features/XIT/ACT/act-registry';
 import Edit from '@src/features/XIT/ACT/actions/cx-buy/Edit.vue';
 import { CXPO_BUY } from '@src/features/XIT/ACT/action-steps/CXPO_BUY';
 import { fixed0, fixed02 } from '@src/utils/format';
-import { fillAmount, sortByAskVs7DDeviation } from '@src/features/XIT/ACT/actions/cx-buy/utils';
+import { fillAmount } from '@src/features/XIT/ACT/actions/cx-buy/utils';
 import { AssertFn } from '@src/features/XIT/ACT/shared-types';
 
 act.addAction({
@@ -45,8 +45,7 @@ act.addAction({
       }
     }
 
-    // 按 Ask 相对 7D 均价的偏离从高到低生成购买步骤，预览与执行顺序一致。
-    for (const ticker of sortByAskVs7DDeviation(Object.keys(materials), exchange)) {
+    for (const ticker of Object.keys(materials)) {
       const amount = materials[ticker];
       const priceLimit = data.priceLimits?.[ticker] ?? Infinity;
       if (isNaN(priceLimit)) {
