@@ -9,7 +9,7 @@ import EditPriceLimits from '@src/features/XIT/ACT/actions/cx-buy/EditPriceLimit
 import PriceInfo from '@src/features/XIT/ACT/actions/cx-buy/PriceInfo.vue';
 import { materialsStore } from '@src/infrastructure/prun-api/data/materials';
 import { withOptionalRareExchanges } from '@src/core/exchange-options';
-import { askVs7DDeviation } from '@src/features/XIT/ACT/actions/cx-buy/utils';
+import { sortByAskVs7DDeviation } from '@src/features/XIT/ACT/actions/cx-buy/utils';
 
 const { action, pkg } = defineProps<{
   action: UserData.ActionData;
@@ -47,20 +47,7 @@ const priceLimitTickers = computed(() =>
 
 // 按 Ask 相对 7D 均价的偏离从高到低排序（最贵在前），无偏离数据的排在最后。
 const sortedPriceLimitTickers = computed(() =>
-  [...priceLimitTickers.value].sort((a, b) => {
-    const da = askVs7DDeviation(a, exchange.value);
-    const db = askVs7DDeviation(b, exchange.value);
-    if (da === undefined && db === undefined) {
-      return 0;
-    }
-    if (da === undefined) {
-      return 1;
-    }
-    if (db === undefined) {
-      return -1;
-    }
-    return db - da;
-  }),
+  sortByAskVs7DDeviation(priceLimitTickers.value, exchange.value),
 );
 
 function onEditPriceLimitsClick(e: Event) {

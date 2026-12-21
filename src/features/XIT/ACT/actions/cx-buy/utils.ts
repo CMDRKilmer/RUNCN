@@ -30,6 +30,24 @@ export function askVs7DDeviation(ticker: string, exchange: string): number | und
   return (ask - average) / average;
 }
 
+// 按 Ask 相对对应市场 7D 均价的偏离从高到低排序（溢价最高在前），缺少数据的排在最后。
+export function sortByAskVs7DDeviation(tickers: readonly string[], exchange: string) {
+  return [...tickers].sort((a, b) => {
+    const da = askVs7DDeviation(a, exchange);
+    const db = askVs7DDeviation(b, exchange);
+    if (da === undefined && db === undefined) {
+      return 0;
+    }
+    if (da === undefined) {
+      return 1;
+    }
+    if (db === undefined) {
+      return -1;
+    }
+    return db - da;
+  });
+}
+
 export function fillAmount(cxTicker: string, amount: number, priceLimit: number) {
   const orderBook = cxobStore.getByTicker(cxTicker);
   if (!orderBook) {
