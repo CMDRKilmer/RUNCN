@@ -1647,7 +1647,7 @@ export function createFleetActionTools(): McpToolDefinition[] {
                 ? (state.chainShipIds as string[])
                 : [];
               if (nextSelectedInChain) {
-                state.chainShipIds = current.includes(ship.id) ? current : [...current, ship.id];
+                state.chainShipIds = [ship.id];
               } else {
                 state.chainShipIds = current.filter(x => x !== ship.id);
               }

@@ -112,7 +112,7 @@ const pendingGeneration = computed(() => routeGeneration.active.value);
 // 选中的产业链分组（「基地配置」页签录入的供应链分组名）。
 const chainGroup = useTileState<string | undefined>('chainGroup', undefined);
 const configOpen = useTileState<boolean>('chainConfigOpen', true);
-// 分配到本环线的船只（多选，数量不限）。
+// 分配到本环线的船只（单选，沿用数组存储以兼容旧配置）。
 const chainShipIds = useTileState<string[] | undefined>('chainShipIds', undefined);
 // 分组内勾选参与的基地：undefined = 默认全选。
 const chainBaseIds = useTileState<string[] | undefined>('chainBaseIds', undefined);
@@ -238,24 +238,27 @@ const eligibleShips = computed(() =>
     .sort((a, b) => shipLabel(a).localeCompare(shipLabel(b))),
 );
 
-const selectedShips = computed(() =>
-  eligibleShips.value.filter(x => chainShipIds.value?.includes(x.ship.id)),
-);
+const selectedShip = computed(() => {
+  const ids = chainShipIds.value;
+  if (!ids || ids.length === 0) {
+    return undefined;
+  }
+  for (const id of ids) {
+    const match = eligibleShips.value.find(x => x.ship.id === id);
+    if (match !== undefined) {
+      return match;
+    }
+  }
+  return undefined;
+});
 
-function setShipSelected(id: string, selected: boolean) {
-  const current = chainShipIds.value ?? [];
-  chainShipIds.value = selected
-    ? current.includes(id)
-      ? current
-      : [...current, id]
-    : current.filter(x => x !== id);
+const selectedShips = computed(() => (selectedShip.value ? [selectedShip.value] : []));
+
+function selectShip(id: string) {
+  chainShipIds.value = selectedShip.value?.ship.id === id ? [] : [id];
 }
 
-function selectAllShips() {
-  chainShipIds.value = eligibleShips.value.map(x => x.ship.id);
-}
-
-function clearAllShips() {
+function clearSelectedShip() {
   chainShipIds.value = [];
 }
 
@@ -302,10 +305,7 @@ const supplyDaysTooltip = computed(() => {
 });
 
 // ── 循环模式（单船）─────────────────────────────────────
-// v1 仅单船：恰好选中 1 艘船时才驱动循环规划；多船/未选船时循环不生效，规划表走原口径。
-const loopShip = computed(() =>
-  selectedShips.value.length === 1 ? selectedShips.value[0] : undefined,
-);
+const loopShip = computed(() => selectedShip.value);
 const {
   result: loopPlan,
   computing: loopComputing,
@@ -1598,17 +1598,25 @@ onMounted(() => {
 });
 
 // ── 展示格式化 ───────────────────────────────────────────────
-// 采购金额：purchaseBill × 市价 求和；任一材料无市价时返回 undefined（显示 --）。
-function billCost(record: Record<string, number>): number | undefined {
+// 采购金额：purchaseBill × 对应市场市价 求和；任一材料无市价时返回 undefined（显示 --）。
+function billCost(record: Record<string, number>, exchangeCode: string): number | undefined {
   let total = 0;
   for (const [ticker, amount] of Object.entries(record)) {
-    const price = getPrice(ticker);
+    const price = getPrice(ticker, exchangeCode);
     if (price === undefined) {
       return undefined;
     }
     total += price * amount;
   }
   return total;
+}
+
+function formatMarketCost(cost: number | undefined, exchangeCode: string) {
+  if (cost === undefined) {
+    return '--';
+  }
+  const currency = exchangesStore.getByCode(exchangeCode)?.currency.code;
+  return currency ? `${fixed0(cost)} ${currency}` : formatCurrency(cost);
 }
 
 function formatMaterials(record: Record<string, number>) {
@@ -1922,33 +1930,33 @@ function flightTotalText(shipId: string): string {
             </div>
           </div>
 
-          <!-- 分配船只（多选） -->
+          <!-- 分配船只（单选） -->
           <div
             v-if="selectedBases.length > 0 && eligibleShips.length > 0"
             :class="$style.pickerGroup">
             <span :class="$style.pickerLabel">船只</span>
-            <div :class="$style.pickerChips">
+            <div :class="$style.pickerChips" role="group" aria-label="选择船只">
               <button
                 v-for="ship in eligibleShips"
                 :key="ship.ship.id"
                 type="button"
-                :class="[
-                  $style.chip,
-                  (chainShipIds?.includes(ship.ship.id) ?? false) && $style.chipOn,
-                ]"
-                :aria-pressed="chainShipIds?.includes(ship.ship.id) ?? false"
-                @click="
-                  setShipSelected(ship.ship.id, !(chainShipIds?.includes(ship.ship.id) ?? false))
-                ">
+                :class="[$style.chip, selectedShip?.ship.id === ship.ship.id && $style.chipOn]"
+                :aria-pressed="selectedShip?.ship.id === ship.ship.id"
+                @click="selectShip(ship.ship.id)">
                 <span
-                  v-if="chainShipIds?.includes(ship.ship.id) ?? false"
+                  v-if="selectedShip?.ship.id === ship.ship.id"
                   :class="$style.chipDot"
                   aria-hidden="true" />
                 {{ shipLabel(ship) }}
                 <span :class="$style.chipSub">{{ ship.exchangeCode }}</span>
               </button>
-              <button type="button" :class="$style.microLink" @click="selectAllShips">全选</button>
-              <button type="button" :class="$style.microLink" @click="clearAllShips">清空</button>
+              <button
+                v-if="selectedShip"
+                type="button"
+                :class="$style.microLink"
+                @click="clearSelectedShip">
+                清空
+              </button>
             </div>
           </div>
         </div>
@@ -2031,7 +2039,7 @@ function flightTotalText(shipId: string): string {
       <div
         v-if="chainTab === 'plan' && chainLoopMode"
         :class="loopActive ? $style.bannerOk : $style.bannerWarn">
-        <template v-if="loopShip === undefined">循环模式仅支持单船：请只分配一艘船。</template>
+        <template v-if="loopShip === undefined">请先选择一艘船。</template>
         <template v-else-if="loopComputing">循环周期估算中…</template>
         <template v-else-if="loopPlan && !loopPlan.ok">
           循环模式不可用：{{ loopPlan.reasons.join('；') }}
@@ -2165,7 +2173,10 @@ function flightTotalText(shipId: string): string {
             <div :class="$style.kpiVal">
               {{
                 Object.keys(sp.plan.purchaseBill).length > 0
-                  ? formatCurrency(billCost(sp.plan.purchaseBill))
+                  ? formatMarketCost(
+                      billCost(sp.plan.purchaseBill, sp.ship.exchangeCode),
+                      sp.ship.exchangeCode,
+                    )
                   : '无外购'
               }}
             </div>
@@ -2961,11 +2972,8 @@ function flightTotalText(shipId: string): string {
         <div v-else-if="eligibleShips.length === 0" :class="$style.hint">
           没有停靠 CX 且有仓库/货舱的可用船只。
         </div>
-        <div v-else-if="selectedShips.length === 0" :class="$style.hint"> 请分配至少一艘船。 </div>
+        <div v-else-if="selectedShips.length === 0" :class="$style.hint"> 请选择一艘船。 </div>
         <LoadingSpinner v-else-if="loading" />
-        <div v-else-if="selectedShips.length > 1" :class="$style.hint">
-          生成原生 RT 时请选择一艘船。
-        </div>
         <div v-else-if="planTables.length === 0" :class="$style.hint">
           当前没有可用的环线规划。
         </div>
