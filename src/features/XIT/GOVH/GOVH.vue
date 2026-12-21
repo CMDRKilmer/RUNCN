@@ -1427,7 +1427,11 @@ onUnmounted(() => {
                   <th :class="$style.numCol">单价</th>
                   <th>来源</th>
                   <th :class="$style.numCol">待补成本</th>
-                  <th :class="$style.numCol">性价比</th>
+                  <th
+                    :class="$style.numCol"
+                    title="固定日维护成本口径：需求贡献 /（固定 Qty/Day × 本地单价），不看当前库存与待补量"
+                    >性价比</th
+                  >
                 </tr>
               </thead>
               <tbody>
@@ -1503,7 +1507,7 @@ onUnmounted(() => {
                       row.maintenance?.short ? $style.maintenanceLow : '',
                     ]"
                     data-govh-col="维持">
-                    {{ row.maintenance?.text ?? '' }}
+                    <span :class="$style.maintenanceText">{{ row.maintenance?.text ?? '' }}</span>
                   </td>
                   <td :class="$style.numCell" data-govh-col="满仓量">{{
                     row.option.capacityKnown ? fixed0(row.option.grossFillAmount) : '—'
@@ -1993,10 +1997,16 @@ onUnmounted(() => {
 }
 /* 勾选 / hover 只给「选」及其后的 td 着色；建筑与覆盖需求是 rowspan 合并单元格，
    必须保持透明，避免 tr 级底色透上去后看起来像分组底色（R30）。 */
-.table tbody tr:hover td:not([data-govh-col='建筑']):not([data-govh-col='覆盖需求']) {
+.table
+  tbody
+  tr:hover
+  td:not([data-govh-col='建筑']):not([data-govh-col='覆盖需求']):not(.maintenanceLow) {
   background-color: rgba(var(--rp-accent-rgb), 0.08) !important;
 }
-.table tbody tr.rowSelected td:not([data-govh-col='建筑']):not([data-govh-col='覆盖需求']) {
+.table
+  tbody
+  tr.rowSelected
+  td:not([data-govh-col='建筑']):not([data-govh-col='覆盖需求']):not(.maintenanceLow) {
   background-color: rgba(var(--rp-accent-rgb), 0.1) !important;
 }
 /* 必须带 .table 前缀：`.table th, .table td` 是 (0,1,1)，
@@ -2035,9 +2045,11 @@ onUnmounted(() => {
   font-variant-numeric: tabular-nums;
 }
 .maintenanceLow {
-  color: var(--rp-skin-warning, #b45309) !important;
   background-color: var(--rp-cc-status-warning-bg, rgba(250, 204, 21, 0.18)) !important;
   font-weight: 600;
+}
+.maintenanceLow .maintenanceText {
+  color: var(--rp-skin-warning, #b45309) !important;
 }
 .checkbox {
   cursor: pointer;

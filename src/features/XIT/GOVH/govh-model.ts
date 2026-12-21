@@ -128,8 +128,8 @@ export const HAPPINESS_WEEK_WEIGHTS = [0.4, 0.25, 0.2, 0.1, 0.05] as const;
 // ── 14 座基建建筑（实机 POPI 列表，顺序与游戏内的基本一致）──
 // materials 是这座建筑维护要用的物料清单（不含任何消耗速率）；
 // needs 是全部物料供给时每 1 级提供的需求单位。
-// 本插件不涉及「日耗」：备货是一次性填满两格仓，容量直接查
-// FACILITY_CAPACITY 或读 POPID 的 progress.max，不需要消耗速率参与。
+// 备货是一次性填满两格仓，容量直接查 FACILITY_CAPACITY 或读 POPID 的
+// progress.max；日耗只用于长期性价比的固定口径，不作为容量 / 待补量来源。
 export interface UpkeepBuilding {
   ticker: string;
   name: string;
@@ -612,7 +612,7 @@ function buildOptions(input: GovhInput): SupplyOption[] {
       // 满仓量取 POPID 两格 progress 的 max（游戏按等级算好的真实容量）：
       // 储备 = 30 天缓冲，下一次消耗 = 一个完整消耗周期，两格都填满才算满仓。
       // 容量表只在 POPID 的 max 没解析出来时补位；两者都没有就如实标记
-      // 「容量未知」，不拿任何消耗速率去猜（本插件不使用日耗）。
+      // 「容量未知」，不拿任何消耗速率去猜容量（消耗速率只用于固定性价比）。
       const stockNextCapacity = safeStock(stock?.nextCapacity);
       const stockReserveCapacity = safeStock(stock?.reserveCapacity);
       const stockNextConsumption = safeStock(stock?.nextConsumption);
@@ -661,18 +661,17 @@ function buildOptions(input: GovhInput): SupplyOption[] {
       // 固定日耗（每级）优先取固化容量表的 30 天储备量；表外建筑回退到
       // POPID 实测容量 / 周期。库存、待补量不参与，长期口径可跨库存比较。
       const runLevel = input.effectiveLevels?.[building.ticker] ?? builtLevel;
+      const reserveLevel = input.builtLevels?.[building.ticker] ?? builtLevel;
       const tableReserve = FACILITY_CAPACITY[building.ticker]?.[ticker]?.reserve;
       const qtyPerDayPerLevel =
         tableReserve !== undefined
           ? tableReserve / 30
-          : stock?.reserveCapacity !== undefined && builtLevel > 0
-            ? stock.reserveCapacity / builtLevel / 30
-            : stock?.nextCapacity !== undefined &&
-                stock.nextIntervalDays !== undefined &&
-                runLevel > 0
-              ? stock.nextCapacity / runLevel / stock.nextIntervalDays
-              : stock?.nextCapacity !== undefined && stock.nextIntervalDays !== undefined
-                ? stock.nextCapacity / stock.nextIntervalDays
+          : stockReserveCapacity > 0 && reserveLevel > 0
+            ? stockReserveCapacity / reserveLevel / 30
+            : stockNextCapacity > 0 && cycleDays !== undefined && runLevel > 0
+              ? stockNextCapacity / runLevel / cycleDays
+              : stockNextCapacity > 0 && cycleDays !== undefined
+                ? stockNextCapacity / cycleDays
                 : undefined;
       const dailyCostPerLevel =
         price !== undefined && qtyPerDayPerLevel !== undefined
@@ -921,7 +920,8 @@ export function solve(input: GovhInput): GovhResult {
 
   // ── 预览结果 ──────────────────────────────────────────────────────────
   // fulfillment = 按所选维生假设的预测值；displayNow = 游戏此刻实际显示值。
-  const provided = computeProvided(input, options, selected, needed, lifeBaseline);
+  // ignoreStock 必须与选料 / Phase2 保持同一口径：长期模式只预览所选物料。
+  const provided = computeProvided(input, options, selected, needed, lifeBaseline, ignoreStock);
   const { fulfillment, capped } = cappingFromProvided(needed, provided, lifeBaseline);
   const displayNow = cappingFromProvided(needed, provided, currentLifeSupport).fulfillment;
   const happiness = computeHappiness(fulfillment);

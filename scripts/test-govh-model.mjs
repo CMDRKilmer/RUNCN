@@ -178,7 +178,8 @@ check('solve：VH-192b 类样例能给出推荐集合且待补成本约为 30 �
     Math.abs(r.summary.fillCost - expected) < 1e-6,
     `fill=${r.summary.fillCost} expected=${expected}`,
   );
-  // 模型层面已无任何「日耗 / 日成本」字段。
+  // 旧版 qtyPerDay / dailyCost 字段不再返回；固定日耗只以
+  // qtyPerDayPerLevel / dailyCostPerLevel 参与性价比。
   for (const option of r.options) {
     assert.equal(option.qtyPerDay, undefined);
     assert.equal(option.dailyCost, undefined);
@@ -761,6 +762,166 @@ check('容量未知的行：手动勾选也不计贡献、不进 selected（PR #
   assert.equal(picked.summary.fillCost, 0);
   assert.equal(picked.achievable, empty.achievable, '勾选后 achievable 凭空变 true');
   assert.equal(JSON.stringify(picked.needs), JSON.stringify(empty.needs), '勾选后提供量被白算');
+});
+
+check('EMC 固定日耗回退：储备按建成等级，储备容量为 0 时切到即时仓/周期', () => {
+  const base = baseInput();
+  const runLevels = { ...base.levels, EMC: 1 };
+  const builtLevels = { ...base.levels, EMC: 2 };
+  const stock = {
+    EMC: {
+      PK: {
+        nextConsumption: 0,
+        reserve: 0,
+        nextCapacity: 200,
+        reserveCapacity: 600,
+        nextIntervalDays: 5,
+        nextTickDays: 1,
+      },
+    },
+  };
+  const r = solve({
+    ...base,
+    levels: runLevels,
+    builtLevels,
+    effectiveLevels: runLevels,
+    facilityStocks: stock,
+    selected: new Set(['EMC.PK']),
+  });
+  const option = r.options.find(o => o.key === 'EMC.PK');
+  assert.ok(option, 'EMC.PK 选项不存在');
+  // 建成 Lv2，储备实测 600 → 每级日耗 600 / 2 / 30 = 10；不能按运行 Lv1 算成 20。
+  assert.equal(option.qtyPerDayPerLevel, 10);
+  assert.ok(Math.abs(option.dailyCostPerLevel - option.price * 10) < 1e-9);
+
+  const zeroReserve = solve({
+    ...base,
+    levels: runLevels,
+    builtLevels,
+    effectiveLevels: runLevels,
+    facilityStocks: {
+      EMC: {
+        PK: {
+          nextConsumption: 0,
+          reserve: 0,
+          nextCapacity: 500,
+          reserveCapacity: 0,
+          nextIntervalDays: 5,
+          nextTickDays: 1,
+        },
+      },
+    },
+    selected: new Set(['EMC.PK']),
+  });
+  const nextOnly = zeroReserve.options.find(o => o.key === 'EMC.PK');
+  // reserveCapacity=0 不能被当成「有值」短路；回退到 500 / 运行 Lv1 / 5 天 = 100。
+  assert.equal(nextOnly.qtyPerDayPerLevel, 100);
+  assert.ok(nextOnly.efficiency > 0, '回退后效率应可计算');
+});
+
+check('维持列：倒计时 + 储备周期，并以下一轮消耗量为低库存边界', () => {
+  const base = baseInput();
+  const low = solve({
+    ...base,
+    selected: new Set(),
+    facilityStocks: {
+      SST: {
+        DW: {
+          nextConsumption: 0,
+          reserve: 99,
+          nextCapacity: 100,
+          reserveCapacity: 600,
+          nextIntervalDays: 5,
+          nextTickDays: 1.5,
+        },
+      },
+    },
+  }).options.find(o => o.key === 'SST.DW');
+  assert.ok(low);
+  assert.ok(Math.abs(low.maintenanceDays - (1.5 + (99 / 100) * 5)) < 1e-9);
+  assert.equal(low.maintenanceLow, true);
+
+  const boundary = solve({
+    ...base,
+    selected: new Set(),
+    facilityStocks: {
+      SST: {
+        DW: {
+          nextConsumption: 0,
+          reserve: 100,
+          nextCapacity: 100,
+          reserveCapacity: 600,
+          nextIntervalDays: 5,
+          nextTickDays: 1.5,
+        },
+      },
+    },
+  }).options.find(o => o.key === 'SST.DW');
+  assert.equal(boundary.maintenanceLow, false);
+  assert.ok(Math.abs(boundary.maintenanceDays - 6.5) < 1e-9);
+});
+
+check('固定性价比不随库存、待补量或补满范围变化', () => {
+  const base = baseInput();
+  const plain = solve({ ...base, selected: new Set() });
+  const stocked = solve({
+    ...base,
+    selected: new Set(),
+    fillScope: 'next',
+    facilityStocks: {
+      SST: {
+        DW: {
+          nextConsumption: 50,
+          reserve: 600,
+          nextCapacity: 100,
+          reserveCapacity: 600,
+          nextIntervalDays: 5,
+          nextTickDays: 1,
+        },
+      },
+    },
+  });
+  const a = plain.options.find(o => o.key === 'SST.DW');
+  const b = stocked.options.find(o => o.key === 'SST.DW');
+  assert.equal(a.qtyPerDayPerLevel, b.qtyPerDayPerLevel);
+  assert.equal(a.efficiency, b.efficiency);
+});
+
+check('ignoreStock：推荐与最终预览都不把未选库存当作免费提供量', () => {
+  const base = baseInput();
+  const noStock = solve({ ...base, ignoreStock: true });
+  const autoWithStock = solve({
+    ...base,
+    ignoreStock: true,
+    facilityStocks: { SST: { DW: { nextConsumption: 700, reserve: 0 } } },
+  });
+  assert.deepEqual([...autoWithStock.selected].sort(), [...noStock.selected].sort());
+
+  const empty = solve({ ...base, ignoreStock: true, selected: new Set() });
+  const both = solve({
+    ...base,
+    ignoreStock: true,
+    selected: new Set(),
+    facilityStocks: { SST: { DW: { nextConsumption: 100, reserve: 600 } } },
+  });
+  const nextScope = solve({
+    ...base,
+    ignoreStock: true,
+    selected: new Set(),
+    fillScope: 'next',
+    facilityStocks: {
+      SST: {
+        DW: {
+          nextConsumption: 100,
+          reserve: 600,
+          nextCapacity: 100,
+          reserveCapacity: 600,
+        },
+      },
+    },
+  });
+  assert.equal(both.needs.SAFETY.provided, empty.needs.SAFETY.provided);
+  assert.equal(nextScope.needs.SAFETY.provided, empty.needs.SAFETY.provided);
 });
 
 check('容量未知的行：全选（fillAll）也不会选上', () => {
