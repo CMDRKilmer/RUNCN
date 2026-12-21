@@ -22,6 +22,7 @@ const ackHandlers: ((ack: ActionAck) => void)[] = [];
 export interface ActionAck {
   actionId?: string;
   status?: number;
+  message?: unknown;
 }
 
 export function onAnyApiMessage(handler: MessageHandler) {

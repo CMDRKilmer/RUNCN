@@ -13,6 +13,7 @@ import { ActionPackageConfig, ActionStep } from '@src/features/XIT/ACT/shared-ty
 import { showBuffer } from '@src/infrastructure/prun-ui/buffers';
 import { sleep } from '@src/utils/sleep';
 import { cxobStore } from '@src/infrastructure/prun-api/data/cxob';
+import { socketGetBrokerData } from '@src/infrastructure/prun-api/comex-socket';
 import { exchangesStore } from '@src/infrastructure/prun-api/data/exchanges';
 import { fixed0, fixed2 } from '@src/utils/format';
 import { sortPreviewStepsByDeviation } from '@src/features/XIT/ACT/actions/cx-buy/utils';
@@ -209,55 +210,29 @@ export class ActionRunner {
   }
 
   private async preloadPriceData(steps: ActionStep[]) {
-    const cxTickers = steps
-      .filter(s => s.type === 'CXPO_BUY' || s.type === 'CXPO_SELL')
-      .map(s => {
-        const data = s as ActionStep & { ticker: string; exchange: string };
-        return {
-          cxTicker: `${data.ticker}.${data.exchange}`,
-          command: `CXPO ${data.ticker}.${data.exchange}`,
-        };
-      })
-      .filter(({ cxTicker }) => !cxobStore.getByTicker(cxTicker));
+    const cxTickers = [
+      ...new Set(
+        steps
+          .filter(s => s.type === 'CXPO_BUY' || s.type === 'CXPO_SELL')
+          .map(s => {
+            const data = s as ActionStep & { ticker: string; exchange: string };
+            return `${data.ticker}.${data.exchange}`;
+          })
+          .filter(cxTicker => !cxobStore.getByTicker(cxTicker)),
+      ),
+    ];
     if (cxTickers.length === 0) {
       return;
     }
-    const opened: { window: Element; closeWhen: Ref<boolean> }[] = [];
-    try {
-      for (const { command } of cxTickers) {
-        const closeWhen = shallowRef(false);
-        const win = await showBuffer(command, {
-          force: true,
-          autoSubmit: true,
-          autoClose: true,
-          closeWhen,
-        });
-        if (win !== undefined) {
-          opened.push({ window: win, closeWhen });
-        }
-      }
-      // Wait for price data, up to 5 seconds.
-      const deadline = Date.now() + 5000;
-      while (Date.now() < deadline) {
-        const allReady = cxTickers.every(({ cxTicker }) => !!cxobStore.getByTicker(cxTicker));
-        if (allReady) {
-          break;
-        }
-        await sleep(200);
-      }
-    } finally {
-      // Close temporary windows: flip refs for autoClose, then close as fallback.
-      for (const { window, closeWhen } of opened) {
-        closeWhen.value = true;
-        closeWindow(window);
-      }
-    }
+    this.options.onStatusChanged(`正在获取 ${cxTickers.length} 个订单簿数据...`);
+    await Promise.allSettled(cxTickers.map(cxTicker => socketGetBrokerData(cxTicker, 5000)));
   }
 
   private async preOpenTiles(steps: ActionStep[]) {
+    // CXPO_BUY 直接通过游戏 socket 下单，无需预开 CXPO 窗口。
     const commands = new Set<string>();
     for (const step of steps) {
-      if (step.type === 'CXPO_BUY' || step.type === 'CXPO_SELL') {
+      if (step.type === 'CXPO_SELL') {
         const data = step as ActionStep & { ticker: string; exchange: string };
         commands.add(`CXPO ${data.ticker}.${data.exchange}`);
       }

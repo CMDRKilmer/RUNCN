@@ -34,7 +34,7 @@ export class StepMachine {
   ) {}
 
   get isRunning() {
-    return this.next !== undefined;
+    return this.next !== undefined || this.activeParallelRunning > 0;
   }
 
   get log() {
@@ -89,6 +89,7 @@ export class StepMachine {
   stop(success = false) {
     this.stopped = true;
     this.next = undefined;
+    this.activeParallelRunning = 0;
     const reject = this.waitActReject;
     this.nextAct = undefined;
     this.waitActReject = undefined;
@@ -136,6 +137,7 @@ export class StepMachine {
     this.next = next;
     const info = act.getActionStepInfo(next.type);
     let description: string | undefined;
+    let settled = false;
     const log = this.options.log;
     info
       .execute({
@@ -162,16 +164,40 @@ export class StepMachine {
           this.options.onStatusChanged(description, true);
         },
         complete: async () => {
+          if (settled || this.stopped) {
+            return;
+          }
+          settled = true;
           // 等待片刻以便数据更新。
           await sleep(0);
+          if (this.stopped) {
+            return;
+          }
           log.success(description ?? info.description(next));
           if (next.parallelGroup) {
             this.activeParallelRunning--;
           }
-          this.next = undefined;
+          if (this.next === next) {
+            this.next = undefined;
+          }
           this.startNext();
         },
-        skip: () => this.skip(),
+        skip: () => {
+          if (settled || this.stopped) {
+            return;
+          }
+          settled = true;
+          log.skip(description ?? info.description(next));
+          if (this.next === next) {
+            this.nextAct = undefined;
+            this.waitActReject = undefined;
+            this.next = undefined;
+          }
+          if (next.parallelGroup) {
+            this.activeParallelRunning--;
+          }
+          this.startNext();
+        },
         fail: message => {
           if (message) {
             log.error(message);

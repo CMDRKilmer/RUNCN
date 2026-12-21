@@ -58,8 +58,8 @@ function dispatchAlways(message: Message | undefined) {
     const actionId =
       typeof message.payload?.actionId === 'string' ? message.payload.actionId : undefined;
     const status = typeof message.payload?.status === 'number' ? message.payload.status : undefined;
-    dispatchActionAck({ actionId, status });
     const inner = message.payload?.message as Message | undefined;
+    dispatchActionAck({ actionId, status, message: inner });
     if (inner?.messageType) {
       dispatchForce({ type: inner.messageType, data: inner.payload, actionId });
     }

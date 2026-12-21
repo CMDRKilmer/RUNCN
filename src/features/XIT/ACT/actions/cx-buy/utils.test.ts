@@ -11,9 +11,11 @@ vi.mock('@src/infrastructure/fio/cx', () => ({
   cxStore: mockCxStore,
 }));
 
+const mockCxob = vi.hoisted(() => new Map<string, PrunApi.CXBroker>());
+
 vi.mock('@src/infrastructure/prun-api/data/cxob', () => ({
   cxobStore: {
-    getByTicker: () => undefined,
+    getByTicker: (ticker: string) => mockCxob.get(ticker),
   },
 }));
 
@@ -47,10 +49,14 @@ interface TestBuyStep extends ActionStep {
   type: 'CXPO_BUY';
   exchange: string;
   ticker: string;
+  amount?: number;
+  priceLimit?: number;
+  allowUnfilled?: boolean;
 }
 
 describe('XIT/ACT cx-buy deviation sorting', () => {
   beforeEach(() => {
+    mockCxob.clear();
     setPrices([
       { exchange: 'NC1', ticker: 'RAT', ask: 105, vwap7d: 100 }, // +5%
       { exchange: 'NC1', ticker: 'DW', ask: 130, vwap7d: 100 }, // +30%
@@ -119,5 +125,23 @@ describe('XIT/ACT cx-buy deviation sorting', () => {
     ]);
     // 不修改原始 steps 数组，确保实际执行顺序不受影响
     expect(steps).toEqual(snapshot);
+  });
+
+  it('uses live cxob order book fill price when available so preview sort matches displayed deviation', () => {
+    // FIO cached Ask has RAT at +5% and DW at +30%, but live order book puts RAT at +60% and DW at +10%.
+    mockCxob.set('RAT.NC1', {
+      sellingOrders: [{ amount: 100, limit: { amount: 160, currency: 'NCC' } }],
+    } as PrunApi.CXBroker);
+    mockCxob.set('DW.NC1', {
+      sellingOrders: [{ amount: 100, limit: { amount: 110, currency: 'NCC' } }],
+    } as PrunApi.CXBroker);
+
+    const steps: TestBuyStep[] = [
+      { type: 'CXPO_BUY', exchange: 'NC1', ticker: 'DW', amount: 10, priceLimit: Infinity },
+      { type: 'CXPO_BUY', exchange: 'NC1', ticker: 'RAT', amount: 10, priceLimit: Infinity },
+    ];
+
+    const preview = sortPreviewStepsByDeviation(steps);
+    expect(preview.map(s => s.ticker)).toEqual(['RAT', 'DW']);
   });
 });

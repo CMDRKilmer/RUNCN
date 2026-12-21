@@ -1,0 +1,200 @@
+import {
+  type ActionAck,
+  onActionAck,
+  onApiMessageForce,
+} from '@src/infrastructure/prun-api/data/api-messages';
+import { companyContextId } from '@src/infrastructure/prun-api/data/user-data';
+import { sendServerMessage } from '@src/infrastructure/prun-api/socket-io-middleware';
+
+const COMEX_TIMEOUT_MS = 15000;
+
+export interface ComexPlaceOrderParams {
+  comExId: string;
+  materialId: string;
+  type: 'BUYING' | 'SELLING';
+  amount: number;
+  price: number;
+  currency: string;
+  currencyDecimals?: number;
+  storeId: string;
+}
+
+interface PendingBrokerRequest {
+  resolve: (broker: PrunApi.CXBroker) => void;
+  reject: (error: Error) => void;
+  timer: ReturnType<typeof setTimeout>;
+}
+
+interface PendingOrderRequest {
+  resolve: () => void;
+  reject: (error: Error) => void;
+  timer: ReturnType<typeof setTimeout>;
+}
+
+const pendingBrokers = new Map<string, PendingBrokerRequest>();
+const pendingOrders = new Map<string, PendingOrderRequest>();
+
+onApiMessageForce({
+  COMEX_BROKER_DATA(data: PrunApi.CXBroker, actionId?: string) {
+    if (!actionId) {
+      return;
+    }
+    const req = pendingBrokers.get(actionId);
+    if (!req) {
+      return;
+    }
+    clearTimeout(req.timer);
+    pendingBrokers.delete(actionId);
+    req.resolve(data);
+  },
+});
+
+onActionAck((ack: ActionAck) => {
+  const { actionId, status, message } = ack;
+  if (!actionId) {
+    return;
+  }
+
+  const brokerReq = pendingBrokers.get(actionId);
+  if (brokerReq) {
+    if (status === 0 && message) {
+      // 紧随其后的 COMEX_BROKER_DATA 分发会完成 resolve。
+      return;
+    }
+    clearTimeout(brokerReq.timer);
+    pendingBrokers.delete(actionId);
+    brokerReq.reject(new Error(formatAckError('获取订单簿失败', status, message)));
+    return;
+  }
+
+  const orderReq = pendingOrders.get(actionId);
+  if (orderReq) {
+    clearTimeout(orderReq.timer);
+    pendingOrders.delete(actionId);
+    if (status === 0) {
+      orderReq.resolve();
+    } else {
+      orderReq.reject(new Error(formatAckError('下单失败', status, message)));
+    }
+  }
+});
+
+function formatAckError(prefix: string, status: number | undefined, message: unknown): string {
+  const detail = extractAckMessage(message);
+  if (detail) {
+    return `${prefix}：${detail}`;
+  }
+  if (status !== undefined && status !== 0) {
+    return `${prefix}（状态码 ${status}）`;
+  }
+  return prefix;
+}
+
+function extractAckMessage(message: unknown): string | undefined {
+  if (!message || typeof message !== 'object') {
+    return typeof message === 'string' && message.trim() ? message.trim() : undefined;
+  }
+  const obj = message as { messageType?: unknown; payload?: unknown };
+  if (typeof obj.payload === 'string' && obj.payload.trim()) {
+    return obj.payload.trim();
+  }
+  if (obj.payload && typeof obj.payload === 'object') {
+    const payload = obj.payload as Record<string, unknown>;
+    for (const key of ['message', 'reason', 'error', 'code']) {
+      if (typeof payload[key] === 'string' && payload[key].trim()) {
+        return payload[key].trim();
+      }
+    }
+  }
+  if (typeof obj.messageType === 'string' && obj.messageType.trim()) {
+    return obj.messageType.trim();
+  }
+  return undefined;
+}
+
+/**
+ * 格式化 COMEX_PLACE_ORDER 的 limit.amount：
+ * 游戏客户端对 >= 1 的价格使用 3 位有效数字（如 "1.06e+3"、"51.0"、"141"、"14.9"），
+ * 对 < 1 的价格按币种小数位格式化（避免超过允许小数位）。
+ */
+export function formatComexLimitAmount(price: number, decimals = 2): string {
+  if (price < 1) {
+    return price.toFixed(decimals);
+  }
+  return Number(price.toFixed(decimals)).toPrecision(3);
+}
+
+/** 通过游戏 socket 拉取指定 ticker（如 "KOM.IC1"）的最新订单簿。 */
+export function socketGetBrokerData(
+  cxTicker: string,
+  timeoutMs = COMEX_TIMEOUT_MS,
+): Promise<PrunApi.CXBroker> {
+  const contextId = companyContextId.value;
+  if (!contextId) {
+    return Promise.reject(new Error('公司上下文未就绪，请稍后重试'));
+  }
+  const actionId = crypto.randomUUID();
+  return new Promise<PrunApi.CXBroker>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      pendingBrokers.delete(actionId);
+      reject(new Error(`获取 ${cxTicker} 订单簿超时`));
+    }, timeoutMs);
+    pendingBrokers.set(actionId, { resolve, reject, timer });
+
+    const sent = sendServerMessage({
+      to: 'comex-registry',
+      messageType: 'COMEX_GET_BROKER_DATA',
+      payload: {
+        ticker: cxTicker,
+        actionId,
+      },
+      contextId,
+    });
+    if (!sent) {
+      clearTimeout(timer);
+      pendingBrokers.delete(actionId);
+      reject(new Error('游戏 socket 未就绪，请刷新页面后重试'));
+    }
+  });
+}
+
+/** 通过游戏 socket 直接提交交易所买单/卖单。 */
+export function socketPlaceComexOrder(
+  params: ComexPlaceOrderParams,
+  timeoutMs = COMEX_TIMEOUT_MS,
+): Promise<void> {
+  const contextId = companyContextId.value;
+  if (!contextId) {
+    return Promise.reject(new Error('公司上下文未就绪，请稍后重试'));
+  }
+  const actionId = crypto.randomUUID();
+  return new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      pendingOrders.delete(actionId);
+      reject(new Error('下单超时，请检查网络连接'));
+    }, timeoutMs);
+    pendingOrders.set(actionId, { resolve, reject, timer });
+
+    const sent = sendServerMessage({
+      messageType: 'COMEX_PLACE_ORDER',
+      payload: {
+        comExId: params.comExId,
+        material: params.materialId,
+        type: params.type,
+        amount: params.amount,
+        limit: {
+          amount: formatComexLimitAmount(params.price, params.currencyDecimals),
+          currency: params.currency,
+        },
+        storeId: params.storeId,
+        actionId,
+      },
+      contextId,
+    });
+    if (!sent) {
+      clearTimeout(timer);
+      pendingOrders.delete(actionId);
+      reject(new Error('游戏 socket 未就绪，请刷新页面后重试'));
+    }
+  });
+}
