@@ -869,6 +869,35 @@ function parseProgressCapacity(cell: Element | undefined): number {
   return Number.isFinite(value) ? Math.max(0, value) : 0;
 }
 
+// 从「下一次消耗」单元格的倒计时文本取消耗周期：
+// 中文为「1天 10小时内（每5天）」，英文为「... (every 5 days)」。
+function parseIntervalDays(cell: Element | undefined): number | undefined {
+  const text = cell?.textContent ?? '';
+  const match = text.match(/每\s*(\d+)\s*天/) ?? text.match(/every\s+(\d+)\s+days?/i);
+  if (!match) {
+    return undefined;
+  }
+  const days = Number(match[1]);
+  return Number.isFinite(days) && days > 0 ? days : undefined;
+}
+
+// 从「下一次消耗」单元格取倒计时：中文「1天 10小时内」、英文「1 day 10 hours」。
+// 只取括号前的倒计时文本，不能把后面的「每5天」当成本轮剩余时间。
+function parseRemainingDays(cell: Element | undefined): number | undefined {
+  // 只读倒计时子节点；直接读整个单元格会把「50/50」和「1天10小时内」
+  // 拼成「50/501天…」，误解析成 501 天。
+  const countdownText =
+    cell?.querySelector('[class*="consumptionInner"]')?.textContent ?? cell?.textContent ?? '';
+  const countdown = countdownText.split(/[（(]/)[0] ?? '';
+  if (!/\d/.test(countdown)) {
+    return undefined;
+  }
+  const days = Number(countdown.match(/(\d+)\s*(?:天|days?)/i)?.[1] ?? 0);
+  const hours = Number(countdown.match(/(\d+)\s*(?:小时|hours?)/i)?.[1] ?? 0);
+  const minutes = Number(countdown.match(/(\d+)\s*(?:分钟|minutes?)/i)?.[1] ?? 0);
+  return days + hours / 24 + minutes / 1440;
+}
+
 // 物料 ticker：优先语义类，回退到原生 ColoredIcon 类与首格文本（如 "DW315" → "DW"）。
 function materialTicker(row: HTMLTableRowElement): string {
   const bySemantic = C.ColoredIcon.label
@@ -921,6 +950,8 @@ function parsePopidStock(window: HTMLElement): FacilityMaterialStocks | undefine
       reserve: parseProgressValue(cells[reserveCol]),
       nextCapacity: parseProgressCapacity(cells[nextCol]),
       reserveCapacity: parseProgressCapacity(cells[reserveCol]),
+      nextIntervalDays: parseIntervalDays(cells[nextCol]),
+      nextTickDays: parseRemainingDays(cells[nextCol]),
     };
     parsed++;
   }

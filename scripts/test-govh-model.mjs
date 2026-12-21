@@ -13,6 +13,7 @@ import {
   computeNeeded,
   computeHappiness,
   applyCapping,
+  computeDowngradeHints,
   solve,
 } from '../src/features/XIT/GOVH/govh-model.ts';
 import {
@@ -373,6 +374,28 @@ check('solve：无报价物料 efficiency=-1 但仍出现在全部选项', () =>
 check('INFRA_NEEDS 不含 LIFE_SUPPORT', () => {
   assert.ok(!INFRA_NEEDS.includes('LIFE_SUPPORT'));
   assert.equal(INFRA_NEEDS.length, 5);
+});
+
+check('降级提示：多项提示同时应用后仍覆盖需求', () => {
+  // 安全站 Lv2（2×2500）和安防无人机站 Lv2（2×5000）合计安全 15000；
+  // 目标准 8000 时，两栋各自独立看都能降到 Lv1，但同时降级只有 7500。
+  const input = {
+    ...baseInput(),
+    population: { ...zeroPop(), PIONEER: 32000 },
+    baseCount: 0,
+    levels: { SST: 2, SDP: 2 },
+    effectiveLevels: { SST: 2, SDP: 2 },
+  };
+  const hints = computeDowngradeHints(input);
+  assert.ok(hints.length >= 1, '没有生成降级提示');
+  const need = computeNeeded(input.population).SAFETY;
+  let provided = 50 * input.baseCount;
+  for (const building of UPKEEP_BUILDINGS) {
+    const hint = hints.find(x => x.ticker === building.ticker);
+    const level = hint?.suggestedLevel ?? input.levels[building.ticker] ?? 0;
+    provided += (building.needs.SAFETY ?? 0) * level;
+  }
+  assert.ok(provided >= need - 1e-9, `同时应用后安全 ${provided} < ${need}`);
 });
 
 check('TIERS 分层正确', () => {

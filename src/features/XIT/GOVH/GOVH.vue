@@ -485,6 +485,7 @@ const result = computed(() => {
     selected: userSelected.value,
     lifeSupportAssumption: lifeAssumption.value,
     fillScope: fillScope.value,
+    ignoreStock: true,
   });
 });
 
@@ -499,12 +500,14 @@ const assumptionCosts = computed(() => {
     selected: undefined,
     lifeSupportAssumption: 'current',
     fillScope: fillScope.value,
+    ignoreStock: true,
   });
   const full = solve({
     ...base,
     selected: undefined,
     lifeSupportAssumption: 'full',
     fillScope: fillScope.value,
+    ignoreStock: true,
   });
   return { current: current.summary.fillCost, full: full.summary.fillCost };
 });
@@ -664,10 +667,15 @@ interface MaterialRow {
   groupNeeds: InfraNeed[];
   note?: BuildingNote;
   fillDisabled: boolean;
-  // 合并列「待补量」里的紧凑算式：`700−0−0=` + 得数 `700`。
-  calcExpr: string;
-  calcResult: string;
+  // 仅用于提醒：有存量的物料显示“维持”倒计时，未勾选也显示。
+  maintenance?: { text: string; short: boolean };
 }
+
+function formatMaintenance(days: number): string {
+  const totalHours = Math.max(0, Math.floor(days * 24));
+  return `${Math.floor(totalHours / 24)}d ${totalHours % 24}h`;
+}
+
 const materialRows = computed<MaterialRow[]>(() => {
   const options = result.value?.options ?? [];
   const rows: MaterialRow[] = [];
@@ -698,8 +706,11 @@ const materialRows = computed<MaterialRow[]>(() => {
       groupIndex++;
       previousBuilding = option.building;
     }
-    // `300−50−100=150` 拆成「算式=」与「得数」，模板里给得数单独加粗加深。
-    const [calcExpr, calcResult] = option.calculationCompact.split('=');
+    const stockOnHand = option.stockNextConsumption + option.stockReserve;
+    const maintenance =
+      stockOnHand > 0 && option.maintenanceDays !== undefined
+        ? { text: formatMaintenance(option.maintenanceDays), short: option.maintenanceLow }
+        : undefined;
     rows.push({
       option,
       buildingStart,
@@ -707,8 +718,7 @@ const materialRows = computed<MaterialRow[]>(() => {
       groupIndex,
       groupNeeds: buildingStart ? orderedNeeds(option.building) : [],
       note: buildingStart ? buildingNotes.value.get(option.building) : undefined,
-      calcExpr: calcExpr ?? '',
-      calcResult: calcResult ?? '',
+      maintenance,
       // 读数期间 POPID hidden 窗口可能与目标命令同名，禁用以免复用到正在关闭的窗。
       fillDisabled: loading.value || planetInput.value.trim() === '',
     });
@@ -1354,7 +1364,7 @@ onUnmounted(() => {
               {{ fillScopeNote }}
             </div>
             <div :class="$style.planNote" data-govh-plan-note>
-              推荐：本地实时价下的逐需求贪心近似，非严格全局最优。
+              推荐：按长期日维护成本（不看库存）的逐需求贪心近似，非严格全局最优。
             </div>
             <div :class="$style.planNote" data-govh-plan-note>
               填充：点建筑下「填充此建筑」打开该建筑 POPID 原生窗口
@@ -1400,8 +1410,13 @@ onUnmounted(() => {
                   <th :class="$style.needsHeader">覆盖需求</th>
                   <th :class="$style.checkCol">选</th>
                   <th :class="$style.materialCol">物料</th>
+                  <th
+                    :class="$style.numCol"
+                    title="距下一次消耗的倒计时 + 储备 ÷ 每轮消耗量 × 周期；总存量低于一轮消耗量时标黄"
+                    >维持</th
+                  >
                   <th :class="$style.numCol">{{ fillScope === 'next' ? '即时仓量' : '满仓量' }}</th>
-                  <th :class="$style.numCol">待补量</th>
+                  <th :class="[$style.numCol, $style.pendingCol]">待补量</th>
                   <th :class="$style.numCol">单价</th>
                   <th>来源</th>
                   <th :class="$style.numCol">待补成本</th>
@@ -1410,7 +1425,7 @@ onUnmounted(() => {
               </thead>
               <tbody>
                 <tr v-if="materialRows.length === 0">
-                  <td colspan="10" :class="$style.empty">该星球没有已建基建，或没有匹配的物料。</td>
+                  <td colspan="11" :class="$style.empty">该星球没有已建基建，或没有匹配的物料。</td>
                 </tr>
                 <tr
                   v-for="row in materialRows"
@@ -1474,19 +1489,23 @@ onUnmounted(() => {
                       <MaterialIcon :ticker="row.option.ticker" size="inline-table" />
                     </div>
                   </td>
+                  <td
+                    :class="[
+                      $style.numCell,
+                      $style.maintenanceCell,
+                      row.maintenance?.short ? $style.maintenanceLow : '',
+                    ]"
+                    data-govh-col="维持">
+                    {{ row.maintenance?.text ?? '' }}
+                  </td>
                   <td :class="$style.numCell" data-govh-col="满仓量">{{
                     row.option.capacityKnown ? fixed0(row.option.grossFillAmount) : '—'
                   }}</td>
-                  <!-- 待补量与计算合并成一列：算式右对齐，等号后的得数加粗加深。
-                     内层 span 保留 data-govh-col="计算过程" 作为稳定验收钩子。 -->
-                  <td :class="[$style.numCell, $style.calcCell]" data-govh-col="待补量">
-                    <span :class="$style.calcExpr" data-govh-col="计算过程">{{
-                      row.option.capacityKnown ? row.calcExpr + '=' : ''
-                    }}</span
-                    ><span :class="$style.calcResult">{{
-                      row.option.capacityKnown ? row.calcResult : '容量未知'
-                    }}</span>
-                  </td>
+                  <td :class="[$style.numCell, $style.pendingCol]" data-govh-col="待补量">{{
+                    row.option.selected && row.option.capacityKnown
+                      ? fixed0(row.option.netFillAmount)
+                      : '—'
+                  }}</td>
                   <td :class="$style.numCell" data-govh-col="单价">{{
                     row.option.price === undefined ? '—' : fixed2(row.option.price)
                   }}</td>
@@ -1999,20 +2018,19 @@ onUnmounted(() => {
 .table.supplyTable .materialCol {
   width: 1%;
 }
-.calcCell {
-  color: var(--rp-skin-ink, currentColor);
+.table.supplyTable .pendingCol {
+  width: 1%;
+  white-space: nowrap;
+}
+.maintenanceCell {
+  white-space: nowrap;
+  width: 1%;
   font-variant-numeric: tabular-nums;
 }
-/* 合并列「待补量」= 算式 + 得数：整段右对齐（numCell 已给）。
-   算式用次级文字色（仍走主题变量，原样主题回退 currentColor），
-   得数用主文字色 + 700 字重——颜色与字重同时加深，一眼落到结果上。 */
-.calcExpr {
-  color: var(--rp-skin-muted, currentColor);
-  font-weight: 400;
-}
-.calcResult {
-  color: var(--rp-skin-ink, currentColor);
-  font-weight: 700;
+.maintenanceLow {
+  color: var(--rp-skin-warning, #b45309) !important;
+  background-color: var(--rp-cc-status-warning-bg, rgba(250, 204, 21, 0.18)) !important;
+  font-weight: 600;
 }
 .checkbox {
   cursor: pointer;
@@ -2092,9 +2110,11 @@ onUnmounted(() => {
 /* 覆盖需求列同样按建筑合并：垂直居中，并在与「选」列之间保留 2px 竖向边界。
    表头与合并单元格使用同一条边界，避免列顺序调整后两列看起来连在一起。 */
 .table .needsHeader {
+  width: 76px;
   border-right: 2px solid var(--rp-skin-border-strong, currentColor) !important;
 }
 .table .needsCellMerged[rowspan] {
+  width: 76px;
   vertical-align: middle;
   border-right: 2px solid var(--rp-skin-border-strong, currentColor) !important;
   background-color: transparent !important;
@@ -2105,8 +2125,9 @@ onUnmounted(() => {
 }
 .needsCell {
   display: flex;
+  flex-direction: column;
+  align-items: center;
   gap: 3px;
-  flex-wrap: wrap;
 }
 .needTag {
   display: inline-block;
