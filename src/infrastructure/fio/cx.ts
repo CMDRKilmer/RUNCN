@@ -218,7 +218,7 @@ function weightedAverage<T>(
 const ignored = computed(() => new Set(userData.settings.financial.ignoredMaterials.split(',')));
 const mmMaterials = computed(() => new Set(userData.settings.financial.mmMaterials.split(',')));
 
-export function getPrice(ticker?: string | null) {
+export function getPrice(ticker?: string | null, exchangeCode?: string | null) {
   if (!ticker) {
     return undefined;
   }
@@ -233,7 +233,12 @@ export function getPrice(ticker?: string | null) {
   }
 
   const pricing = userData.settings.pricing;
-  const exchange = cxStore.prices.get(pricing.exchange);
+  const targetExchange =
+    exchangeCode == null ? pricing.exchange : exchangeCode.trim().toUpperCase();
+  if (!targetExchange) {
+    return undefined;
+  }
+  const exchange = cxStore.prices.get(targetExchange);
   if (!exchange) {
     return undefined;
   }

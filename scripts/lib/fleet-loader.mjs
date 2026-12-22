@@ -47,6 +47,7 @@ export function resolve(specifier, context, nextResolve) {
   if (
     [
       '@src/core/flight/route',
+      '@src/features/advanced/mcp-bridge/fleet-pricing',
       '@src/store/user-data-versioned-migrations',
       '@src/utils/remove-array-element',
       '@src/utils/watch',

@@ -1,0 +1,135 @@
+import { describe, expect, it } from 'vitest';
+import type { OrderBookSnapshot } from '@src/features/advanced/mcp-bridge/fleet-pricing';
+import { estimateMarketBillCost } from './chain-format';
+
+describe('XIT/FLEET/chain-format estimateMarketBillCost', () => {
+  it('prices multi-tier and MM infinite sell orders across materials', () => {
+    const books: Record<string, OrderBookSnapshot> = {
+      'RAT.CI1': {
+        sellingOrders: [
+          { amount: 50, limit: { amount: 120 } },
+          { amount: 30, limit: { amount: 100 } },
+        ],
+      },
+      'DW.CI1': {
+        sellingOrders: [{ amount: null, limit: { amount: 80 } }],
+      },
+    };
+
+    const result = estimateMarketBillCost(
+      { RAT: 60, DW: 10 },
+      ' ci1 ',
+      (ticker, exchange) => books[`${ticker}.${exchange}`],
+    );
+
+    // RAT: 30*100 + 30*120 = 6600; DW: 10*80 = 800.
+    expect(result).toEqual({
+      cost: 7400,
+      marketLimits: {},
+    });
+  });
+
+  it('counts fillable portion cost and records marketLimits when partially stocked or empty', () => {
+    const books: Record<string, OrderBookSnapshot> = {
+      'RAT.CI1': {
+        sellingOrders: [
+          { amount: 20, limit: { amount: 100 } },
+          { amount: 10, limit: { amount: 130 } },
+        ],
+      },
+      'DW.CI1': {
+        sellingOrders: [],
+      },
+    };
+
+    const result = estimateMarketBillCost(
+      { RAT: 50, DW: 15 },
+      'CI1',
+      (ticker, exchange) => books[`${ticker}.${exchange}`],
+    );
+
+    // RAT fillable: 20*100 + 10*130 = 3300 (short 20); DW has no sell orders (short 15).
+    expect(result).toEqual({
+      cost: 3300,
+      marketLimits: { RAT: 20, DW: 15 },
+    });
+  });
+
+  it('returns undefined cost with marketLimits when loaded books have no valid sell orders', () => {
+    const books: Record<string, OrderBookSnapshot> = {
+      'RAT.NC1': {
+        sellingOrders: [],
+      },
+      'DW.NC1': {
+        sellingOrders: [
+          { amount: 0, limit: { amount: 100 } },
+          { amount: 10, limit: { amount: 0 } },
+        ],
+      },
+    };
+
+    const result = estimateMarketBillCost(
+      { RAT: 12, DW: 8 },
+      'NC1',
+      (ticker, exchange) => books[`${ticker}.${exchange}`],
+    );
+
+    expect(result).toEqual({
+      cost: undefined,
+      marketLimits: { RAT: 12, DW: 8 },
+    });
+  });
+
+  it('returns undefined cost without marketLimits when order books have not loaded', () => {
+    const result = estimateMarketBillCost({ RAT: 10, DW: 5 }, 'IC1', () => undefined);
+
+    expect(result).toEqual({
+      cost: undefined,
+      marketLimits: {},
+    });
+  });
+
+  it('prices loaded materials without flagging unloaded materials as insufficient', () => {
+    const books: Record<string, OrderBookSnapshot> = {
+      'RAT.IC1': {
+        sellingOrders: [{ amount: 20, limit: { amount: 100 } }],
+      },
+    };
+
+    const result = estimateMarketBillCost(
+      { RAT: 10, DW: 5 },
+      'IC1',
+      (ticker, exchange) => books[`${ticker}.${exchange}`],
+    );
+
+    expect(result).toEqual({
+      cost: 1000,
+      marketLimits: {},
+    });
+  });
+
+  it('returns undefined cost without querying when exchangeCode is blank', () => {
+    let called = false;
+    const result = estimateMarketBillCost({ RAT: 10 }, '   ', () => {
+      called = true;
+      return undefined;
+    });
+
+    expect(called).toBe(false);
+    expect(result).toEqual({
+      cost: undefined,
+      marketLimits: {},
+    });
+  });
+
+  it('ignores non-positive amounts and returns 0 when none are positive', () => {
+    const result = estimateMarketBillCost({ RAT: 0, DW: -3 }, 'CI1', () => ({
+      sellingOrders: [],
+    }));
+
+    expect(result).toEqual({
+      cost: 0,
+      marketLimits: {},
+    });
+  });
+});

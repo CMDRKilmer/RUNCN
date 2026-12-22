@@ -1,4 +1,64 @@
+import {
+  estimateOrderBookFill,
+  type OrderBookSnapshot,
+} from '@src/features/advanced/mcp-bridge/fleet-pricing';
 import type { DispatchShip } from './utils';
+
+export interface MarketBillCost {
+  cost: number | undefined;
+  marketLimits: Record<string, number>;
+}
+
+/**
+ * 按指定交易所的实时盘口卖单（cxobStore）逐档估算采购金额，并记录盘口不足/无卖单缺口。
+ * - `book === undefined` 视为盘口数据尚未到达，不计入 `marketLimits`（与 loopStartup 一致）。
+ * - `book` 已到达但卖单不足或为空时，有货部分计入 `cost`，缺口记入 `marketLimits`。
+ * - 若没有任何有效卖单可成交（含全部未加载或全部无卖单），`cost` 为 `undefined`（显示 `--`）。
+ */
+export function estimateMarketBillCost(
+  record: Readonly<Record<string, number>>,
+  exchangeCode: string,
+  getOrderBook: (ticker: string, exchangeCode: string) => OrderBookSnapshot | undefined,
+): MarketBillCost {
+  const code = exchangeCode.trim().toUpperCase();
+  const marketLimits: Record<string, number> = {};
+  let total = 0;
+  let hasPricedItem = false;
+  let hasPositiveAmount = false;
+
+  for (const [rawTicker, amount] of Object.entries(record)) {
+    if (!Number.isFinite(amount) || amount <= 0) {
+      continue;
+    }
+    hasPositiveAmount = true;
+    const ticker = rawTicker.trim().toUpperCase();
+    if (!ticker || !code) {
+      continue;
+    }
+    const book = getOrderBook(ticker, code);
+    if (book === undefined) {
+      continue;
+    }
+    const fill = estimateOrderBookFill(book.sellingOrders, amount);
+    if (fill === undefined) {
+      marketLimits[ticker] = (marketLimits[ticker] ?? 0) + amount;
+      continue;
+    }
+    total += fill.totalPrice;
+    hasPricedItem = true;
+    if (fill.insufficientOrderBook) {
+      marketLimits[ticker] = (marketLimits[ticker] ?? 0) + (amount - fill.fillableQuantity);
+    }
+  }
+
+  if (!hasPositiveAmount) {
+    return { cost: 0, marketLimits };
+  }
+  return {
+    cost: hasPricedItem ? Number(total.toPrecision(12)) : undefined,
+    marketLimits,
+  };
+}
 
 export function shipLabel(entry: DispatchShip) {
   return entry.ship.name ?? entry.ship.registration;
