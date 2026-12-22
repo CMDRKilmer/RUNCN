@@ -107,6 +107,8 @@ const runner = new ActionRunner({
   tile,
   log: new Logger(logMessage),
   onBufferSplit: () => (goingToSplit.value = true),
+  // 仅包含 CX Buy 的操作包全程走 WebSocket，不需要拆分出右侧 companion 窗口。
+  shouldSplitBuffer: pkg.actions.some(x => x.type !== 'CX Buy'),
   onStart: () => (isRunning.value = true),
   onEnd: (success: boolean) => {
     isRunning.value = false;

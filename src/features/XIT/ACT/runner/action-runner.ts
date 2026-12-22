@@ -22,6 +22,7 @@ interface ActionRunnerOptions {
   tile: PrunTile;
   log: Logger;
   onBufferSplit: () => void;
+  shouldSplitBuffer?: boolean;
   onStart: () => void;
   onEnd: (success: boolean) => void;
   onStatusChanged: (status: string, keepReady?: boolean) => void;
