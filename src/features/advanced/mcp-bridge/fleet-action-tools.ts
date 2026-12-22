@@ -1649,7 +1649,9 @@ export function createFleetActionTools(): McpToolDefinition[] {
               if (nextSelectedInChain) {
                 state.chainShipIds = [ship.id];
               } else {
-                state.chainShipIds = current.filter(x => x !== ship.id);
+                const activeId = current[0];
+                state.chainShipIds =
+                  activeId === undefined || activeId === ship.id ? [] : [activeId];
               }
             }
           }

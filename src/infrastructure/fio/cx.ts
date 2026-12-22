@@ -233,7 +233,11 @@ export function getPrice(ticker?: string | null, exchangeCode?: string | null) {
   }
 
   const pricing = userData.settings.pricing;
-  const targetExchange = exchangeCode?.trim().toUpperCase() || pricing.exchange;
+  const targetExchange =
+    exchangeCode == null ? pricing.exchange : exchangeCode.trim().toUpperCase();
+  if (!targetExchange) {
+    return undefined;
+  }
   const exchange = cxStore.prices.get(targetExchange);
   if (!exchange) {
     return undefined;

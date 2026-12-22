@@ -85,7 +85,7 @@ import { shipsStore } from '@src/infrastructure/prun-api/data/ships';
 import { exchangesStore } from '@src/infrastructure/prun-api/data/exchanges';
 import { storagesStore } from '@src/infrastructure/prun-api/data/storage';
 import { userDataStore } from '@src/infrastructure/prun-api/data/user-data';
-import { fixed0, fixed02, formatCurrency } from '@src/utils/format';
+import { fixed0, fixed02 } from '@src/utils/format';
 import { vFloatingTip } from '@src/utils/floating-tooltip';
 import { getPrice } from '@src/infrastructure/fio/cx';
 import { gameNow } from '@src/infrastructure/fio/orbit';
@@ -239,17 +239,11 @@ const eligibleShips = computed(() =>
 );
 
 const selectedShip = computed(() => {
-  const ids = chainShipIds.value;
-  if (!ids || ids.length === 0) {
+  const id = chainShipIds.value?.[0];
+  if (id === undefined) {
     return undefined;
   }
-  for (const id of ids) {
-    const match = eligibleShips.value.find(x => x.ship.id === id);
-    if (match !== undefined) {
-      return match;
-    }
-  }
-  return undefined;
+  return eligibleShips.value.find(x => x.ship.id === id);
 });
 
 const selectedShips = computed(() => (selectedShip.value ? [selectedShip.value] : []));
@@ -1615,8 +1609,9 @@ function formatMarketCost(cost: number | undefined, exchangeCode: string) {
   if (cost === undefined) {
     return '--';
   }
-  const currency = exchangesStore.getByCode(exchangeCode)?.currency.code;
-  return currency ? `${fixed0(cost)} ${currency}` : formatCurrency(cost);
+  const code = exchangeCode.trim().toUpperCase();
+  const currency = exchangesStore.getByCode(code)?.currency.code;
+  return currency ? `${fixed0(cost)} ${currency}` : '--';
 }
 
 function formatMaterials(record: Record<string, number>) {
@@ -2076,7 +2071,7 @@ function flightTotalText(shipId: string): string {
           </template>
         </template>
         <template v-else>
-          循环周期未估算：{{ loopError ?? '请在计划里分配 1 艘船并勾选至少 1 个基地。' }}
+          循环周期未估算：{{ loopError ?? '请在计划里选择 1 艘船并勾选至少 1 个基地。' }}
         </template>
       </div>
 
