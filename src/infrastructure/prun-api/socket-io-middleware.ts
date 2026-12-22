@@ -72,7 +72,9 @@ export default function socketIOMiddleware<T>(middleware: Middleware<T>) {
   window.WebSocket = new Proxy(NativeWebSocket, {
     construct(target: typeof WebSocket, args: [string, (string | string[])?]) {
       const ws = new target(...args);
-      activeSocket = ws;
+      if (isSocketIOWebSocketUrl(args[0])) {
+        activeSocket = ws;
+      }
       middleware.websocket = ws;
       let registeredDispatch: ((payload: T) => void) | undefined;
 
@@ -123,10 +125,10 @@ export default function socketIOMiddleware<T>(middleware: Middleware<T>) {
             // 游戏 socket 已存在、construct 不会再次触发，activeSocket 会丢失；
             // 游戏持续发包，借此总能拿到当前活跃连接。
             return function (this: WebSocket, ...args: Parameters<WebSocket['send']>) {
-              activeSocket = target;
-              if (isRecordingClientMessages.value) {
-                const message = decodeRequestMessage(args[0]);
-                if (message !== undefined) {
+              const message = decodeRequestMessage(args[0]);
+              if (message !== undefined) {
+                activeSocket = target;
+                if (isRecordingClientMessages.value) {
                   clientMessages.value.push(message);
                 }
               }
@@ -338,9 +340,9 @@ function coerceOpenUrl(url: unknown) {
   return String(url);
 }
 
-function isSocketIOPollingUrl(rawUrl: string) {
+function parseSocketIOUrl(rawUrl: string | URL) {
   if (rawUrl === '') {
-    return false;
+    return undefined;
   }
   try {
     const base =
@@ -351,14 +353,26 @@ function isSocketIOPollingUrl(rawUrl: string) {
         : typeof location !== 'undefined'
           ? location.href
           : 'https://apex.prosperousuniverse.com/';
-    const url = new URL(rawUrl, base);
-    const hasSocketIOPath = /(?:^|\/)socket\.io(?:\/|$)/i.test(url.pathname);
-    const isPollingQuery =
-      url.searchParams.get('transport') === 'polling' && url.searchParams.has('EIO');
-    return hasSocketIOPath || isPollingQuery;
+    return new URL(rawUrl, base);
   } catch {
+    return undefined;
+  }
+}
+
+function isSocketIOWebSocketUrl(rawUrl: string | URL) {
+  const url = parseSocketIOUrl(rawUrl);
+  return url !== undefined && /(?:^|\/)socket\.io(?:\/|$)/i.test(url.pathname);
+}
+
+function isSocketIOPollingUrl(rawUrl: string) {
+  const url = parseSocketIOUrl(rawUrl);
+  if (url === undefined) {
     return false;
   }
+  const hasSocketIOPath = /(?:^|\/)socket\.io(?:\/|$)/i.test(url.pathname);
+  const isPollingQuery =
+    url.searchParams.get('transport') === 'polling' && url.searchParams.has('EIO');
+  return hasSocketIOPath || isPollingQuery;
 }
 
 async function processMessage<T>(data: string, middleware: Middleware<T>) {

@@ -126,8 +126,13 @@ export function sortPreviewStepsByDeviation<T extends ActionStep>(steps: readonl
   return result;
 }
 
-export function fillAmount(cxTicker: string, amount: number, priceLimit: number) {
-  const orderBook = cxobStore.getByTicker(cxTicker);
+export function fillAmount(
+  cxTicker: string,
+  amount: number,
+  priceLimit: number,
+  orderBook?: PrunApi.CXBroker,
+) {
+  orderBook ??= cxobStore.getByTicker(cxTicker);
   if (!orderBook) {
     return undefined;
   }

@@ -87,6 +87,9 @@ export class StepMachine {
   }
 
   stop(success = false) {
+    if (this.stopped) {
+      return;
+    }
     this.stopped = true;
     this.next = undefined;
     this.activeParallelRunning = 0;
@@ -199,6 +202,10 @@ export class StepMachine {
           this.startNext();
         },
         fail: message => {
+          if (settled || this.stopped) {
+            return;
+          }
+          settled = true;
           if (message) {
             log.error(message);
           }
@@ -216,6 +223,9 @@ export class StepMachine {
         isCancelled: () => this.stopped,
       })
       .catch(e => {
+        if (this.stopped) {
+          return;
+        }
         if (e !== AssertionError && !(e instanceof Error && e.message === 'ACT_CANCELLED')) {
           log.runtimeError(e);
         }

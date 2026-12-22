@@ -21,6 +21,7 @@ vi.mock('@src/infrastructure/prun-api/data/cxob', () => ({
 
 import {
   askVs7DDeviation,
+  fillAmount,
   sortByAskVs7DDeviation,
   sortPreviewStepsByDeviation,
 } from '@src/features/XIT/ACT/actions/cx-buy/utils';
@@ -199,5 +200,25 @@ describe('XIT/ACT cx-buy deviation sorting', () => {
 
     const preview = sortPreviewStepsByDeviation(steps);
     expect(preview.map(s => s.ticker)).toEqual(['DW', 'RAT']);
+  });
+
+  it('prefers an explicit orderBook argument over cxobStore', () => {
+    mockCxob.set('RAT.NC1', {
+      sellingOrders: [{ amount: 100, limit: { amount: 999, currency: 'NCC' } }],
+    } as PrunApi.CXBroker);
+    const freshBroker = {
+      sellingOrders: [{ amount: 5, limit: { amount: 120, currency: 'NCC' } }],
+    } as PrunApi.CXBroker;
+
+    expect(fillAmount('MISSING.NC1', 5, Infinity, freshBroker)).toEqual({
+      amount: 5,
+      priceLimit: 120,
+      cost: 600,
+    });
+    expect(fillAmount('RAT.NC1', 5, Infinity, freshBroker)).toEqual({
+      amount: 5,
+      priceLimit: 120,
+      cost: 600,
+    });
   });
 });

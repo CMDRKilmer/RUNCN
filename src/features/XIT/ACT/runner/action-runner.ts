@@ -173,10 +173,14 @@ export class ActionRunner {
     if (this.options.isAutoAct()) {
       await this.preOpenTiles(steps);
     }
-    this.stepMachine = new StepMachine(steps, {
+    const machine = new StepMachine(steps, {
       ...this.options,
       tileAllocator: this.tileAllocator,
       onEnd: (success: boolean) => {
+        if (this.stepMachine !== machine) {
+          return;
+        }
+        this.stepMachine = undefined;
         this.closePreOpenedWindows();
         this.tileAllocator.closeTrackedWindows();
         if (success) {
@@ -186,7 +190,8 @@ export class ActionRunner {
         this.options.onEnd(success);
       },
     });
-    this.stepMachine.start();
+    this.stepMachine = machine;
+    machine.start();
   }
 
   act() {
