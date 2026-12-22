@@ -305,7 +305,18 @@ export const CXPO_BUY = act.addActionStep<Data>({
       return;
     }
 
-    // 确认后按最新订单簿重新计算并校验下单参数，避免等待确认期间盘口变动导致旧价下单。
+    // 确认后重新拉取订单簿，避免等待确认期间盘口变动导致按旧盘口计算下单参数。
+    setStatus(`正在刷新 ${cxTicker} 订单簿...`);
+    try {
+      await socketGetBrokerData(cxTicker);
+    } catch (e: unknown) {
+      fail(`${cxTicker} 获取订单簿失败：${e instanceof Error ? e.message : String(e)}`);
+      return;
+    }
+    if (ctx.isCancelled()) {
+      return;
+    }
+
     const order = resolveBuyOrder(cxTicker, data);
     if (order.status === 'fail') {
       fail(order.message);
