@@ -221,11 +221,15 @@ export const CXPO_BUY = act.addActionStep<Data>({
     } else {
       description += '（暂无价格数据）';
     }
-    const comparison = getHistoricalComparison(
-      ticker,
-      exchange,
-      isFinite(priceLimit) ? priceLimit : undefined,
-    );
+    // 与预览排序口径一致：allowUnfilled 时按委托限价比较，否则仅在有实际成交时按盘口价比较（零成交回退缓存 Ask）。
+    const comparisonPrice = allowUnfilled
+      ? isFinite(data.priceLimit)
+        ? data.priceLimit
+        : undefined
+      : filled && filled.amount > 0 && isFinite(filled.priceLimit)
+        ? filled.priceLimit
+        : undefined;
+    const comparison = getHistoricalComparison(ticker, exchange, comparisonPrice);
     if (comparison) {
       description += ` [${comparison}]`;
     }

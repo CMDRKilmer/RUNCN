@@ -83,7 +83,7 @@ function previewStepDeviation(step: CxpoBuyPreviewStep, exchange: string): numbe
     } else {
       const cxTicker = `${step.ticker.trim().toUpperCase()}.${exchange}`;
       const filled = fillAmount(cxTicker, step.amount, limit);
-      const fillPrice = filled?.priceLimit;
+      const fillPrice = filled && filled.amount > 0 ? filled.priceLimit : undefined;
       effectivePrice =
         typeof fillPrice === 'number' && Number.isFinite(fillPrice) ? fillPrice : undefined;
     }

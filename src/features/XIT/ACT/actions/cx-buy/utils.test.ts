@@ -181,4 +181,23 @@ describe('XIT/ACT cx-buy deviation sorting', () => {
     const preview = sortPreviewStepsByDeviation(steps);
     expect(preview.map(s => s.ticker)).toEqual(['DW', 'RAT']);
   });
+
+  it('falls back to cached FIO Ask when order book is empty or fills zero units', () => {
+    // DW has FIO Ask +30% with empty sellingOrders (fillAmount returns amount=0, priceLimit=0).
+    // RAT has live selling order at +10%. DW should still fall back to +30% and rank before RAT.
+    mockCxob.set('DW.NC1', {
+      sellingOrders: [],
+    } as unknown as PrunApi.CXBroker);
+    mockCxob.set('RAT.NC1', {
+      sellingOrders: [{ amount: 100, limit: { amount: 110, currency: 'NCC' } }],
+    } as PrunApi.CXBroker);
+
+    const steps: TestBuyStep[] = [
+      { type: 'CXPO_BUY', exchange: 'NC1', ticker: 'RAT', amount: 10, priceLimit: Infinity },
+      { type: 'CXPO_BUY', exchange: 'NC1', ticker: 'DW', amount: 10, priceLimit: Infinity },
+    ];
+
+    const preview = sortPreviewStepsByDeviation(steps);
+    expect(preview.map(s => s.ticker)).toEqual(['DW', 'RAT']);
+  });
 });
