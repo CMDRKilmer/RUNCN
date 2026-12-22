@@ -9,6 +9,8 @@ import css from '@src/utils/css-utils.module.css';
 interface TileAllocatorOptions {
   tile: PrunTile;
   onBufferSplit: () => void;
+  /** 是否在独立窗口中自动拆分出右侧 companion 缓冲区（默认 true）。 */
+  shouldSplitBuffer?: boolean;
 }
 
 /** 静默模式：隐藏窗口（游戏 UI 在 display:none 下照常渲染与更新）。 */
@@ -33,11 +35,13 @@ export class TileAllocator {
   private trackedWindows: Element[] = [];
 
   constructor(options: TileAllocatorOptions) {
-    const { tile } = options;
+    const { tile, shouldSplitBuffer = true } = options;
     const isSoloBuffer = tile.container.classList.contains(C.Window.body);
     if (isSoloBuffer) {
-      options.onBufferSplit();
-      splitBuffer(tile);
+      if (shouldSplitBuffer) {
+        options.onBufferSplit();
+        splitBuffer(tile);
+      }
     } else {
       this.allocatedTile = getCompanionTile(tile);
     }

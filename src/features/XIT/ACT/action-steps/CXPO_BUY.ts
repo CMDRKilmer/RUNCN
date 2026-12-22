@@ -1,15 +1,53 @@
 import { act } from '@src/features/XIT/ACT/act-registry';
-import { fixed0, fixed01, fixed02, fixed02ng } from '@src/utils/format';
-import { changeInputValue, clickElement } from '@src/utils/dom';
+import { fixed0, fixed01, fixed02 } from '@src/utils/format';
 import { fillAmount } from '@src/features/XIT/ACT/actions/cx-buy/utils';
 import { storagesStore } from '@src/infrastructure/prun-api/data/storage';
 import { exchangesStore } from '@src/infrastructure/prun-api/data/exchanges';
 import { warehousesStore } from '@src/infrastructure/prun-api/data/warehouses';
-import { watchWhile } from '@src/utils/watch';
 import { materialsStore } from '@src/infrastructure/prun-api/data/materials';
-import { watchEffect } from 'vue';
 import { AssertFn } from '@src/features/XIT/ACT/shared-types';
 import { cxStore } from '@src/infrastructure/fio/cx';
+import {
+  ComexOrderUnconfirmedError,
+  socketGetBrokerData,
+  socketPlaceComexOrder,
+} from '@src/infrastructure/prun-api/comex-socket';
+
+const STORAGE_UPDATE_TIMEOUT_MS = 5000;
+
+function waitForStorageUpdate(
+  condition: () => boolean,
+  isCancelled: () => boolean,
+  timeoutMs: number,
+): Promise<boolean> {
+  if (condition()) {
+    return Promise.resolve(true);
+  }
+  if (isCancelled()) {
+    return Promise.resolve(false);
+  }
+  return new Promise<boolean>(resolve => {
+    let settled = false;
+    const finish = (result: boolean) => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      clearTimeout(timer);
+      stopWatch();
+      resolve(result);
+    };
+    const timer = setTimeout(() => finish(false), timeoutMs);
+    const stopWatch = watch(
+      () => condition() || isCancelled(),
+      done => {
+        if (done) {
+          finish(condition());
+        }
+      },
+    );
+  });
+}
 
 interface Data {
   exchange: string;
@@ -21,6 +59,90 @@ interface Data {
   skipMissing?: boolean;
   /** 并行组标识：自动模式下同一组的连续步骤并发执行（多窗口同时购买）。 */
   parallelGroup?: string;
+}
+
+type ResolvedBuyOrder =
+  | {
+      status: 'ok';
+      orderAmount: number;
+      orderPrice: number;
+      amountToFill: number;
+      warning?: string;
+    }
+  | { status: 'skip'; warning?: string }
+  | { status: 'fail'; message: string };
+
+function resolveBuyOrder(
+  cxTicker: string,
+  data: Data,
+  orderBook?: PrunApi.CXBroker,
+): ResolvedBuyOrder {
+  const { amount, ticker, exchange, priceLimit } = data;
+  const filled = fillAmount(cxTicker, amount, priceLimit, orderBook);
+  if (!filled) {
+    return { status: 'fail', message: `无法获取 ${cxTicker} 订单簿数据` };
+  }
+
+  let warning: string | undefined;
+  if (filled.amount < amount && !data.allowUnfilled) {
+    if (data.skipMissing) {
+      return {
+        status: 'skip',
+        warning: `${exchange} 上没有足够的材料购买 ${fixed0(amount)} ${ticker}，跳过该操作`,
+      };
+    }
+    if (!data.buyPartial) {
+      let message = `${exchange} 上没有足够的材料购买 ${fixed0(amount)} ${ticker}`;
+      if (isFinite(priceLimit)) {
+        message += ` with price limit ${fixed02(priceLimit)}/u`;
+      }
+      return { status: 'fail', message };
+    }
+
+    const leftover = amount - filled.amount;
+    let message =
+      `${fixed0(leftover)} ${ticker} 将不会在 ${exchange} 上购买 ` +
+      `（${fixed0(filled.amount)}/${fixed0(amount)} 可用`;
+    if (isFinite(priceLimit)) {
+      message += ` with price limit ${fixed02(priceLimit)}/u`;
+    }
+    message += ')';
+    if (filled.amount === 0) {
+      return { status: 'skip', warning: message };
+    }
+    warning = message;
+  }
+
+  if (data.allowUnfilled) {
+    if (!isFinite(data.priceLimit) || data.priceLimit <= 0) {
+      return {
+        status: 'fail',
+        message: `${ticker} 启用了「允许未满足」但未设置有效价格限制，无法确定投标价格`,
+      };
+    }
+    return {
+      status: 'ok',
+      orderAmount: data.amount,
+      orderPrice: data.priceLimit,
+      amountToFill: filled.amount,
+      warning,
+    };
+  }
+
+  if (!isFinite(filled.priceLimit) || filled.priceLimit <= 0) {
+    return {
+      status: 'fail',
+      message: `${cxTicker} 无法确定有效的下单价格`,
+    };
+  }
+
+  return {
+    status: 'ok',
+    orderAmount: filled.amount,
+    orderPrice: filled.priceLimit,
+    amountToFill: filled.amount,
+    warning,
+  };
 }
 
 function getHistoricalComparison(
@@ -103,19 +225,31 @@ export const CXPO_BUY = act.addActionStep<Data>({
     }
 
     let description = `在 ${exchange} 上购买 ${fixed0(amount)} ${ticker}`;
-    if (isFinite(priceLimit)) {
-      description += `，价格限制 ${fixed02(priceLimit)}`;
-    }
-    if (filled) {
-      description += `（总费用 ${fixed0(filled.cost)}）`;
+    if (allowUnfilled) {
+      // 委托限价口径与 execute 及偏离计算一致（allowUnfilled 下实际以 data.priceLimit 挂单）。
+      if (isFinite(data.priceLimit)) {
+        description += `，价格限制 ${fixed02(data.priceLimit)}`;
+        description += `（总费用 ${fixed0(data.amount * data.priceLimit)}）`;
+      }
     } else {
-      description += '（暂无价格数据）';
+      if (isFinite(priceLimit)) {
+        description += `，价格限制 ${fixed02(priceLimit)}`;
+      }
+      if (filled) {
+        description += `（总费用 ${fixed0(filled.cost)}）`;
+      } else {
+        description += '（暂无价格数据）';
+      }
     }
-    const comparison = getHistoricalComparison(
-      ticker,
-      exchange,
-      isFinite(priceLimit) ? priceLimit : undefined,
-    );
+    // 与预览排序口径一致：allowUnfilled 时按委托限价比较，否则仅在有实际成交时按盘口价比较（零成交回退缓存 Ask）。
+    const comparisonPrice = allowUnfilled
+      ? isFinite(data.priceLimit)
+        ? data.priceLimit
+        : undefined
+      : filled && filled.amount > 0 && isFinite(filled.priceLimit)
+        ? filled.priceLimit
+        : undefined;
+    const comparison = getHistoricalComparison(ticker, exchange, comparisonPrice);
     if (comparison) {
       description += ` [${comparison}]`;
     }
@@ -134,17 +268,19 @@ export const CXPO_BUY = act.addActionStep<Data>({
     return material ? material.volume * data.amount : undefined;
   },
   execute: async ctx => {
-    const { data, log, setStatus, requestTile, waitAct, waitActionFeedback, complete, skip, fail } =
-      ctx;
+    const { data, log, setStatus, waitAct, complete, skip, fail } = ctx;
     const assert: AssertFn = ctx.assert;
-    const { amount, ticker, exchange, priceLimit } = data;
+    const { amount, ticker, exchange } = data;
     const cxTicker = `${ticker}.${exchange}`;
+    const exchangeInfo = exchangesStore.getByCode(exchange);
+    assert(exchangeInfo, `Exchange ${exchange} not found`);
     const cxWarehouse = computed(() => {
       const naturalId = exchangesStore.getNaturalIdFromCode(exchange);
       const warehouse = warehousesStore.getByEntityNaturalId(naturalId);
       return storagesStore.getById(warehouse?.storeId);
     });
     assert(cxWarehouse.value, `CX warehouse not found for ${exchange}`);
+    const storeId = cxWarehouse.value.id;
 
     if (amount <= 0) {
       log.warning(`${ticker} 未购买（目标数量为 0）`);
@@ -164,93 +300,74 @@ export const CXPO_BUY = act.addActionStep<Data>({
       `Cannot not buy ${fixed0(amount)} ${ticker} (will not fit in the warehouse)`,
     );
 
-    const tile = await requestTile(`CXPO ${cxTicker}`);
-    if (!tile) {
+    let preCheckBroker: PrunApi.CXBroker;
+    setStatus(`正在获取 ${cxTicker} 订单簿...`);
+    try {
+      preCheckBroker = await socketGetBrokerData(cxTicker);
+    } catch (e: unknown) {
+      if (ctx.isCancelled()) {
+        return;
+      }
+      fail(`${cxTicker} 获取订单簿失败：${e instanceof Error ? e.message : String(e)}`);
+      return;
+    }
+    if (ctx.isCancelled()) {
       return;
     }
 
-    setStatus('正在设置 CXPO 缓冲区...');
-
-    const buyButton = await $(tile.anchor, C.Button.success);
-    const form = await $(tile.anchor, C.ComExPlaceOrderForm.form);
-    const inputs = _$$(form, 'input');
-    const quantityInput = inputs[0];
-    assert(quantityInput !== undefined, 'Missing quantity input');
-    const priceInput = inputs[1];
-    assert(priceInput !== undefined, 'Missing price input');
-
-    let shouldUnwatch = false;
-    const unwatch = watchEffect(() => {
-      if (shouldUnwatch) {
-        unwatch();
-        return;
+    // 确认前先校验当前盘口是否可买，避免将必然跳过/失败的步骤抛给用户确认。
+    const preCheck = resolveBuyOrder(cxTicker, data, preCheckBroker);
+    if (preCheck.status === 'fail') {
+      fail(preCheck.message);
+      return;
+    }
+    if (preCheck.status === 'skip') {
+      if (preCheck.warning) {
+        log.warning(preCheck.warning);
       }
-
-      const filled = fillAmount(cxTicker, amount, priceLimit);
-
-      if (!filled) {
-        // 订单簿数据尚未加载，等待响应式更新后重试。
-        setStatus(`等待 ${cxTicker} 订单簿数据加载...`);
-        return;
-      }
-
-      if (filled.amount < amount && !data.allowUnfilled) {
-        if (data.skipMissing) {
-          log.warning(`${exchange} 上没有足够的材料购买 ${fixed0(amount)} ${ticker}，跳过该操作`);
-          shouldUnwatch = true;
-          skip();
-          return;
-        }
-        if (!data.buyPartial) {
-          let message = `${exchange} 上没有足够的材料购买 ${fixed0(amount)} ${ticker}`;
-          if (isFinite(priceLimit)) {
-            message += ` with price limit ${fixed02(priceLimit)}/u`;
-          }
-          shouldUnwatch = true;
-          fail(message);
-          return;
-        }
-
-        const leftover = amount - filled.amount;
-        let message =
-          `${fixed0(leftover)} ${ticker} 将不会在 ${exchange} 上购买 ` +
-          `（${fixed0(filled.amount)}/${fixed0(amount)} 可用`;
-        if (isFinite(priceLimit)) {
-          message += ` with price limit ${fixed02(priceLimit)}/u`;
-        }
-        message += ')';
-        log.warning(message);
-        if (filled.amount === 0) {
-          shouldUnwatch = true;
-          skip();
-          return;
-        }
-      }
-
-      if (data.allowUnfilled) {
-        // 投标价就是 priceLimit；非有限值（如未设置限制时的 Infinity）会被
-        // fixed02 格式化为 "∞" 并写入价格输入框。cx-buy.generateSteps 已拦截，
-        // 这里对导入的 action package 等其它入口再做一次防御。
-        if (!isFinite(data.priceLimit)) {
-          shouldUnwatch = true;
-          fail(`${ticker} 启用了「允许未满足」但未设置价格限制，无法确定投标价格`);
-          return;
-        }
-        changeInputValue(quantityInput, data.amount.toString());
-        changeInputValue(priceInput, fixed02ng(data.priceLimit));
-      } else {
-        changeInputValue(quantityInput, filled.amount.toString());
-        changeInputValue(priceInput, fixed02ng(filled.priceLimit));
-      }
-
-      // 在点击买入按钮之前缓存描述，因为
-      // 点击后订单簿数据会发生变化。
-      ctx.cacheDescription();
-      window.getSelection()?.removeAllRanges();
-    });
+      skip();
+      return;
+    }
 
     await waitAct();
-    unwatch();
+    if (ctx.isCancelled()) {
+      return;
+    }
+
+    // 确认后重新拉取订单簿，避免等待确认期间盘口变动导致按旧盘口计算下单参数。
+    let freshBroker: PrunApi.CXBroker;
+    setStatus(`正在刷新 ${cxTicker} 订单簿...`);
+    try {
+      freshBroker = await socketGetBrokerData(cxTicker);
+    } catch (e: unknown) {
+      if (ctx.isCancelled()) {
+        return;
+      }
+      fail(`${cxTicker} 获取订单簿失败：${e instanceof Error ? e.message : String(e)}`);
+      return;
+    }
+    if (ctx.isCancelled()) {
+      return;
+    }
+
+    const order = resolveBuyOrder(cxTicker, data, freshBroker);
+    if (order.status === 'fail') {
+      fail(order.message);
+      return;
+    }
+    if (order.status === 'skip') {
+      if (order.warning) {
+        log.warning(order.warning);
+      }
+      skip();
+      return;
+    }
+    if (order.warning) {
+      log.warning(order.warning);
+    }
+
+    // 在提交买单之前按最新盘口缓存描述，因为下单后订单簿数据会发生变化。
+    ctx.cacheDescription();
 
     const warehouseAmount = computed(() => {
       return (
@@ -261,15 +378,49 @@ export const CXPO_BUY = act.addActionStep<Data>({
       );
     });
     const currentAmount = warehouseAmount.value;
-    const amountToFill = fillAmount(cxTicker, amount, priceLimit)?.amount ?? 0;
-    const shouldWaitForUpdate = amountToFill > 0;
+    const shouldWaitForUpdate = order.amountToFill > 0;
 
-    await clickElement(buyButton);
-    await waitActionFeedback(tile);
+    setStatus(`正在提交 ${ticker} 买单...`);
+    try {
+      await socketPlaceComexOrder({
+        comExId: exchangeInfo.id,
+        materialId: material.id,
+        type: 'BUYING',
+        amount: order.orderAmount,
+        price: order.orderPrice,
+        currency: exchangeInfo.currency.code,
+        currencyDecimals: exchangeInfo.currency.decimals,
+        storeId,
+      });
+    } catch (e: unknown) {
+      const isUnconfirmed = e instanceof ComexOrderUnconfirmedError;
+      const reason = e instanceof Error ? e.message : String(e);
+      if (ctx.isCancelled()) {
+        if (isUnconfirmed) {
+          log.warning(`${ticker} ${reason}`);
+        }
+        return;
+      }
+      fail(isUnconfirmed ? `${ticker} ${reason}` : `${ticker} 购买失败：${reason}`);
+      return;
+    }
+    if (ctx.isCancelled()) {
+      return;
+    }
 
     if (shouldWaitForUpdate) {
       setStatus('等待存储更新...');
-      await watchWhile(() => warehouseAmount.value === currentAmount);
+      const updated = await waitForStorageUpdate(
+        () => warehouseAmount.value !== currentAmount,
+        () => ctx.isCancelled(),
+        STORAGE_UPDATE_TIMEOUT_MS,
+      );
+      if (ctx.isCancelled()) {
+        return;
+      }
+      if (!updated) {
+        log.warning(`${ticker} 买单已提交，但仓库数量未在预期时间内变化（可能未立即成交）`);
+      }
     } else {
       setStatus('买单已创建');
     }

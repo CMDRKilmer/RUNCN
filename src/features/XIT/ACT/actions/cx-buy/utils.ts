@@ -14,10 +14,14 @@ export function getExchangePriceInfo(
   return cxStore.prices.get(exchange.trim().toUpperCase())?.get(ticker.trim().toUpperCase());
 }
 
-// Ask 相对对应市场 7D 均价的偏离比例（正数=高于均价）；缺少数据时返回 undefined。
-export function askVs7DDeviation(ticker: string, exchange: string): number | undefined {
+// Ask（或实时成交限价）相对对应市场 7D 均价的偏离比例（正数=高于均价）；缺少数据时返回 undefined。
+export function askVs7DDeviation(
+  ticker: string,
+  exchange: string,
+  effectivePrice?: number,
+): number | undefined {
   const info = getExchangePriceInfo(ticker, exchange);
-  const ask = info?.Ask;
+  const ask = effectivePrice ?? info?.Ask;
   const average = info?.VWAP7D;
   if (
     typeof ask !== 'number' ||
@@ -55,6 +59,9 @@ interface CxpoBuyPreviewStep extends ActionStep {
   type: 'CXPO_BUY';
   ticker: string;
   exchange: string;
+  amount?: number;
+  priceLimit?: number;
+  allowUnfilled?: boolean;
 }
 
 function isCxpoBuyStep(step: ActionStep): step is CxpoBuyPreviewStep {
@@ -65,7 +72,26 @@ function isCxpoBuyStep(step: ActionStep): step is CxpoBuyPreviewStep {
   );
 }
 
-// 仅用于预览展示：将连续的同交易所 CXPO_BUY 步骤按 Ask 相对 7D 均价偏离从高到低排序，
+// 与 CXPO_BUY 下单口径一致：allowUnfilled 时始终按委托限价计算偏离；
+// 否则优先使用实时订单簿的成交价（fillAmount），缺失时回退到 FIO 缓存 Ask。
+function previewStepDeviation(step: CxpoBuyPreviewStep, exchange: string): number | undefined {
+  let effectivePrice: number | undefined;
+  if (typeof step.amount === 'number') {
+    const limit = typeof step.priceLimit === 'number' ? step.priceLimit : Infinity;
+    if (step.allowUnfilled ?? false) {
+      effectivePrice = Number.isFinite(limit) ? limit : undefined;
+    } else {
+      const cxTicker = `${step.ticker.trim().toUpperCase()}.${exchange}`;
+      const filled = fillAmount(cxTicker, step.amount, limit);
+      const fillPrice = filled && filled.amount > 0 ? filled.priceLimit : undefined;
+      effectivePrice =
+        typeof fillPrice === 'number' && Number.isFinite(fillPrice) ? fillPrice : undefined;
+    }
+  }
+  return askVs7DDeviation(step.ticker, exchange, effectivePrice);
+}
+
+// 仅用于预览展示：将连续的同交易所 CXPO_BUY 步骤按实际价格相对 7D 均价偏离从高到低排序，
 // 缺少数据的排最后；不修改入参数组，也不改变非购买步骤或不同交易所之间的相对顺序。
 export function sortPreviewStepsByDeviation<T extends ActionStep>(steps: readonly T[]): T[] {
   const result: T[] = [];
@@ -90,8 +116,8 @@ export function sortPreviewStepsByDeviation<T extends ActionStep>(steps: readonl
       const stepA = a as unknown as CxpoBuyPreviewStep;
       const stepB = b as unknown as CxpoBuyPreviewStep;
       return compareDeviationDesc(
-        askVs7DDeviation(stepA.ticker, exchange),
-        askVs7DDeviation(stepB.ticker, exchange),
+        previewStepDeviation(stepA, exchange),
+        previewStepDeviation(stepB, exchange),
       );
     });
     result.push(...run);
@@ -100,8 +126,13 @@ export function sortPreviewStepsByDeviation<T extends ActionStep>(steps: readonl
   return result;
 }
 
-export function fillAmount(cxTicker: string, amount: number, priceLimit: number) {
-  const orderBook = cxobStore.getByTicker(cxTicker);
+export function fillAmount(
+  cxTicker: string,
+  amount: number,
+  priceLimit: number,
+  orderBook?: PrunApi.CXBroker,
+) {
+  orderBook ??= cxobStore.getByTicker(cxTicker);
   if (!orderBook) {
     return undefined;
   }

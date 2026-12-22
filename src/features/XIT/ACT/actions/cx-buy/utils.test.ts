@@ -11,14 +11,17 @@ vi.mock('@src/infrastructure/fio/cx', () => ({
   cxStore: mockCxStore,
 }));
 
+const mockCxob = vi.hoisted(() => new Map<string, PrunApi.CXBroker>());
+
 vi.mock('@src/infrastructure/prun-api/data/cxob', () => ({
   cxobStore: {
-    getByTicker: () => undefined,
+    getByTicker: (ticker: string) => mockCxob.get(ticker),
   },
 }));
 
 import {
   askVs7DDeviation,
+  fillAmount,
   sortByAskVs7DDeviation,
   sortPreviewStepsByDeviation,
 } from '@src/features/XIT/ACT/actions/cx-buy/utils';
@@ -47,10 +50,14 @@ interface TestBuyStep extends ActionStep {
   type: 'CXPO_BUY';
   exchange: string;
   ticker: string;
+  amount?: number;
+  priceLimit?: number;
+  allowUnfilled?: boolean;
 }
 
 describe('XIT/ACT cx-buy deviation sorting', () => {
   beforeEach(() => {
+    mockCxob.clear();
     setPrices([
       { exchange: 'NC1', ticker: 'RAT', ask: 105, vwap7d: 100 }, // +5%
       { exchange: 'NC1', ticker: 'DW', ask: 130, vwap7d: 100 }, // +30%
@@ -119,5 +126,99 @@ describe('XIT/ACT cx-buy deviation sorting', () => {
     ]);
     // 不修改原始 steps 数组，确保实际执行顺序不受影响
     expect(steps).toEqual(snapshot);
+  });
+
+  it('uses live cxob order book fill price when available so preview sort matches displayed deviation', () => {
+    // FIO cached Ask has RAT at +5% and DW at +30%, but live order book puts RAT at +60% and DW at +10%.
+    mockCxob.set('RAT.NC1', {
+      sellingOrders: [{ amount: 100, limit: { amount: 160, currency: 'NCC' } }],
+    } as PrunApi.CXBroker);
+    mockCxob.set('DW.NC1', {
+      sellingOrders: [{ amount: 100, limit: { amount: 110, currency: 'NCC' } }],
+    } as PrunApi.CXBroker);
+
+    const steps: TestBuyStep[] = [
+      { type: 'CXPO_BUY', exchange: 'NC1', ticker: 'DW', amount: 10, priceLimit: Infinity },
+      { type: 'CXPO_BUY', exchange: 'NC1', ticker: 'RAT', amount: 10, priceLimit: Infinity },
+    ];
+
+    const preview = sortPreviewStepsByDeviation(steps);
+    expect(preview.map(s => s.ticker)).toEqual(['RAT', 'DW']);
+  });
+
+  it('uses step priceLimit when allowUnfilled is true even if order book can fill completely', () => {
+    mockCxob.set('RAT.NC1', {
+      sellingOrders: [{ amount: 100, limit: { amount: 110, currency: 'NCC' } }],
+    } as PrunApi.CXBroker);
+    mockCxob.set('DW.NC1', {
+      sellingOrders: [{ amount: 100, limit: { amount: 130, currency: 'NCC' } }],
+    } as PrunApi.CXBroker);
+
+    const steps: TestBuyStep[] = [
+      { type: 'CXPO_BUY', exchange: 'NC1', ticker: 'DW', amount: 10, priceLimit: Infinity },
+      {
+        type: 'CXPO_BUY',
+        exchange: 'NC1',
+        ticker: 'RAT',
+        amount: 10,
+        priceLimit: 150,
+        allowUnfilled: true,
+      },
+    ];
+
+    const preview = sortPreviewStepsByDeviation(steps);
+    expect(preview.map(s => s.ticker)).toEqual(['RAT', 'DW']);
+  });
+
+  it('falls back to cached FIO Ask instead of user priceLimit when cxob data is missing', () => {
+    // RAT has FIO Ask +5% (105/100) and DW has FIO Ask +30% (130/100).
+    // Even with a finite priceLimit of 150 on RAT, without cxob data and allowUnfilled=false,
+    // preview should sort using cached FIO Ask (DW before RAT).
+    const steps: TestBuyStep[] = [
+      { type: 'CXPO_BUY', exchange: 'NC1', ticker: 'RAT', amount: 10, priceLimit: 150 },
+      { type: 'CXPO_BUY', exchange: 'NC1', ticker: 'DW', amount: 10, priceLimit: Infinity },
+    ];
+
+    const preview = sortPreviewStepsByDeviation(steps);
+    expect(preview.map(s => s.ticker)).toEqual(['DW', 'RAT']);
+  });
+
+  it('falls back to cached FIO Ask when order book is empty or fills zero units', () => {
+    // DW has FIO Ask +30% with empty sellingOrders (fillAmount returns amount=0, priceLimit=0).
+    // RAT has live selling order at +10%. DW should still fall back to +30% and rank before RAT.
+    mockCxob.set('DW.NC1', {
+      sellingOrders: [],
+    } as unknown as PrunApi.CXBroker);
+    mockCxob.set('RAT.NC1', {
+      sellingOrders: [{ amount: 100, limit: { amount: 110, currency: 'NCC' } }],
+    } as PrunApi.CXBroker);
+
+    const steps: TestBuyStep[] = [
+      { type: 'CXPO_BUY', exchange: 'NC1', ticker: 'RAT', amount: 10, priceLimit: Infinity },
+      { type: 'CXPO_BUY', exchange: 'NC1', ticker: 'DW', amount: 10, priceLimit: Infinity },
+    ];
+
+    const preview = sortPreviewStepsByDeviation(steps);
+    expect(preview.map(s => s.ticker)).toEqual(['DW', 'RAT']);
+  });
+
+  it('prefers an explicit orderBook argument over cxobStore', () => {
+    mockCxob.set('RAT.NC1', {
+      sellingOrders: [{ amount: 100, limit: { amount: 999, currency: 'NCC' } }],
+    } as PrunApi.CXBroker);
+    const freshBroker = {
+      sellingOrders: [{ amount: 5, limit: { amount: 120, currency: 'NCC' } }],
+    } as PrunApi.CXBroker;
+
+    expect(fillAmount('MISSING.NC1', 5, Infinity, freshBroker)).toEqual({
+      amount: 5,
+      priceLimit: 120,
+      cost: 600,
+    });
+    expect(fillAmount('RAT.NC1', 5, Infinity, freshBroker)).toEqual({
+      amount: 5,
+      priceLimit: 120,
+      cost: 600,
+    });
   });
 });
