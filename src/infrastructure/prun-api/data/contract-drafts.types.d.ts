@@ -4,7 +4,8 @@ declare namespace PrunApi {
     name: string;
     naturalId: string;
     status: ContractDraftStatus;
-    preamble: string;
+    preamble: string | null;
+    repeating?: boolean;
     creation: DateTime;
     conditions: ContractCondition[];
   }

@@ -133,18 +133,29 @@ function selectGroup(group: TemplateGroup) {
   template.value = group;
 }
 
-// 消费外部送进来的物料（INV 右键「发送到合同生成器」、BPC / BMAT / CART 等）。
+// 消费外部送进来的物料（INV 右键「发送到合同草案」、BPC / BMAT / CART 等）。
 onMounted(() => {
   // 只认专用的 `contgen-import-embed` key：`contgen-import` 是独立 CONTGEN 页面的
   // 一次性语义，内嵌实例抢走会破坏那个页面。两者可能同时打开，必须分开。
-  const pending = getTileState<{ json?: string; draftId?: string }>('contgen-import-embed');
+  const pending = getTileState<{
+    entries?: Record<string, string>;
+    json?: string;
+    draftId?: string;
+  }>('contgen-import-embed');
+  const draftId = tile?.parameter;
+  // 优先按目标草案 naturalId 读取，避免多次并发投递互相覆盖。
+  if (draftId && pending.entries && typeof pending.entries[draftId] === 'string') {
+    const json = pending.entries[draftId];
+    delete pending.entries[draftId];
+    if (json.length > 0) {
+      applyImportedRaw(json);
+    }
+    return;
+  }
   if (typeof pending.json !== 'string' || pending.json.length === 0) {
     return;
   }
-  // 多张 CONTD 详情可以同时开着表单，谁先挂载谁就吃掉这份一次性数据，真正目标那张
-  // 反而空白。写入方带了目标 draftId，这里只让对应草案的实例消费
-  // （没有 draftId 的来源按旧行为放行）。
-  if (pending.draftId !== undefined && pending.draftId !== tile?.parameter) {
+  if (pending.draftId !== undefined && pending.draftId !== draftId) {
     return;
   }
   applyImportedRaw(pending.json);

@@ -122,3 +122,14 @@ export function isSameAddress(
 
   return true;
 }
+
+/** 将 PrUn 地址编码为协议字符串：`"{systemId}|PLA|STA,{bodyId}"`。 */
+export function encodeAddress(address: PrunApi.Address): string | undefined {
+  const system = getSystemLineFromAddress(address)?.entity;
+  const body = getLocationLineFromAddress(address);
+  if (!system?.id || !body?.entity.id) {
+    return undefined;
+  }
+  const kind = isStationLine(body) ? 'STA' : 'PLA';
+  return `${system.id}|${kind},${body.entity.id}`;
+}

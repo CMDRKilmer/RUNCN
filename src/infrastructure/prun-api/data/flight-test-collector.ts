@@ -20,6 +20,7 @@
 // 支持并发窗口、取消、进度持久化（localStorage，重启后断点续采）。
 
 import { onApiMessageForce } from './api-messages';
+import { encodeAddress } from './addresses';
 import { sendServerMessage } from '../socket-io-middleware';
 import { companyContextId } from './user-data';
 import { blueprintsStore } from './blueprints';
@@ -187,16 +188,7 @@ export function testFlightSample(plan: PrunApi.FlightPlan) {
   return testFlightSamples.get(plan);
 }
 
-// 把地址编码为飞行计划请求的 origin/destination："{systemId}|PLA|STA,{bodyId}"。
-export function encodeAddress(address: PrunApi.Address): string | undefined {
-  const system = address.lines.find(l => l.type === 'SYSTEM')?.entity;
-  const body = address.lines.find(l => l.type === 'PLANET' || l.type === 'STATION')?.entity;
-  if (!system?.id || !body?.id) {
-    return undefined;
-  }
-  const kind = address.lines.some(l => l.type === 'STATION') ? 'STA' : 'PLA';
-  return `${system.id}|${kind},${body.id}`;
-}
+export { encodeAddress };
 
 // 解析探针天体（行星或空间站）的地址。空间站名与 naturalId 不一致
 // （搜索框建议显示 "Hortus Station (Hortus)"），先从 stationsStore 转名称再查询。

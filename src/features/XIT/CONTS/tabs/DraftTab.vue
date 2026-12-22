@@ -349,7 +349,7 @@ async function handleNewDraftAndFill() {
     return;
   }
   newDraftError.value = null;
-  newDraftStatus.value = '打开 CONTD…';
+  newDraftStatus.value = '创建草案中…';
   try {
     await newContractDraftAndFill(outputJson.value);
     newDraftStatus.value = '已完成';
