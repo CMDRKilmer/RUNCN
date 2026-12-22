@@ -9,7 +9,12 @@ import { getResupplyDays } from '@src/core/burn';
 import FleetTabs, { type FleetTabItem } from './FleetTabs.vue';
 import { useChainPlanning } from './use-chain-planning';
 import { useChainLoopPlanning } from './use-chain-loop-planning';
-import { shipLabel, formatFlightDuration } from './chain-format';
+import {
+  shipLabel,
+  formatFlightDuration,
+  estimateMarketBillCost,
+  type MarketBillCost,
+} from './chain-format';
 import type { ShipChainPlan } from './chain-allocation';
 import type {
   ChainPlannerBase,
@@ -87,7 +92,6 @@ import { storagesStore } from '@src/infrastructure/prun-api/data/storage';
 import { userDataStore } from '@src/infrastructure/prun-api/data/user-data';
 import { fixed0, fixed02 } from '@src/utils/format';
 import { vFloatingTip } from '@src/utils/floating-tooltip';
-import { getPrice } from '@src/infrastructure/fio/cx';
 import { gameNow } from '@src/infrastructure/fio/orbit';
 import { vDraggable } from 'vue-draggable-plus';
 import { grip } from '@src/components/grip';
@@ -1592,18 +1596,23 @@ onMounted(() => {
 });
 
 // ── 展示格式化 ───────────────────────────────────────────────
-// 采购金额：purchaseBill × 对应市场市价 求和；任一材料无市价时返回 undefined（显示 --）。
-function billCost(record: Record<string, number>, exchangeCode: string): number | undefined {
-  let total = 0;
-  for (const [ticker, amount] of Object.entries(record)) {
-    const price = getPrice(ticker, exchangeCode);
-    if (price === undefined) {
-      return undefined;
-    }
-    total += price * amount;
-  }
-  return total;
+// 采购金额：按对应市场实时盘口卖单（cxobStore）逐档估算有货部分，缺口记入 marketLimits。
+// 全部无盘口数据或无有效卖单时 cost 为 undefined（显示 --）。
+function billCost(record: Record<string, number>, exchangeCode: string): MarketBillCost {
+  return estimateMarketBillCost(record, exchangeCode, (ticker, code) =>
+    cxobStore.getByTicker(`${ticker}.${code}`),
+  );
 }
+
+const planBillCosts = computed(() => {
+  const map = new Map<string, MarketBillCost>();
+  for (const sp of planTables.value) {
+    if (Object.keys(sp.plan.purchaseBill).length > 0) {
+      map.set(sp.ship.ship.id, billCost(sp.plan.purchaseBill, sp.ship.exchangeCode));
+    }
+  }
+  return map;
+});
 
 function formatMarketCost(cost: number | undefined, exchangeCode: string) {
   if (cost === undefined) {
@@ -2165,16 +2174,21 @@ function flightTotalText(shipId: string): string {
             <div :class="$style.kpiLabel">
               {{ isLoopPreview(sp.plan) ? '每轮采购估算' : '采购花费' }}
             </div>
-            <div :class="$style.kpiVal">
-              {{
-                Object.keys(sp.plan.purchaseBill).length > 0
-                  ? formatMarketCost(
-                      billCost(sp.plan.purchaseBill, sp.ship.exchangeCode),
-                      sp.ship.exchangeCode,
-                    )
-                  : '无外购'
-              }}
-            </div>
+            <template v-if="Object.keys(sp.plan.purchaseBill).length > 0">
+              <div :class="$style.kpiVal">
+                {{
+                  formatMarketCost(planBillCosts.get(sp.ship.ship.id)?.cost, sp.ship.exchangeCode)
+                }}
+              </div>
+              <div
+                v-if="formatMaterials(planBillCosts.get(sp.ship.ship.id)?.marketLimits ?? {})"
+                :class="$style.opsWarn">
+                当前盘口不足：{{
+                  formatMaterials(planBillCosts.get(sp.ship.ship.id)?.marketLimits ?? {})
+                }}
+              </div>
+            </template>
+            <div v-else :class="$style.kpiVal">无外购</div>
           </div>
           <div :class="$style.kpiCell">
             <div :class="$style.kpiLabel">舱容峰值</div>
