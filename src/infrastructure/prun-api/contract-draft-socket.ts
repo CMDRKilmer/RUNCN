@@ -21,9 +21,11 @@ import { sendServerMessage } from '@src/infrastructure/prun-api/socket-io-middle
  * 1. 新建草案：
  *    请求 `{ messageType: 'CONTRACT_DRAFTS_CREATE_DRAFT', payload: { actionId }, contextId }`
  *    回执 `ACTION_COMPLETED { actionId, status: 0, message: { messageType: 'CONTRACT_DRAFTS_DRAFT', payload } }`
- * 2. 设置基础信息（名称/前言/重复）：
- *    请求 `{ messageType: 'CONTRACT_DRAFT_SET_INFO', payload: { id, name, preamble, repeating, actionId }, contextId }`
+ * 2. 设置基础信息（名称/合同注解）：
+ *    请求 `{ messageType: 'CONTRACT_DRAFT_SET_INFO', payload: { id, name, preamble, repeating: false, actionId }, contextId }`
  *    回执 `ACTION_COMPLETED { actionId, status: 0, message: { messageType: 'CONTRACT_DRAFTS_DRAFT', payload } }`
+ *    （2026-12-22/23 实采确认：游戏「周期重复」功能尚未开放，服务端 `CONTRACT_DRAFTS_DRAFT`
+ *    不含 `repeating` 字段，原生客户端请求固定发送 `repeating: false`）
  * 3. 应用模板：
  *    请求 `{ messageType: 'CONTRACT_DRAFT_SET_DRAFT_TEMPLATE', payload: { draftId, template, parameters, actionId }, contextId }`
  *    回执 `ACTION_COMPLETED { actionId, status: 0, message: { messageType: 'CONTRACT_DRAFTS_DRAFT', payload } }`
@@ -39,7 +41,17 @@ import { sendServerMessage } from '@src/infrastructure/prun-api/socket-io-middle
  */
 
 const CONTRACT_DRAFT_TIMEOUT_MS = 15000;
-const DEFAULT_DEADLINE_DAYS = 3;
+/**
+ * 非贷款模板的默认截止天数。
+ * 2026-12-22 实采 BUY / SELL / SHIP 三个模板在未修改原生限期输入框时，
+ * 客户端均向 `CONTRACT_DRAFT_SET_DRAFT_TEMPLATE` 显式发送 `deadline: 3`；
+ * 协议未实采省略 `deadline` 字段的行为，因此按模板显式兜底为实采默认值。
+ */
+const DEFAULT_TEMPLATE_DEADLINE_DAYS: Record<'BUY' | 'SELL' | 'SHIP', number> = {
+  BUY: 3,
+  SELL: 3,
+  SHIP: 3,
+};
 const ENCODED_ADDRESS_RE = /^[0-9a-f]{32}\|(?:PLA|STA),[0-9a-f]{32}$/i;
 
 export const LOAN_TEMPLATES = ['LOAN_STABLE', 'LOAN_ANNUITY', 'LOAN_INTEREST'] as const;
@@ -354,13 +366,12 @@ export function socketCreateDraft(
   return sendDraftAction('CONTRACT_DRAFTS_CREATE_DRAFT', {}, '新建合同草案失败', timeoutMs);
 }
 
-/** 通过游戏 socket 更新草案名称、前言与重复设置。 */
+/** 通过游戏 socket 更新草案名称与合同注解（游戏「周期重复」未开放，repeating 固定 false）。 */
 export function socketSetDraftInfo(
   params: {
     id: string;
     name: string;
     preamble?: string | null;
-    repeating?: boolean;
   },
   timeoutMs = CONTRACT_DRAFT_TIMEOUT_MS,
 ): Promise<PrunApi.ContractDraft> {
@@ -370,7 +381,7 @@ export function socketSetDraftInfo(
       id: params.id,
       name: params.name,
       preamble: params.preamble ?? '',
-      repeating: params.repeating ?? false,
+      repeating: false,
     },
     '设置合同名称失败',
     timeoutMs,
@@ -779,7 +790,7 @@ export async function buildDraftTemplatePayload(
     };
   }
 
-  const deadline = config.deadline ?? DEFAULT_DEADLINE_DAYS;
+  const deadline = config.deadline ?? DEFAULT_TEMPLATE_DEADLINE_DAYS[config.template];
 
   if (config.template === 'SHIP') {
     const shipments = config.items.map(item => ({
@@ -829,18 +840,22 @@ export async function buildDraftTemplatePayload(
   };
 }
 
-/** 通过 socket 将配置写入已有草案（设置名称 → 应用模板 → 保存条件至 VALID）。 */
+/**
+ * 通过 socket 将配置写入已有草案（名称变化时更新表头 → 应用模板 → 保存条件至 VALID）。
+ * 若调用方传入 `options.preamble`（例如从 CONTD 表头读取到的未保存「合同注解」），
+ * 改名时优先保留该值，避免覆盖玩家刚编辑尚未点击表头保存的内容。
+ */
 export async function applyDraftConfigBySocket(
-  draft: Pick<PrunApi.ContractDraft, 'id' | 'preamble' | 'repeating'>,
+  draft: Pick<PrunApi.ContractDraft, 'id' | 'name' | 'preamble'>,
   config: DraftConfig,
+  options?: { preamble?: string },
 ): Promise<PrunApi.ContractDraft> {
   const { template, parameters } = await buildDraftTemplatePayload(config);
-  if (config.name !== undefined) {
+  if (config.name !== undefined && config.name !== draft.name) {
     await socketSetDraftInfo({
       id: draft.id,
       name: config.name,
-      preamble: draft.preamble ?? '',
-      repeating: draft.repeating ?? false,
+      preamble: options?.preamble ?? draft.preamble ?? '',
     });
   }
   await socketSetDraftTemplate(draft.id, template, parameters);
@@ -853,12 +868,11 @@ export async function createAndFillDraftBySocket(
 ): Promise<PrunApi.ContractDraft> {
   const { template, parameters } = await buildDraftTemplatePayload(config);
   const created = await socketCreateDraft();
-  if (config.name !== undefined) {
+  if (config.name !== undefined && config.name !== created.name) {
     await socketSetDraftInfo({
       id: created.id,
       name: config.name,
       preamble: created.preamble ?? '',
-      repeating: created.repeating ?? false,
     });
   }
   await socketSetDraftTemplate(created.id, template, parameters);

@@ -205,7 +205,6 @@ function mockDraftServer() {
           ...current,
           name: msg.payload.name as string,
           preamble: msg.payload.preamble as string,
-          repeating: msg.payload.repeating as boolean,
         };
       } else if (msg.messageType === 'CONTRACT_DRAFT_SET_DRAFT_TEMPLATE') {
         current = { ...current, status: 'IN_PROGRESS' };
@@ -495,6 +494,37 @@ describe('contract-draft-socket', () => {
       });
     });
 
+    it('defaults omitted deadline to captured 3 days for BUY and SELL templates', async () => {
+      mockDraftServer();
+
+      await createAndFillDraftBySocket(
+        validateDraftConfig({
+          template: 'BUY',
+          currency: 'ICA',
+          location: 'HRT',
+          items: [{ commodity: 'RAT', amount: 10, price: 12 }],
+        }),
+      );
+      expect(sendServerMessageMock.mock.calls[1][0].payload.parameters).toMatchObject({
+        template: 'BUY',
+        deadline: 3,
+      });
+
+      sendServerMessageMock.mockClear();
+      await createAndFillDraftBySocket(
+        validateDraftConfig({
+          template: 'SELL',
+          currency: 'ICA',
+          location: 'HRT',
+          items: [{ commodity: 'RAT', amount: 10, price: 12 }],
+        }),
+      );
+      expect(sendServerMessageMock.mock.calls[1][0].payload.parameters).toMatchObject({
+        template: 'SELL',
+        deadline: 3,
+      });
+    });
+
     it('fails before creating a draft when material or location cannot be resolved or SHIP endpoints collide', async () => {
       mockDraftServer();
       await expect(
@@ -526,12 +556,12 @@ describe('contract-draft-socket', () => {
   });
 
   describe('applyDraftConfigBySocket', () => {
-    it('preserves existing draft preamble and repeating flags when updating name', async () => {
+    it('preserves existing draft preamble and sends repeating: false when renaming', async () => {
       mockDraftServer();
       const existing = makeDraft({
         id: 'existing-draft-9',
+        name: 'CD-OLD-0009',
         preamble: 'Keep this note',
-        repeating: true,
       });
       await applyDraftConfigBySocket(
         existing,
@@ -550,13 +580,68 @@ describe('contract-draft-socket', () => {
           id: 'existing-draft-9',
           name: 'Updated Name',
           preamble: 'Keep this note',
-          repeating: true,
+          repeating: false,
         }),
       });
       expect(sendServerMessageMock.mock.calls[2][0]).toMatchObject({
         messageType: 'CONTRACT_DRAFT_SAVE_CONDITIONS',
         payload: expect.objectContaining({ draftId: 'existing-draft-9' }),
       });
+    });
+
+    it('prefers live unsaved preamble override over stored draft preamble when renaming', async () => {
+      mockDraftServer();
+      const existing = makeDraft({
+        id: 'existing-draft-10',
+        name: 'CD-OLD-0010',
+        preamble: 'Old saved note',
+      });
+      await applyDraftConfigBySocket(
+        existing,
+        validateDraftConfig({
+          template: 'BUY',
+          currency: 'ICA',
+          name: 'New Name',
+          location: 'HRT',
+          items: [{ commodity: 'RAT', amount: 1, price: 10 }],
+        }),
+        { preamble: 'Unsaved header note' },
+      );
+
+      expect(sendServerMessageMock.mock.calls[0][0]).toMatchObject({
+        messageType: 'CONTRACT_DRAFT_SET_INFO',
+        payload: expect.objectContaining({
+          id: 'existing-draft-10',
+          name: 'New Name',
+          preamble: 'Unsaved header note',
+          repeating: false,
+        }),
+      });
+    });
+
+    it('skips CONTRACT_DRAFT_SET_INFO when config name matches existing draft name', async () => {
+      mockDraftServer();
+      const existing = makeDraft({
+        id: 'existing-draft-11',
+        name: 'Same Name',
+        preamble: 'Existing note',
+      });
+      await applyDraftConfigBySocket(
+        existing,
+        validateDraftConfig({
+          template: 'BUY',
+          currency: 'ICA',
+          name: 'Same Name',
+          location: 'HRT',
+          items: [{ commodity: 'RAT', amount: 2, price: 15 }],
+        }),
+      );
+
+      const types = sendServerMessageMock.mock.calls.map(c => c[0].messageType);
+      expect(types).toEqual([
+        'CONTRACT_DRAFT_SET_DRAFT_TEMPLATE',
+        'CONTRACT_DRAFT_SAVE_CONDITIONS',
+      ]);
     });
   });
 

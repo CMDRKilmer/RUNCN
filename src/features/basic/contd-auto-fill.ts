@@ -39,6 +39,21 @@ function findNotesRow(headerForm: HTMLElement): HTMLElement | undefined {
   return undefined;
 }
 
+function readHeaderPreamble(tile: PrunTile): string | undefined {
+  const headerForm = _$(tile.anchor, C.Draft.form);
+  if (headerForm === undefined) {
+    return undefined;
+  }
+  const notesRow = findNotesRow(headerForm);
+  if (notesRow === undefined) {
+    return undefined;
+  }
+  const input = notesRow.querySelector<HTMLTextAreaElement | HTMLInputElement>(
+    'textarea, input[type="text"], input:not([type])',
+  );
+  return input !== null ? input.value : undefined;
+}
+
 /**
  * 将合同 JSON 通过 WebSocket 直接写入当前打开的 CONTD 草案（名称 → 模板 → 保存条件）。
  * 内嵌合同生成器的「填充当前草案」与手动「JSON 配置」面板共用此入口。
@@ -53,7 +68,12 @@ export async function fillDraft(tile: PrunTile, json: string): Promise<void> {
     throw new Error(`未找到合同草案 ${naturalId}，请稍后重试或刷新页面`);
   }
   const config = parseAndValidateDraftConfig(json);
-  await applyDraftConfigBySocket(draft, config);
+  const livePreamble = readHeaderPreamble(tile);
+  await applyDraftConfigBySocket(
+    draft,
+    config,
+    livePreamble !== undefined ? { preamble: livePreamble } : undefined,
+  );
 }
 
 /**

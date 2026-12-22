@@ -18,7 +18,8 @@ import {
   resolveImportedTemplate,
   splitTotalPrice,
 } from '@src/features/XIT/CONTGEN/draft-pricing';
-import { getTileState, useTileState } from '@src/store/user-data-tiles';
+import { consumeContgenEmbedImport } from '@src/features/XIT/CONTGEN/new-and-fill';
+import { useTileState } from '@src/store/user-data-tiles';
 import { useTile } from '@src/hooks/use-tile';
 import { useClipboard } from '@src/hooks/use-clipboard';
 import { uploadJson } from '@src/utils/json-file';
@@ -135,32 +136,12 @@ function selectGroup(group: TemplateGroup) {
 
 // 消费外部送进来的物料（INV 右键「发送到合同草案」、BPC / BMAT / CART 等）。
 onMounted(() => {
-  // 只认专用的 `contgen-import-embed` key：`contgen-import` 是独立 CONTGEN 页面的
-  // 一次性语义，内嵌实例抢走会破坏那个页面。两者可能同时打开，必须分开。
-  const pending = getTileState<{
-    entries?: Record<string, string>;
-    json?: string;
-    draftId?: string;
-  }>('contgen-import-embed');
-  const draftId = tile?.parameter;
-  // 优先按目标草案 naturalId 读取，避免多次并发投递互相覆盖。
-  if (draftId && pending.entries && typeof pending.entries[draftId] === 'string') {
-    const json = pending.entries[draftId];
-    delete pending.entries[draftId];
-    if (json.length > 0) {
-      applyImportedRaw(json);
-    }
-    return;
+  // 只认专用的 `contgen-import-embed` key（带 5 分钟 TTL 与过期清理），
+  // 与独立 CONTGEN 页面的 `contgen-import` 隔离。
+  const importedJson = consumeContgenEmbedImport(tile?.parameter);
+  if (importedJson !== undefined) {
+    applyImportedRaw(importedJson);
   }
-  if (typeof pending.json !== 'string' || pending.json.length === 0) {
-    return;
-  }
-  if (pending.draftId !== undefined && pending.draftId !== draftId) {
-    return;
-  }
-  applyImportedRaw(pending.json);
-  delete pending.json;
-  delete pending.draftId;
 });
 
 function addItem() {
