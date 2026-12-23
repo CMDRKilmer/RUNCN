@@ -121,7 +121,10 @@ describe('XIT/BPC getBpcEmptyMessage', () => {
     };
 
     expect(getBpcEmptyMessage({ ...base, shipsFetched: false, hasShips: false })).toBe(
-      '舰船数据尚未加载（请先打开 SHYP 命令）。',
+      '舰船数据尚未加载，请稍候。',
+    );
+    expect(getBpcEmptyMessage({ ...base, shipsFetched: false, hasShips: true })).toBe(
+      '新蓝图相对现有舰船没有需要补的物料。',
     );
     expect(getBpcEmptyMessage({ ...base, hasShips: false })).toBe('当前没有可用舰船。');
     expect(getBpcEmptyMessage({ ...base, hasSelectedShip: false })).toBe('请先选择现有舰船。');

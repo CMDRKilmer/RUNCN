@@ -196,11 +196,8 @@ export function getBpcEmptyMessage(ctx: BpcEmptyMessageContext): string {
   const subject = ctx.isUpgrade ? '需补物料' : '配件';
   if (ctx.needsCount === 0) {
     if (ctx.isUpgrade) {
-      if (!ctx.shipsFetched) {
-        return '舰船数据尚未加载（请先打开 SHYP 命令）。';
-      }
       if (!ctx.hasShips) {
-        return '当前没有可用舰船。';
+        return ctx.shipsFetched ? '当前没有可用舰船。' : '舰船数据尚未加载，请稍候。';
       }
       if (!ctx.hasSelectedShip) {
         return '请先选择现有舰船。';
