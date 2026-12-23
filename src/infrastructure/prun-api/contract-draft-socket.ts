@@ -132,8 +132,7 @@ export type DraftTemplateParameters =
  * 合同草案操作失败阶段与结果状态，供调用方区分「尚未建单」「已建单但拒绝」与
  * 「已建单但超时（服务端结果未知）」，避免在已建单后盲目提示重试新建。
  */
-export type DraftActionStage =
-  'validate' | 'create' | 'set_info' | 'set_template' | 'save_conditions';
+export type DraftActionStage = 'create' | 'set_info' | 'set_template' | 'save_conditions';
 
 export type DraftActionOutcome = 'not_sent' | 'rejected' | 'timeout';
 
@@ -163,7 +162,6 @@ export class ContractDraftError extends Error {
 }
 
 const STAGE_LABELS: Record<DraftActionStage, string> = {
-  validate: '校验配置',
   create: '新建草案',
   set_info: '设置名称',
   set_template: '应用模板',
@@ -408,23 +406,35 @@ function sendDraftAction(
     }, timeoutMs);
     pendingDrafts.set(actionId, { label, stage, draftId, resolve, reject, timer });
 
-    const sent = sendServerMessage({
-      messageType,
-      payload: {
-        ...payload,
-        actionId,
-      },
-      contextId,
-    });
+    let sent = false;
+    let sendError: unknown;
+    try {
+      sent = sendServerMessage({
+        messageType,
+        payload: {
+          ...payload,
+          actionId,
+        },
+        contextId,
+      });
+    } catch (error) {
+      sendError = error;
+    }
     if (!sent) {
       clearTimeout(timer);
       pendingDrafts.delete(actionId);
       reject(
-        new ContractDraftError('游戏 socket 未就绪，请刷新页面后重试', {
-          stage,
-          outcome: 'not_sent',
-          draftId,
-        }),
+        new ContractDraftError(
+          sendError !== undefined
+            ? `发送请求失败：${sendError instanceof Error ? sendError.message : String(sendError)}`
+            : '游戏 socket 未就绪，请刷新页面后重试',
+          {
+            stage,
+            outcome: 'not_sent',
+            draftId,
+            cause: sendError,
+          },
+        ),
       );
     }
   });
@@ -1009,11 +1019,21 @@ async function writeDraftSteps(
 export async function applyDraftConfigBySocket(
   draft: Pick<PrunApi.ContractDraft, 'id' | 'naturalId' | 'name' | 'preamble'>,
   config: DraftConfig,
-  options?: { preamble?: string },
+  options?: {
+    preamble?: string;
+    getLatestDraft?: () =>
+      Pick<PrunApi.ContractDraft, 'id' | 'naturalId' | 'name' | 'preamble'> | undefined;
+  },
 ): Promise<PrunApi.ContractDraft> {
   const { template, parameters } = await buildDraftTemplatePayload(config);
   return await runWithDraftLock(draft.id, () =>
-    writeDraftSteps(draft, config, template, parameters, options?.preamble),
+    writeDraftSteps(
+      options?.getLatestDraft?.() ?? draft,
+      config,
+      template,
+      parameters,
+      options?.preamble,
+    ),
   );
 }
 

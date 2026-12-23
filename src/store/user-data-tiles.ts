@@ -70,7 +70,6 @@ export function getTileState<T extends TileState>(tileOrId: PrunTile | string) {
   const id = typeof tileOrId === 'string' ? tileOrId : tileOrId.id;
   const isPersistent = isNaN(Number(id));
   let state = userData.tileState[id];
-  let isAdded = state !== undefined;
   if (state !== undefined && isPersistent) {
     pendingPersistentStates.delete(id);
   }
@@ -91,14 +90,13 @@ export function getTileState<T extends TileState>(tileOrId: PrunTile | string) {
       state,
       () => {
         const hasKeys = Object.keys(state).length > 0;
-        if (hasKeys && !isAdded) {
+        const current = userData.tileState[id];
+        const isCurrentOwner = current !== undefined && toRaw(current) === toRaw(state);
+        if (hasKeys && current === undefined) {
           userData.tileState[id] = state;
           pendingPersistentStates.delete(id);
-          isAdded = true;
-        }
-        if (!hasKeys && isAdded) {
+        } else if (!hasKeys && isCurrentOwner) {
           delete userData.tileState[id];
-          isAdded = false;
           if (userData.tileState[id] === undefined && !pendingPersistentStates.has(id)) {
             pendingPersistentStates.set(id, state);
           }

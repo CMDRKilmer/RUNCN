@@ -77,11 +77,10 @@ export async function fillDraft(tile: PrunTile, json: string): Promise<void> {
   }
   const config = parseAndValidateDraftConfig(json);
   const livePreamble = readHeaderPreamble(tile);
-  await applyDraftConfigBySocket(
-    draft,
-    config,
-    livePreamble !== undefined ? { preamble: livePreamble } : undefined,
-  );
+  await applyDraftConfigBySocket(draft, config, {
+    ...(livePreamble !== undefined ? { preamble: livePreamble } : {}),
+    getLatestDraft: () => contractDraftsStore.getByNaturalId(naturalId),
+  });
 }
 
 /**

@@ -702,6 +702,42 @@ describe('contract-draft-socket', () => {
       await Promise.all([first, second]);
       expect(events).toEqual(['set_template_1', 'save_1', 'set_template_2', 'save_2']);
     });
+
+    it('re-reads latest draft snapshot after acquiring lock so a queued rename is not repeated', async () => {
+      mockDraftServer();
+      let latest = makeDraft({ id: 'lock-draft-1', naturalId: 'CD-LOCK-0001', name: 'Old' });
+      let setInfoCalls = 0;
+      const origImpl = sendServerMessageMock.getMockImplementation()!;
+      sendServerMessageMock.mockImplementation(
+        (msg: { messageType: string; payload: Record<string, unknown> }) => {
+          if (msg.messageType === 'CONTRACT_DRAFT_SET_INFO') {
+            setInfoCalls++;
+            latest = {
+              ...latest,
+              name: msg.payload.name as string,
+              preamble: msg.payload.preamble as string,
+            };
+          }
+          return origImpl(msg);
+        },
+      );
+
+      const cfg = validateDraftConfig({
+        template: 'BUY',
+        currency: 'ICA',
+        name: 'Target Name',
+        location: 'HRT',
+        items: [{ commodity: 'RAT', amount: 1, price: 10 }],
+      });
+
+      const staleSnapshot = { ...latest };
+      await Promise.all([
+        applyDraftConfigBySocket(staleSnapshot, cfg, { getLatestDraft: () => latest }),
+        applyDraftConfigBySocket(staleSnapshot, cfg, { getLatestDraft: () => latest }),
+      ]);
+
+      expect(setInfoCalls).toBe(1);
+    });
   });
 
   describe('applyDraftConfigBySocket', () => {
@@ -814,6 +850,15 @@ describe('contract-draft-socket', () => {
         return true;
       });
       await expect(socketCreateDraft()).rejects.toThrow('新建合同草案失败：Draft limit reached');
+
+      sendServerMessageMock.mockImplementation(() => {
+        throw new Error('socket closed');
+      });
+      await expect(socketCreateDraft()).rejects.toMatchObject({
+        name: 'ContractDraftError',
+        stage: 'create',
+        outcome: 'not_sent',
+      });
     });
   });
 });

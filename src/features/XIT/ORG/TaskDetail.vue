@@ -41,6 +41,7 @@ const localTask = ref<OrgTask>(props.task);
 const notes = ref<TaskNote[]>([]);
 const loading = ref(false);
 const error = ref('');
+const contractWarning = ref('');
 const boardCancelReason = ref('');
 const showBoardCancel = ref(false);
 // 删除二次确认：输入 "DELETE" 才允许点击"确认删除"，避免误点。
@@ -332,6 +333,7 @@ async function onCreateContract() {
   // surfaces in the same error banner as the rest of the panel.
   loading.value = true;
   error.value = '';
+  contractWarning.value = '';
   try {
     const result = await sendTaskToContd(
       localTask.value.contractJson,
@@ -340,7 +342,7 @@ async function onCreateContract() {
       taskHasListing,
     );
     if (!result.bufferOpened) {
-      error.value = `草案 ${result.newNaturalId} 已保存，但详情窗口未确认打开，请手动打开 CONTD ${result.newNaturalId}${result.bufferError ? `（${result.bufferError}）` : ''}`;
+      contractWarning.value = `草案 ${result.newNaturalId} 已保存，但详情窗口未确认打开，请手动打开 CONTD ${result.newNaturalId}${result.bufferError ? `（${result.bufferError}）` : ''}`;
     }
   } catch (err) {
     error.value = err instanceof Error ? err.message : String(err);
@@ -437,6 +439,7 @@ function onNotesChanged() {
     </ul>
 
     <section v-if="error" :class="$style.error">{{ error }}</section>
+    <section v-if="contractWarning" :class="$style.warning">{{ contractWarning }}</section>
 
     <!-- ActionBar 自带容器间距与分隔；PrunButton 自动套上主题。 -->
     <ActionBar>
@@ -549,6 +552,14 @@ function onNotesChanged() {
   padding: 8px;
   color: var(--text-negative);
   background: var(--panel-background-alt);
+  margin: 8px 0;
+}
+.warning {
+  padding: 8px;
+  color: var(--rp-cc-status-warning-text, var(--rp-color-orange, #f0ad4e));
+  background: rgba(240, 173, 78, 0.12);
+  border: 1px solid rgba(240, 173, 78, 0.45);
+  border-radius: 2px;
   margin: 8px 0;
 }
 </style>

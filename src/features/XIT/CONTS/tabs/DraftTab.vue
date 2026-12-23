@@ -342,6 +342,7 @@ const canSubmit = computed(() => validationErrors.value.length === 0);
 
 const newDraftStatus = defineModel<string | null>('newDraftStatus', { required: true });
 const newDraftError = defineModel<string | null>('newDraftError', { required: true });
+const newDraftWarning = ref<string | null>(null);
 const isNewing = computed(() => newDraftStatus.value !== null);
 
 async function handleNewDraftAndFill() {
@@ -349,11 +350,12 @@ async function handleNewDraftAndFill() {
     return;
   }
   newDraftError.value = null;
+  newDraftWarning.value = null;
   newDraftStatus.value = '创建草案中…';
   try {
     const result = await newContractDraftAndFill(outputJson.value);
     if (!result.bufferOpened) {
-      newDraftError.value = `草案 ${result.newNaturalId} 已保存，但详情窗口未确认打开，请手动打开 CONTD ${result.newNaturalId}${result.bufferError ? `（${result.bufferError}）` : ''}`;
+      newDraftWarning.value = `草案 ${result.newNaturalId} 已保存，但详情窗口未确认打开，请手动打开 CONTD ${result.newNaturalId}${result.bufferError ? `（${result.bufferError}）` : ''}`;
       newDraftStatus.value = null;
       return;
     }
@@ -796,7 +798,10 @@ function applyTotalPrice() {
         </span>
       </div>
 
-      <div v-if="newDraftError" :class="$style.errorCard">
+      <div v-if="newDraftWarning" :class="[$style.statusBanner, $style.statusWarn]">
+        <div>{{ newDraftWarning }}</div>
+      </div>
+      <div v-else-if="newDraftError" :class="$style.errorCard">
         <div>{{ newDraftError }}</div>
       </div>
       <div v-else-if="!canSubmit" :class="$style.errorCard">

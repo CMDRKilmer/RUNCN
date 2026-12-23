@@ -217,8 +217,11 @@ async function runSwap(owner: SwapOwner) {
   try {
     sellResult = await newContractDraftAndFill(sellJson);
   } catch (e) {
+    const buyWindowNote = buyResult.bufferOpened
+      ? ''
+      : `，且第一笔窗口未确认打开，请手动打开 CONTD ${buyResult.newNaturalId}`;
     throw new Error(
-      `第二笔合同创建失败（第一笔草案 ${buyResult.newNaturalId} 已保存，请勿重复提交换汇）：${e instanceof Error ? e.message : String(e)}`,
+      `第二笔合同创建失败（第一笔草案 ${buyResult.newNaturalId} 已保存${buyWindowNote}，请勿重复提交换汇）：${e instanceof Error ? e.message : String(e)}`,
     );
   }
   if (!sellResult.bufferOpened) {

@@ -86,31 +86,70 @@ describe('XIT/CONTGEN/new-and-fill', () => {
     });
   });
 
-  it('returns saved naturalId with bufferOpened: false when opening CONTD throws or window disconnects', async () => {
-    createAndFillDraftBySocketMock
-      .mockResolvedValueOnce({ id: 'id-1', naturalId: 'CD-OPEN-0001', status: 'VALID' })
-      .mockResolvedValueOnce({ id: 'id-2', naturalId: 'CD-OPEN-0002', status: 'VALID' });
-    showBufferMock
-      .mockRejectedValueOnce(new Error('showBuffer: 等待新窗口超时'))
-      .mockResolvedValueOnce({ isConnected: false, querySelector: () => null });
+  it('returns saved naturalId with bufferOpened: false when opening CONTD throws, disconnects, shows selector/warning, or lacks tile', async () => {
+    const prevC = (globalThis as { C?: unknown }).C;
+    (globalThis as { C?: unknown }).C = {
+      PanelSelector: { input: 'sel-input' },
+      Tile: { warning: 'tile-warning', tile: 'tile-root' },
+    };
+    try {
+      createAndFillDraftBySocketMock
+        .mockResolvedValueOnce({ id: 'id-1', naturalId: 'CD-OPEN-0001', status: 'VALID' })
+        .mockResolvedValueOnce({ id: 'id-2', naturalId: 'CD-OPEN-0002', status: 'VALID' })
+        .mockResolvedValueOnce({ id: 'id-3', naturalId: 'CD-OPEN-0003', status: 'VALID' })
+        .mockResolvedValueOnce({ id: 'id-4', naturalId: 'CD-OPEN-0004', status: 'VALID' })
+        .mockResolvedValueOnce({ id: 'id-5', naturalId: 'CD-OPEN-0005', status: 'VALID' });
+      showBufferMock
+        .mockRejectedValueOnce(new Error('showBuffer: 等待新窗口超时'))
+        .mockResolvedValueOnce({ isConnected: false, querySelector: () => null })
+        .mockResolvedValueOnce({
+          isConnected: true,
+          querySelector: (sel: string) => (sel === '.sel-input' ? {} : null),
+        })
+        .mockResolvedValueOnce({
+          isConnected: true,
+          querySelector: (sel: string) => (sel === '.tile-warning' ? {} : null),
+        })
+        .mockResolvedValueOnce({
+          isConnected: true,
+          querySelector: () => null,
+        });
 
-    const cfg = JSON.stringify({
-      template: 'BUY',
-      currency: 'ICA',
-      location: 'HRT',
-      items: [{ commodity: 'RAT', amount: 1, price: 100 }],
-    });
+      const cfg = JSON.stringify({
+        template: 'BUY',
+        currency: 'ICA',
+        location: 'HRT',
+        items: [{ commodity: 'RAT', amount: 1, price: 100 }],
+      });
 
-    await expect(newContractDraftAndFill(cfg)).resolves.toEqual({
-      newNaturalId: 'CD-OPEN-0001',
-      bufferOpened: false,
-      bufferError: 'showBuffer: 等待新窗口超时',
-    });
-    await expect(newContractDraftAndFill(cfg)).resolves.toEqual({
-      newNaturalId: 'CD-OPEN-0002',
-      bufferOpened: false,
-      bufferError: '窗口在打开后已关闭',
-    });
+      await expect(newContractDraftAndFill(cfg)).resolves.toEqual({
+        newNaturalId: 'CD-OPEN-0001',
+        bufferOpened: false,
+        bufferError: 'showBuffer: 等待新窗口超时',
+      });
+      await expect(newContractDraftAndFill(cfg)).resolves.toEqual({
+        newNaturalId: 'CD-OPEN-0002',
+        bufferOpened: false,
+        bufferError: '窗口在打开后已关闭',
+      });
+      await expect(newContractDraftAndFill(cfg)).resolves.toEqual({
+        newNaturalId: 'CD-OPEN-0003',
+        bufferOpened: false,
+        bufferError: '窗口未能切换至 CONTD CD-OPEN-0003',
+      });
+      await expect(newContractDraftAndFill(cfg)).resolves.toEqual({
+        newNaturalId: 'CD-OPEN-0004',
+        bufferOpened: false,
+        bufferError: '窗口打开时出现警告（CONTD CD-OPEN-0004）',
+      });
+      await expect(newContractDraftAndFill(cfg)).resolves.toEqual({
+        newNaturalId: 'CD-OPEN-0005',
+        bufferOpened: false,
+        bufferError: '窗口未加载磁贴（CONTD CD-OPEN-0005）',
+      });
+    } finally {
+      (globalThis as { C?: unknown }).C = prevC;
+    }
   });
 
   it('opens two distinct CONTD windows when called twice (e.g. FX swap legs)', async () => {
@@ -187,9 +226,12 @@ describe('XIT/CONTGEN/new-and-fill', () => {
         ['CONTD CD-INVB-0002', { autoClose: false, size: [860, 850] }],
       ]);
 
+      // 逆序消费 B 时，顶层镜像回填为仍未消费的 A；再消费 A 后全部清空。
+      expect(consumeContgenEmbedImport('CD-INVB-0002')).toBe(jsonB);
+      expect(ws.json).toBe(jsonA);
+      expect(ws.draftId).toBe('CD-INVA-0001');
       expect(consumeContgenEmbedImport('cd-inva-0001')).toBe(jsonA);
       expect(consumeContgenEmbedImport('CD-INVA-0001')).toBeUndefined();
-      expect(consumeContgenEmbedImport('CD-INVB-0002')).toBe(jsonB);
       expect(ws.entries).toBeUndefined();
       expect(ws.json).toBeUndefined();
       expect(ws.draftId).toBeUndefined();
@@ -197,6 +239,16 @@ describe('XIT/CONTGEN/new-and-fill', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('drops malformed non-object entries without throwing', () => {
+    tileStateStore.set('contgen-import-embed', { entries: null });
+    expect(consumeContgenEmbedImport('CD-BAD1-0001')).toBeUndefined();
+    expect(tileStateStore.get('contgen-import-embed')).toEqual({});
+
+    tileStateStore.set('contgen-import-embed', { entries: ['invalid'] });
+    expect(consumeContgenEmbedImport('CD-BAD2-0002')).toBeUndefined();
+    expect(tileStateStore.get('contgen-import-embed')).toEqual({});
   });
 
   it('expires and prunes stale embed import entries past the 5-minute TTL', async () => {

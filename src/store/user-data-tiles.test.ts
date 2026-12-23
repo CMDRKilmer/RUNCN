@@ -51,4 +51,27 @@ describe('getTileState', () => {
       },
     });
   });
+
+  it('does not let a stale watcher delete or overwrite a replacement state object', async () => {
+    const oldState = getTileState<{ value?: string }>('contgen-import-embed');
+    oldState.value = 'old';
+    await nextTick();
+    expect(mockUserData.tileState['contgen-import-embed']).toEqual({ value: 'old' });
+
+    // 模拟外部裁剪删除后，新调用挂入全新的对象。
+    delete mockUserData.tileState['contgen-import-embed'];
+    const freshState = getTileState<{ value?: string }>('contgen-import-embed');
+    freshState.value = 'fresh';
+    await nextTick();
+    expect(mockUserData.tileState['contgen-import-embed']).toEqual({ value: 'fresh' });
+
+    // 清空旧引用不应误删新对象；重写旧引用也不应覆盖新对象。
+    delete oldState.value;
+    await nextTick();
+    expect(mockUserData.tileState['contgen-import-embed']).toEqual({ value: 'fresh' });
+
+    oldState.value = 'stale';
+    await nextTick();
+    expect(mockUserData.tileState['contgen-import-embed']).toEqual({ value: 'fresh' });
+  });
 });

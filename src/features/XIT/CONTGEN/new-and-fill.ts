@@ -60,19 +60,27 @@ function isFreshTimestamp(at: unknown, now: number): boolean {
 /** 清理 `contgen-import-embed` 中已超过 TTL 或格式失效的残留导入条目。 */
 export function pruneExpiredEmbedImports(state: ContgenEmbedImportState, now = Date.now()): void {
   if (state.entries !== undefined) {
-    for (const [key, entry] of Object.entries(state.entries)) {
-      if (
-        typeof entry !== 'object' ||
-        entry === null ||
-        typeof entry.json !== 'string' ||
-        entry.json.length === 0 ||
-        !isFreshTimestamp(entry.at, now)
-      ) {
-        delete state.entries[key];
-      }
-    }
-    if (Object.keys(state.entries).length === 0) {
+    if (
+      typeof state.entries !== 'object' ||
+      state.entries === null ||
+      Array.isArray(state.entries)
+    ) {
       delete state.entries;
+    } else {
+      for (const [key, entry] of Object.entries(state.entries)) {
+        if (
+          typeof entry !== 'object' ||
+          entry === null ||
+          typeof entry.json !== 'string' ||
+          entry.json.length === 0 ||
+          !isFreshTimestamp(entry.at, now)
+        ) {
+          delete state.entries[key];
+        }
+      }
+      if (Object.keys(state.entries).length === 0) {
+        delete state.entries;
+      }
     }
   }
   if (
@@ -84,6 +92,28 @@ export function pruneExpiredEmbedImports(state: ContgenEmbedImportState, now = D
     delete state.json;
     delete state.draftId;
     delete state.at;
+  }
+}
+
+function promoteNewestEntryToTopLevel(state: ContgenEmbedImportState): void {
+  if (!state.entries) {
+    return;
+  }
+  let newestKey: string | undefined;
+  let newestEntry: ContgenEmbedImportEntry | undefined;
+  for (const [key, entry] of Object.entries(state.entries)) {
+    if (typeof entry !== 'object' || entry === null || entry.json.length === 0) {
+      continue;
+    }
+    if (newestEntry === undefined || entry.at >= newestEntry.at) {
+      newestKey = key;
+      newestEntry = entry;
+    }
+  }
+  if (newestKey !== undefined && newestEntry !== undefined) {
+    state.json = newestEntry.json;
+    state.draftId = newestKey;
+    state.at = newestEntry.at;
   }
 }
 
@@ -109,11 +139,12 @@ export function consumeContgenEmbedImport(
       if (Object.keys(pending.entries).length === 0) {
         delete pending.entries;
       }
-      // 同步清理为兼容旧版回退而镜像的顶层字段，避免重复消费。
+      // 同步清理为兼容旧版回退而镜像的顶层字段；若队列中仍有未过期条目则回填最新一条。
       if (normalizeDraftId(pending.draftId) === normalizedId) {
         delete pending.json;
         delete pending.draftId;
         delete pending.at;
+        promoteNewestEntryToTopLevel(pending);
       }
       if (typeof entry === 'object' && entry !== null && entry.json.length > 0) {
         return entry.json;
@@ -148,12 +179,19 @@ async function openContractDraftBuffer(
       if (!windowEl.isConnected) {
         return { bufferOpened: false, bufferError: '窗口在打开后已关闭' };
       }
-      if (
-        typeof C !== 'undefined' &&
-        C.PanelSelector?.input &&
-        windowEl.querySelector(`.${C.PanelSelector.input}`) !== null
-      ) {
-        return { bufferOpened: false, bufferError: `窗口未能切换至 ${command}` };
+      if (typeof C !== 'undefined') {
+        if (
+          C.PanelSelector?.input &&
+          windowEl.querySelector(`.${C.PanelSelector.input}`) !== null
+        ) {
+          return { bufferOpened: false, bufferError: `窗口未能切换至 ${command}` };
+        }
+        if (C.Tile?.warning && windowEl.querySelector(`.${C.Tile.warning}`) !== null) {
+          return { bufferOpened: false, bufferError: `窗口打开时出现警告（${command}）` };
+        }
+        if (C.Tile?.tile && windowEl.querySelector(`.${C.Tile.tile}`) === null) {
+          return { bufferOpened: false, bufferError: `窗口未加载磁贴（${command}）` };
+        }
       }
     }
     return { bufferOpened: true };
