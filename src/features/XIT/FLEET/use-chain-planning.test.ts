@@ -23,6 +23,7 @@ const state = vi.hoisted(() => ({
   supplyCalls: [] as string[],
   fitTargetDaysCalls: 0,
   estimateCalls: 0,
+  estimateOk: true,
   sites: [] as unknown[],
   shipsFetched: { value: true },
 }));
@@ -59,9 +60,9 @@ vi.mock('./chain-flight-time', () => ({
   estimateChainFlightTimes: vi.fn(async () => {
     state.estimateCalls++;
     return {
-      ok: true,
+      ok: state.estimateOk,
       legs: [],
-      totalHours: 1,
+      totalHours: state.estimateOk ? 1 : 0,
       approximatedLegs: 0,
     };
   }),
@@ -218,6 +219,7 @@ describe('XIT/FLEET/use-chain-planning cxobStore reactivity', () => {
     state.supplyCalls.length = 0;
     state.fitTargetDaysCalls = 0;
     state.estimateCalls = 0;
+    state.estimateOk = true;
     state.sites.length = 0;
     state.shipsFetched.value = true;
   });
@@ -395,5 +397,52 @@ describe('XIT/FLEET/use-chain-planning cxobStore reactivity', () => {
     });
     expect(state.supplyCalls).toEqual([]);
     expect(missingPlans[0].plan.purchaseBill.RAT).toBe(10);
+  });
+
+  it('does not retain reusable flight estimate signature when estimate returns ok:false', async () => {
+    const producer = makeBase('P', { days: 10 });
+    const consumer = makeBase('C', { days: 10 });
+    state.products.P = ['RAT'];
+    state.burns.P = {
+      burn: { RAT: { input: 0, output: 1, workforce: 0, inventory: 0, daysLeft: Infinity } },
+    };
+    state.burns.C = {
+      burn: { RAT: { input: 1, output: 0, workforce: 0, inventory: 0, daysLeft: 0 } },
+    };
+    state.bills.P = {};
+    state.bills.C = { RAT: 10 };
+    const vessel = makeShip('S1', 'AI1', 100);
+
+    state.estimateOk = false;
+    const scope = effectScope();
+    scopes.push(scope);
+    const planning = scope.run(() =>
+      useChainPlanning({
+        ships: () => [vessel],
+        bases: () => [producer, consumer],
+        buyGap: () => true,
+      }),
+    )!;
+    await nextTick();
+    await Promise.resolve();
+
+    expect(state.estimateCalls).toBe(1);
+    expect(planning.flightEstimates.value.get('S1')?.ok).toBe(false);
+
+    // Condition recovers and an abundant supply update triggers baseShipPlans with the same
+    // stops and legPayloads signature; the failed signature must not block re-estimation.
+    state.estimateOk = true;
+    setBroker('RAT.AI1', 50);
+    await nextTick();
+    await Promise.resolve();
+
+    expect(state.estimateCalls).toBe(2);
+    expect(planning.flightEstimates.value.get('S1')?.ok).toBe(true);
+
+    // Once estimation succeeds, another identical-signature update must reuse the signature.
+    setBroker('RAT.AI1', 60);
+    await nextTick();
+    await Promise.resolve();
+    expect(state.estimateCalls).toBe(2);
   });
 });

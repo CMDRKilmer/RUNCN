@@ -6,18 +6,16 @@ import { context as urlContext } from '@src/infrastructure/prun-api/data/screens
 
 export const ORDER_BOOK_TIMEOUT_MS = 5000;
 export const ORDER_BOOK_CONCURRENCY = 6;
-export const ORDER_BOOK_RETRY_COOLDOWN_MS = 30_000;
-export const ORDER_BOOK_MAX_RETRIES = 3;
 
 export interface OrderBookLoaderOptions {
-  /** Whether auto-fetching is active (e.g. `chainTab === 'plan'`). */
+  /** Whether one-shot auto-fetching is active (e.g. `chainTab === 'plan'`). */
   active: () => boolean;
   /** Deduplicated `TICKER.EXCHANGE` keys needed for the current plan. */
   keys: () => readonly string[];
-  /** Plan scope key (e.g. group/ship selection); changing it resets retry budgets. */
+  /** Plan scope key (e.g. group/ship selection); changing it clears failure marks and re-syncs once. */
   resetKey: () => string;
-  /** Defaults to `cxobStore.fetched.value`. */
-  storeFetched?: () => boolean;
+  /** Defaults to `cxobStore.resetVersion.value`; bumped on every `CLIENT_CONNECTION_OPENED` wipe. */
+  storeResetVersion?: () => number;
   /** Defaults to `cxobStore.getByTicker`. */
   getOrderBook?: (key: string) => unknown;
   /** Defaults to `socketGetBrokerData`. */
@@ -39,25 +37,27 @@ function defaultIsOwnContext() {
 }
 
 /**
- * Coordinates automatic fetching of missing CX order books with bounded concurrency,
- * per-key retry cooldown and cap, reconnect wipe recovery, and context/lifecycle guards.
+ * 航线规划「规划中」页签打开或切换计划时，一次性自动拉取采购清单缺失的 CX 订单簿
+ * （并发上限 6、单次超时 5s）——服务端通信玩家点击规则里批准的例外（PR #244 许可例外）。
+ *
+ * 不做后台定时重试，也不在断线重连清空 cxobStore 后自动重拉；
+ * 请求失败或重连清空后，由用户显式点击「重试」按钮（或重新切入页签 / 切换计划）再拉取。
  */
 export function useOrderBookLoader(options: OrderBookLoaderOptions) {
-  const getStoreFetched = options.storeFetched ?? (() => cxobStore.fetched.value);
+  const getStoreResetVersion = options.storeResetVersion ?? (() => cxobStore.resetVersion.value);
   const getOrderBook = options.getOrderBook ?? (key => cxobStore.getByTicker(key));
   const fetchOrderBook = options.fetchOrderBook ?? socketGetBrokerData;
   const getCompanyContextId = options.companyContextId ?? (() => companyContextId.value);
   const getIsOwnContext = options.isOwnContext ?? defaultIsOwnContext;
 
-  const inFlightOrderBookKeys = new Set<string>();
+  const inFlightEpochs = new Map<string, number>();
   const activeOrderBookKeys = shallowRef(new Set<string>());
-  const failedOrderBookKeys = shallowRef(new Map<string, number>());
-  const retryCounts = new Map<string, number>();
+  const failedOrderBookKeys = shallowRef(new Set<string>());
 
   let orderBookQueue: string[] = [];
   let activeOrderBookWorkers = 0;
-  let retryTimer: ReturnType<typeof setTimeout> | undefined;
   let requestEpoch = 0;
+  let pausedAfterWipe = false;
   let disposed = false;
 
   const requiredKeySet = computed(() => new Set(options.keys()));
@@ -66,87 +66,64 @@ export function useOrderBookLoader(options: OrderBookLoaderOptions) {
     return !disposed && options.active() && Boolean(getCompanyContextId()) && getIsOwnContext();
   }
 
-  function clearRetryTimer() {
-    if (retryTimer !== undefined) {
-      clearTimeout(retryTimer);
-      retryTimer = undefined;
-    }
-  }
+  const canFetchOrderBooks = computed(() => canFetchNow());
 
   function syncActiveOrderBookKeys() {
-    if (orderBookQueue.length === 0 && inFlightOrderBookKeys.size === 0) {
+    if (orderBookQueue.length === 0 && inFlightEpochs.size === 0) {
       if (activeOrderBookKeys.value.size > 0) {
         activeOrderBookKeys.value = new Set();
       }
       return;
     }
-    activeOrderBookKeys.value = new Set([...orderBookQueue, ...inFlightOrderBookKeys]);
+    activeOrderBookKeys.value = new Set([...orderBookQueue, ...inFlightEpochs.keys()]);
   }
 
-  function setOrderBookFailed(key: string, failedAt?: number) {
+  function setOrderBookFailed(key: string, failed: boolean) {
     const current = failedOrderBookKeys.value;
-    if (failedAt === undefined && !current.has(key)) {
+    if (failed === current.has(key)) {
       return;
     }
-    const next = new Map(current);
-    if (failedAt === undefined) {
-      next.delete(key);
+    const next = new Set(current);
+    if (failed) {
+      next.add(key);
     } else {
-      next.set(key, failedAt);
+      next.delete(key);
     }
     failedOrderBookKeys.value = next;
   }
 
-  function clearFailedOrderBooks() {
-    if (failedOrderBookKeys.value.size > 0) {
-      failedOrderBookKeys.value = new Map();
-    }
-  }
-
-  function scheduleRetryTimer() {
-    clearRetryTimer();
-    if (!canFetchNow()) {
+  function clearFailedOrderBooks(keys?: readonly string[]) {
+    const current = failedOrderBookKeys.value;
+    if (current.size === 0) {
       return;
     }
-    let earliestRetryAt = Infinity;
-    for (const key of options.keys()) {
-      if (
-        getOrderBook(key) !== undefined ||
-        inFlightOrderBookKeys.has(key) ||
-        activeOrderBookKeys.value.has(key)
-      ) {
-        continue;
-      }
-      const failedAt = failedOrderBookKeys.value.get(key);
-      if (failedAt === undefined || (retryCounts.get(key) ?? 0) >= ORDER_BOOK_MAX_RETRIES) {
-        continue;
-      }
-      const retryAt = failedAt + ORDER_BOOK_RETRY_COOLDOWN_MS;
-      if (retryAt < earliestRetryAt) {
-        earliestRetryAt = retryAt;
+    if (!keys) {
+      failedOrderBookKeys.value = new Set();
+      return;
+    }
+    let changed = false;
+    const next = new Set(current);
+    for (const key of keys) {
+      if (next.delete(key)) {
+        changed = true;
       }
     }
-    if (earliestRetryAt < Infinity) {
-      retryTimer = setTimeout(
-        () => {
-          retryTimer = undefined;
-          syncOrderBookRequests();
-        },
-        Math.max(0, earliestRetryAt - Date.now()),
-      );
+    if (changed) {
+      failedOrderBookKeys.value = next;
     }
   }
 
   function pumpOrderBookQueue() {
     while (
       canFetchNow() &&
+      !pausedAfterWipe &&
       activeOrderBookWorkers < ORDER_BOOK_CONCURRENCY &&
       orderBookQueue.length > 0
     ) {
       activeOrderBookWorkers++;
       void (async () => {
         try {
-          while (canFetchNow()) {
+          while (canFetchNow() && !pausedAfterWipe) {
             const key = orderBookQueue.shift();
             if (key === undefined) {
               break;
@@ -154,58 +131,40 @@ export function useOrderBookLoader(options: OrderBookLoaderOptions) {
             if (
               !requiredKeySet.value.has(key) ||
               getOrderBook(key) !== undefined ||
-              inFlightOrderBookKeys.has(key)
+              inFlightEpochs.has(key) ||
+              failedOrderBookKeys.value.has(key)
             ) {
               syncActiveOrderBookKeys();
               continue;
             }
-            if (failedOrderBookKeys.value.has(key)) {
-              const retries = retryCounts.get(key) ?? 0;
-              if (retries >= ORDER_BOOK_MAX_RETRIES) {
-                syncActiveOrderBookKeys();
-                continue;
-              }
-              retryCounts.set(key, retries + 1);
-            }
             const epoch = requestEpoch;
-            inFlightOrderBookKeys.add(key);
+            inFlightEpochs.set(key, epoch);
             syncActiveOrderBookKeys();
             try {
+              // 已登记许可例外：规划中一次性补齐缺失盘口，不做后台定时重试。
               await fetchOrderBook(key, ORDER_BOOK_TIMEOUT_MS);
               if (disposed) {
                 break;
               }
               if (epoch === requestEpoch) {
-                if (getOrderBook(key) !== undefined) {
-                  setOrderBookFailed(key);
-                  retryCounts.delete(key);
-                } else {
-                  setOrderBookFailed(key, Date.now());
-                }
+                setOrderBookFailed(key, getOrderBook(key) === undefined);
               }
             } catch {
               if (!disposed && epoch === requestEpoch) {
-                setOrderBookFailed(key, Date.now());
+                setOrderBookFailed(key, true);
               }
             } finally {
-              inFlightOrderBookKeys.delete(key);
+              if (inFlightEpochs.get(key) === epoch) {
+                inFlightEpochs.delete(key);
+              }
               if (!disposed) {
                 syncActiveOrderBookKeys();
-                if (
-                  epoch !== requestEpoch &&
-                  getOrderBook(key) === undefined &&
-                  requiredKeySet.value.has(key)
-                ) {
-                  syncOrderBookRequests();
-                } else {
-                  scheduleRetryTimer();
-                }
               }
             }
           }
         } finally {
           activeOrderBookWorkers--;
-          if (canFetchNow() && orderBookQueue.length > 0) {
+          if (canFetchNow() && !pausedAfterWipe && orderBookQueue.length > 0) {
             pumpOrderBookQueue();
           }
         }
@@ -214,38 +173,43 @@ export function useOrderBookLoader(options: OrderBookLoaderOptions) {
   }
 
   function syncOrderBookRequests() {
-    if (!canFetchNow()) {
-      clearRetryTimer();
+    if (!canFetchNow() || pausedAfterWipe) {
       orderBookQueue = [];
       syncActiveOrderBookKeys();
       return;
     }
-    const now = Date.now();
     orderBookQueue = options.keys().filter(key => {
-      if (getOrderBook(key) !== undefined || inFlightOrderBookKeys.has(key)) {
+      if (
+        getOrderBook(key) !== undefined ||
+        inFlightEpochs.has(key) ||
+        failedOrderBookKeys.value.has(key)
+      ) {
         return false;
       }
-      const failedAt = failedOrderBookKeys.value.get(key);
-      if (failedAt === undefined) {
-        return true;
-      }
-      return (
-        now - failedAt >= ORDER_BOOK_RETRY_COOLDOWN_MS &&
-        (retryCounts.get(key) ?? 0) < ORDER_BOOK_MAX_RETRIES
-      );
+      return true;
     });
     syncActiveOrderBookKeys();
     if (orderBookQueue.length > 0) {
       pumpOrderBookQueue();
     }
-    scheduleRetryTimer();
   }
 
-  function resetAfterStoreWipe() {
+  function handleStoreWipe() {
     requestEpoch++;
-    clearRetryTimer();
+    pausedAfterWipe = true;
+    orderBookQueue = [];
+    inFlightEpochs.clear();
     clearFailedOrderBooks();
-    retryCounts.clear();
+    syncActiveOrderBookKeys();
+  }
+
+  /** 由用户显式点击「重试」触发：解除重连暂停、清理失败标记并补拉缺失盘口。 */
+  function retryOrderBooks(targetKeys?: readonly string[]) {
+    if (!canFetchNow()) {
+      return;
+    }
+    pausedAfterWipe = false;
+    clearFailedOrderBooks(targetKeys);
     syncOrderBookRequests();
   }
 
@@ -261,14 +225,17 @@ export function useOrderBookLoader(options: OrderBookLoaderOptions) {
       const [prevActive, , prevResetKey, prevContextId] = prevValues ?? [];
       if (
         (prevActive === true && !isActive) ||
+        (prevActive === false && isActive) ||
         (prevValues !== undefined && nextResetKey !== prevResetKey)
       ) {
-        retryCounts.clear();
+        pausedAfterWipe = false;
+        clearFailedOrderBooks();
       }
       if (prevContextId && nextContextId && nextContextId !== prevContextId) {
         requestEpoch++;
+        pausedAfterWipe = false;
+        inFlightEpochs.clear();
         clearFailedOrderBooks();
-        retryCounts.clear();
       }
       syncOrderBookRequests();
     },
@@ -276,23 +243,25 @@ export function useOrderBookLoader(options: OrderBookLoaderOptions) {
   );
 
   watch(
-    () => getStoreFetched(),
-    fetched => {
-      if (!fetched) {
-        resetAfterStoreWipe();
+    () => getStoreResetVersion(),
+    (version, prevVersion) => {
+      if (prevVersion !== undefined && version !== prevVersion) {
+        handleStoreWipe();
       }
     },
   );
 
   onScopeDispose(() => {
     disposed = true;
-    clearRetryTimer();
+    requestEpoch++;
     orderBookQueue = [];
-    retryCounts.clear();
+    inFlightEpochs.clear();
   });
 
   return {
     activeOrderBookKeys,
     failedOrderBookKeys,
+    canFetchOrderBooks,
+    retryOrderBooks,
   };
 }

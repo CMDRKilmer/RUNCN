@@ -125,6 +125,21 @@ describe('comex-socket', () => {
         '获取订单簿失败：UNEXPECTED_EVENT',
       );
     });
+
+    it('rejects on custom timeoutMs when no broker response arrives', async () => {
+      vi.useFakeTimers();
+      try {
+        sendServerMessageMock.mockReturnValue(true);
+        const promise = socketGetBrokerData('SLOW.IC1', 5000);
+        const expectation = expect(promise).rejects.toThrow('获取 SLOW.IC1 订单簿超时');
+        await vi.advanceTimersByTimeAsync(4999);
+        expect(sendServerMessageMock).toHaveBeenCalledTimes(1);
+        await vi.advanceTimersByTimeAsync(1);
+        await expectation;
+      } finally {
+        vi.useRealTimers();
+      }
+    });
   });
 
   describe('socketPlaceComexOrder', () => {

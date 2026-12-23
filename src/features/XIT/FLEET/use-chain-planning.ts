@@ -1417,15 +1417,23 @@ export function useChainPlanning(input: {
         const estimates = new Map<string, ChainFlightEstimate>(flightEstimates.value);
         const startAtMs = gameNow();
         try {
+          let allOk = true;
           for (const [shipId, info] of entries) {
             const est = await estimateChainFlightTimes({ ...info, startAtMs, autoGateway: true });
             if (token !== flightTimeToken) {
               return; // 计划已变化，丢弃过期结果。
             }
+            if (!est.ok) {
+              allOk = false;
+            }
             estimates.set(shipId, est);
           }
           if (token !== flightTimeToken) {
             return;
+          }
+          // 仅在全部船只估时成功时保留签名复用，避免失败估时在输入恢复后被永久跳过。
+          if (!allOk) {
+            lastFlightTimePlanSignature = '';
           }
           flightEstimates.value = estimates;
         } catch (e) {

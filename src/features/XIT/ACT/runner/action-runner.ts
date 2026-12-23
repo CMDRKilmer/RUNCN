@@ -12,7 +12,6 @@ import { StepGenerator } from '@src/features/XIT/ACT/runner/step-generator';
 import { ActionPackageConfig, ActionStep } from '@src/features/XIT/ACT/shared-types';
 import { showBuffer } from '@src/infrastructure/prun-ui/buffers';
 import { sleep } from '@src/utils/sleep';
-import { cxobStore } from '@src/infrastructure/prun-api/data/cxob';
 import { socketGetBrokerData } from '@src/infrastructure/prun-api/comex-socket';
 import { exchangesStore } from '@src/infrastructure/prun-api/data/exchanges';
 import { fixed0, fixed2 } from '@src/utils/format';
@@ -216,6 +215,7 @@ export class ActionRunner {
   }
 
   private async preloadPriceData(steps: ActionStep[]) {
+    // 预览由用户显式点击触发：始终拉取最新盘口，避免复用 FLEET 等页面预填的过期缓存。
     const cxTickers = [
       ...new Set(
         steps
@@ -223,8 +223,7 @@ export class ActionRunner {
           .map(s => {
             const data = s as ActionStep & { ticker: string; exchange: string };
             return `${data.ticker}.${data.exchange}`;
-          })
-          .filter(cxTicker => !cxobStore.getByTicker(cxTicker)),
+          }),
       ),
     ];
     if (cxTickers.length === 0) {

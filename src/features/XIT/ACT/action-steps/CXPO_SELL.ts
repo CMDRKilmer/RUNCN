@@ -6,6 +6,7 @@ import { exchangesStore } from '@src/infrastructure/prun-api/data/exchanges';
 import { warehousesStore } from '@src/infrastructure/prun-api/data/warehouses';
 import { materialsStore } from '@src/infrastructure/prun-api/data/materials';
 import { cxobStore } from '@src/infrastructure/prun-api/data/cxob';
+import { socketGetBrokerData } from '@src/infrastructure/prun-api/comex-socket';
 import { isFiniteOrder, getSellLimitPrice } from '@src/core/orders';
 import { companyStore } from '@src/infrastructure/prun-api/data/company';
 import { watchWhile } from '@src/utils/watch';
@@ -33,14 +34,15 @@ interface SellPriceInfo {
   proceeds: number;
 }
 
-// 从实时订单簿计算卖出价与可立即成交数量。
-function getSellPriceInfo(
+// 从实时订单簿计算卖出价与可立即成交数量；显式传入 orderBook 时不读共享缓存。
+export function getSellPriceInfo(
   cxTicker: string,
   amount: number,
   sellMode: 'LIMIT' | 'FILL',
   rank = 1,
+  orderBook?: PrunApi.CXBroker,
 ): SellPriceInfo | undefined {
-  const orderBook = cxobStore.getByTicker(cxTicker);
+  orderBook ??= cxobStore.getByTicker(cxTicker);
   if (!orderBook) {
     return undefined;
   }
@@ -141,9 +143,29 @@ export const CXPO_SELL = act.addActionStep<Data>({
       return;
     }
 
+    // 确认前主动拉取实时盘口，避免直接复用 FLEET 等模块先前填充的旧缓存报价。
+    const storeBookBeforeFetch = cxobStore.getByTicker(cxTicker);
+    let preCheckBroker: PrunApi.CXBroker;
+    setStatus(`正在获取 ${cxTicker} 订单簿...`);
+    try {
+      preCheckBroker = await socketGetBrokerData(cxTicker);
+    } catch (e: unknown) {
+      if (ctx.isCancelled()) {
+        return;
+      }
+      fail(`${cxTicker} 获取订单簿失败：${e instanceof Error ? e.message : String(e)}`);
+      return;
+    }
+    if (ctx.isCancelled()) {
+      return;
+    }
+
     setStatus('正在设置 CXPO 缓冲区...');
 
     const form = await $(tile.anchor, C.ComExPlaceOrderForm.form);
+    if (ctx.isCancelled()) {
+      return;
+    }
     const inputs = _$$(form, 'input');
     const quantityInput = inputs[0];
     assert(quantityInput !== undefined, 'Missing quantity input');
@@ -151,7 +173,12 @@ export const CXPO_SELL = act.addActionStep<Data>({
     assert(priceInput !== undefined, 'Missing price input');
 
     const unwatch = watchEffect(() => {
-      const info = getSellPriceInfo(cxTicker, amount, sellMode, data.rank);
+      const currentStoreBook = cxobStore.getByTicker(cxTicker);
+      const orderBook =
+        currentStoreBook && currentStoreBook !== storeBookBeforeFetch
+          ? currentStoreBook
+          : preCheckBroker;
+      const info = getSellPriceInfo(cxTicker, amount, sellMode, data.rank, orderBook);
 
       if (!info) {
         // 订单簿数据尚未加载，等待响应式更新后重试。
@@ -174,14 +201,37 @@ export const CXPO_SELL = act.addActionStep<Data>({
       window.getSelection()?.removeAllRanges();
     });
 
-    await waitAct();
-    unwatch();
+    try {
+      await waitAct();
+    } finally {
+      unwatch();
+    }
+    if (ctx.isCancelled()) {
+      return;
+    }
 
-    const info = getSellPriceInfo(cxTicker, amount, sellMode, data.rank);
+    // 确认后重新拉取实时盘口，确保提交价格来自本次卖单边界的最新盘口而非过期缓存。
+    let freshBroker: PrunApi.CXBroker;
+    setStatus(`正在刷新 ${cxTicker} 订单簿...`);
+    try {
+      freshBroker = await socketGetBrokerData(cxTicker);
+    } catch (e: unknown) {
+      if (ctx.isCancelled()) {
+        return;
+      }
+      fail(`${cxTicker} 获取订单簿失败：${e instanceof Error ? e.message : String(e)}`);
+      return;
+    }
+    if (ctx.isCancelled()) {
+      return;
+    }
+
+    const info = getSellPriceInfo(cxTicker, amount, sellMode, data.rank, freshBroker);
     if (!info) {
       fail(`${ticker} 无法确定卖出价格`);
       return;
     }
+    ctx.cacheDescription();
 
     // 卖出按钮限定在按钮区内查找，避免误点买入按钮（CXOS 同款定位）。
     const buttonsField = form.children.item(12);
@@ -197,14 +247,23 @@ export const CXPO_SELL = act.addActionStep<Data>({
     changeInputValue(quantityInput, quantityText);
     changeInputValue(priceInput, priceText);
     await sleep(200);
+    if (ctx.isCancelled()) {
+      return;
+    }
     if (quantityInput.value !== quantityText || priceInput.value !== priceText) {
       changeInputValue(quantityInput, quantityText);
       changeInputValue(priceInput, priceText);
       await sleep(200);
+      if (ctx.isCancelled()) {
+        return;
+      }
     }
 
     await clickElement(sellButton);
     await waitActionFeedback(tile);
+    if (ctx.isCancelled()) {
+      return;
+    }
 
     // 填单模式且确实会成交时等待仓库数量下降；挂单模式货物留在仓库，直接完成。
     if (sellMode === 'FILL' && info.fillable > 0) {

@@ -2,16 +2,21 @@ import { effectScope, nextTick, ref, shallowReactive, type Ref } from 'vue';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mockState = vi.hoisted(() => ({
-  cxobFetched: { value: true },
+  cxobResetVersion: { value: 0 },
   cxobBooks: new Map<string, unknown>(),
 }));
 
-vi.mock('@src/infrastructure/prun-api/data/cxob', () => ({
-  cxobStore: {
-    fetched: mockState.cxobFetched,
-    getByTicker: (key: string) => mockState.cxobBooks.get(key),
-  },
-}));
+vi.mock('@src/infrastructure/prun-api/data/cxob', async () => {
+  const { ref } = await import('vue');
+  const resetVersion = ref(0);
+  mockState.cxobResetVersion = resetVersion;
+  return {
+    cxobStore: {
+      resetVersion,
+      getByTicker: (key: string) => mockState.cxobBooks.get(key),
+    },
+  };
+});
 
 vi.mock('@src/infrastructure/prun-api/comex-socket', () => ({
   socketGetBrokerData: vi.fn(async () => ({})),
@@ -44,8 +49,7 @@ const writableCompanyContextId = mockCompanyContextId as unknown as Ref<string |
 const writableUserContextIds = mockUserContextIds as unknown as Ref<Set<string>>;
 import {
   ORDER_BOOK_CONCURRENCY,
-  ORDER_BOOK_MAX_RETRIES,
-  ORDER_BOOK_RETRY_COOLDOWN_MS,
+  ORDER_BOOK_TIMEOUT_MS,
   useOrderBookLoader,
 } from './use-order-book-loader';
 
@@ -78,7 +82,7 @@ describe('XIT/FLEET/use-order-book-loader', () => {
   beforeEach(() => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-01-01T00:00:00Z'));
-    mockState.cxobFetched.value = true;
+    mockState.cxobResetVersion.value = 0;
     mockState.cxobBooks.clear();
     writableCompanyContextId.value = 'company-1';
     writableUserContextIds.value = new Set(['company-1']);
@@ -101,7 +105,7 @@ describe('XIT/FLEET/use-order-book-loader', () => {
     active?: boolean;
     keys?: string[];
     resetKey?: string;
-    storeFetched?: boolean;
+    storeResetVersion?: number;
     companyContextId?: string | undefined;
     isOwnContext?: boolean;
     fetchImpl?: (key: string, timeoutMs: number) => Promise<unknown>;
@@ -109,7 +113,7 @@ describe('XIT/FLEET/use-order-book-loader', () => {
     const active = ref(overrides?.active ?? true);
     const keys = ref(overrides?.keys ?? ['RAT.IC1']);
     const resetKey = ref(overrides?.resetKey ?? 'group-a\0ship-1');
-    const storeFetched = ref(overrides?.storeFetched ?? true);
+    const storeResetVersion = ref(overrides?.storeResetVersion ?? 0);
     const companyContextId = ref<string | undefined>(
       overrides && 'companyContextId' in overrides ? overrides.companyContextId : 'company-1',
     );
@@ -130,7 +134,7 @@ describe('XIT/FLEET/use-order-book-loader', () => {
         active: () => active.value,
         keys: () => keys.value,
         resetKey: () => resetKey.value,
-        storeFetched: () => storeFetched.value,
+        storeResetVersion: () => storeResetVersion.value,
         getOrderBook: key => books.get(key),
         fetchOrderBook: (key, timeoutMs) => {
           calls.push(key);
@@ -146,7 +150,7 @@ describe('XIT/FLEET/use-order-book-loader', () => {
       active,
       keys,
       resetKey,
-      storeFetched,
+      storeResetVersion,
       companyContextId,
       isOwnContext,
       books,
@@ -156,7 +160,7 @@ describe('XIT/FLEET/use-order-book-loader', () => {
     };
   }
 
-  it('waits until companyContextId is ready before fetching', async () => {
+  it('waits until companyContextId is ready before one-shot auto-fetching', async () => {
     const loader = setupLoader({
       companyContextId: undefined,
       keys: ['DW.IC1', 'RAT.IC1'],
@@ -164,17 +168,19 @@ describe('XIT/FLEET/use-order-book-loader', () => {
 
     await flushAsync();
     expect(loader.calls).toEqual([]);
+    expect(loader.canFetchOrderBooks.value).toBe(false);
     expect(loader.failedOrderBookKeys.value.size).toBe(0);
     expect(loader.activeOrderBookKeys.value.size).toBe(0);
 
     loader.companyContextId.value = 'company-1';
     await flushAsync();
+    expect(loader.canFetchOrderBooks.value).toBe(true);
     expect(loader.calls).toEqual(['DW.IC1', 'RAT.IC1']);
     expect(loader.failedOrderBookKeys.value.size).toBe(0);
     expect(loader.activeOrderBookKeys.value.size).toBe(0);
   });
 
-  it('does not fetch or schedule retries in non-own contexts', async () => {
+  it('does not fetch or manually retry in non-own contexts', async () => {
     const loader = setupLoader({
       isOwnContext: false,
       keys: ['RAT.IC1'],
@@ -184,21 +190,23 @@ describe('XIT/FLEET/use-order-book-loader', () => {
     });
 
     await flushAsync();
-    await vi.advanceTimersByTimeAsync(ORDER_BOOK_RETRY_COOLDOWN_MS * 5);
+    loader.retryOrderBooks();
+    await vi.advanceTimersByTimeAsync(120_000);
     await flushAsync();
 
+    expect(loader.canFetchOrderBooks.value).toBe(false);
     expect(loader.calls).toEqual([]);
     expect(loader.failedOrderBookKeys.value.size).toBe(0);
     expect(loader.activeOrderBookKeys.value.size).toBe(0);
   });
 
-  it('clears failures, resets retry counts, and re-fetches on reconnect wipe', async () => {
+  it('does not auto-retry failures on a timer; retries only on explicit retry, tab re-entry, or scope change', async () => {
     let shouldFail = true;
     const loader = setupLoader({
       keys: ['RAT.IC1'],
       fetchImpl: async key => {
         if (shouldFail) {
-          throw new Error('timeout');
+          throw new Error('network error');
         }
         loader.books.set(key, { ticker: key });
       },
@@ -208,33 +216,52 @@ describe('XIT/FLEET/use-order-book-loader', () => {
     expect(loader.calls).toEqual(['RAT.IC1']);
     expect(loader.failedOrderBookKeys.value.has('RAT.IC1')).toBe(true);
 
-    // Exhaust all automatic retries while staying connected.
-    for (let i = 0; i < ORDER_BOOK_MAX_RETRIES; i++) {
-      await vi.advanceTimersByTimeAsync(ORDER_BOOK_RETRY_COOLDOWN_MS);
-      await flushAsync();
-    }
-    expect(loader.calls).toHaveLength(1 + ORDER_BOOK_MAX_RETRIES);
-
-    // Simulate CLIENT_CONNECTION_OPENED wiping cxobStore.
-    shouldFail = false;
-    loader.books.clear();
-    loader.storeFetched.value = false;
+    // No background timer retries even after long elapsed time.
+    await vi.advanceTimersByTimeAsync(300_000);
     await flushAsync();
+    expect(loader.calls).toEqual(['RAT.IC1']);
 
-    expect(loader.calls).toHaveLength(1 + ORDER_BOOK_MAX_RETRIES + 1);
-    expect(loader.failedOrderBookKeys.value.size).toBe(0);
+    // Adding a new key only fetches the new key; failed key stays failed until explicit retry.
+    loader.keys.value = ['DW.IC1', 'RAT.IC1'];
+    await flushAsync();
+    expect(loader.calls).toEqual(['RAT.IC1', 'DW.IC1']);
+    expect(loader.failedOrderBookKeys.value.has('RAT.IC1')).toBe(true);
+    expect(loader.failedOrderBookKeys.value.has('DW.IC1')).toBe(true);
+
+    // Explicit manual retry of a subset only retries that subset.
+    shouldFail = false;
+    loader.retryOrderBooks(['RAT.IC1']);
+    await flushAsync();
+    expect(loader.calls).toEqual(['RAT.IC1', 'DW.IC1', 'RAT.IC1']);
     expect(loader.books.has('RAT.IC1')).toBe(true);
+    expect(loader.failedOrderBookKeys.value.has('RAT.IC1')).toBe(false);
+    expect(loader.failedOrderBookKeys.value.has('DW.IC1')).toBe(true);
+
+    // Switching group/ship resets failure state and fetches remaining missing key once.
+    loader.resetKey.value = 'group-b\0ship-1';
+    await flushAsync();
+    expect(loader.calls).toEqual(['RAT.IC1', 'DW.IC1', 'RAT.IC1', 'DW.IC1']);
+    expect(loader.books.has('DW.IC1')).toBe(true);
+    expect(loader.failedOrderBookKeys.value.size).toBe(0);
+
+    // Tab leave + re-entry also clears failure state for a fresh one-shot fetch.
+    shouldFail = true;
+    loader.books.delete('RAT.IC1');
+    loader.active.value = false;
+    await flushAsync();
+    loader.active.value = true;
+    await flushAsync();
+    expect(loader.calls).toHaveLength(5);
+    expect(loader.failedOrderBookKeys.value.has('RAT.IC1')).toBe(true);
   });
 
-  it('ignores stale pre-reconnect failures and re-queues missing keys once settled', async () => {
-    const first = createDeferred();
-    let attempt = 0;
+  it('pauses auto-fetch on reconnect wipe (even across key re-hydration) and reloads on manual retry', async () => {
+    let shouldFail = true;
     const loader = setupLoader({
       keys: ['RAT.IC1'],
       fetchImpl: async key => {
-        attempt++;
-        if (attempt === 1) {
-          return first.promise;
+        if (shouldFail) {
+          throw new Error('offline');
         }
         loader.books.set(key, { ticker: key });
       },
@@ -242,61 +269,78 @@ describe('XIT/FLEET/use-order-book-loader', () => {
 
     await flushAsync();
     expect(loader.calls).toEqual(['RAT.IC1']);
+    expect(loader.failedOrderBookKeys.value.has('RAT.IC1')).toBe(true);
 
-    loader.storeFetched.value = false;
+    // Simulate CLIENT_CONNECTION_OPENED wiping stores while cxobStore never succeeded before.
+    shouldFail = false;
+    loader.books.clear();
+    loader.storeResetVersion.value++;
     await flushAsync();
-    // Still in-flight: must not issue a duplicate concurrent request.
+
+    // Must not auto-refetch on reconnect wipe.
+    expect(loader.calls).toEqual(['RAT.IC1']);
+    expect(loader.failedOrderBookKeys.value.size).toBe(0);
+    expect(loader.activeOrderBookKeys.value.size).toBe(0);
+
+    // Even when stores re-hydrate keys ([] -> ['RAT.IC1']), stay paused until user clicks retry.
+    loader.keys.value = [];
+    await flushAsync();
+    loader.keys.value = ['RAT.IC1'];
+    await flushAsync();
     expect(loader.calls).toEqual(['RAT.IC1']);
 
-    first.reject(new Error('old socket closed'));
+    // Explicit user click on Retry resumes and loads the order book.
+    loader.retryOrderBooks(['RAT.IC1']);
     await flushAsync();
-
     expect(loader.calls).toEqual(['RAT.IC1', 'RAT.IC1']);
-    expect(loader.failedOrderBookKeys.value.size).toBe(0);
     expect(loader.books.has('RAT.IC1')).toBe(true);
+    expect(loader.failedOrderBookKeys.value.size).toBe(0);
   });
 
-  it('retries after cooldown up to max retries and resets budget on tab leave or scope change', async () => {
+  it('ignores stale pre-reconnect in-flight rejections and allows immediate manual retry', async () => {
+    const first = createDeferred();
+    const second = createDeferred();
+    let attempt = 0;
     const loader = setupLoader({
       keys: ['RAT.IC1'],
-      fetchImpl: async () => {
-        throw new Error('network error');
+      fetchImpl: key => {
+        attempt++;
+        if (attempt === 1) {
+          return first.promise;
+        }
+        return second.promise.then(() => {
+          loader.books.set(key, { ticker: key });
+        });
       },
     });
 
     await flushAsync();
-    expect(loader.calls).toHaveLength(1);
+    expect(loader.calls).toEqual(['RAT.IC1']);
+    expect(loader.activeOrderBookKeys.value.has('RAT.IC1')).toBe(true);
 
-    for (let i = 1; i <= ORDER_BOOK_MAX_RETRIES; i++) {
-      await vi.advanceTimersByTimeAsync(ORDER_BOOK_RETRY_COOLDOWN_MS - 1);
-      await flushAsync();
-      expect(loader.calls).toHaveLength(i);
-
-      await vi.advanceTimersByTimeAsync(1);
-      await flushAsync();
-      expect(loader.calls).toHaveLength(i + 1);
-    }
-
-    // No further automatic retries after hitting the cap.
-    await vi.advanceTimersByTimeAsync(ORDER_BOOK_RETRY_COOLDOWN_MS * 3);
+    // Reconnect wipe clears active status immediately without auto-refetching.
+    loader.storeResetVersion.value++;
     await flushAsync();
-    expect(loader.calls).toHaveLength(1 + ORDER_BOOK_MAX_RETRIES);
+    expect(loader.calls).toEqual(['RAT.IC1']);
+    expect(loader.activeOrderBookKeys.value.size).toBe(0);
 
-    // Switching ship/group resets retry budget and retries once cooldown has elapsed.
-    loader.resetKey.value = 'group-b\0ship-1';
+    // User immediately clicks Retry before the old socket request times out.
+    loader.retryOrderBooks(['RAT.IC1']);
     await flushAsync();
-    expect(loader.calls).toHaveLength(1 + ORDER_BOOK_MAX_RETRIES + 1);
+    expect(loader.calls).toEqual(['RAT.IC1', 'RAT.IC1']);
+    expect(loader.activeOrderBookKeys.value.has('RAT.IC1')).toBe(true);
 
-    // Leaving plan cancels scheduled retry timer and resets retry budget on return.
-    loader.active.value = false;
+    // Stale pre-reconnect failure must not mark failed or clear the new epoch's active state.
+    first.reject(new Error('old socket closed'));
     await flushAsync();
-    await vi.advanceTimersByTimeAsync(ORDER_BOOK_RETRY_COOLDOWN_MS * 2);
-    await flushAsync();
-    expect(loader.calls).toHaveLength(1 + ORDER_BOOK_MAX_RETRIES + 1);
+    expect(loader.failedOrderBookKeys.value.size).toBe(0);
+    expect(loader.activeOrderBookKeys.value.has('RAT.IC1')).toBe(true);
 
-    loader.active.value = true;
+    second.resolve();
     await flushAsync();
-    expect(loader.calls).toHaveLength(1 + ORDER_BOOK_MAX_RETRIES + 2);
+    expect(loader.books.has('RAT.IC1')).toBe(true);
+    expect(loader.activeOrderBookKeys.value.size).toBe(0);
+    expect(loader.failedOrderBookKeys.value.size).toBe(0);
   });
 
   it('caps concurrency at 6 and does not reallocate an already empty active Set', async () => {
@@ -336,34 +380,33 @@ describe('XIT/FLEET/use-order-book-loader', () => {
     expect(loader.activeOrderBookKeys.value).toBe(emptyRef);
   });
 
-  it('clears retry timer on scope dispose', async () => {
+  it('stops processing queued keys and ignores late settlements after scope dispose', async () => {
+    const first = createDeferred();
     const loader = setupLoader({
       keys: ['RAT.IC1'],
-      fetchImpl: async () => {
-        throw new Error('timeout');
-      },
+      fetchImpl: () => first.promise,
     });
 
     await flushAsync();
-    expect(loader.calls).toHaveLength(1);
+    expect(loader.calls).toEqual(['RAT.IC1']);
 
     loader.scope.stop();
-    await vi.advanceTimersByTimeAsync(ORDER_BOOK_RETRY_COOLDOWN_MS * 3);
+    first.reject(new Error('late error'));
     await flushAsync();
-    expect(loader.calls).toHaveLength(1);
+    expect(loader.failedOrderBookKeys.value.size).toBe(0);
   });
 
-  it('uses default own-context check allowing user contexts and blocking foreign contexts', async () => {
+  it('uses default cxobStore.resetVersion and own-context check', async () => {
     mockUrlContext.value = 'foreign-entity';
     const scope = effectScope();
     scopes.push(scope);
-    scope.run(() =>
+    const loader = scope.run(() =>
       useOrderBookLoader({
         active: () => true,
         keys: () => ['RAT.IC1'],
         resetKey: () => 'group-a\0ship-1',
       }),
-    );
+    )!;
 
     await flushAsync();
     expect(socketGetBrokerData).not.toHaveBeenCalled();
@@ -371,6 +414,17 @@ describe('XIT/FLEET/use-order-book-loader', () => {
     // Government/user-owned context should be allowed immediately.
     writableUserContextIds.value = new Set(['company-1', 'foreign-entity']);
     await flushAsync();
-    expect(socketGetBrokerData).toHaveBeenCalledWith('RAT.IC1', 5000);
+    expect(socketGetBrokerData).toHaveBeenCalledTimes(1);
+    expect(socketGetBrokerData).toHaveBeenCalledWith('RAT.IC1', ORDER_BOOK_TIMEOUT_MS);
+
+    // Default storeResetVersion wipe pauses auto-fetch until explicit retry.
+    mockState.cxobBooks.clear();
+    mockState.cxobResetVersion.value++;
+    await flushAsync();
+    expect(socketGetBrokerData).toHaveBeenCalledTimes(1);
+
+    loader.retryOrderBooks();
+    await flushAsync();
+    expect(socketGetBrokerData).toHaveBeenCalledTimes(2);
   });
 });

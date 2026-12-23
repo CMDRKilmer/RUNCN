@@ -1628,11 +1628,15 @@ const requiredOrderBookKeys = computed(() => {
   return [...keys].sort();
 });
 
-const { activeOrderBookKeys, failedOrderBookKeys } = useOrderBookLoader({
-  active: () => chainTab.value === 'plan',
-  keys: () => requiredOrderBookKeys.value,
-  resetKey: () => `${chainGroup.value ?? ''}\0${chainShipIds.value?.[0] ?? ''}`,
-});
+// 打开/切回「规划中」页签或切换计划时，一次性自动拉取采购清单缺失的盘口（并发 6、超时 5s）
+// ——服务端通信玩家点击规则里批准的例外（PR #244 许可例外）。
+// 失败或断线重连清空后不自动重试/重拉，由用户点击「重试」按钮显式触发。
+const { activeOrderBookKeys, failedOrderBookKeys, canFetchOrderBooks, retryOrderBooks } =
+  useOrderBookLoader({
+    active: () => chainTab.value === 'plan',
+    keys: () => requiredOrderBookKeys.value,
+    resetKey: () => `${chainGroup.value ?? ''}\0${chainShipIds.value?.[0] ?? ''}`,
+  });
 
 const planBillCosts = computed(() => {
   const map = new Map<string, MarketBillCost>();
@@ -1645,21 +1649,28 @@ const planBillCosts = computed(() => {
 });
 
 const planBillStatus = computed(() => {
-  const map = new Map<string, { pendingCount: number; failedCount: number }>();
+  const map = new Map<
+    string,
+    { pendingCount: number; failedCount: number; missingCount: number }
+  >();
   for (const [shipId, keys] of planOrderBookKeys.value.entries()) {
     let pendingCount = 0;
     let failedCount = 0;
+    let missingCount = 0;
     for (const key of keys) {
       if (cxobStore.getByTicker(key) !== undefined) {
         continue;
       }
       if (activeOrderBookKeys.value.has(key)) {
         pendingCount++;
-      } else if (failedOrderBookKeys.value.has(key)) {
-        failedCount++;
+      } else {
+        missingCount++;
+        if (failedOrderBookKeys.value.has(key)) {
+          failedCount++;
+        }
       }
     }
-    map.set(shipId, { pendingCount, failedCount });
+    map.set(shipId, { pendingCount, failedCount, missingCount });
   }
   return map;
 });
@@ -1676,15 +1687,17 @@ function formatMarketCost(cost: number | undefined, exchangeCode: string): strin
 const planBillViews = computed(() => {
   const map = new Map<
     string,
-    { valueText: string; statusText: string | undefined; statusIsWarn: boolean }
+    { valueText: string; statusText: string | undefined; statusIsWarn: boolean; canRetry: boolean }
   >();
+  const canRetryNow = canFetchOrderBooks.value;
   for (const sp of planTables.value) {
     const shipId = sp.ship.ship.id;
     const cost = planBillCosts.value.get(shipId)?.cost;
     const formattedCost = formatMarketCost(cost, sp.ship.exchangeCode);
-    const { pendingCount, failedCount } = planBillStatus.value.get(shipId) ?? {
+    const { pendingCount, failedCount, missingCount } = planBillStatus.value.get(shipId) ?? {
       pendingCount: 0,
       failedCount: 0,
+      missingCount: 0,
     };
     if (pendingCount > 0) {
       let statusText: string | undefined;
@@ -1697,18 +1710,39 @@ const planBillViews = computed(() => {
         valueText: formattedCost ?? '加载中…',
         statusText,
         statusIsWarn: failedCount > 0,
+        canRetry: false,
+      });
+      continue;
+    }
+    if (failedCount > 0) {
+      map.set(shipId, {
+        valueText: formattedCost ?? '--',
+        statusText:
+          cost === undefined
+            ? `盘口获取失败（${failedCount} 项）`
+            : `部分盘口未加载（${missingCount} 项）`,
+        statusIsWarn: true,
+        canRetry: canRetryNow,
+      });
+      continue;
+    }
+    if (missingCount > 0 && canRetryNow) {
+      map.set(shipId, {
+        valueText: formattedCost ?? '--',
+        statusText:
+          cost === undefined
+            ? `盘口未加载（${missingCount} 项）`
+            : `部分盘口未加载（${missingCount} 项）`,
+        statusIsWarn: true,
+        canRetry: true,
       });
       continue;
     }
     map.set(shipId, {
       valueText: formattedCost ?? '--',
-      statusText:
-        failedCount > 0
-          ? cost === undefined
-            ? `盘口获取失败（${failedCount} 项）`
-            : `部分盘口未加载（${failedCount} 项）`
-          : undefined,
-      statusIsWarn: failedCount > 0,
+      statusText: undefined,
+      statusIsWarn: false,
+      canRetry: false,
     });
   }
   return map;
@@ -2270,12 +2304,22 @@ function flightTotalText(shipId: string): string {
                 {{ planBillViews.get(sp.ship.ship.id)?.valueText ?? '--' }}
               </div>
               <div
-                v-if="planBillViews.get(sp.ship.ship.id)?.statusText"
+                v-if="
+                  planBillViews.get(sp.ship.ship.id)?.statusText ||
+                  planBillViews.get(sp.ship.ship.id)?.canRetry
+                "
                 :class="
                   planBillViews.get(sp.ship.ship.id)?.statusIsWarn ? $style.opsWarn : $style.kpiSub
                 "
                 role="status">
-                {{ planBillViews.get(sp.ship.ship.id)?.statusText }}
+                <span>{{ planBillViews.get(sp.ship.ship.id)?.statusText }}</span>
+                <button
+                  v-if="planBillViews.get(sp.ship.ship.id)?.canRetry"
+                  type="button"
+                  :class="[$style.linkBtn, $style.retryBtn]"
+                  @click="retryOrderBooks(planOrderBookKeys.get(sp.ship.ship.id))">
+                  重试
+                </button>
               </div>
               <div
                 v-if="formatMaterials(planBillCosts.get(sp.ship.ship.id)?.marketLimits ?? {})"
@@ -3267,6 +3311,10 @@ function flightTotalText(shipId: string): string {
   cursor: pointer;
   padding: 0;
   font: inherit;
+}
+
+.retryBtn {
+  margin-left: 6px;
 }
 
 .barLabel {
