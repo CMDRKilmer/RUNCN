@@ -1,9 +1,11 @@
 <script setup lang="ts">
+import { useId } from 'vue';
 import MaterialIcon from '@src/components/MaterialIcon.vue';
 import SearchInput from '@src/components/forms/SearchInput.vue';
 import PrunLink from '@src/components/PrunLink.vue';
 import { cxStore } from '@src/infrastructure/fio/cx';
 import { blueprintsStore } from '@src/infrastructure/prun-api/data/blueprints';
+import { shipsStore } from '@src/infrastructure/prun-api/data/ships';
 import { cxobStore } from '@src/infrastructure/prun-api/data/cxob';
 import { materialsStore } from '@src/infrastructure/prun-api/data/materials';
 import { getMaterialName } from '@src/infrastructure/prun-ui/i18n';
@@ -11,14 +13,19 @@ import { showBuffer } from '@src/infrastructure/prun-ui/buffers';
 import { fixed0, fixed2 } from '@src/utils/format';
 import { vFloatingTip } from '@src/utils/floating-tooltip';
 import PrunButton from '@src/components/PrunButton.vue';
+import BpcTabs from './BpcTabs.vue';
 import { userData } from '@src/store/user-data';
 import { getWarehouseName } from '@src/features/XIT/CART/cart-utils';
 import { configurableValue } from '@src/features/XIT/ACT/shared-types';
 import { getTileState } from '@src/store/user-data-tiles';
 import {
+  buildBpcActPackageName,
   collectBlueprintNeeds,
   computeComponents,
   computeTotals,
+  diffBlueprintNeeds,
+  getBpcEmptyMessage,
+  sanitizeBpcAsciiName,
   type BpcExchange,
 } from './bp-utils';
 import {
@@ -30,48 +37,153 @@ import {
   type CxTransferRequest,
 } from './bp-inventory';
 
+const domIdPrefix = useId();
 const search = ref('');
+type BpcMode = 'purchase' | 'upgrade';
+const mode = ref<BpcMode>('purchase');
+const isUpgrade = computed(() => mode.value === 'upgrade');
+const modeTabs: { id: BpcMode; label: string }[] = [
+  { id: 'purchase', label: '造船采购' },
+  { id: 'upgrade', label: '升级采购' },
+];
 
 // 蓝图列表按名称排序。访问 blueprintsStore.all 会触发一次 BLU 缓冲窗请求
 // （request-hooks 内部有 singleBufferRequest 守卫，只开一次）。
 // 与 BLU 的隐藏清单联动：在 BLU「指令」列隐藏过的蓝图（存 naturalId 或 id）
-// 默认不再出现在下拉里；BLU 右上角开关打开「显示隐藏蓝图」时这里也恢复完整列表。
+// 造船采购「蓝图」和升级采购「新蓝图」下拉默认不再出现；升级采购「现有舰船」刻意保留已隐藏蓝图的舰船。
+// BLU 右上角开关打开「显示隐藏蓝图」时这里也恢复完整列表。
 const hiddenBlueprints = computed(() => new Set(userData.settings.hiddenBlueprints ?? []));
 const showHiddenBlueprints = computed(() => userData.settings.showHiddenBlueprints ?? false);
-const blueprints = computed(() =>
+const allBlueprints = computed(() =>
   (blueprintsStore.all.value ?? [])
-    .filter(
-      bp =>
-        showHiddenBlueprints.value ||
-        (!hiddenBlueprints.value.has(bp.naturalId) && !hiddenBlueprints.value.has(bp.id)),
-    )
     .slice()
     .sort((a, b) => (a.name ?? '').localeCompare(b.name ?? '')),
 );
+const blueprints = computed(() =>
+  allBlueprints.value.filter(
+    bp =>
+      showHiddenBlueprints.value ||
+      (!hiddenBlueprints.value.has(bp.naturalId) && !hiddenBlueprints.value.has(bp.id)),
+  ),
+);
+const allBlueprintsByNaturalId = computed(
+  () => new Map(allBlueprints.value.map(bp => [bp.naturalId, bp])),
+);
 const blueprintOptions = computed(() =>
   blueprints.value.map(bp => ({
-    label: `${bp.name} (${bp.naturalId})`,
+    label: `${bp.name?.trim() || '未命名'} (${bp.naturalId})`,
     value: bp.naturalId,
   })),
 );
 
+function blueprintDisplayName(blueprint: PrunApi.Blueprint | undefined): string {
+  return blueprint?.name?.trim() || '未命名';
+}
+
 const selectedBlueprintId = ref('');
+const originShipId = ref('');
+let lastOriginBlueprintId = '';
+const targetBlueprintId = ref('');
 const selectedTickers = ref<Set<string>>(new Set());
+
+const shipsFetched = computed(() => shipsStore.fetched.value);
+const originShipOptions = computed(() =>
+  (shipsStore.all.value ?? [])
+    .map(ship => {
+      const blueprint = allBlueprintsByNaturalId.value.get(ship.blueprintNaturalId);
+      const blueprintName = blueprint ? blueprintDisplayName(blueprint) : '未知蓝图';
+      const trimmedName = ship.name?.trim();
+      const displayName =
+        trimmedName && trimmedName !== ship.registration
+          ? `${trimmedName} (${ship.registration})`
+          : ship.registration;
+      return {
+        value: ship.id,
+        registration: ship.registration,
+        blueprintNaturalId: ship.blueprintNaturalId,
+        label: `${displayName} · ${blueprintName}`,
+      };
+    })
+    .sort((a, b) => a.label.localeCompare(b.label)),
+);
+
+const selectedOriginShip = computed(() =>
+  originShipOptions.value.find(ship => ship.value === originShipId.value),
+);
+
+// 现有舰船列出全部本地舰船（含停靠与航行中）；目标蓝图选择仍受 BLU 隐藏设置约束。
+// 先于 blueprints 的 immediate watch 执行，避免挂载时目标蓝图误默认成现有舰船自身蓝图。
+watch(
+  originShipOptions,
+  options => {
+    const current = options.find(ship => ship.value === originShipId.value);
+    if (current !== undefined) {
+      lastOriginBlueprintId = current.blueprintNaturalId;
+      return;
+    }
+    const match =
+      (lastOriginBlueprintId
+        ? options.find(ship => ship.blueprintNaturalId === lastOriginBlueprintId)
+        : undefined) ?? options[0];
+    originShipId.value = match?.value ?? '';
+    lastOriginBlueprintId = match?.blueprintNaturalId ?? '';
+  },
+  { immediate: true },
+);
+watch(originShipId, id => {
+  const ship = originShipOptions.value.find(option => option.value === id);
+  if (ship) {
+    lastOriginBlueprintId = ship.blueprintNaturalId;
+  }
+});
 watch(
   blueprints,
   list => {
-    if (list.length > 0 && !list.some(bp => bp.naturalId === selectedBlueprintId.value)) {
+    if (list.length === 0) {
+      return;
+    }
+    if (!list.some(bp => bp.naturalId === selectedBlueprintId.value)) {
       selectedBlueprintId.value = list[0].naturalId;
+    }
+    if (!list.some(bp => bp.naturalId === targetBlueprintId.value)) {
+      const currentOriginBlueprintId = selectedOriginShip.value?.blueprintNaturalId;
+      targetBlueprintId.value =
+        list.find(bp => bp.naturalId !== currentOriginBlueprintId)?.naturalId ?? list[0].naturalId;
     }
   },
   { immediate: true },
 );
-watch(selectedBlueprintId, () => {
-  selectedTickers.value = new Set();
-});
+
+watch(
+  [
+    mode,
+    selectedBlueprintId,
+    () => selectedOriginShip.value?.blueprintNaturalId,
+    targetBlueprintId,
+  ],
+  () => {
+    selectedTickers.value = new Set();
+  },
+);
 
 const selectedBlueprint = computed(() =>
   blueprints.value.find(bp => bp.naturalId === selectedBlueprintId.value),
+);
+const originBlueprint = computed(() => {
+  const blueprintId = selectedOriginShip.value?.blueprintNaturalId;
+  return blueprintId ? allBlueprintsByNaturalId.value.get(blueprintId) : undefined;
+});
+const targetBlueprint = computed(() =>
+  blueprints.value.find(bp => bp.naturalId === targetBlueprintId.value),
+);
+const originDisplayName = computed(() => selectedOriginShip.value?.label ?? '未选择舰船');
+const targetDisplayName = computed(() =>
+  targetBlueprint.value !== undefined
+    ? blueprintDisplayName(targetBlueprint.value)
+    : '未选择新蓝图',
+);
+const actionBlueprint = computed(() =>
+  isUpgrade.value ? targetBlueprint.value : selectedBlueprint.value,
 );
 
 // 硬编码 4 个玩家 CX 交易所（与 ARB 一致）。硬编码避免运行时依赖 exchangesStore
@@ -83,7 +195,17 @@ const exchanges: BpcExchange[] = [
   { code: 'NC1', currency: 'NCC' },
 ];
 
-const needs = computed(() => collectBlueprintNeeds(selectedBlueprint.value));
+const upgradeDiff = computed(() =>
+  selectedOriginShip.value === undefined ||
+  originBlueprint.value === undefined ||
+  targetBlueprint.value === undefined
+    ? []
+    : diffBlueprintNeeds(originBlueprint.value, targetBlueprint.value),
+);
+const upgradeNeedByTicker = computed(() => new Map(upgradeDiff.value.map(x => [x.ticker, x])));
+const needs = computed(() =>
+  isUpgrade.value ? upgradeDiff.value : collectBlueprintNeeds(selectedBlueprint.value),
+);
 
 // CX 仓库库存抵扣：默认开启。汇总四家 CX 仓库后隐藏已完全满足的配件，
 // 部分满足的配件按剩余量参与比价 / ACT / CONTGEN。
@@ -297,22 +419,17 @@ function generateAct() {
     }
   }
   // 包名用 blueprint.naturalId（必为 ASCII ID 如 BP-DHEZ-4037）做前缀，
-  // 配合 blueprint.name 做完整可读名（如 "BP-DHEZ-4037 HWS Defense Missile Buy"）。
-  // 这样既避开了 PrUn 对非 ASCII 参数解析失败的问题，
-  // 又让 ACT 列表里包名可读。
-  const bp = selectedBlueprint.value;
-  const bpId = bp?.naturalId ?? 'Blueprint';
-  // 包名仅保留 ASCII 字母 / 数字 / hyphen（兼容 BP-DHEZ-4037 这类 naturalId）。
-  // 中文 / 括号 / 引号 / & 等符号都会被 strip 掉，避免 PrUn XIT 参数解析失败。
-  // 连续符号 / 空白折叠为单个空格，给后续命令名拼接留可读结构。
-  const asciiName = (bp?.name ?? '')
-    .replace(/[^\x20-\x7E]/g, '')
-    .replace(/[^A-Za-z0-9-]+/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
-  // 只有搬运（全部由库存满足）时用 Move 后缀，避免覆盖同蓝图的购买包。
-  const suffix = transferOnly ? 'Move' : 'Buy';
-  const name = asciiName ? `${bpId} ${asciiName} ${suffix}` : `${bpId} ${suffix}`;
+  // 配合 blueprint.name 做完整可读名（如 "BP-DHEZ-4037 HWS Defense Missile Buy"）；
+  // 升级模式附来源舰船注册号，避免多艘舰船升级到同一目标蓝图时相互覆盖。
+  // 只有搬运（全部由库存满足）时用 Move / UpgradeMove 后缀，避免覆盖同蓝图的购买包。
+  const bp = actionBlueprint.value;
+  const name = buildBpcActPackageName({
+    blueprintNaturalId: bp?.naturalId,
+    blueprintName: bp?.name,
+    isUpgrade: isUpgrade.value,
+    transferOnly,
+    originShipRegistration: selectedOriginShip.value?.registration,
+  });
   const pkg: UserData.ActionPackageData = { global: { name }, groups, actions };
   // 与 CART.generateAct 一致：若同名包已存在则覆盖，避免重复建包。
   const existing = userData.actionPackages.findIndex(p => p.global.name === name);
@@ -350,21 +467,14 @@ function sendToContgen() {
     return;
   }
   // 用 blueprint.name 作合同名——CONTGEN 收到后写到顶部「合同名称」字段。
-  // 与下方 generateAct 用同一段 ASCII 净化（XIT 参数仅吃 ASCII）：
-  //   1. 去非 ASCII 字符；
-  //   2. 把非 [A-Za-z0-9-] 折叠为单个空格；
-  //   3. 收敛尾随 / 重复空白。
-  // BPC 的 generateAct 拼的是 ${bpId} ${asciiName} Buy；这里只给单
-  // 个 name，免得污染用户后续手动改名的空间。
-  const bp = selectedBlueprint.value;
-  const asciiName = (bp?.name ?? '')
-    .replace(/[^\x20-\x7E]/g, '')
-    .replace(/[^A-Za-z0-9-]+/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
+  // 与 generateAct 复用 sanitizeBpcAsciiName 做 ASCII 净化（XIT 参数仅吃 ASCII）。
+  // 这里只给单个 name，免得污染用户后续手动改名的空间。
+  const bp = actionBlueprint.value;
+  const asciiName = sanitizeBpcAsciiName(bp?.name);
+  const contractName = isUpgrade.value && asciiName.length > 0 ? `${asciiName} Upgrade` : asciiName;
   const payload: { materials: Record<string, number>; name?: string } = { materials };
-  if (asciiName.length > 0) {
-    payload.name = asciiName;
+  if (contractName.length > 0) {
+    payload.name = contractName;
   }
   const ws = getTileState<{ json?: string }>('contgen-import');
   ws.json = JSON.stringify(payload);
@@ -413,6 +523,14 @@ function deductionTip(component: { ticker: string }) {
   ].join(' · ');
 }
 
+function upgradeOriginAmount(component: { ticker: string }): number {
+  return upgradeNeedByTicker.value.get(component.ticker)?.originAmount ?? 0;
+}
+
+function upgradeTargetAmount(component: { ticker: string }): number {
+  return upgradeNeedByTicker.value.get(component.ticker)?.targetAmount ?? 0;
+}
+
 const filtered = computed(() => {
   const query = search.value.trim().toLowerCase();
   if (!query) {
@@ -422,6 +540,24 @@ const filtered = computed(() => {
     `${c.ticker} ${c.name} ${localized(c)}`.toLowerCase().includes(query),
   );
 });
+
+const emptyMessage = computed(() =>
+  getBpcEmptyMessage({
+    isUpgrade: isUpgrade.value,
+    needsCount: needs.value.length,
+    allCoveredByInventory: allCoveredByInventory.value,
+    transferToShip: transferToShip.value,
+    shipsFetched: shipsFetched.value,
+    hasShips: originShipOptions.value.length > 0,
+    hasSelectedShip: selectedOriginShip.value !== undefined,
+    hasOriginBlueprint: originBlueprint.value !== undefined,
+    hasTargetBlueprint: targetBlueprint.value !== undefined,
+    sameBlueprint:
+      originBlueprint.value !== undefined &&
+      targetBlueprint.value !== undefined &&
+      originBlueprint.value.naturalId === targetBlueprint.value.naturalId,
+  }),
+);
 
 function priceOf(
   component: { prices: Map<string, { price: number; amount: number; live: boolean }> },
@@ -442,7 +578,39 @@ function isBest(component: { bestExchange?: string }, code: string) {
 <template>
   <div :class="$style.page">
     <div :class="$style.controls">
-      <label :class="$style.control">
+      <BpcTabs v-model="mode" :tabs="modeTabs" :dom-id-prefix="domIdPrefix" aria-label="模式" />
+      <template v-if="isUpgrade">
+        <label :class="$style.control">
+          <span :class="$style.controlLabel">现有舰船</span>
+          <select
+            :id="`${domIdPrefix}-origin-ship`"
+            v-model="originShipId"
+            name="bpc-origin-ship"
+            :class="$style.select"
+            style="width: 275px">
+            <option v-if="originShipOptions.length === 0" value="" disabled>
+              {{ shipsFetched ? '当前没有可用舰船' : '没有可用舰船（舰船数据未加载）' }}
+            </option>
+            <option v-for="ship in originShipOptions" :key="ship.value" :value="ship.value">
+              {{ ship.label }}
+            </option>
+          </select>
+        </label>
+        <label :class="$style.control">
+          <span :class="$style.controlLabel">新蓝图</span>
+          <select
+            :id="`${domIdPrefix}-target-blueprint`"
+            v-model="targetBlueprintId"
+            name="bpc-target-blueprint"
+            :class="$style.select"
+            style="width: 205px">
+            <option v-for="opt in blueprintOptions" :key="opt.value" :value="opt.value">
+              {{ opt.label }}
+            </option>
+          </select>
+        </label>
+      </template>
+      <label v-else :class="$style.control">
         <span :class="$style.controlLabel">蓝图</span>
         <select
           id="bpc-blueprint"
@@ -460,7 +628,7 @@ function isBest(component: { bestExchange?: string }, code: string) {
         v-model="search"
         name="bpc-search"
         :class="$style.input"
-        placeholder="搜索配件 ticker 或名称" />
+        :placeholder="isUpgrade ? '搜索需补物料' : '搜索配件 ticker 或名称'" />
       <PrunButton primary @click="refreshPrices">更新价格</PrunButton>
       <label
         v-floating-tip.bottom="'汇总 AI1/CI1/IC1/NC1 仓库已有的配件；满足的部分不再计入需求并隐藏'"
@@ -502,6 +670,10 @@ function isBest(component: { bestExchange?: string }, code: string) {
         >导入到 CONTGEN</PrunButton
       >
     </div>
+    <div v-if="isUpgrade" :class="$style.upgradeNote">
+      {{ originDisplayName }} → {{ targetDisplayName }} · 升级需补 = 新蓝图 BOM
+      相对现有舰船当前蓝图的正差额。本模式只读本地蓝图，不会进入 SHY，也不会锁定蓝图。
+    </div>
 
     <div v-if="noBlueprints" :class="$style.empty">
       尚未加载到任何蓝图（请先打开 BLU 命令，或在 BLU 里恢复被隐藏的蓝图）。
@@ -510,8 +682,7 @@ function isBest(component: { bestExchange?: string }, code: string) {
     <template v-else>
       <div :class="$style.summaryBar">
         <span :class="$style.summaryItem">
-          配件 ·
-          <strong>{{ components.length }}</strong> 种
+          {{ isUpgrade ? '需补物料' : '配件' }} · <strong>{{ components.length }}</strong> 种
           <span v-if="selectedTickers.size > 0" :class="$style.summaryProfit">
             · 已选 <strong>{{ selectedTickers.size }}</strong> 种</span
           >
@@ -613,8 +784,10 @@ function isBest(component: { bestExchange?: string }, code: string) {
                   :indeterminate.prop="partialSelected"
                   @change="toggleAll" />
               </th>
-              <th :class="$style.materialCol">配件</th>
-              <th :class="$style.numCol">需求</th>
+              <th :class="$style.materialCol">{{ isUpgrade ? '物料' : '配件' }}</th>
+              <th v-if="isUpgrade" :class="$style.numCol">现有舰船</th>
+              <th v-if="isUpgrade" :class="$style.numCol">新蓝图</th>
+              <th :class="$style.numCol">{{ isUpgrade ? '需补' : '需求' }}</th>
               <th :class="$style.priceCol" title="AI1 · ICA">AI1</th>
               <th :class="$style.priceCol" title="CI1 · ICA">CI1</th>
               <th :class="$style.priceCol" title="IC1 · ICA">IC1</th>
@@ -625,17 +798,7 @@ function isBest(component: { bestExchange?: string }, code: string) {
           </thead>
           <tbody v-if="filtered.length === 0">
             <tr>
-              <td colspan="100" :class="$style.empty">
-                {{
-                  needs.length === 0
-                    ? '该蓝图暂无物料清单。'
-                    : allCoveredByInventory
-                      ? transferToShip
-                        ? '全部配件已由 CX 仓库满足，可生成搬运包。'
-                        : '全部配件已由 CX 仓库满足，无需采购；勾选「转移到飞船」可生成搬运包。'
-                      : '没有匹配的配件。'
-                }}
-              </td>
+              <td colspan="100" :class="$style.empty">{{ emptyMessage }}</td>
             </tr>
           </tbody>
           <tbody v-else>
@@ -654,6 +817,8 @@ function isBest(component: { bestExchange?: string }, code: string) {
                   >{{ localized(c) }}</span
                 >
               </td>
+              <td v-if="isUpgrade" :class="$style.numCell">{{ fixed0(upgradeOriginAmount(c)) }}</td>
+              <td v-if="isUpgrade" :class="$style.numCell">{{ fixed0(upgradeTargetAmount(c)) }}</td>
               <td v-floating-tip="deductionTip(c)" :class="$style.numCell">{{
                 fixed0(c.amount)
               }}</td>
@@ -777,6 +942,16 @@ function isBest(component: { bestExchange?: string }, code: string) {
 .controlLabel {
   color: rgb(200, 208, 214);
   white-space: nowrap;
+}
+
+.upgradeNote {
+  padding: 4px 8px;
+  margin-bottom: 6px;
+  border-left: 3px solid rgb(var(--rp-accent-rgb));
+  background: rgba(var(--rp-accent-rgb), 0.06);
+  color: rgb(167, 176, 183);
+  font-size: 11px;
+  line-height: 1.5;
 }
 
 .summaryBar {

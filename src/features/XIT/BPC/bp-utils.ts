@@ -137,6 +137,128 @@ export function collectBlueprintNeeds(blueprint?: PrunApi.Blueprint): BpcMateria
   return Array.from(byTicker.values());
 }
 
+export interface BpcUpgradeNeed extends BpcMaterialNeed {
+  originAmount: number;
+  targetAmount: number;
+}
+
+// 升级材料按旧/新蓝图 BOM 的逐物料正差额计算：
+//   need = max(target - origin, 0)
+// 只返回需要补的正差额；旧物料不返还，不能抵扣其他物料。
+// 任一蓝图缺失时返回空数组，避免把未知旧蓝图误当成空 BOM 导致全量采购。
+export function diffBlueprintNeeds(
+  origin?: PrunApi.Blueprint,
+  target?: PrunApi.Blueprint,
+): BpcUpgradeNeed[] {
+  if (!origin || !target) {
+    return [];
+  }
+  const originNeeds = new Map(collectBlueprintNeeds(origin).map(x => [x.ticker, x]));
+  const targetNeeds = collectBlueprintNeeds(target);
+  const rows: BpcUpgradeNeed[] = [];
+  // 仅按目标蓝图顺序遍历，并跳过非有限数值 / 负旧用量引发的异常行。
+  for (const newItem of targetNeeds) {
+    const rawOriginAmount = originNeeds.get(newItem.ticker)?.amount ?? 0;
+    const targetAmount = newItem.amount;
+    if (!Number.isFinite(targetAmount) || !Number.isFinite(rawOriginAmount)) {
+      continue;
+    }
+    const originAmount = Math.max(rawOriginAmount, 0);
+    const amount = targetAmount - originAmount;
+    if (amount <= 0) {
+      continue;
+    }
+    rows.push({
+      ticker: newItem.ticker,
+      name: newItem.name,
+      originAmount,
+      targetAmount,
+      amount,
+    });
+  }
+  return rows;
+}
+
+export interface BpcEmptyMessageContext {
+  isUpgrade: boolean;
+  needsCount: number;
+  allCoveredByInventory: boolean;
+  transferToShip: boolean;
+  shipsFetched?: boolean;
+  hasShips?: boolean;
+  hasSelectedShip?: boolean;
+  hasOriginBlueprint?: boolean;
+  hasTargetBlueprint?: boolean;
+  sameBlueprint?: boolean;
+}
+
+export function getBpcEmptyMessage(ctx: BpcEmptyMessageContext): string {
+  const subject = ctx.isUpgrade ? '需补物料' : '配件';
+  if (ctx.needsCount === 0) {
+    if (ctx.isUpgrade) {
+      if (!ctx.hasShips) {
+        return ctx.shipsFetched ? '当前没有可用舰船。' : '舰船数据尚未加载，请稍候。';
+      }
+      if (!ctx.hasSelectedShip) {
+        return '请先选择现有舰船。';
+      }
+      if (!ctx.hasOriginBlueprint) {
+        return '无法读取现有舰船当前蓝图的物料清单，暂不能计算升级差额。';
+      }
+      if (!ctx.hasTargetBlueprint) {
+        return '请先选择新蓝图。';
+      }
+      if (ctx.sameBlueprint) {
+        return '现有舰船与新蓝图没有需要补的物料（物料清单一致）。';
+      }
+      return '新蓝图相对现有舰船没有需要补的物料。';
+    }
+    return '该蓝图暂无物料清单。';
+  }
+  if (ctx.allCoveredByInventory) {
+    return ctx.transferToShip
+      ? `全部${subject}已由 CX 仓库满足，可生成搬运包。`
+      : `全部${subject}已由 CX 仓库满足，无需采购；勾选「转移到飞船」可生成搬运包。`;
+  }
+  return `没有匹配的${subject}。`;
+}
+
+// 仅保留 ASCII 字母 / 数字 / hyphen（兼容 BP-DHEZ-4037 与舰船注册号），
+// 避免 PrUn XIT 参数解析失败；连续符号与空白折叠为单个空格。
+export function sanitizeBpcAsciiName(raw?: string): string {
+  return (raw ?? '')
+    .replace(/[^\x20-\x7E]/g, '')
+    .replace(/[^A-Za-z0-9-]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export interface BpcActPackageNameOptions {
+  blueprintNaturalId?: string;
+  blueprintName?: string;
+  isUpgrade: boolean;
+  transferOnly: boolean;
+  originShipRegistration?: string;
+}
+
+// 生成 BPC ACT 包名：
+// - 造船采购：`<bpId> [asciiName] <Buy|Move>`
+// - 升级采购：`<bpId> [asciiName] [originShipReg] <Upgrade|UpgradeMove>`
+// 升级模式附加来源舰船注册号，避免多艘船升级到同一目标蓝图时相互覆盖。
+export function buildBpcActPackageName(options: BpcActPackageNameOptions): string {
+  const bpId = sanitizeBpcAsciiName(options.blueprintNaturalId) || 'Blueprint';
+  const asciiName = sanitizeBpcAsciiName(options.blueprintName);
+  const shipReg = options.isUpgrade ? sanitizeBpcAsciiName(options.originShipRegistration) : '';
+  const suffix = options.isUpgrade
+    ? options.transferOnly
+      ? 'UpgradeMove'
+      : 'Upgrade'
+    : options.transferOnly
+      ? 'Move'
+      : 'Buy';
+  return [bpId, asciiName, shipReg, suffix].filter(Boolean).join(' ');
+}
+
 // 计算每种配件在各交易所的买入价及全市场最优价。
 export function computeComponents(
   needs: BpcMaterialNeed[],
