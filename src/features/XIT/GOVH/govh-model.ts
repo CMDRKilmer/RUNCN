@@ -128,8 +128,8 @@ export const HAPPINESS_WEEK_WEIGHTS = [0.4, 0.25, 0.2, 0.1, 0.05] as const;
 // ── 14 座基建建筑（实机 POPI 列表，顺序与游戏内的基本一致）──
 // materials 是这座建筑维护要用的物料清单（不含任何消耗速率）；
 // needs 是全部物料供给时每 1 级提供的需求单位。
-// 本插件不涉及「日耗」：备货是一次性填满两格仓，容量直接查
-// FACILITY_CAPACITY 或读 POPID 的 progress.max，不需要消耗速率参与。
+// 备货是一次性填满两格仓，容量直接查 FACILITY_CAPACITY 或读 POPID 的
+// progress.max；日耗只用于长期性价比的固定口径，不作为容量 / 待补量来源。
 export interface UpkeepBuilding {
   ticker: string;
   name: string;
@@ -386,6 +386,10 @@ export interface FacilityStock {
   reserve: number;
   nextCapacity?: number;
   reserveCapacity?: number;
+  // POPID「下一次消耗」旁的消耗周期（例如 5 / 15 天）；只用于“维持”提醒。
+  nextIntervalDays?: number;
+  // POPID「下一次消耗」倒计时剩余时间（天，含小时/分钟折算）；只用于“维持”提醒。
+  nextTickDays?: number;
 }
 
 // 单座建筑内：物料 ticker -> 当前存量。
@@ -431,6 +435,8 @@ export interface GovhInput {
   fillAll?: boolean;
   // 物料重量/体积（来自 materialsStore），用于汇总。
   materialsInfo?: Record<string, { weight: number; volume: number }>;
+  // 自动推荐时不看当前库存，按固定日维护成本选料；待补量仍按库存计算。
+  ignoreStock?: boolean;
 }
 
 export interface NeedState {
@@ -472,6 +478,11 @@ export interface SupplyOption {
   stockNextConsumption: number;
   stockReserve: number;
   stockTotal: number;
+  // 仅用于提醒的「维持」时长：距下一次消耗的倒计时 + 储备可支撑的周期。
+  // 下一轮消耗格中的量会在倒计时结束时扣掉，因此用倒计时覆盖，不再按完整周期重复计算。
+  // 不参与待补量、成本、性价比或推荐选择。
+  maintenanceDays?: number;
+  maintenanceLow: boolean;
   // 实际待补量 / 待补成本 = max(0, 满仓毛量 − 上述两项存量)。
   netFillAmount: number;
   netFillCost: number;
@@ -481,9 +492,12 @@ export interface SupplyOption {
   // 表格「计算」列用的紧凑算式：`300−50−100=150`。
   // 表头与上方说明已交代各项含义，逐行只留数字与运算符，避免 20 行重复长文案。
   calculationCompact: string;
-  // 该 option 全部覆盖需求在实际等级下的总贡献 / 本次待补成本（排序用；免费=Infinity，无报价/-1）。
+  // 固定日维护成本口径的性价比（排序用；免费=Infinity，无报价/日耗=-1）。
   // Phase2 用它做粗排；Phase1 用 needEfficiency(option, need) 按当前短板需求精排。
   efficiency: number;
+  // 固定日耗（每级）和按本地价格折算的固定日维护成本；只用于长期性价比。
+  qtyPerDayPerLevel?: number;
+  dailyCostPerLevel?: number;
   selected: boolean;
 }
 
@@ -592,31 +606,48 @@ function buildOptions(input: GovhInput): SupplyOption[] {
       if (needs.length === 0) {
         continue;
       }
+      const contributionPerLevel = sum(needs.map(need => contribPerLevel[need] ?? 0));
       const price = input.prices[ticker];
       const stock = input.facilityStocks?.[building.ticker]?.[ticker];
       // 满仓量取 POPID 两格 progress 的 max（游戏按等级算好的真实容量）：
       // 储备 = 30 天缓冲，下一次消耗 = 一个完整消耗周期，两格都填满才算满仓。
       // 容量表只在 POPID 的 max 没解析出来时补位；两者都没有就如实标记
-      // 「容量未知」，不拿任何消耗速率去猜（本插件不使用日耗）。
+      // 「容量未知」，不拿任何消耗速率去猜容量（消耗速率只用于固定性价比）。
       const stockNextCapacity = safeStock(stock?.nextCapacity);
       const stockReserveCapacity = safeStock(stock?.reserveCapacity);
       const stockNextConsumption = safeStock(stock?.nextConsumption);
       const stockReserve = safeStock(stock?.reserve);
+      const cycleDays = stock?.nextIntervalDays;
+      const nextTickDays = stock?.nextTickDays;
+      const validCycleDays =
+        cycleDays !== undefined && Number.isFinite(cycleDays) && cycleDays > 0
+          ? cycleDays
+          : undefined;
+      const validNextTickDays =
+        nextTickDays !== undefined && Number.isFinite(nextTickDays) && nextTickDays >= 0
+          ? nextTickDays
+          : undefined;
+      const stockOnHand = stockNextConsumption + stockReserve;
       // 补满范围：next 档只补「下一次消耗」（即时仓），both 档两格都补。
       // 存量抵扣也按同一范围取，避免 next 档把储备仓里的料算进抵扣。
       const fillScope = input.fillScope ?? 'both';
       const measuredCapacity =
         fillScope === 'next' ? stockNextCapacity : stockNextCapacity + stockReserveCapacity;
+      const reserveLevel = input.builtLevels?.[building.ticker] ?? builtLevel;
+      const runLevel = input.effectiveLevels?.[building.ticker] ?? builtLevel;
       // 实测优先（POPID 两格 progress.max），缺失时用容量表按等级推算。
+      // 即时仓实测缺失时也查表补齐维护口径（即便 both 档储备容量 > 0）。
       const tableCapacity =
-        measuredCapacity > 0
+        measuredCapacity > 0 && stockNextCapacity > 0
           ? undefined
-          : facilityCapacity(
-              building.ticker,
-              ticker,
-              input.builtLevels?.[building.ticker] ?? builtLevel,
-              input.effectiveLevels?.[building.ticker] ?? builtLevel,
-            );
+          : facilityCapacity(building.ticker, ticker, reserveLevel, runLevel);
+      const effectiveNextCapacity =
+        stockNextCapacity > 0 ? stockNextCapacity : (tableCapacity?.next ?? 0);
+      const maintenanceDays =
+        validCycleDays !== undefined && validNextTickDays !== undefined && effectiveNextCapacity > 0
+          ? validNextTickDays + (stockReserve / effectiveNextCapacity) * validCycleDays
+          : undefined;
+      const maintenanceLow = effectiveNextCapacity > 0 && stockOnHand < effectiveNextCapacity;
       const capacity =
         measuredCapacity > 0
           ? measuredCapacity
@@ -635,16 +666,29 @@ function buildOptions(input: GovhInput): SupplyOption[] {
       const netFillAmount = capacityKnown ? Math.max(0, grossFillAmount - stockTotal) : 0;
       const grossFillCost = price !== undefined ? grossFillAmount * price : 0;
       const netFillCost = price !== undefined ? netFillAmount * price : 0;
-      // contribPerLevel 是「每 1 级」的贡献，netFillCost 已含 builtLevel；
-      // 性价比 = 这次一次性备货每花 1 credit 换到的需求单位，
-      // 必须把贡献乘回实际等级，否则高等级建筑会被按 1/level 低估。
-      const totalContrib = sum(needs.map(need => contribPerLevel[need] ?? 0)) * builtLevel;
+      // 固定日耗（每级）优先取固化容量表的 30 天储备量；表外建筑回退到
+      // POPID 实测容量 / 周期。库存、待补量不参与，长期口径可跨库存比较。
+      const tableReserve = FACILITY_CAPACITY[building.ticker]?.[ticker]?.reserve;
+      const qtyPerDayPerLevel =
+        tableReserve !== undefined
+          ? tableReserve / 30
+          : stockReserveCapacity > 0 && reserveLevel > 0
+            ? stockReserveCapacity / reserveLevel / 30
+            : stockNextCapacity > 0 && validCycleDays !== undefined && runLevel > 0
+              ? stockNextCapacity / runLevel / validCycleDays
+              : undefined;
+      const dailyCostPerLevel =
+        price !== undefined && qtyPerDayPerLevel !== undefined
+          ? price * qtyPerDayPerLevel
+          : undefined;
       const efficiency =
-        price === undefined || !capacityKnown
+        price === undefined || !capacityKnown || qtyPerDayPerLevel === undefined
           ? -1
-          : price === 0 || netFillCost === 0
+          : price === 0
             ? Infinity
-            : totalContrib / netFillCost;
+            : dailyCostPerLevel !== undefined && dailyCostPerLevel > 0
+              ? contributionPerLevel / dailyCostPerLevel
+              : -1;
       options.push({
         key: `${building.ticker}.${ticker}`,
         building: building.ticker,
@@ -660,6 +704,8 @@ function buildOptions(input: GovhInput): SupplyOption[] {
         stockNextConsumption,
         stockReserve,
         stockTotal,
+        maintenanceDays,
+        maintenanceLow,
         netFillAmount,
         netFillCost,
         calculation:
@@ -679,6 +725,8 @@ function buildOptions(input: GovhInput): SupplyOption[] {
                 stockNextConsumption,
               )}−${formatQuantity(stockReserve)}=${formatQuantity(netFillAmount)}`,
         efficiency,
+        qtyPerDayPerLevel,
+        dailyCostPerLevel,
         selected: false,
       });
     }
@@ -693,13 +741,14 @@ function buildOptions(input: GovhInput): SupplyOption[] {
 //     lifeBaseline（当前 POPR 现值或住房补齐后的 100%）作影子提供量；
 //     取 0 会让 4 层封顶把全部需求误压成 0%；
 //   - 已经满仓（netFillAmount = 0）的物料不需要再买，但设施里已有，
-//     始终计入提供量，不受勾选状态影响。
+//     在按库存计算时始终计入提供量；长期推荐模式可显式忽略这些免费存量。
 function computeProvided(
   input: GovhInput,
   options: SupplyOption[],
   active: Set<string>,
   needed: Record<Need, number>,
   lifeBaseline: number,
+  ignoreStock = false,
 ): Record<Need, number> {
   const provided = Object.fromEntries(NEEDS.map(need => [need, 0])) as Record<Need, number>;
   const base = 50 * input.baseCount;
@@ -714,7 +763,12 @@ function computeProvided(
       continue;
     }
     // 已填满的存量是免费基线；未填满时必须显式采购才计入。
-    if (!active.has(option.key) && option.netFillAmount > 0) {
+    // ignoreStock 时只认已选物料，不把当前库存作为免费提供量。
+    if (ignoreStock) {
+      if (!active.has(option.key)) {
+        continue;
+      }
+    } else if (!active.has(option.key) && option.netFillAmount > 0) {
       continue;
     }
     for (const [need, contrib] of Object.entries(option.contribPerLevel) as [InfraNeed, number][]) {
@@ -754,20 +808,26 @@ function allTargetsMet(
   );
 }
 
-// 当前需求维度上的「每 credit 贡献」。Phase1 必须按当前短板需求排序，
-// 而不是按跨需求合计排序，否则一个总贡献高但对本需求低效的物料会挤掉真正便宜的选项。
+// 当前需求维度上的固定「每 credit 日贡献」。Phase1 按当前短板需求排序；
+// 只使用固定日耗与价格，不使用待补量/库存。
 function needEfficiency(option: SupplyOption, need: InfraNeed): number {
-  if (option.price === undefined) {
+  if (
+    option.price === undefined ||
+    !option.capacityKnown ||
+    option.qtyPerDayPerLevel === undefined
+  ) {
     return -1;
   }
-  const contrib = (option.contribPerLevel[need] ?? 0) * option.builtLevel;
+  const contrib = option.contribPerLevel[need] ?? 0;
   if (contrib <= 0) {
     return -1;
   }
   if (option.price === 0) {
     return Infinity;
   }
-  return option.netFillCost > 0 ? contrib / option.netFillCost : -1;
+  return option.dailyCostPerLevel !== undefined && option.dailyCostPerLevel > 0
+    ? contrib / option.dailyCostPerLevel
+    : -1;
 }
 
 function compareByEfficiency(a: number, b: number, direction: 'asc' | 'desc'): number {
@@ -791,6 +851,7 @@ export function solve(input: GovhInput): GovhResult {
   const needed = computeNeeded(input.population);
   const options = buildOptions(input);
   const optionByKey = new Map(options.map(o => [o.key, o]));
+  const ignoreStock = input.ignoreStock === true;
 
   let selected: Set<string>;
   if (input.selected !== undefined) {
@@ -806,20 +867,30 @@ export function solve(input: GovhInput): GovhResult {
     selected = new Set(options.filter(o => o.capacityKnown).map(o => o.key));
   } else {
     // ── Phase 1：逐需求贪心（沿用两阶段思路）──────────────────────
-    // 免费基线（已满仓的物料）由 computeProvided 自动计入，不需要采购，
-    // 因此不进入 selected；selected 始终表示「这次真正要买的物料」。
+    // 推荐按固定日维护成本选料；ignoreStock 时选料过程不使用当前库存，
+    // 已满仓物料也不会作为免费基线。selected 仍表示方案要纳入的物料。
     selected = new Set();
     for (const need of INFRA_NEEDS) {
-      // 每轮按当前已选集合重算缺口：天然包含基地、维生基线、免费存量，
-      // 以及之前需求选中的交叉贡献，避免重复采购。
-      const providedNow = computeProvided(input, options, selected, needed, lifeBaseline);
+      // 每轮按当前已选集合重算缺口；ignoreStock 时不看免费存量。
+      const providedNow = computeProvided(
+        input,
+        options,
+        selected,
+        needed,
+        lifeBaseline,
+        ignoreStock,
+      );
       let remaining = needed[need] * effectiveTarget - providedNow[need];
       if (remaining <= 0) {
         continue;
       }
       const candidates = options
         .filter(
-          o => o.netFillAmount > 0 && !selected.has(o.key) && (o.contribPerLevel[need] ?? 0) > 0,
+          o =>
+            o.capacityKnown &&
+            (ignoreStock || o.netFillAmount > 0) &&
+            !selected.has(o.key) &&
+            (o.contribPerLevel[need] ?? 0) > 0,
         )
         // 按「当前短板需求」的每 credit 贡献降序；无报价排最后。
         .sort((a, b) =>
@@ -841,7 +912,14 @@ export function solve(input: GovhInput): GovhResult {
     );
     for (const key of removeOrder) {
       selected.delete(key);
-      const candidate = computeProvided(input, options, selected, needed, lifeBaseline);
+      const candidate = computeProvided(
+        input,
+        options,
+        selected,
+        needed,
+        lifeBaseline,
+        ignoreStock,
+      );
       if (!allTargetsMet(needed, candidate, effectiveTarget, lifeBaseline)) {
         selected.add(key);
       }
@@ -850,7 +928,8 @@ export function solve(input: GovhInput): GovhResult {
 
   // ── 预览结果 ──────────────────────────────────────────────────────────
   // fulfillment = 按所选维生假设的预测值；displayNow = 游戏此刻实际显示值。
-  const provided = computeProvided(input, options, selected, needed, lifeBaseline);
+  // ignoreStock 必须与选料 / Phase2 保持同一口径：长期模式只预览所选物料。
+  const provided = computeProvided(input, options, selected, needed, lifeBaseline, ignoreStock);
   const { fulfillment, capped } = cappingFromProvided(needed, provided, lifeBaseline);
   const displayNow = cappingFromProvided(needed, provided, currentLifeSupport).fulfillment;
   const happiness = computeHappiness(fulfillment);
@@ -934,6 +1013,7 @@ export function solve(input: GovhInput): GovhResult {
 // 满供给口径下，判断每座已建建筑能否调低运行等级（政府议案指定、下次人口报告生效），
 // 而其覆盖的需求仍达到 100%。与用户勾选无关：降级讨论的是运行等级与维护消耗，
 // 理论供给上限才是判定基准，否则清空勾选会让所有降级提示一起消失。
+// 提示按当前剩余供给逐栋扣减，保证把全部提示同时应用后仍能覆盖需求。
 export interface DowngradeHint {
   ticker: string;
   buildingName: string;
@@ -993,6 +1073,11 @@ export function computeDowngradeHints(input: GovhInput): DowngradeHint[] {
         suggestedLevel: suggested,
         needs,
       });
+      // 后续建筑基于已承诺的降级后供给继续判断，避免各建筑独立按同一份
+      // 满供给计算、同时降级后合计低于需求。
+      for (const need of needs) {
+        totalProvided[need] -= (building.needs[need] ?? 0) * (level - suggested);
+      }
     }
   }
   return hints;

@@ -33,6 +33,7 @@ import {
   type WorkforceLevel,
 } from './govh-model';
 import { parseReportAge, reportCacheRemainingMs, type ReportAge } from './govh-report-age';
+import { parseCountdownFromCell, parseIntervalText } from './govh-duration';
 
 // 中英双语表头标签：游戏语言可能是中文或英文，表头文本用任一命中即可。
 const LEVEL_HEADERS: Record<WorkforceLevel, string[]> = {
@@ -869,6 +870,22 @@ function parseProgressCapacity(cell: Element | undefined): number {
   return Number.isFinite(value) ? Math.max(0, value) : 0;
 }
 
+// 从「下一次消耗」单元格的倒计时文本取消耗周期：
+// 中文为「1天 10小时内（每5天）」，英文为「... (every 5 days)」。
+function parseIntervalDays(cell: Element | undefined): number | undefined {
+  return parseIntervalText(cell?.textContent ?? '');
+}
+
+// 从「下一次消耗」单元格取倒计时：中文「1天 10小时内」、英文「1 day 10 hours」。
+// 只取括号前的倒计时文本，不能把后面的「每5天」当成本轮剩余时间。
+function parseRemainingDays(cell: Element | undefined): number | undefined {
+  return parseCountdownFromCell(cell, () =>
+    cell && C.Contribution?.consumptionInner
+      ? _$(cell, C.Contribution.consumptionInner)
+      : undefined,
+  );
+}
+
 // 物料 ticker：优先语义类，回退到原生 ColoredIcon 类与首格文本（如 "DW315" → "DW"）。
 function materialTicker(row: HTMLTableRowElement): string {
   const bySemantic = C.ColoredIcon.label
@@ -921,6 +938,8 @@ function parsePopidStock(window: HTMLElement): FacilityMaterialStocks | undefine
       reserve: parseProgressValue(cells[reserveCol]),
       nextCapacity: parseProgressCapacity(cells[nextCol]),
       reserveCapacity: parseProgressCapacity(cells[reserveCol]),
+      nextIntervalDays: parseIntervalDays(cells[nextCol]),
+      nextTickDays: parseRemainingDays(cells[nextCol]),
     };
     parsed++;
   }
