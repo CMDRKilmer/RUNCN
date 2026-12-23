@@ -10,6 +10,8 @@ import { workforcesStore } from '@src/infrastructure/prun-api/data/workforces';
 import { warehousesStore } from '@src/infrastructure/prun-api/data/warehouses';
 import { materialsStore } from '@src/infrastructure/prun-api/data/materials';
 import { planetsStore } from '@src/infrastructure/prun-api/data/planets';
+import { contractsStore } from '@src/infrastructure/prun-api/data/contracts';
+import { contractDraftsStore } from '@src/infrastructure/prun-api/data/contract-drafts';
 import {
   getEntityNameFromAddress,
   getEntityNaturalIdFromAddress,
@@ -348,6 +350,8 @@ export function createBaseTools(): McpToolDefinition[] {
             warehouses: storeSummary(warehousesStore),
             materials: storeSummary(materialsStore),
             planets: storeSummary(planetsStore),
+            contracts: storeSummary(contractsStore),
+            contractDrafts: storeSummary(contractDraftsStore),
           },
         };
       },

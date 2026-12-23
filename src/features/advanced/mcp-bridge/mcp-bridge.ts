@@ -2,12 +2,16 @@ import { mcpBridge } from '@src/infrastructure/mcp/bridge';
 import { createBaseTools } from './base-tools';
 import { createFleetQueryTools } from './fleet-query-tools';
 import { createFleetActionTools } from './fleet-action-tools';
+import { createContractTools } from './contract-tools';
+import { createContractDraftTools } from './contract-draft-tools';
 
 function init() {
   mcpBridge.registerTools([
     ...createBaseTools(),
     ...createFleetQueryTools(),
     ...createFleetActionTools(),
+    ...createContractTools(),
+    ...createContractDraftTools(),
   ]);
   mcpBridge.start();
 }

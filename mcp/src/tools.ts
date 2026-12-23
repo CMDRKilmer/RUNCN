@@ -15,7 +15,7 @@ export const TOOL_SPECS: readonly ToolSpec[] = [
   {
     name: 'prun_status',
     description:
-      'Check Refined PrUn MCP bridge connection status, extension version, company identity, write permission state, and store readiness. Also works when the browser extension is not connected.',
+      'Check Refined PrUn MCP bridge connection status, extension version, company identity, write permission state, and store readiness (including contracts and contractDrafts). Also works when the browser extension is not connected.',
     inputSchema: {},
     annotations: { readOnlyHint: true },
   },
@@ -416,6 +416,260 @@ export const TOOL_SPECS: readonly ToolSpec[] = [
         .describe('Configuration object for set_base_config, set_ship_config, or set_settings.'),
     },
     annotations: { readOnlyHint: false },
+  },
+  {
+    name: 'prun_contracts_list',
+    description:
+      'List player and faction contracts with filtering by status, category (all/accept/haul/loan/faction), party, partner, or search text (localId/name/partner/ticker). Returns compact rows with progress, receivable, next self deadline, shipment depart targets, delivery ETAs, multi-currency-aware totals, and optional haul/loan/faction summary rollups. Throws DATA_NOT_READY if contracts have not been loaded yet (open CONTS in game first).',
+    inputSchema: {
+      status: z
+        .array(
+          z.enum([
+            'OPEN',
+            'CLOSED',
+            'CANCELLED',
+            'FULFILLED',
+            'PARTIALLY_FULFILLED',
+            'REJECTED',
+            'DEADLINE_EXCEEDED',
+            'BREACHED',
+            'TERMINATED',
+          ]),
+        )
+        .optional()
+        .describe(
+          'Contract statuses to include. Defaults to active statuses: OPEN, CLOSED, PARTIALLY_FULFILLED, DEADLINE_EXCEEDED.',
+        ),
+      category: z
+        .enum(['all', 'accept', 'haul', 'loan', 'faction'])
+        .optional()
+        .describe('Category filter: all (default), accept, haul, loan, or faction.'),
+      party: z
+        .enum(['CUSTOMER', 'PROVIDER'])
+        .optional()
+        .describe('Filter by own contract party role (CUSTOMER or PROVIDER).'),
+      partner: z
+        .string()
+        .optional()
+        .describe('Case-insensitive partner id, code, or name substring filter.'),
+      search: z
+        .string()
+        .optional()
+        .describe('Case-insensitive filter matching localId, id, name, partner, or item ticker.'),
+      includeTotals: z
+        .boolean()
+        .optional()
+        .describe(
+          'Include aggregate receivable/payable totals and per-currency breakdown (default true).',
+        ),
+      includeSummary: z
+        .boolean()
+        .optional()
+        .describe(
+          'Include transport (carrying/shipping), loan (borrowed/lent), and faction rollups (default false).',
+        ),
+    },
+    annotations: { readOnlyHint: true },
+  },
+  {
+    name: 'prun_contracts_get',
+    description:
+      'Get full details for a single contract by contractId or localId, including all conditions, dependency readiness (depsFulfilled/actionable), calculated deadlines, shipment depart targets, delivery ETAs, and extension/termination flags. Throws DATA_NOT_READY if contracts have not been loaded yet (open CONTS in game first).',
+    inputSchema: {
+      contractId: z.string().optional().describe('Exact contract ID.'),
+      localId: z.string().optional().describe('Contract localId (e.g. "CONT-123").'),
+    },
+    annotations: { readOnlyHint: true },
+  },
+  {
+    name: 'prun_contracts_pending_actions',
+    description:
+      'List actionable self contract conditions (all dependencies fulfilled) and overdue count, with optional upcoming non-current conditions, partner current conditions, and per-partner ledger outstanding items. Throws DATA_NOT_READY if contracts have not been loaded yet (open CONTS in game first).',
+    inputSchema: {
+      partner: z
+        .string()
+        .optional()
+        .describe('Optional case-insensitive partner id, code, or name substring filter.'),
+      includeUpcoming: z
+        .boolean()
+        .optional()
+        .describe('Include non-current / future self conditions (default false).'),
+      includePartner: z
+        .boolean()
+        .optional()
+        .describe('Include current partner conditions (default false).'),
+      includeLedger: z
+        .boolean()
+        .optional()
+        .describe(
+          'Include per-partner outstanding payable/receivable/material items (default false).',
+        ),
+    },
+    annotations: { readOnlyHint: true },
+  },
+  {
+    name: 'prun_contracts_list_drafts',
+    description:
+      'List saved contract drafts (CONTD) or inspect a single draft by naturalId. Falls back to the single-draft push cache when naturalId is provided before the full list is loaded (returning listIncomplete: true); otherwise throws DATA_NOT_READY (open CONTD in game first).',
+    inputSchema: {
+      naturalId: z
+        .string()
+        .optional()
+        .describe('Optional draft naturalId filter (e.g. "CD-XXXX-1234").'),
+    },
+    annotations: { readOnlyHint: true },
+  },
+  {
+    name: 'prun_contracts_draft',
+    description:
+      'Validate, create, or update a single contract draft (BUY, SELL, SHIP, LOAN_STABLE, LOAN_ANNUITY, LOAN_INTEREST) via the CONTD WebSocket protocol. Never sends the draft to a partner. mode="plan" (default) validates, resolves material IDs/addresses (including read-only NOMENCLATURE_QUERY_ADDRESSES when uncached), and reports CX price-deviation checks even when allowWrite is false. mode="create" and mode="update" require allowWrite in XIT SET -> MCP and enforce a CX price-deviation guard on BUY (PRICE_TOO_HIGH), SELL (PRICE_TOO_LOW), and missing same-currency reference prices (PRICE_UNKNOWN) unless confirmPriceDeviation: true is passed.',
+    inputSchema: {
+      mode: z
+        .enum(['plan', 'create', 'update'])
+        .optional()
+        .describe(
+          'Operation mode: plan (default, read-only), create, or update (create/update require allowWrite).',
+        ),
+      draftId: z.string().optional().describe('Existing draft id (for mode="update").'),
+      naturalId: z.string().optional().describe('Existing draft naturalId (for mode="update").'),
+      config: z
+        .object({
+          template: z
+            .enum(['BUY', 'SELL', 'SHIP', 'LOAN_STABLE', 'LOAN_ANNUITY', 'LOAN_INTEREST'])
+            .describe('Contract template type.'),
+          currency: z.string().describe('Currency code (e.g. "ICA", "NCC", "CIS", "AIC").'),
+          items: z
+            .array(
+              z.object({
+                commodity: z.string().describe('Material ticker, name, or ID.'),
+                amount: z.number().positive().describe('Positive item quantity.'),
+                price: z
+                  .number()
+                  .min(0)
+                  .optional()
+                  .describe('Unit price for BUY/SELL (falls back to top-level price).'),
+              }),
+            )
+            .optional()
+            .describe('Items list (required for BUY, SELL, and SHIP).'),
+          location: z
+            .string()
+            .optional()
+            .describe('Trade location code/name/naturalId (required for BUY/SELL).'),
+          origin: z
+            .string()
+            .optional()
+            .describe('Origin location code/name/naturalId (required for SHIP).'),
+          destination: z
+            .string()
+            .optional()
+            .describe('Destination location code/name/naturalId (required for SHIP).'),
+          price: z
+            .number()
+            .min(0)
+            .optional()
+            .describe('Total freight price for SHIP, or default unit price for BUY/SELL items.'),
+          deadline: z
+            .number()
+            .positive()
+            .optional()
+            .describe('Deadline in days (defaults to 3 for BUY/SELL/SHIP when omitted).'),
+          name: z.string().optional().describe('Optional contract draft name.'),
+          role: z
+            .enum(['LENDER', 'BORROWER'])
+            .optional()
+            .describe('Loan role (for LOAN_* templates; defaults to LENDER).'),
+          amount: z
+            .number()
+            .optional()
+            .describe('Loan principal amount (>= 100 for LOAN_* templates).'),
+          interestRate: z
+            .number()
+            .min(0)
+            .optional()
+            .describe('Per-period decimal interest rate (e.g. 0.02 = 2%).'),
+          interval: z
+            .number()
+            .optional()
+            .describe('Installment interval in days (>= 1 for LOAN_*).'),
+          duration: z.number().optional().describe('Number of installments (for LOAN_INTEREST).'),
+          repaymentRate: z
+            .number()
+            .optional()
+            .describe('Decimal principal repayment rate per period (for LOAN_STABLE).'),
+          initialRepaymentRate: z
+            .number()
+            .optional()
+            .describe('Initial decimal repayment rate (for LOAN_ANNUITY).'),
+        })
+        .describe('Contract draft configuration matching DraftConfig.'),
+      openBuffer: z
+        .boolean()
+        .optional()
+        .describe(
+          'Open CONTD <naturalId> after write (default true for create, false for update).',
+        ),
+      toGenerator: z
+        .boolean()
+        .optional()
+        .describe(
+          'For mode="create": create an empty draft and stage config into the embedded CONTGEN editor instead of saving a VALID template (default false).',
+        ),
+      maxDeviationPercent: z
+        .number()
+        .min(0)
+        .optional()
+        .describe(
+          'Maximum allowed deviation percent vs same-currency CX reference average on BUY/SELL drafts before requiring confirmPriceDeviation (default 20).',
+        ),
+      confirmPriceDeviation: z
+        .boolean()
+        .optional()
+        .describe(
+          'Explicit confirmation to bypass PRICE_TOO_HIGH / PRICE_TOO_LOW / PRICE_UNKNOWN guards on create/update (default false).',
+        ),
+    },
+    annotations: { readOnlyHint: false },
+  },
+  {
+    name: 'prun_contracts_prepare_depart',
+    description:
+      'Open the SFC flight-control window for a ship carrying a ready freight contract shipment and prefill its destination address. Never submits the flight. Requires allowWrite in XIT SET -> MCP.',
+    inputSchema: {
+      contractId: z.string().optional().describe('Exact contract ID.'),
+      localId: z.string().optional().describe('Contract localId.'),
+      conditionId: z
+        .string()
+        .optional()
+        .describe('Optional DELIVERY_SHIPMENT condition ID to disambiguate multiple targets.'),
+      registration: z
+        .string()
+        .optional()
+        .describe('Optional ship registration to disambiguate multiple targets.'),
+    },
+    annotations: { readOnlyHint: false },
+  },
+  {
+    name: 'prun_contracts_fulfill',
+    description:
+      'Preview or execute fulfillment clicks for a single active contract using the existing cont-confirm-all DOM matching rules in CONT. mode="preview" (default) lists actionable self conditions and works with allowWrite: false. mode="execute" requires allowWrite in XIT SET -> MCP AND confirm: true, enforces a single-flight lock, clicks Chinese CONT "完成" buttons (dismissing "操作成功" toasts), and re-reads contractsStore to report before/after condition status diffs. CAVEAT: Does not support English UI button labels, cannot target individual conditionIds, does not accept OPEN contracts, and has no WebSocket ACK guarantee.',
+    inputSchema: {
+      mode: z
+        .enum(['preview', 'execute'])
+        .optional()
+        .describe(
+          'Execution mode: preview (default, read-only) or execute (requires allowWrite and confirm: true).',
+        ),
+      contractId: z.string().optional().describe('Exact contract ID.'),
+      localId: z.string().optional().describe('Contract localId.'),
+      confirm: z
+        .boolean()
+        .optional()
+        .describe(
+          'Required (true) for mode="execute" after reviewing preview output (default false).',
+        ),
+    },
+    annotations: { readOnlyHint: false, destructiveHint: true },
   },
 ];
 

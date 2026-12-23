@@ -164,7 +164,7 @@ export function consumeContgenEmbedImport(
   return json;
 }
 
-async function openContractDraftBuffer(
+export async function openContractDraftBuffer(
   naturalId: string,
 ): Promise<{ bufferOpened: boolean; bufferError?: string }> {
   const command = `CONTD ${naturalId}`;

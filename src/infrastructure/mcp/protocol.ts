@@ -1,6 +1,6 @@
 // Bump when the MCP tool contract (parameters/result shapes) changes so mismatched
 // extension and server versions are rejected during the hello handshake.
-export const MCP_PROTOCOL_VERSION = 2 as const;
+export const MCP_PROTOCOL_VERSION = 3 as const;
 export const MCP_DEFAULT_PORT = 24785;
 export const MCP_MIN_PORT = 1024;
 export const MCP_MAX_PORT = 65535;

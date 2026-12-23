@@ -3,6 +3,7 @@ import { isEmpty } from 'ts-extras';
 import StatusFilter from '@src/components/StatusFilter.vue';
 import HaulRow from '@src/features/XIT/HAUL/HaulRow.vue';
 import { formatAmount, isTransportContract } from '@src/features/XIT/CONTS/utils';
+import { getTransportSummary, isCarrierContract } from '@src/features/XIT/CONTS/summaries';
 import { fixed0, fixed2 } from '@src/utils/format';
 import { contractsStore } from '@src/infrastructure/prun-api/data/contracts';
 import hub from '@src/features/XIT/CONTS/conts-hub.module.css';
@@ -12,18 +13,6 @@ const activeFilters = ref(
 );
 const showFilters = ref(false);
 
-function isCarrier(contract: PrunApi.Contract) {
-  const pickup = contract.conditions.find(x => x.type === 'PICKUP_SHIPMENT');
-  if (pickup) {
-    return pickup.party === contract.party;
-  }
-  const delivery = contract.conditions.find(x => x.type === 'DELIVERY_SHIPMENT');
-  if (delivery) {
-    return delivery.party === contract.party;
-  }
-  return false;
-}
-
 const transportContracts = computed(() =>
   (contractsStore.all.value ?? []).filter(
     x => isTransportContract(x) && activeFilters.value.has(x.status),
@@ -32,65 +21,15 @@ const transportContracts = computed(() =>
 
 const carrying = computed(() =>
   transportContracts.value
-    .filter(isCarrier)
+    .filter(isCarrierContract)
     .sort((a, b) => (b.date?.timestamp ?? 0) - (a.date?.timestamp ?? 0)),
 );
 
 const shipping = computed(() =>
   transportContracts.value
-    .filter(x => !isCarrier(x))
+    .filter(x => !isCarrierContract(x))
     .sort((a, b) => (b.date?.timestamp ?? 0) - (a.date?.timestamp ?? 0)),
 );
-
-function getTransportSummary(contracts: PrunApi.Contract[]) {
-  let totalPayment = 0;
-  let currency = '';
-  let hasMixedCurrency = false;
-  let completedContracts = 0;
-  let totalWeight = 0;
-  let totalVolume = 0;
-  const shipTypes = ['PROVISION_SHIPMENT', 'PICKUP_SHIPMENT', 'DELIVERY_SHIPMENT'] as const;
-
-  for (const contract of contracts) {
-    if (contract.status === 'FULFILLED') {
-      completedContracts++;
-    }
-    for (const cond of contract.conditions) {
-      if (cond.type === 'PAYMENT' && cond.amount) {
-        totalPayment += cond.amount.amount;
-        if (!currency) {
-          currency = cond.amount.currency;
-        } else if (currency !== cond.amount.currency) {
-          hasMixedCurrency = true;
-        }
-      }
-    }
-    // 同一批货物出现在多种条件类型中，只取第一种有数据的类型累加。
-    for (const type of shipTypes) {
-      const conds = contract.conditions.filter(
-        x => x.type === type && x.weight != null && x.volume != null,
-      );
-      if (conds.length > 0) {
-        for (const c of conds) {
-          totalWeight += c.weight!;
-          totalVolume += c.volume!;
-        }
-        break;
-      }
-    }
-  }
-
-  return {
-    totalPayment,
-    currency,
-    hasMixedCurrency,
-    totalContracts: contracts.length,
-    completedContracts,
-    totalWeight,
-    totalVolume,
-    avgRatePerT: totalWeight > 0 ? totalPayment / totalWeight : 0,
-  };
-}
 
 const carryingSummary = computed(() => getTransportSummary(carrying.value));
 const shippingSummary = computed(() => getTransportSummary(shipping.value));
