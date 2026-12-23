@@ -38,6 +38,7 @@ import {
 } from './formula-inputs';
 import {
   calculateFormulaOptions,
+  clampReactorUsage,
   compileFastFormulaPairEvaluator,
   type CompiledFastFormulaPairEvaluator,
   type FormulaOption,
@@ -59,7 +60,7 @@ export interface FormulaPlanRequest {
   // 出发时两类油缸余量（u）。缺省读油罐 store 实测。
   stlFuel?: number;
   ftlFuel?: number;
-  // 固定档位：给定 fuel 时不扫网格，只算这一档（反应堆缺省取与燃料档同口径的 0.5）。
+  // 固定档位：给定 fuel 时不扫网格，只算这一档（燃料默认 0.5，反应堆默认不低于蓝图下限的 0.5）。
   fuel?: number;
   reactor?: number;
   prices?: Partial<FormulaPrices>;
@@ -175,8 +176,8 @@ export async function planFormulaFlight(input: FormulaPlanRequest): Promise<Form
     condition: ship.condition,
     stlFuel,
     ftlFuel,
-    fuelUsageFactor: input.fuel ?? Math.max(minReactor, 0.5),
-    reactorUsageFactor: input.reactor ?? Math.max(minReactor, 0.5),
+    fuelUsageFactor: input.fuel ?? 0.5,
+    reactorUsageFactor: input.reactor ?? clampReactorUsage(undefined, minReactor) ?? 0.5,
     preferences: { useGateways: input.useGateway, ftlPreference: 'LEAST_JUMPS' },
   };
   const optimize = input.fuel === undefined;
@@ -317,7 +318,7 @@ export async function createFastFormulaHoursEvaluator(
   const ftlWeight = blueprint.performance.ftlFuelMaterial?.weight ?? 0;
   const payload = input.payload ?? payloadOf(ship, stlFuel, ftlFuel, ftlWeight);
   const minReactor = blueprint.performance.minReactorUsage;
-  const defaultFactor = Math.max(minReactor, 0.5);
+  const defaultReactor = clampReactorUsage(undefined, minReactor) ?? 0.5;
 
   const batch =
     input.preloadedBatch ??
@@ -424,8 +425,8 @@ export async function createFastFormulaHoursEvaluator(
       condition: ship.condition,
       stlFuel,
       ftlFuel,
-      fuelUsageFactor: defaultFactor,
-      reactorUsageFactor: defaultFactor,
+      fuelUsageFactor: 0.5,
+      reactorUsageFactor: defaultReactor,
       preferences: { useGateways: useGateway, ftlPreference: 'LEAST_JUMPS' },
     };
     const [fromEp, toEp] = paired.input.orbit.endpoints;

@@ -34,6 +34,7 @@ import {
 } from '@src/infrastructure/prun-api/data/flight-test-collector';
 import ProgressBar from '@src/components/ProgressBar.vue';
 import { fetchPlanetEnv } from '@src/infrastructure/fio/planet-environment';
+import { clampReactorUsage } from './formula-options';
 import FlightCalculator from './FlightCalculator.vue';
 import $style from './FTC.module.css';
 
@@ -274,6 +275,7 @@ const matrixRows = ref<{ blueprintId: string; variant: string; stlFuel: number }
 const matrixProbe = ref('VH-331g');
 const matrixTarget = ref('VH-331e');
 const matrixFactors = ref('0.05,0.1,0.2,0.3,0.4,0.5');
+const matrixReactor = ref('');
 
 // 从当前公司蓝图自动生成变体行：每份蓝图一行，罐容量直接取 performance.stlFuelCapacity，
 // 杜绝「扫描传的罐」与「蓝图实际罐」不一致（上次数据不可比的主因）。
@@ -325,6 +327,31 @@ async function startMatrixScan() {
       matrixMessage.value = '这些行的罐容量无效：' + bad.map(b => b.variant).join('、');
       return;
     }
+    const reactorText = matrixReactor.value.trim();
+    const reactorOverride = reactorText === '' ? undefined : Number(reactorText);
+    if (reactorOverride !== undefined) {
+      if (!Number.isFinite(reactorOverride) || reactorOverride < 0 || reactorOverride > 1) {
+        matrixMessage.value = '反应堆（FTL）档位必须在 0 与 1 之间；留空按各蓝图默认。';
+        return;
+      }
+      const badReactor = rows.filter(r => {
+        const floor =
+          blueprintsStore.getByNaturalId(r.blueprintId.trim())?.performance?.minReactorUsage ?? 0;
+        return reactorOverride !== clampReactorUsage(reactorOverride, floor);
+      });
+      if (badReactor.length > 0) {
+        matrixMessage.value =
+          '反应堆（FTL）档位低于以下蓝图下限：' +
+          badReactor
+            .map(b => {
+              const floor = blueprintsStore.getByNaturalId(b.blueprintId.trim())?.performance
+                ?.minReactorUsage;
+              return `${b.variant}（≥${floor}）`;
+            })
+            .join('、');
+        return;
+      }
+    }
     if (from.split('|')[0] !== to.split('|')[0]) {
       matrixMessage.value = '正在读取网关数据…';
       if (!(await ensureGatewayConnections())) {
@@ -338,6 +365,7 @@ async function startMatrixScan() {
       target: to,
       entries: rows,
       fuelFactors: factors,
+      reactorUsageFactor: reactorOverride,
       onVariantStart: info => {
         matrixMessage.value = '变体 ' + info.index + '/' + info.total + '：' + info.variant;
       },
@@ -654,7 +682,7 @@ function stopFScan() {
           </label>
         </div>
         <div v-if="fScanMessage" :class="$style.hint">{{ fScanMessage }}</div>
-        <div :class="$style.fieldRow">
+        <div :class="$style.scanFields">
           <label :class="$style.field">
             <span>矩阵探针</span>
             <TextInput v-model="matrixProbe" placeholder="如：VH-331g" />
@@ -667,7 +695,11 @@ function stopFScan() {
             <span>f 档位</span>
             <TextInput v-model="matrixFactors" placeholder="0.05,0.1,0.2,0.3,0.4,0.5" />
           </label>
-          <div :class="$style.actions">
+          <label :class="$style.field">
+            <span>反应堆（FTL）档位（留空按蓝图）</span>
+            <TextInput v-model="matrixReactor" placeholder="留空按蓝图" />
+          </label>
+          <div :class="[$style.actions, $style.scanActions]">
             <PrunButton
               neutral
               data-tooltip="按公司现有蓝图生成变体行，罐容量自动取 blueprint.performance.stlFuelCapacity（避免传错罐）。"
