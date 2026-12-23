@@ -1094,6 +1094,9 @@ const repairMaterials = computed<{ ticker: string; need: number; have: number; m
   display: grid;
   min-width: 64px;
   padding: 2px 8px;
+  /* button 默认不继承父级字体；不补的话会回落到游戏按钮的小字号，
+   * 导致卡片标签/数值比 .layout 的 13px 基准小一档。 */
+  font: inherit;
   text-align: left;
   background: transparent;
   border: 1px solid transparent;
