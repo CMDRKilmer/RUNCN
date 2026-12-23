@@ -115,6 +115,14 @@ jobs:
           name: dist-firefox
           path: dist-firefox
 
+      - name: Upload MCP artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mcp-dist
+          path: |
+            mcp/dist/index.js
+            mcp/README.md
+
       - name: Create release
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -128,6 +136,12 @@ jobs:
           # ASCII 文件名（原因见文件头注释）；中文只用于 --title。
           FILENAME_ZIP="RefinedPrun-$VERSION.zip"
           FILENAME_CRX="RefinedPrun-$VERSION.crx"
+          FILENAME_MCP_ZIP="$RUNNER_TEMP/RefinedPrun-MCP-$VERSION.zip"
+          if [ ! -f mcp/dist/index.js ]; then
+            echo "::error::mcp/dist/index.js 不存在，无法打包 MCP 发布产物"
+            exit 1
+          fi
+          zip -j "$FILENAME_MCP_ZIP" mcp/dist/index.js mcp/README.md
           cd "$DIRECTORY"
           zip -r "$FILENAME_ZIP" ./*
           # 密钥缺失时直接失败，绝不回退到 crx 自动生成的临时密钥：
@@ -141,7 +155,7 @@ jobs:
           chmod 600 "$KEY_FILE"
           npx crx@6.0.0 pack . -p "$KEY_FILE" -o "$FILENAME_CRX"
           rm -f "$KEY_FILE"
-          gh release create "$VERSION" "$FILENAME_ZIP" "$FILENAME_CRX" \
+          gh release create "$VERSION" "$FILENAME_ZIP" "$FILENAME_CRX" "$FILENAME_MCP_ZIP" \
             --title "琉璃小工具 $VERSION" \
             --notes-file /tmp/release-notes.md
 
