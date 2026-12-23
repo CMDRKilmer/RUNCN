@@ -139,7 +139,13 @@ async function sendToContractGenerator(items: PickedItem[], location: string) {
     })),
   };
   try {
-    await newContractDraftToGenerator(JSON.stringify(payload, null, 2));
+    const result = await newContractDraftToGenerator(JSON.stringify(payload, null, 2));
+    if (!result.bufferOpened) {
+      console.warn(
+        `[INV 右键 → 合同生成器] 草案 ${result.newNaturalId} 已创建，但详情窗口未确认打开：`,
+        result.bufferError,
+      );
+    }
   } catch (error) {
     console.error('[INV 右键 → 合同生成器] 失败：', error);
   }

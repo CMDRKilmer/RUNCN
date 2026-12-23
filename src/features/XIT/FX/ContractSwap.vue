@@ -197,25 +197,40 @@ async function handleSwap() {
 async function runSwap(owner: SwapOwner) {
   const buyJson = buildSwapJson('BUY', fromCurrency.value);
   const sellJson = buildSwapJson('SELL', toCurrency.value);
+  const unopened: string[] = [];
 
   owner.phase = 'first';
   notifyOwner(owner, 'first', null);
+  let buyResult: Awaited<ReturnType<typeof newContractDraftAndFill>>;
   try {
-    await newContractDraftAndFill(buyJson);
+    buyResult = await newContractDraftAndFill(buyJson);
   } catch (e) {
     throw new Error(`第一笔合同创建失败：${e instanceof Error ? e.message : String(e)}`);
+  }
+  if (!buyResult.bufferOpened) {
+    unopened.push(`CONTD ${buyResult.newNaturalId}`);
   }
 
   owner.phase = 'second';
   notifyOwner(owner, 'second', null);
+  let sellResult: Awaited<ReturnType<typeof newContractDraftAndFill>>;
   try {
-    await newContractDraftAndFill(sellJson);
+    sellResult = await newContractDraftAndFill(sellJson);
   } catch (e) {
-    throw new Error(`第二笔合同创建失败：${e instanceof Error ? e.message : String(e)}`);
+    throw new Error(
+      `第二笔合同创建失败（第一笔草案 ${buyResult.newNaturalId} 已保存，请勿重复提交换汇）：${e instanceof Error ? e.message : String(e)}`,
+    );
+  }
+  if (!sellResult.bufferOpened) {
+    unopened.push(`CONTD ${sellResult.newNaturalId}`);
   }
 
-  // 两笔都成功：先广播「完成」，再释放锁——释放后按钮才会重新可用。
-  notifyOwner(owner, 'done', null);
+  // 两笔均已保存到服务端：若窗口未确认打开，保留提醒以便玩家手动打开对应 CONTD。
+  const warning =
+    unopened.length > 0
+      ? `两笔草案已保存，但以下窗口未确认打开，请手动打开：${unopened.join('、')}`
+      : null;
+  notifyOwner(owner, 'done', warning);
   if (activeSwap.value === owner) {
     activeSwap.value = null;
   }

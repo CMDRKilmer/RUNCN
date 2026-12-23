@@ -127,12 +127,15 @@ async function onCreateContract() {
   creatingContract.value = true;
   error.value = '';
   try {
-    await sendTaskToContd(
+    const result = await sendTaskToContd(
       claimedTask.value.contractJson,
       claimedTask.value.type,
       false, // creatorIsPublisher（新架构：合同由 claimer 创建）
       true, // taskHasListing：标记走"不反转"分支
     );
+    if (!result.bufferOpened) {
+      error.value = `草案 ${result.newNaturalId} 已保存，但详情窗口未确认打开，请手动打开 CONTD ${result.newNaturalId}${result.bufferError ? `（${result.bufferError}）` : ''}`;
+    }
   } catch (err) {
     error.value = err instanceof HttpError ? err.message : String(err);
   } finally {

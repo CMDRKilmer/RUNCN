@@ -27,11 +27,19 @@ function isContractNotesLabel(label: Element): boolean {
 }
 
 function findNotesRow(headerForm: HTMLElement): HTMLElement | undefined {
-  for (const label of _$$(headerForm, C.FormComponent.label)) {
+  // 表头行既可能是 containerPassive 也可能是 containerActive（可编辑注解），
+  // 且标签有时是无 FormComponent__label 类名的原生 <label>；与原 findLabeledInput 口径保持一致。
+  const labels = new Set<Element>([
+    ..._$$(headerForm, C.FormComponent.label),
+    ...headerForm.querySelectorAll('label'),
+  ]);
+  for (const label of labels) {
     if (!isContractNotesLabel(label)) {
       continue;
     }
-    const row = label.closest(`.${C.FormComponent.containerPassive}`);
+    const row =
+      label.closest(`.${C.FormComponent.containerPassive}`) ??
+      label.closest(`.${C.FormComponent.containerActive}`);
     if (row) {
       return row as HTMLElement;
     }

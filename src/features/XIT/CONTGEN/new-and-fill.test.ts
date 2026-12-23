@@ -78,11 +78,38 @@ describe('XIT/CONTGEN/new-and-fill', () => {
       }),
     );
 
-    expect(res).toEqual({ newNaturalId: 'CD-AAAA-1111' });
+    expect(res).toEqual({ newNaturalId: 'CD-AAAA-1111', bufferOpened: true });
     expect(createAndFillDraftBySocketMock).toHaveBeenCalledTimes(1);
     expect(showBufferMock).toHaveBeenCalledWith('CONTD CD-AAAA-1111', {
       autoClose: false,
       size: [860, 850],
+    });
+  });
+
+  it('returns saved naturalId with bufferOpened: false when opening CONTD throws or window disconnects', async () => {
+    createAndFillDraftBySocketMock
+      .mockResolvedValueOnce({ id: 'id-1', naturalId: 'CD-OPEN-0001', status: 'VALID' })
+      .mockResolvedValueOnce({ id: 'id-2', naturalId: 'CD-OPEN-0002', status: 'VALID' });
+    showBufferMock
+      .mockRejectedValueOnce(new Error('showBuffer: 等待新窗口超时'))
+      .mockResolvedValueOnce({ isConnected: false, querySelector: () => null });
+
+    const cfg = JSON.stringify({
+      template: 'BUY',
+      currency: 'ICA',
+      location: 'HRT',
+      items: [{ commodity: 'RAT', amount: 1, price: 100 }],
+    });
+
+    await expect(newContractDraftAndFill(cfg)).resolves.toEqual({
+      newNaturalId: 'CD-OPEN-0001',
+      bufferOpened: false,
+      bufferError: 'showBuffer: 等待新窗口超时',
+    });
+    await expect(newContractDraftAndFill(cfg)).resolves.toEqual({
+      newNaturalId: 'CD-OPEN-0002',
+      bufferOpened: false,
+      bufferError: '窗口在打开后已关闭',
     });
   });
 
@@ -142,12 +169,19 @@ describe('XIT/CONTGEN/new-and-fill', () => {
 
       const ws = tileStateStore.get('contgen-import-embed') as {
         entries?: Record<string, { json: string; at: number }>;
+        json?: string;
+        draftId?: string;
+        at?: number;
       };
       const expectedAt = Date.now();
       expect(ws.entries).toEqual({
         'CD-INVA-0001': { json: jsonA, at: expectedAt },
         'CD-INVB-0002': { json: jsonB, at: expectedAt },
       });
+      // 最新条目同步镜像到顶层字段，兼容回退旧版本读取。
+      expect(ws.json).toBe(jsonB);
+      expect(ws.draftId).toBe('CD-INVB-0002');
+      expect(ws.at).toBe(expectedAt);
       expect(showBufferMock.mock.calls).toEqual([
         ['CONTD CD-INVA-0001', { autoClose: false, size: [860, 850] }],
         ['CONTD CD-INVB-0002', { autoClose: false, size: [860, 850] }],
@@ -157,6 +191,9 @@ describe('XIT/CONTGEN/new-and-fill', () => {
       expect(consumeContgenEmbedImport('CD-INVA-0001')).toBeUndefined();
       expect(consumeContgenEmbedImport('CD-INVB-0002')).toBe(jsonB);
       expect(ws.entries).toBeUndefined();
+      expect(ws.json).toBeUndefined();
+      expect(ws.draftId).toBeUndefined();
+      expect(ws.at).toBeUndefined();
     } finally {
       vi.useRealTimers();
     }

@@ -351,7 +351,12 @@ async function handleNewDraftAndFill() {
   newDraftError.value = null;
   newDraftStatus.value = '创建草案中…';
   try {
-    await newContractDraftAndFill(outputJson.value);
+    const result = await newContractDraftAndFill(outputJson.value);
+    if (!result.bufferOpened) {
+      newDraftError.value = `草案 ${result.newNaturalId} 已保存，但详情窗口未确认打开，请手动打开 CONTD ${result.newNaturalId}${result.bufferError ? `（${result.bufferError}）` : ''}`;
+      newDraftStatus.value = null;
+      return;
+    }
     newDraftStatus.value = '已完成';
     setTimeout(() => {
       if (newDraftStatus.value === '已完成') {

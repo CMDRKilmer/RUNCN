@@ -5,12 +5,16 @@
 //   - newContractDraftAndFill(json)：
 //       1) 先解析并校验 JSON（含物料 ID 与地点编码，失败时不创建空草案）；
 //       2) 依次发送 CONTRACT_DRAFTS_CREATE_DRAFT → (CONTRACT_DRAFT_SET_INFO) →
-//          CONTRACT_DRAFT_SET_DRAFT_TEMPLATE → CONTRACT_DRAFT_SAVE_CONDITIONS；
-//       3) 自动打开 `CONTD <naturalId>` 详情窗口，供玩家填写接收方并发送。
+//          CONTRACT_DRAFT_SET_DRAFT_TEMPLATE → CONTRACT_DRAFT_SAVE_CONDITIONS
+//          （实采协议无删除草案指令；建单后若后续步骤失败，会保留已建草案并抛出
+//          带 stage / outcome / naturalId 的 ContractDraftError）；
+//       3) 尝试打开 `CONTD <naturalId>` 详情窗口；落库成功与窗口是否确认打开分开返回，
+//          避免窗口超时或提前关闭时误报草案创建失败。
 //   - newContractDraftToGenerator(json)：
 //       1) 发送 CONTRACT_DRAFTS_CREATE_DRAFT 新建空草案；
-//       2) 按 naturalId 将待导入配置写入 `contgen-import-embed`；
-//       3) 打开 `CONTD <naturalId>`，由内嵌合同生成器接管表单编辑。
+//       2) 按 naturalId 将带时间戳的待导入配置写入 `contgen-import-embed.entries`
+//          （并镜像一份顶层 json/draftId/at 以兼容旧版回退读取）；
+//       3) 尝试打开 `CONTD <naturalId>`，由内嵌合同生成器接管表单编辑。
 
 import { getTileState } from '@src/store/user-data-tiles';
 import { showBuffer } from '@src/infrastructure/prun-ui/buffers';
@@ -26,6 +30,10 @@ export const EMBED_IMPORT_TTL_MS = 5 * 60_000;
 export interface NewContractDraftResult {
   // 新建草案的自然编号（如 "CD-NRHS-7461"）。
   newNaturalId: string;
+  // CONTD 详情窗口是否已确认打开并切入目标视图（与服务端保存成功分开报告）。
+  bufferOpened: boolean;
+  // 窗口未能确认打开时的原因；此时草案已存在于服务端，可手动打开 CONTD <newNaturalId>。
+  bufferError?: string;
 }
 
 export interface ContgenEmbedImportEntry {
@@ -101,6 +109,12 @@ export function consumeContgenEmbedImport(
       if (Object.keys(pending.entries).length === 0) {
         delete pending.entries;
       }
+      // 同步清理为兼容旧版回退而镜像的顶层字段，避免重复消费。
+      if (normalizeDraftId(pending.draftId) === normalizedId) {
+        delete pending.json;
+        delete pending.draftId;
+        delete pending.at;
+      }
       if (typeof entry === 'object' && entry !== null && entry.json.length > 0) {
         return entry.json;
       }
@@ -121,26 +135,49 @@ export function consumeContgenEmbedImport(
   return json;
 }
 
-async function openContractDraftBuffer(naturalId: string) {
+async function openContractDraftBuffer(
+  naturalId: string,
+): Promise<{ bufferOpened: boolean; bufferError?: string }> {
   const command = `CONTD ${naturalId}`;
-  await showBuffer(command, {
-    autoClose: false,
-    size: matchBufferSize(command),
-  });
+  try {
+    const windowEl = await showBuffer(command, {
+      autoClose: false,
+      size: matchBufferSize(command),
+    });
+    if (windowEl !== undefined) {
+      if (!windowEl.isConnected) {
+        return { bufferOpened: false, bufferError: '窗口在打开后已关闭' };
+      }
+      if (
+        typeof C !== 'undefined' &&
+        C.PanelSelector?.input &&
+        windowEl.querySelector(`.${C.PanelSelector.input}`) !== null
+      ) {
+        return { bufferOpened: false, bufferError: `窗口未能切换至 ${command}` };
+      }
+    }
+    return { bufferOpened: true };
+  } catch (e) {
+    return {
+      bufferOpened: false,
+      bufferError: e instanceof Error ? e.message : String(e),
+    };
+  }
 }
 
 /**
- * 通过 WebSocket 新建合同草案、写入名称与模板并保存条件，随后自动打开 `CONTD <naturalId>`。
+ * 通过 WebSocket 新建合同草案、写入名称与模板并保存条件，随后尝试打开 `CONTD <naturalId>`。
+ * 保存成功与窗口是否确认打开通过 `bufferOpened` 分开报告，窗口异常不会掩盖已保存的草案编号。
  */
 export async function newContractDraftAndFill(json: string): Promise<NewContractDraftResult> {
   const config = parseAndValidateDraftConfig(json);
   const draft = await createAndFillDraftBySocket(config);
-  await openContractDraftBuffer(draft.naturalId);
-  return { newNaturalId: draft.naturalId };
+  const openResult = await openContractDraftBuffer(draft.naturalId);
+  return { newNaturalId: draft.naturalId, ...openResult };
 }
 
 /**
- * 通过 WebSocket 新建空草案并打开 `CONTD <naturalId>`，将物料与数量交给内嵌合同生成器编辑。
+ * 通过 WebSocket 新建空草案并尝试打开 `CONTD <naturalId>`，将物料与数量交给内嵌合同生成器编辑。
  * INV 右键「发送到合同草案」走此路径。
  */
 export async function newContractDraftToGenerator(json: string): Promise<NewContractDraftResult> {
@@ -151,6 +188,19 @@ export async function newContractDraftToGenerator(json: string): Promise<NewCont
   workspace.entries ??= {};
   const key = normalizeDraftId(created.naturalId) ?? created.naturalId;
   workspace.entries[key] = { json, at: now };
-  await openContractDraftBuffer(created.naturalId);
-  return { newNaturalId: created.naturalId };
+  // 镜像最新条目到旧版顶层字段，避免在单个待消费导入期间回退到旧版本后丢失交接；
+  // 若顶层已存在未进入 entries 的旧格式待消费条目，则不覆盖它。
+  const topLevelId = normalizeDraftId(workspace.draftId);
+  const hasUnmirroredLegacyTopLevel =
+    typeof workspace.json === 'string' &&
+    workspace.json.length > 0 &&
+    (topLevelId === undefined ||
+      !Object.keys(workspace.entries).some(k => normalizeDraftId(k) === topLevelId));
+  if (!hasUnmirroredLegacyTopLevel) {
+    workspace.json = json;
+    workspace.draftId = key;
+    workspace.at = now;
+  }
+  const openResult = await openContractDraftBuffer(created.naturalId);
+  return { newNaturalId: created.naturalId, ...openResult };
 }

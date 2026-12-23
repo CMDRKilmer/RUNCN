@@ -333,12 +333,15 @@ async function onCreateContract() {
   loading.value = true;
   error.value = '';
   try {
-    await sendTaskToContd(
+    const result = await sendTaskToContd(
       localTask.value.contractJson,
       localTask.value.type,
       creatorIsPublisher,
       taskHasListing,
     );
+    if (!result.bufferOpened) {
+      error.value = `草案 ${result.newNaturalId} 已保存，但详情窗口未确认打开，请手动打开 CONTD ${result.newNaturalId}${result.bufferError ? `（${result.bufferError}）` : ''}`;
+    }
   } catch (err) {
     error.value = err instanceof Error ? err.message : String(err);
   } finally {

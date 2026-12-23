@@ -1,5 +1,8 @@
 // src/features/XIT/ORG/utils.ts
-import { newContractDraftAndFill } from '@src/features/XIT/CONTGEN/new-and-fill';
+import {
+  newContractDraftAndFill,
+  type NewContractDraftResult,
+} from '@src/features/XIT/CONTGEN/new-and-fill';
 import type { TaskContractJson, TaskType } from '@src/infrastructure/org-api/types';
 
 // 合同类型反转规则（架构 §3 + §7.2）：
@@ -40,7 +43,7 @@ export async function sendTaskToContd(
   taskType: TaskType,
   creatorIsPublisher = false,
   taskHasListing = false,
-): Promise<{ newNaturalId: string }> {
+): Promise<NewContractDraftResult> {
   // Apply contract-type inversion rules. `taskType` is reserved
   // for future use (LOAN contracts, etc.); for the current BUY/
   // SELL/SHIP set, contractJson.template is authoritative.

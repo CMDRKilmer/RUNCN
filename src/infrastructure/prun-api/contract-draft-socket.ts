@@ -128,8 +128,94 @@ export type DraftTemplateParameters =
       interval: number;
     };
 
+/**
+ * 合同草案操作失败阶段与结果状态，供调用方区分「尚未建单」「已建单但拒绝」与
+ * 「已建单但超时（服务端结果未知）」，避免在已建单后盲目提示重试新建。
+ */
+export type DraftActionStage =
+  'validate' | 'create' | 'set_info' | 'set_template' | 'save_conditions';
+
+export type DraftActionOutcome = 'not_sent' | 'rejected' | 'timeout';
+
+export class ContractDraftError extends Error {
+  readonly stage: DraftActionStage;
+  readonly outcome: DraftActionOutcome;
+  readonly draftId?: string;
+  readonly naturalId?: string;
+
+  constructor(
+    message: string,
+    details: {
+      stage: DraftActionStage;
+      outcome: DraftActionOutcome;
+      draftId?: string;
+      naturalId?: string;
+      cause?: unknown;
+    },
+  ) {
+    super(message, details.cause !== undefined ? { cause: details.cause } : undefined);
+    this.name = 'ContractDraftError';
+    this.stage = details.stage;
+    this.outcome = details.outcome;
+    this.draftId = details.draftId;
+    this.naturalId = details.naturalId;
+  }
+}
+
+const STAGE_LABELS: Record<DraftActionStage, string> = {
+  validate: '校验配置',
+  create: '新建草案',
+  set_info: '设置名称',
+  set_template: '应用模板',
+  save_conditions: '保存条件',
+};
+
+function wrapDraftStageError(
+  error: unknown,
+  stage: DraftActionStage,
+  draft: Pick<PrunApi.ContractDraft, 'id' | 'naturalId'>,
+): ContractDraftError {
+  const outcome: DraftActionOutcome =
+    error instanceof ContractDraftError ? error.outcome : 'rejected';
+  const rawMessage = error instanceof Error ? error.message : String(error);
+  const stageLabel = STAGE_LABELS[stage];
+  const hint =
+    outcome === 'timeout'
+      ? `服务端结果未知，请打开 CONTD ${draft.naturalId} 确认后再操作，勿重复新建`
+      : outcome === 'not_sent'
+        ? `请求未发出，请恢复连接后打开 CONTD ${draft.naturalId} 重试`
+        : `草案已保留，请打开 CONTD ${draft.naturalId} 续办`;
+  return new ContractDraftError(
+    `草案 ${draft.naturalId} 在${stageLabel}时失败（${hint}）：${rawMessage}`,
+    {
+      stage,
+      outcome,
+      draftId: draft.id,
+      naturalId: draft.naturalId,
+      cause: error,
+    },
+  );
+}
+
+// 同一标签页内按草案 ID 串行化「应用模板 → 保存条件」，降低同标签双窗口交错风险；
+// 跨标签页 / 跨会话的原子性仍需服务端协议支持版本绑定或原子应用保存。
+const draftWriteQueues = new Map<string, Promise<unknown>>();
+
+function runWithDraftLock<T>(draftId: string, fn: () => Promise<T>): Promise<T> {
+  const prev = draftWriteQueues.get(draftId) ?? Promise.resolve();
+  const next = prev.then(fn, fn);
+  draftWriteQueues.set(draftId, next);
+  return next.finally(() => {
+    if (draftWriteQueues.get(draftId) === next) {
+      draftWriteQueues.delete(draftId);
+    }
+  });
+}
+
 interface PendingDraftRequest {
   label: string;
+  stage: DraftActionStage;
+  draftId?: string;
   resolve: (draft: PrunApi.ContractDraft) => void;
   reject: (error: Error) => void;
   timer: ReturnType<typeof setTimeout>;
@@ -257,7 +343,13 @@ onActionAck((ack: ActionAck) => {
     }
     clearTimeout(draftReq.timer);
     pendingDrafts.delete(actionId);
-    draftReq.reject(new Error(formatAckError(draftReq.label, status, message)));
+    draftReq.reject(
+      new ContractDraftError(formatAckError(draftReq.label, status, message), {
+        stage: draftReq.stage,
+        outcome: 'rejected',
+        draftId: draftReq.draftId,
+      }),
+    );
     return;
   }
 
@@ -285,21 +377,36 @@ function sendDraftAction(
   messageType: string,
   payload: Record<string, unknown>,
   label: string,
+  stage: DraftActionStage,
+  draftId?: string,
   timeoutMs = CONTRACT_DRAFT_TIMEOUT_MS,
 ): Promise<PrunApi.ContractDraft> {
   let contextId: string;
   try {
     contextId = requireContextId();
   } catch (error) {
-    return Promise.reject(error);
+    return Promise.reject(
+      new ContractDraftError(error instanceof Error ? error.message : String(error), {
+        stage,
+        outcome: 'not_sent',
+        draftId,
+        cause: error,
+      }),
+    );
   }
   const actionId = crypto.randomUUID();
   return new Promise<PrunApi.ContractDraft>((resolve, reject) => {
     const timer = setTimeout(() => {
       pendingDrafts.delete(actionId);
-      reject(new Error(`${label}超时，请检查网络连接`));
+      reject(
+        new ContractDraftError(`${label}超时，请检查网络连接`, {
+          stage,
+          outcome: 'timeout',
+          draftId,
+        }),
+      );
     }, timeoutMs);
-    pendingDrafts.set(actionId, { label, resolve, reject, timer });
+    pendingDrafts.set(actionId, { label, stage, draftId, resolve, reject, timer });
 
     const sent = sendServerMessage({
       messageType,
@@ -312,7 +419,13 @@ function sendDraftAction(
     if (!sent) {
       clearTimeout(timer);
       pendingDrafts.delete(actionId);
-      reject(new Error('游戏 socket 未就绪，请刷新页面后重试'));
+      reject(
+        new ContractDraftError('游戏 socket 未就绪，请刷新页面后重试', {
+          stage,
+          outcome: 'not_sent',
+          draftId,
+        }),
+      );
     }
   });
 }
@@ -363,7 +476,14 @@ function queryNomenclatureAddresses(
 export function socketCreateDraft(
   timeoutMs = CONTRACT_DRAFT_TIMEOUT_MS,
 ): Promise<PrunApi.ContractDraft> {
-  return sendDraftAction('CONTRACT_DRAFTS_CREATE_DRAFT', {}, '新建合同草案失败', timeoutMs);
+  return sendDraftAction(
+    'CONTRACT_DRAFTS_CREATE_DRAFT',
+    {},
+    '新建合同草案失败',
+    'create',
+    undefined,
+    timeoutMs,
+  );
 }
 
 /** 通过游戏 socket 更新草案名称与合同注解（游戏「周期重复」未开放，repeating 固定 false）。 */
@@ -384,6 +504,8 @@ export function socketSetDraftInfo(
       repeating: false,
     },
     '设置合同名称失败',
+    'set_info',
+    params.id,
     timeoutMs,
   );
 }
@@ -403,6 +525,8 @@ export function socketSetDraftTemplate(
       parameters,
     },
     '应用合同模板失败',
+    'set_template',
+    draftId,
     timeoutMs,
   );
 }
@@ -416,6 +540,8 @@ export function socketSaveDraftConditions(
     'CONTRACT_DRAFT_SAVE_CONDITIONS',
     { draftId },
     '保存合同条件失败',
+    'save_conditions',
+    draftId,
     timeoutMs,
   );
 }
@@ -801,7 +927,7 @@ export async function buildDraftTemplatePayload(
       resolveContractAddress(config.origin!),
       resolveContractAddress(config.destination!),
     ]);
-    if (origin === destination) {
+    if (origin.toLowerCase() === destination.toLowerCase()) {
       throw new Error(
         `出发地「${config.origin}」与目的地「${config.destination}」解析为同一地点，运输合同起止点不能相同`,
       );
@@ -840,41 +966,70 @@ export async function buildDraftTemplatePayload(
   };
 }
 
+async function writeDraftSteps(
+  draft: Pick<PrunApi.ContractDraft, 'id' | 'naturalId' | 'name' | 'preamble'>,
+  config: DraftConfig,
+  template: DraftTemplateType,
+  parameters: DraftTemplateParameters,
+  preambleOverride?: string,
+): Promise<PrunApi.ContractDraft> {
+  if (config.name !== undefined && config.name !== draft.name) {
+    try {
+      await socketSetDraftInfo({
+        id: draft.id,
+        name: config.name,
+        preamble: preambleOverride ?? draft.preamble ?? '',
+      });
+    } catch (error) {
+      throw wrapDraftStageError(error, 'set_info', draft);
+    }
+  }
+  try {
+    await socketSetDraftTemplate(draft.id, template, parameters);
+  } catch (error) {
+    throw wrapDraftStageError(error, 'set_template', draft);
+  }
+  try {
+    return await socketSaveDraftConditions(draft.id);
+  } catch (error) {
+    throw wrapDraftStageError(error, 'save_conditions', draft);
+  }
+}
+
 /**
  * 通过 socket 将配置写入已有草案（名称变化时更新表头 → 应用模板 → 保存条件至 VALID）。
  * 若调用方传入 `options.preamble`（例如从 CONTD 表头读取到的未保存「合同注解」），
  * 改名时优先保留该值，避免覆盖玩家刚编辑尚未点击表头保存的内容。
+ *
+ * 同一标签页内按 `draft.id` 串行执行模板写入与保存；因实采协议未提供版本字段或原子保存
+ * 指令，跨标签页 / 跨会话并发编辑同一草案时仍可能互相覆盖。
+ * 若在改名、模板应用或保存阶段失败，会抛出带 `stage` / `outcome` / `naturalId` 的
+ * `ContractDraftError`，供调用方区分拒绝、未发出与超时结果未知。
  */
 export async function applyDraftConfigBySocket(
-  draft: Pick<PrunApi.ContractDraft, 'id' | 'name' | 'preamble'>,
+  draft: Pick<PrunApi.ContractDraft, 'id' | 'naturalId' | 'name' | 'preamble'>,
   config: DraftConfig,
   options?: { preamble?: string },
 ): Promise<PrunApi.ContractDraft> {
   const { template, parameters } = await buildDraftTemplatePayload(config);
-  if (config.name !== undefined && config.name !== draft.name) {
-    await socketSetDraftInfo({
-      id: draft.id,
-      name: config.name,
-      preamble: options?.preamble ?? draft.preamble ?? '',
-    });
-  }
-  await socketSetDraftTemplate(draft.id, template, parameters);
-  return await socketSaveDraftConditions(draft.id);
+  return await runWithDraftLock(draft.id, () =>
+    writeDraftSteps(draft, config, template, parameters, options?.preamble),
+  );
 }
 
-/** 通过 socket 新建草案并写入完整配置（先解析参数再建单，失败不留空草案）。 */
+/**
+ * 通过 socket 新建草案并写入完整配置。
+ * 参数解析与物料/地点校验发生在建单之前，校验失败不会创建空草案；
+ * 建单成功（`socketCreateDraft` 返回）后若改名、模板应用或保存失败（实采协议无删除草案指令），
+ * 已建草案会保留在服务端，本函数抛出带 `stage` / `outcome` / `draftId` / `naturalId` 的
+ * `ContractDraftError`，避免调用方盲目重复建单。
+ */
 export async function createAndFillDraftBySocket(
   config: DraftConfig,
 ): Promise<PrunApi.ContractDraft> {
   const { template, parameters } = await buildDraftTemplatePayload(config);
   const created = await socketCreateDraft();
-  if (config.name !== undefined && config.name !== created.name) {
-    await socketSetDraftInfo({
-      id: created.id,
-      name: config.name,
-      preamble: created.preamble ?? '',
-    });
-  }
-  await socketSetDraftTemplate(created.id, template, parameters);
-  return await socketSaveDraftConditions(created.id);
+  return await runWithDraftLock(created.id, () =>
+    writeDraftSteps(created, config, template, parameters),
+  );
 }

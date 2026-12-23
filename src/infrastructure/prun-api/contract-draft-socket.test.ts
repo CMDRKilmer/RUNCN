@@ -151,6 +151,7 @@ vi.mock('@src/infrastructure/prun-api/data/planets', () => ({
 import {
   applyDraftConfigBySocket,
   clearContractAddressCache,
+  ContractDraftError,
   createAndFillDraftBySocket,
   parseAndValidateDraftConfig,
   resolveContractAddress,
@@ -552,6 +553,154 @@ describe('contract-draft-socket', () => {
         ),
       ).rejects.toThrow('解析为同一地点');
       expect(sendServerMessageMock).not.toHaveBeenCalled();
+
+      await expect(
+        createAndFillDraftBySocket(
+          validateDraftConfig({
+            template: 'SHIP',
+            currency: 'ICA',
+            origin: 'HRT',
+            destination: HRT_ENCODED.toUpperCase(),
+            price: 100,
+            items: [{ commodity: 'RAT', amount: 1 }],
+          }),
+        ),
+      ).rejects.toThrow('解析为同一地点');
+      expect(sendServerMessageMock).not.toHaveBeenCalled();
+    });
+
+    it('reports stage, outcome, and draftId/naturalId when post-create steps fail', async () => {
+      let draftSnapshot = makeDraft({ id: 'draft-fail-1', naturalId: 'CD-FAIL-0001' });
+      sendServerMessageMock.mockImplementation(
+        (msg: { messageType: string; payload: Record<string, unknown> }) => {
+          const actionId = msg.payload.actionId as string;
+          if (msg.messageType === 'CONTRACT_DRAFTS_CREATE_DRAFT') {
+            queueMicrotask(() => {
+              dispatchActionAck({
+                actionId,
+                status: 0,
+                message: { messageType: 'CONTRACT_DRAFTS_DRAFT', payload: draftSnapshot },
+              });
+              dispatchForce({ type: 'CONTRACT_DRAFTS_DRAFT', data: draftSnapshot, actionId });
+            });
+            return true;
+          }
+          if (msg.messageType === 'CONTRACT_DRAFT_SET_DRAFT_TEMPLATE') {
+            draftSnapshot = { ...draftSnapshot, status: 'IN_PROGRESS' };
+            queueMicrotask(() => {
+              dispatchActionAck({
+                actionId,
+                status: 0,
+                message: { messageType: 'CONTRACT_DRAFTS_DRAFT', payload: draftSnapshot },
+              });
+              dispatchForce({ type: 'CONTRACT_DRAFTS_DRAFT', data: draftSnapshot, actionId });
+            });
+            return true;
+          }
+          if (msg.messageType === 'CONTRACT_DRAFT_SAVE_CONDITIONS') {
+            queueMicrotask(() => {
+              dispatchActionAck({
+                actionId,
+                status: 2,
+                message: { messageType: 'ERROR', payload: { message: 'Invalid conditions' } },
+              });
+            });
+            return true;
+          }
+          return false;
+        },
+      );
+
+      let caught: unknown;
+      try {
+        await createAndFillDraftBySocket(
+          validateDraftConfig({
+            template: 'BUY',
+            currency: 'ICA',
+            location: 'HRT',
+            items: [{ commodity: 'RAT', amount: 1, price: 10 }],
+          }),
+        );
+      } catch (err) {
+        caught = err;
+      }
+
+      expect(caught).toBeInstanceOf(ContractDraftError);
+      const draftErr = caught as ContractDraftError;
+      expect(draftErr.stage).toBe('save_conditions');
+      expect(draftErr.outcome).toBe('rejected');
+      expect(draftErr.draftId).toBe('draft-fail-1');
+      expect(draftErr.naturalId).toBe('CD-FAIL-0001');
+      expect(draftErr.message).toContain('CD-FAIL-0001');
+      expect(draftErr.message).toContain('保存条件');
+    });
+
+    it('serializes same-draft template apply and save calls within the same tab', async () => {
+      const events: string[] = [];
+      let releaseFirstTemplate: (() => void) | undefined;
+      let markFirstTemplateSent!: () => void;
+      const firstTemplateSent = new Promise<void>(resolve => {
+        markFirstTemplateSent = resolve;
+      });
+      let templateCalls = 0;
+
+      sendServerMessageMock.mockImplementation(
+        (msg: { messageType: string; payload: Record<string, unknown> }) => {
+          const actionId = msg.payload.actionId as string;
+          const finish = (draft: PrunApi.ContractDraft) => {
+            dispatchActionAck({
+              actionId,
+              status: 0,
+              message: { messageType: 'CONTRACT_DRAFTS_DRAFT', payload: draft },
+            });
+            dispatchForce({ type: 'CONTRACT_DRAFTS_DRAFT', data: draft, actionId });
+          };
+          if (msg.messageType === 'CONTRACT_DRAFT_SET_DRAFT_TEMPLATE') {
+            const callNo = ++templateCalls;
+            events.push(`set_template_${callNo}`);
+            if (callNo === 1) {
+              releaseFirstTemplate = () =>
+                finish(
+                  makeDraft({ id: 'shared-1', naturalId: 'CD-SHAR-0001', status: 'IN_PROGRESS' }),
+                );
+              markFirstTemplateSent();
+              return true;
+            }
+            queueMicrotask(() =>
+              finish(
+                makeDraft({ id: 'shared-1', naturalId: 'CD-SHAR-0001', status: 'IN_PROGRESS' }),
+              ),
+            );
+            return true;
+          }
+          if (msg.messageType === 'CONTRACT_DRAFT_SAVE_CONDITIONS') {
+            const callNo = templateCalls;
+            events.push(`save_${callNo}`);
+            queueMicrotask(() =>
+              finish(makeDraft({ id: 'shared-1', naturalId: 'CD-SHAR-0001', status: 'VALID' })),
+            );
+            return true;
+          }
+          return false;
+        },
+      );
+
+      const draft = makeDraft({ id: 'shared-1', naturalId: 'CD-SHAR-0001' });
+      const cfg = validateDraftConfig({
+        template: 'BUY',
+        currency: 'ICA',
+        location: 'HRT',
+        items: [{ commodity: 'RAT', amount: 1, price: 10 }],
+      });
+
+      const first = applyDraftConfigBySocket(draft, cfg);
+      const second = applyDraftConfigBySocket(draft, cfg);
+      await firstTemplateSent;
+      await Promise.resolve();
+      expect(events).toEqual(['set_template_1']);
+      releaseFirstTemplate?.();
+      await Promise.all([first, second]);
+      expect(events).toEqual(['set_template_1', 'save_1', 'set_template_2', 'save_2']);
     });
   });
 
