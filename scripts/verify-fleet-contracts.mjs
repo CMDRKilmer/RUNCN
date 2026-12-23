@@ -51,6 +51,7 @@ const {
   mergeRouteRecord,
   recordsToRemoveAfterDelete,
   routeProgressText,
+  routeReturnArrowState,
   routeStopStates,
   withoutRouteDefinition,
 } = await import('../src/features/XIT/FLEET/native-route-game.ts');
@@ -1632,6 +1633,57 @@ await check('native RT progress: a compact loop returns to its first waypoint', 
   arrive();
   assert.deepEqual(routeStopStates(record, docked('A')), ['arrived', 'pending']);
   assert.equal(routeProgressText(record, docked('A')), '1/2');
+});
+
+await check('native RT return arrow: compact 2-stop loop colors only transit/arrived at origin', () => {
+  const { record, docked, flying, arrive } = nativeRouteProgressCase();
+  record.naturalId = 'RT-LOOP-2';
+  record.repeats = true;
+  record.waypoints.pop();
+
+  arrive();
+  assert.equal(routeReturnArrowState(routeStopStates(record, docked('A'))), 'arrived');
+  assert.equal(routeReturnArrowState(routeStopStates(record, flying('A', 'B'))), 'pending');
+  arrive();
+  assert.equal(routeReturnArrowState(routeStopStates(record, docked('B'))), 'pending');
+  assert.equal(routeReturnArrowState(routeStopStates(record, flying('B', 'A'))), 'transit');
+  arrive();
+  assert.equal(routeReturnArrowState(routeStopStates(record, docked('A'))), 'arrived');
+  assert.equal(routeReturnArrowState([]), 'pending');
+  assert.equal(routeReturnArrowState(['pending', 'pending']), 'pending');
+});
+
+await check('native RT return arrow: compact 3-stop loop stays pending throughout outbound legs', () => {
+  const { record, docked, flying, arrive } = nativeRouteProgressCase();
+  record.naturalId = 'RT-LOOP-3';
+  record.repeats = true;
+  record.waypoints[2].location = 'C';
+
+  arrive();
+  assert.equal(routeReturnArrowState(routeStopStates(record, docked('A'))), 'arrived');
+  assert.equal(routeReturnArrowState(routeStopStates(record, flying('A', 'B'))), 'pending');
+  arrive();
+  assert.equal(routeReturnArrowState(routeStopStates(record, docked('B'))), 'pending');
+  assert.equal(routeReturnArrowState(routeStopStates(record, flying('B', 'C'))), 'pending');
+  arrive();
+  assert.equal(routeReturnArrowState(routeStopStates(record, docked('C'))), 'pending');
+  assert.equal(routeReturnArrowState(routeStopStates(record, flying('C', 'A'))), 'transit');
+  arrive();
+  assert.equal(routeReturnArrowState(routeStopStates(record, docked('A'))), 'arrived');
+});
+
+await check('native RT return arrow: non-loop A→B→A uses final leg state directly', () => {
+  const { record, docked, flying, arrive } = nativeRouteProgressCase();
+  record.naturalId = 'RT-NONLOOP-3';
+
+  arrive();
+  assert.equal(routeStopStates(record, docked('A'))[2], 'pending');
+  assert.equal(routeStopStates(record, flying('A', 'B'))[2], 'pending');
+  arrive();
+  assert.equal(routeStopStates(record, docked('B'))[2], 'pending');
+  assert.equal(routeStopStates(record, flying('B', 'A'))[2], 'transit');
+  arrive();
+  assert.equal(routeStopStates(record, docked('A'))[2], 'arrived');
 });
 
 // ---- 「运行中」列表：所有创建过的航线都要出现 ----

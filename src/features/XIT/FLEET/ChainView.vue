@@ -61,6 +61,7 @@ import {
   matchRunningRoutes,
   recordsToRemoveAfterDelete,
   routeProgressText,
+  routeReturnArrowState,
   routeStopStates,
   withoutRouteDefinition,
   type RouteStopState,
@@ -2719,7 +2720,21 @@ function flightTotalText(shipId: string): string {
                 <div :class="$style.routeMetaRow">
                   <div :class="$style.route">
                     <template v-for="(stop, index) in item.entry.record.waypoints" :key="index">
-                      <span v-if="index > 0" :class="$style.routeArrow">→</span>
+                      <span
+                        v-if="index > 0"
+                        :class="[
+                          $style.routeArrow,
+                          !isRouteExpanded(nativeRouteCardKey(item.entry))
+                            ? $style[
+                                markClassKey(
+                                  routeStopStates(item.entry.record, item.entry.ship)[index] ??
+                                    'pending',
+                                )
+                              ]
+                            : undefined,
+                        ]"
+                        >→</span
+                      >
                       <span
                         :class="[
                           isNativeRouteEnd(item.entry, index)
@@ -2732,7 +2747,22 @@ function flightTotalText(shipId: string): string {
                         >{{ stop.location }}</span
                       >
                     </template>
-                    <span v-if="hasNativeReturnLeg(item.entry)" :class="$style.routeArrow">↺</span>
+                    <span
+                      v-if="hasNativeReturnLeg(item.entry)"
+                      :class="[
+                        $style.routeArrow,
+                        !isRouteExpanded(nativeRouteCardKey(item.entry))
+                          ? $style[
+                              markClassKey(
+                                routeReturnArrowState(
+                                  routeStopStates(item.entry.record, item.entry.ship),
+                                ),
+                              )
+                            ]
+                          : undefined,
+                      ]"
+                      >↺</span
+                    >
                   </div>
                   <div v-if="item.entry.isLoop" :class="$style.loopInfo">
                     · 周期 {{ item.entry.cycleText || '—' }} · 满载
@@ -3734,6 +3764,7 @@ function flightTotalText(shipId: string): string {
   text-align: center;
 }
 
+/* 须声明在 .routeArrow 之后，供折叠态航线箭头复用阶段色覆盖默认灰。 */
 .markDone {
   color: var(--rp-color-green, rgb(171, 198, 128));
 }
