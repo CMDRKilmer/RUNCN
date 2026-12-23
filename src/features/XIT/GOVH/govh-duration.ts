@@ -31,3 +31,25 @@ export function parseDurationText(text: string): number | undefined {
   }
   return matched ? totalHours / 24 : undefined;
 }
+
+interface CountdownNodeLike {
+  textContent: string | null;
+}
+
+interface CountdownCellLike {
+  querySelector(selector: string): CountdownNodeLike | null;
+}
+
+// 从「下一次消耗」单元格读取倒计时：只读 consumptionInner 子节点，避免把
+// 进度「50/50」与倒计时拼成「50/501天…」；同时去掉括号后的周期说明。
+export function parseCountdownFromCell(
+  cell: CountdownCellLike | undefined,
+  findSemanticInner?: () => CountdownNodeLike | null | undefined,
+): number | undefined {
+  const inner = findSemanticInner?.() ?? cell?.querySelector('[class*="consumptionInner"]');
+  if (!inner) {
+    return undefined;
+  }
+  const countdown = (inner.textContent ?? '').split(/[（(]/)[0] ?? '';
+  return parseDurationText(countdown);
+}

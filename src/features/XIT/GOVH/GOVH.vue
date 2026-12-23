@@ -672,6 +672,9 @@ interface MaterialRow {
 }
 
 function formatMaintenance(days: number): string {
+  if (!Number.isFinite(days)) {
+    return '—';
+  }
   const totalHours = Math.max(0, Math.floor(days * 24));
   return `${Math.floor(totalHours / 24)}d ${totalHours % 24}h`;
 }
@@ -1242,7 +1245,11 @@ onUnmounted(() => {
                       <th>需求</th>
                       <th title="需求量" :class="$style.numCol">需要</th>
                       <th title="现状满足度" :class="$style.numCol">现状</th>
-                      <th title="按所选维生假设的补足后预测满足度" :class="$style.numCol">预览</th>
+                      <th
+                        title="按所选维生假设的预测满足度；仅计入已勾选物料，不计未勾选库存"
+                        :class="$style.numCol"
+                        >预览</th
+                      >
                       <th title="提供量" :class="$style.numCol">提供</th>
                     </tr>
                   </thead>
@@ -1369,7 +1376,7 @@ onUnmounted(() => {
               {{ fillScopeNote }}
             </div>
             <div :class="$style.planNote" data-govh-plan-note>
-              推荐：按长期日维护成本（不看库存）的逐需求贪心近似，非严格全局最优。
+              推荐：按长期日维护成本（不看库存）的逐需求贪心近似，非严格全局最优；预览仅计入已勾选物料（不含未勾选库存）。
             </div>
             <div :class="$style.planNote" data-govh-plan-note>
               填充：点建筑下「填充此建筑」打开该建筑 POPID 原生窗口
@@ -2055,7 +2062,7 @@ onUnmounted(() => {
   font-weight: 600;
 }
 .maintenanceLow .maintenanceText {
-  color: var(--rp-skin-warning, #b45309) !important;
+  color: var(--rp-cc-status-warning-text, #facc15) !important;
 }
 .checkbox {
   cursor: pointer;

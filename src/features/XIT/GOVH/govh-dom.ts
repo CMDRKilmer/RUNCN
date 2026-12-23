@@ -33,7 +33,7 @@ import {
   type WorkforceLevel,
 } from './govh-model';
 import { parseReportAge, reportCacheRemainingMs, type ReportAge } from './govh-report-age';
-import { parseDurationText, parseIntervalText } from './govh-duration';
+import { parseCountdownFromCell, parseIntervalText } from './govh-duration';
 
 // 中英双语表头标签：游戏语言可能是中文或英文，表头文本用任一命中即可。
 const LEVEL_HEADERS: Record<WorkforceLevel, string[]> = {
@@ -879,17 +879,11 @@ function parseIntervalDays(cell: Element | undefined): number | undefined {
 // 从「下一次消耗」单元格取倒计时：中文「1天 10小时内」、英文「1 day 10 hours」。
 // 只取括号前的倒计时文本，不能把后面的「每5天」当成本轮剩余时间。
 function parseRemainingDays(cell: Element | undefined): number | undefined {
-  // 只读倒计时子节点；直接读整个单元格会把「50/50」和「1天10小时内」
-  // 拼成「50/501天…」，误解析成 501 天。找不到该子节点就不猜。
-  const inner =
-    (cell && C.Contribution?.consumptionInner
+  return parseCountdownFromCell(cell, () =>
+    cell && C.Contribution?.consumptionInner
       ? _$(cell, C.Contribution.consumptionInner)
-      : undefined) ?? cell?.querySelector('[class*="consumptionInner"]');
-  if (!inner) {
-    return undefined;
-  }
-  const countdown = (inner.textContent ?? '').split(/[（(]/)[0] ?? '';
-  return parseDurationText(countdown);
+      : undefined,
+  );
 }
 
 // 物料 ticker：优先语义类，回退到原生 ColoredIcon 类与首格文本（如 "DW315" → "DW"）。

@@ -906,6 +906,153 @@ check('维持列：倒计时未知时仍保留低库存警示', () => {
   assert.equal(option.maintenanceLow, true);
 });
 
+check('维持列：nextCapacity=0 时回退容量表 next（both 与 next 档均生效）', () => {
+  const base = baseInput();
+  const both = solve({
+    ...base,
+    selected: new Set(),
+    fillScope: 'both',
+    facilityStocks: {
+      SST: {
+        DW: {
+          nextConsumption: 0,
+          reserve: 50,
+          nextCapacity: 0,
+          reserveCapacity: 600,
+          nextIntervalDays: 5,
+          nextTickDays: 1,
+        },
+      },
+    },
+  }).options.find(o => o.key === 'SST.DW');
+  // SST.DW Lv2 容量表 next=100；both 档下实测储备 600 使 measuredCapacity>0，仍须补齐维护口径。
+  assert.equal(both.grossFillAmount, 600);
+  assert.ok(Math.abs(both.maintenanceDays - 3.5) < 1e-9);
+  assert.equal(both.maintenanceLow, true);
+
+  const next = solve({
+    ...base,
+    selected: new Set(),
+    fillScope: 'next',
+    facilityStocks: {
+      SST: {
+        DW: {
+          nextConsumption: 0,
+          reserve: 50,
+          nextCapacity: 0,
+          reserveCapacity: 600,
+          nextIntervalDays: 5,
+          nextTickDays: 1,
+        },
+      },
+    },
+  }).options.find(o => o.key === 'SST.DW');
+  assert.equal(next.grossFillAmount, 100);
+  assert.ok(Math.abs(next.maintenanceDays - 3.5) < 1e-9);
+  assert.equal(next.maintenanceLow, true);
+});
+
+check('EMC 固定日耗回退：runLevel=0 且储备容量为 0 时返回 undefined（不按总容量当每级）', () => {
+  const base = baseInput();
+  const option = solve({
+    ...base,
+    levels: { ...base.levels, EMC: 2 },
+    effectiveLevels: { ...base.levels, EMC: 0 },
+    selected: new Set(),
+    facilityStocks: {
+      EMC: {
+        PK: {
+          nextConsumption: 0,
+          reserve: 0,
+          nextCapacity: 200,
+          reserveCapacity: 0,
+          nextIntervalDays: 5,
+          nextTickDays: 1,
+        },
+      },
+    },
+  }).options.find(o => o.key === 'EMC.PK');
+  assert.equal(option.qtyPerDayPerLevel, undefined);
+  assert.equal(option.efficiency, -1);
+});
+
+check('维持与日耗：非法 nextIntervalDays 与 nextTickDays 不污染结果', () => {
+  const base = baseInput();
+  for (const badInterval of [0, -1, Number.NaN, Number.POSITIVE_INFINITY]) {
+    const option = solve({
+      ...base,
+      levels: { ...base.levels, EMC: 1 },
+      selected: new Set(),
+      facilityStocks: {
+        EMC: {
+          PK: {
+            nextConsumption: 0,
+            reserve: 50,
+            nextCapacity: 100,
+            reserveCapacity: 0,
+            nextIntervalDays: badInterval,
+            nextTickDays: 1,
+          },
+        },
+      },
+    }).options.find(o => o.key === 'EMC.PK');
+    assert.equal(option.maintenanceDays, undefined, `interval=${badInterval}`);
+    assert.equal(option.qtyPerDayPerLevel, undefined, `interval=${badInterval}`);
+    assert.equal(option.efficiency, -1, `interval=${badInterval}`);
+  }
+
+  for (const badTick of [-1, Number.NaN, Number.POSITIVE_INFINITY]) {
+    const option = solve({
+      ...base,
+      selected: new Set(),
+      facilityStocks: {
+        SST: {
+          DW: {
+            nextConsumption: 0,
+            reserve: 50,
+            nextCapacity: 100,
+            reserveCapacity: 600,
+            nextIntervalDays: 5,
+            nextTickDays: badTick,
+          },
+        },
+      },
+    }).options.find(o => o.key === 'SST.DW');
+    assert.equal(option.maintenanceDays, undefined, `tick=${badTick}`);
+    assert.equal(option.maintenanceLow, true, `tick=${badTick}`);
+  }
+});
+
+check('性价比一致性：price=0 且 qtyPerDayPerLevel=undefined 时 Phase1 不高于有报价项', () => {
+  const base = baseInput();
+  const r = solve({
+    ...base,
+    population: { ...zeroPop(), PIONEER: 1000 },
+    baseCount: 3,
+    levels: { EMC: 1, SST: 1 },
+    prices: { ...base.prices, PK: 0, DW: 100, OFF: 100, SUN: 100 },
+    ignoreStock: true,
+    facilityStocks: {
+      EMC: {
+        PK: {
+          nextConsumption: 0,
+          reserve: 0,
+          nextCapacity: 200,
+          reserveCapacity: 0,
+        },
+      },
+    },
+  });
+  const emcPk = r.options.find(o => o.key === 'EMC.PK');
+  assert.equal(emcPk.capacityKnown, true);
+  assert.equal(emcPk.qtyPerDayPerLevel, undefined);
+  assert.equal(emcPk.efficiency, -1);
+  // SAFETY 缺口仅 100（HEALTH 已由 3 座基地覆盖）：若 needEfficiency 误返回 Infinity，
+  // Phase1 会优先选中 EMC.PK（200 >= 100）且 Phase2 无法剔除；修复后应优先选 SST.SUN。
+  assert.ok(!r.selected.has('EMC.PK'), 'EMC.PK 不应排在有报价有效项之前');
+  assert.ok(r.selected.has('SST.SUN'), `应优先选中 SST.SUN，实际 ${[...r.selected]}`);
+});
+
 check('ignoreStock：推荐与最终预览都不把未选库存当作免费提供量', () => {
   const base = baseInput();
   const noStock = solve({ ...base, ignoreStock: true });

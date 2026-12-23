@@ -619,27 +619,35 @@ function buildOptions(input: GovhInput): SupplyOption[] {
       const stockReserve = safeStock(stock?.reserve);
       const cycleDays = stock?.nextIntervalDays;
       const nextTickDays = stock?.nextTickDays;
-      const stockOnHand = stockNextConsumption + stockReserve;
-      const maintenanceDays =
-        cycleDays !== undefined && nextTickDays !== undefined && stockNextCapacity > 0
-          ? nextTickDays + (stockReserve / stockNextCapacity) * cycleDays
+      const validCycleDays =
+        cycleDays !== undefined && Number.isFinite(cycleDays) && cycleDays > 0
+          ? cycleDays
           : undefined;
-      const maintenanceLow = stockNextCapacity > 0 && stockOnHand < stockNextCapacity;
+      const validNextTickDays =
+        nextTickDays !== undefined && Number.isFinite(nextTickDays) && nextTickDays >= 0
+          ? nextTickDays
+          : undefined;
+      const stockOnHand = stockNextConsumption + stockReserve;
       // 补满范围：next 档只补「下一次消耗」（即时仓），both 档两格都补。
       // 存量抵扣也按同一范围取，避免 next 档把储备仓里的料算进抵扣。
       const fillScope = input.fillScope ?? 'both';
       const measuredCapacity =
         fillScope === 'next' ? stockNextCapacity : stockNextCapacity + stockReserveCapacity;
+      const reserveLevel = input.builtLevels?.[building.ticker] ?? builtLevel;
+      const runLevel = input.effectiveLevels?.[building.ticker] ?? builtLevel;
       // 实测优先（POPID 两格 progress.max），缺失时用容量表按等级推算。
+      // 即时仓实测缺失时也查表补齐维护口径（即便 both 档储备容量 > 0）。
       const tableCapacity =
-        measuredCapacity > 0
+        measuredCapacity > 0 && stockNextCapacity > 0
           ? undefined
-          : facilityCapacity(
-              building.ticker,
-              ticker,
-              input.builtLevels?.[building.ticker] ?? builtLevel,
-              input.effectiveLevels?.[building.ticker] ?? builtLevel,
-            );
+          : facilityCapacity(building.ticker, ticker, reserveLevel, runLevel);
+      const effectiveNextCapacity =
+        stockNextCapacity > 0 ? stockNextCapacity : (tableCapacity?.next ?? 0);
+      const maintenanceDays =
+        validCycleDays !== undefined && validNextTickDays !== undefined && effectiveNextCapacity > 0
+          ? validNextTickDays + (stockReserve / effectiveNextCapacity) * validCycleDays
+          : undefined;
+      const maintenanceLow = effectiveNextCapacity > 0 && stockOnHand < effectiveNextCapacity;
       const capacity =
         measuredCapacity > 0
           ? measuredCapacity
@@ -660,19 +668,15 @@ function buildOptions(input: GovhInput): SupplyOption[] {
       const netFillCost = price !== undefined ? netFillAmount * price : 0;
       // 固定日耗（每级）优先取固化容量表的 30 天储备量；表外建筑回退到
       // POPID 实测容量 / 周期。库存、待补量不参与，长期口径可跨库存比较。
-      const runLevel = input.effectiveLevels?.[building.ticker] ?? builtLevel;
-      const reserveLevel = input.builtLevels?.[building.ticker] ?? builtLevel;
       const tableReserve = FACILITY_CAPACITY[building.ticker]?.[ticker]?.reserve;
       const qtyPerDayPerLevel =
         tableReserve !== undefined
           ? tableReserve / 30
           : stockReserveCapacity > 0 && reserveLevel > 0
             ? stockReserveCapacity / reserveLevel / 30
-            : stockNextCapacity > 0 && cycleDays !== undefined && runLevel > 0
-              ? stockNextCapacity / runLevel / cycleDays
-              : stockNextCapacity > 0 && cycleDays !== undefined
-                ? stockNextCapacity / cycleDays
-                : undefined;
+            : stockNextCapacity > 0 && validCycleDays !== undefined && runLevel > 0
+              ? stockNextCapacity / runLevel / validCycleDays
+              : undefined;
       const dailyCostPerLevel =
         price !== undefined && qtyPerDayPerLevel !== undefined
           ? price * qtyPerDayPerLevel
@@ -807,7 +811,11 @@ function allTargetsMet(
 // 当前需求维度上的固定「每 credit 日贡献」。Phase1 按当前短板需求排序；
 // 只使用固定日耗与价格，不使用待补量/库存。
 function needEfficiency(option: SupplyOption, need: InfraNeed): number {
-  if (option.price === undefined) {
+  if (
+    option.price === undefined ||
+    !option.capacityKnown ||
+    option.qtyPerDayPerLevel === undefined
+  ) {
     return -1;
   }
   const contrib = option.contribPerLevel[need] ?? 0;
