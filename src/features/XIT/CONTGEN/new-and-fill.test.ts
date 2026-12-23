@@ -241,6 +241,11 @@ describe('XIT/CONTGEN/new-and-fill', () => {
     }
   });
 
+  it('rejects invalid JSON before creating an empty draft for the embedded generator', async () => {
+    await expect(newContractDraftToGenerator('{bad-json')).rejects.toThrow();
+    expect(socketCreateDraftMock).not.toHaveBeenCalled();
+  });
+
   it('drops malformed non-object entries without throwing', () => {
     tileStateStore.set('contgen-import-embed', { entries: null });
     expect(consumeContgenEmbedImport('CD-BAD1-0001')).toBeUndefined();

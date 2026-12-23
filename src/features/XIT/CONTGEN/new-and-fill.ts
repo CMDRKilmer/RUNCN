@@ -217,6 +217,8 @@ export async function newContractDraftAndFill(json: string): Promise<NewContract
  * INV 右键「发送到合同草案」走此路径。
  */
 export async function newContractDraftToGenerator(json: string): Promise<NewContractDraftResult> {
+  // 建单前校验 JSON 可解析，避免异常输入在服务端留下无用的空草案。
+  JSON.parse(json);
   const created = await socketCreateDraft();
   const workspace = getTileState<ContgenEmbedImportState>('contgen-import-embed');
   const now = Date.now();

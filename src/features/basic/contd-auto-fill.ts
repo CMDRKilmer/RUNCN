@@ -156,12 +156,12 @@ function buildPanel(tile: PrunTile) {
   inputWrap.appendChild(controls);
   row.appendChild(inputWrap);
 
-  function setStatus(text: string, isError = false) {
+  function setStatus(text: string, isError = false, keepVisible = false) {
     status.textContent = text;
     status.classList.toggle($style.error, isError);
     row.toggleAttribute(STATUS_ERROR, isError);
     if (row.hasAttribute(HIDDEN_BY_EMBED)) {
-      row.classList.toggle($style.hiddenLegacy, !isError);
+      row.classList.toggle($style.hiddenLegacy, !isError && !keepVisible);
     }
   }
 
@@ -172,7 +172,8 @@ function buildPanel(tile: PrunTile) {
       return;
     }
     button.setAttribute('disabled', '');
-    setStatus('Applying…');
+    // 错误重试期间保持面板可见，避免提交中整行突然闪隐；成功后 setStatus('Done') 再收起。
+    setStatus('Applying…', false, row.hasAttribute(STATUS_ERROR));
     try {
       await fillDraft(tile, raw);
       setStatus('Done');
