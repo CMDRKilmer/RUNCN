@@ -85,9 +85,7 @@ export function pruneExpiredEmbedImports(state: ContgenEmbedImportState, now = D
   }
   if (
     state.json !== undefined &&
-    (typeof state.json !== 'string' ||
-      state.json.length === 0 ||
-      (state.at !== undefined && !isFreshTimestamp(state.at, now)))
+    (typeof state.json !== 'string' || state.json.length === 0 || !isFreshTimestamp(state.at, now))
   ) {
     delete state.json;
     delete state.draftId;

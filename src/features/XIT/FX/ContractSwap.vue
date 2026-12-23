@@ -23,7 +23,7 @@ export type SwapOwner = {
    * 合同换汇窗口，它挂载时也要显示「进行中」）。用集合而不是单个回调，避免后
    * 挂载的实例把先前的回调顶掉，导致先那个实例永远停在 first/second。
    */
-  listeners: Set<(phase: SwapPhase, err: string | null) => void>;
+  listeners: Set<(phase: SwapPhase, err: string | null, warn: string | null) => void>;
 };
 
 /** 正在进行的换汇流程；null 表示空闲。实例销毁不释放，只由流程自己结束清除。 */
@@ -31,9 +31,14 @@ export const activeSwap = shallowRef<SwapOwner | null>(null);
 
 /** 广播到指定 owner 的关注者。
  *  收尾时锁可能已经清空，所以广播必须针对 owner 自己的集合，不能读 activeSwap。 */
-export function notifyOwner(owner: SwapOwner, phase: SwapPhase, err: string | null) {
+export function notifyOwner(
+  owner: SwapOwner,
+  phase: SwapPhase,
+  err: string | null,
+  warn: string | null = null,
+) {
   for (const listener of owner.listeners) {
-    listener(phase, err);
+    listener(phase, err, warn);
   }
 }
 </script>
@@ -119,11 +124,13 @@ function buildSwapJson(template: 'BUY' | 'SELL', currency: Currency): string {
 // Phase 与锁的类型定义在普通 <script> 里（真正的模块作用域），见文件顶部。
 const phase = ref<SwapPhase>('idle');
 const error = ref<string | null>(null);
+const warning = ref<string | null>(null);
 const isWorking = computed(() => phase.value === 'first' || phase.value === 'second');
 
-const setPhase = (next: SwapPhase, err: string | null = null) => {
+const setPhase = (next: SwapPhase, err: string | null = null, warn: string | null = null) => {
   phase.value = next;
   error.value = err;
+  warning.value = warn;
 };
 
 const canSubmit = computed(() => {
@@ -176,14 +183,15 @@ async function handleSwap() {
   }
   const owner: SwapOwner = { phase: 'first', listeners: new Set() };
   // 本实例可能已被销毁（切了页签），写它的 ref 无意义，但要确认它还在才写。
-  owner.listeners.add((next, err) => {
+  owner.listeners.add((next, err, warn) => {
     if (!disposed) {
-      setPhase(next, err);
+      setPhase(next, err, warn);
     }
   });
   activeSwap.value = owner;
   setPhase('first');
   error.value = null;
+  warning.value = null;
   try {
     await runSwap(owner);
   } catch (e) {
@@ -228,12 +236,12 @@ async function runSwap(owner: SwapOwner) {
     unopened.push(`CONTD ${sellResult.newNaturalId}`);
   }
 
-  // 两笔均已保存到服务端：若窗口未确认打开，保留提醒以便玩家手动打开对应 CONTD。
-  const warning =
+  // 两笔均已保存到服务端：若窗口未确认打开，走橙色警告而非红色报错，以便玩家区分已落库与创建失败。
+  const openWarning =
     unopened.length > 0
       ? `两笔草案已保存，但以下窗口未确认打开，请手动打开：${unopened.join('、')}`
       : null;
-  notifyOwner(owner, 'done', warning);
+  notifyOwner(owner, 'done', null, openWarning);
   if (activeSwap.value === owner) {
     activeSwap.value = null;
   }
@@ -259,7 +267,7 @@ function releaseSwap(owner: SwapOwner, err: string | null) {
 // 它只广播给还挂着的实例，不直接写已销毁实例的 ref。
 let disposed = false;
 /** 本实例挂在当前锁上的回调；卸载时要摘掉，避免集合里堆已销毁实例的回调。 */
-let swapListener: ((phase: SwapPhase, err: string | null) => void) | undefined;
+let swapListener: ((phase: SwapPhase, err: string | null, warn: string | null) => void) | undefined;
 
 onMounted(() => {
   disposed = false;
@@ -268,13 +276,13 @@ onMounted(() => {
   // 不会被后来的顶掉。
   const owner = activeSwap.value;
   if (owner !== null) {
-    swapListener = (next: SwapPhase, err: string | null) => {
+    swapListener = (next: SwapPhase, err: string | null, warn: string | null) => {
       if (!disposed) {
-        setPhase(next, err);
+        setPhase(next, err, warn);
       }
     };
     owner.listeners.add(swapListener);
-    setPhase(owner.phase, null);
+    setPhase(owner.phase, null, null);
   }
 });
 
@@ -311,6 +319,9 @@ onUnmounted(() => {
 
       <div v-if="validationMessages.length > 0" :class="$style.errors">
         <div v-for="msg in validationMessages" :key="msg">⚠ {{ msg }}</div>
+      </div>
+      <div v-else-if="warning" :class="$style.warning">
+        <div>⚠ {{ warning }}</div>
       </div>
       <div v-else-if="error" :class="$style.errors">
         <div>⚠ {{ error }}</div>
@@ -374,5 +385,14 @@ onUnmounted(() => {
   border-radius: 2px;
   font-size: 11px;
   color: rgb(229, 115, 115);
+}
+
+.warning {
+  padding: 6px 8px;
+  background: rgba(240, 173, 78, 0.12);
+  border: 1px solid rgba(240, 173, 78, 0.45);
+  border-radius: 2px;
+  font-size: 11px;
+  color: var(--rp-cc-status-warning-text, var(--rp-color-orange, #f0ad4e));
 }
 </style>

@@ -462,22 +462,34 @@ function queryNomenclatureAddresses(
     pendingAddressesByAction.set(actionId, req);
     pendingAddressesByQuery.set(queryId, { actionId, req });
 
-    const sent = sendServerMessage({
-      to: 'nomenclature-registry',
-      messageType: 'NOMENCLATURE_QUERY_ADDRESSES',
-      payload: {
-        queryId,
-        query,
-        types: ['PLANET', 'SATELLITE', 'STATION'],
-        actionId,
-      },
-      contextId,
-    });
+    let sent = false;
+    let sendError: unknown;
+    try {
+      sent = sendServerMessage({
+        to: 'nomenclature-registry',
+        messageType: 'NOMENCLATURE_QUERY_ADDRESSES',
+        payload: {
+          queryId,
+          query,
+          types: ['PLANET', 'SATELLITE', 'STATION'],
+          actionId,
+        },
+        contextId,
+      });
+    } catch (error) {
+      sendError = error;
+    }
     if (!sent) {
       clearTimeout(timer);
       pendingAddressesByAction.delete(actionId);
       pendingAddressesByQuery.delete(queryId);
-      reject(new Error('游戏 socket 未就绪，请刷新页面后重试'));
+      reject(
+        sendError !== undefined
+          ? new Error(
+              `查询地点「${query}」失败：${sendError instanceof Error ? sendError.message : String(sendError)}`,
+            )
+          : new Error('游戏 socket 未就绪，请刷新页面后重试'),
+      );
     }
   });
 }

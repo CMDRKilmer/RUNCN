@@ -312,8 +312,15 @@ describe('XIT/CONTGEN/new-and-fill', () => {
 
     // 目标草案不匹配时不消费
     expect(consumeContgenEmbedImport('CD-OTHER-0002', t0 + 1000)).toBeUndefined();
-    // 过期时丢弃并清理
+    // 过期或缺少时间戳时丢弃并清理
     expect(consumeContgenEmbedImport('CD-LEG1-0001', t0 + EMBED_IMPORT_TTL_MS)).toBeUndefined();
+    expect(tileStateStore.get('contgen-import-embed')).toEqual({});
+
+    tileStateStore.set('contgen-import-embed', {
+      json: legacyJson,
+      draftId: 'CD-LEG1-0001',
+    });
+    expect(consumeContgenEmbedImport('CD-LEG1-0001', t0 + 1000)).toBeUndefined();
     expect(tileStateStore.get('contgen-import-embed')).toEqual({});
 
     // 未过期且匹配时消费并清理

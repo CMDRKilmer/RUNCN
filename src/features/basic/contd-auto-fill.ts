@@ -15,6 +15,10 @@ const MARKER = 'data-rprun-auto-fill';
 // 嵌入版 CONTGEN 容器（advanced/contd-embed-contgen 挂载时）的标记。旧「JSON 配置」
 // 面板只在生成器确实在场时才隐藏，确保 BASIC 模式或关闭嵌入功能时仍保留手动入口。
 const EMBED_MARKER = '[data-rp-contd-embed-contgen]';
+// 标记面板因嵌入生成器在场而隐藏，以及当前行是否显示错误提示：
+// hideLegacyPanel 若晚于报错触发，不能吞掉失败原因；错误清除后再自动收起。
+const HIDDEN_BY_EMBED = 'data-rprun-legacy-hidden';
+const STATUS_ERROR = 'data-rprun-status-error';
 
 let nextPanelInputId = 0;
 
@@ -89,6 +93,10 @@ export async function fillDraft(tile: PrunTile, json: string): Promise<void> {
  */
 export function hideLegacyPanel(root: ParentNode): void {
   for (const row of root.querySelectorAll<HTMLElement>(`[${MARKER}]`)) {
+    row.setAttribute(HIDDEN_BY_EMBED, 'true');
+    if (row.hasAttribute(STATUS_ERROR)) {
+      continue;
+    }
     row.classList.add($style.hiddenLegacy);
   }
 }
@@ -105,6 +113,9 @@ function buildPanel(tile: PrunTile) {
     .filter(Boolean)
     .join(' ');
   row.setAttribute(MARKER, 'true');
+  if (hasEmbeddedGenerator) {
+    row.setAttribute(HIDDEN_BY_EMBED, 'true');
+  }
 
   const inputId = `rprun-contd-json-${nextPanelInputId++}`;
   const label = document.createElement('label');
@@ -148,6 +159,10 @@ function buildPanel(tile: PrunTile) {
   function setStatus(text: string, isError = false) {
     status.textContent = text;
     status.classList.toggle($style.error, isError);
+    row.toggleAttribute(STATUS_ERROR, isError);
+    if (row.hasAttribute(HIDDEN_BY_EMBED)) {
+      row.classList.toggle($style.hiddenLegacy, !isError);
+    }
   }
 
   button.addEventListener('click', async () => {

@@ -859,6 +859,10 @@ describe('contract-draft-socket', () => {
         stage: 'create',
         outcome: 'not_sent',
       });
+
+      await expect(resolveContractAddress('ZZ-999z')).rejects.toThrow(
+        '查询地点「ZZ-999z」失败：socket closed',
+      );
     });
   });
 });
