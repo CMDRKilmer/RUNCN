@@ -17,7 +17,33 @@ import {
   type FlightRequest,
   type FormulaFlight,
   type FormulaFlightPrecomputed,
+  type FormulaSegment,
 } from '@src/infrastructure/fio/flight-formula';
+
+export function clampReactorUsage(
+  current: number | undefined,
+  minReactorUsage: number | undefined,
+): number | undefined {
+  if (minReactorUsage === undefined || !Number.isFinite(minReactorUsage)) {
+    return current;
+  }
+  if (current === undefined || !Number.isFinite(current)) {
+    return Math.min(1, Math.max(0.5, minReactorUsage));
+  }
+  return Math.min(1, Math.max(minReactorUsage, current));
+}
+
+export function segmentReactorUsage(
+  option: Pick<FormulaOption, 'reactor' | 'reactorRelevant'>,
+  segment: Pick<FormulaSegment, 'type' | 'ftlFuel'>,
+): number | undefined {
+  if (!option.reactorRelevant) {
+    return undefined;
+  }
+  return segment.type === 'JUMP' || segment.type === 'CHARGE' || segment.ftlFuel > 0
+    ? option.reactor
+    : undefined;
+}
 
 export interface FormulaPrices {
   stl?: number;
