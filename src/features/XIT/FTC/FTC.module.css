@@ -105,16 +105,16 @@
     margin-top: 0;
     border-collapse: separate;
     border-spacing: 0;
-  }
 
-  & th {
-    position: sticky;
-    top: 0;
-    z-index: 1;
-    background: var(--rp-pop-header-bg);
-    color: var(--rp-pop-text-secondary);
-    opacity: 1;
-    white-space: nowrap;
+    & th {
+      position: sticky;
+      top: 0;
+      z-index: 1;
+      background: var(--rp-pop-header-bg);
+      color: var(--rp-pop-text-secondary);
+      opacity: 1;
+      white-space: nowrap;
+    }
   }
 }
 
