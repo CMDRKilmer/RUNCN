@@ -19,11 +19,15 @@ interface StepMachineOptions {
 
 const AssertionError = new Error('Assertion failed');
 
+interface ActiveStepEntry {
+  step: ActionStep;
+  cancel: () => void;
+  resolveWait?: () => void;
+  rejectWait?: (e: unknown) => void;
+}
+
 export class StepMachine {
-  private next?: ActionStep;
-  private nextAct?: () => void;
-  private waitActReject?: (e: unknown) => void;
-  private cancelCurrentStep?: () => void;
+  private readonly activeSteps = new Set<ActiveStepEntry>();
   private stopped = false;
   // 并行组：自动模式下同一组的连续步骤同时启动（如多窗口并发购买），
   // 组内全部完成（activeParallelRunning 归零）后才推进到下一步。
@@ -35,7 +39,7 @@ export class StepMachine {
   ) {}
 
   get isRunning() {
-    return this.next !== undefined || this.activeParallelRunning > 0;
+    return this.activeSteps.size > 0;
   }
 
   get log() {
@@ -52,36 +56,32 @@ export class StepMachine {
     if (!this.ensureRunning()) {
       return;
     }
-    const nextAct = this.nextAct;
-    this.nextAct = undefined;
-    this.waitActReject = undefined;
-    nextAct?.();
+    for (const entry of [...this.activeSteps]) {
+      if (entry.resolveWait) {
+        entry.resolveWait();
+        return;
+      }
+    }
   }
 
   skip() {
     if (!this.ensureRunning()) {
       return;
     }
-    const next = this.next;
-    if (!next) {
+    const entries = [...this.activeSteps];
+    if (entries.length === 0) {
       return;
     }
-    const info = act.getActionStepInfo(next.type);
-    this.log.skip(info.description(next));
-    const cancelStep = this.cancelCurrentStep;
-    const rejectWait = this.waitActReject;
-    this.cancelCurrentStep = undefined;
-    this.nextAct = undefined;
-    this.waitActReject = undefined;
-    cancelStep?.();
-    // 拒绝挂起的 waitAct，确保步骤的 finally 清理（如 unwatch）被执行。
-    rejectWait?.(new Error('ACT_SKIPPED'));
-    // 释放被跳过步骤占用的并行计数。否则 startNext 会因 activeParallelRunning > 0
-    // 提前返回，带 parallelGroup 的步骤（如 CXPO_BUY）跳过后会卡死。
-    if (next.parallelGroup) {
-      this.activeParallelRunning--;
+    this.activeSteps.clear();
+    // 释放所有被跳过步骤占用的并行计数，确保并行组被跳过后能正常推进到下一步。
+    this.activeParallelRunning = 0;
+    for (const entry of entries) {
+      const info = act.getActionStepInfo(entry.step.type);
+      this.log.skip(info.description(entry.step));
+      entry.cancel();
+      // 拒绝挂起的 waitAct，确保步骤的 finally 清理（如 unwatch）被执行。
+      entry.rejectWait?.(new Error('ACT_SKIPPED'));
     }
-    this.next = undefined;
     this.startNext();
   }
 
@@ -98,16 +98,14 @@ export class StepMachine {
       return;
     }
     this.stopped = true;
-    this.next = undefined;
+    const entries = [...this.activeSteps];
+    this.activeSteps.clear();
     this.activeParallelRunning = 0;
-    const cancelStep = this.cancelCurrentStep;
-    const reject = this.waitActReject;
-    this.cancelCurrentStep = undefined;
-    this.nextAct = undefined;
-    this.waitActReject = undefined;
-    cancelStep?.();
-    // 拒绝挂起的 waitAct，让步骤的 execute 走清理路径（如关闭打开的窗口）。
-    reject?.(new Error('ACT_CANCELLED'));
+    for (const entry of entries) {
+      entry.cancel();
+      // 拒绝挂起的 waitAct，让步骤的 execute 走清理路径（如关闭打开的窗口）。
+      entry.rejectWait?.(new Error('ACT_CANCELLED'));
+    }
     this.options.onEnd(success);
   }
 
@@ -125,7 +123,6 @@ export class StepMachine {
       return;
     }
     const next = this.steps.shift()!;
-    this.next = undefined;
     const group = next.parallelGroup;
     if (group && this.options.isAutoAct()) {
       // 自动模式：同一并行组的连续步骤同时启动（多窗口并发）
@@ -147,17 +144,19 @@ export class StepMachine {
     if (next.parallelGroup) {
       this.activeParallelRunning++;
     }
-    this.next = next;
     const info = act.getActionStepInfo(next.type);
     let description: string | undefined;
     let settled = false;
     let stepCancelled = false;
     const isStepInactive = () => this.stopped || stepCancelled;
-    const cancelStep = () => {
-      stepCancelled = true;
-      settled = true;
+    const entry: ActiveStepEntry = {
+      step: next,
+      cancel: () => {
+        stepCancelled = true;
+        settled = true;
+      },
     };
-    this.cancelCurrentStep = cancelStep;
+    this.activeSteps.add(entry);
     const log = this.options.log;
     info
       .execute({
@@ -173,7 +172,7 @@ export class StepMachine {
             throw new Error('ACT_SKIPPED');
           }
           status ??= description ?? info.description(next);
-          await this.waitAct(status);
+          await this.waitAct(status, entry);
         },
         waitActionFeedback: async tile => {
           if (isStepInactive()) {
@@ -209,15 +208,10 @@ export class StepMachine {
           if (isStepInactive()) {
             return;
           }
+          this.activeSteps.delete(entry);
           log.success(description ?? info.description(next));
           if (next.parallelGroup) {
             this.activeParallelRunning--;
-          }
-          if (this.next === next) {
-            this.next = undefined;
-            if (this.cancelCurrentStep === cancelStep) {
-              this.cancelCurrentStep = undefined;
-            }
           }
           this.startNext();
         },
@@ -226,15 +220,8 @@ export class StepMachine {
             return;
           }
           settled = true;
+          this.activeSteps.delete(entry);
           log.skip(description ?? info.description(next));
-          if (this.next === next) {
-            this.nextAct = undefined;
-            this.waitActReject = undefined;
-            this.next = undefined;
-            if (this.cancelCurrentStep === cancelStep) {
-              this.cancelCurrentStep = undefined;
-            }
-          }
           if (next.parallelGroup) {
             this.activeParallelRunning--;
           }
@@ -259,7 +246,7 @@ export class StepMachine {
           }
         },
         requestTile: async (command, silent) =>
-          await this.requestTile(command, silent, isStepInactive),
+          await this.requestTile(command, silent, entry, isStepInactive),
         isCancelled: () => isStepInactive(),
       })
       .catch(e => {
@@ -276,7 +263,12 @@ export class StepMachine {
       });
   }
 
-  private async requestTile(command: string, silent = true, isInactive: () => boolean) {
+  private async requestTile(
+    command: string,
+    silent = true,
+    entry: ActiveStepEntry,
+    isInactive: () => boolean,
+  ) {
     if (isInactive()) {
       return undefined;
     }
@@ -299,7 +291,7 @@ export class StepMachine {
     if (tile !== undefined) {
       return tile;
     }
-    await this.waitAct(`打开 ${command}`);
+    await this.waitAct(`打开 ${command}`, entry);
     if (isInactive()) {
       return undefined;
     }
@@ -315,7 +307,7 @@ export class StepMachine {
     return tile;
   }
 
-  private async waitAct(status: string) {
+  private async waitAct(status: string, entry: ActiveStepEntry) {
     if (this.options.isAutoAct()) {
       this.options.onStatusChanged(status);
       await sleep(50);
@@ -324,8 +316,24 @@ export class StepMachine {
     this.options.onStatusChanged(status);
     this.options.onActReady();
     await new Promise<void>((resolve, reject) => {
-      this.nextAct = resolve;
-      this.waitActReject = reject;
+      const clearWait = () => {
+        if (entry.resolveWait === resolveWait) {
+          entry.resolveWait = undefined;
+        }
+        if (entry.rejectWait === rejectWait) {
+          entry.rejectWait = undefined;
+        }
+      };
+      const resolveWait = () => {
+        clearWait();
+        resolve();
+      };
+      const rejectWait = (e: unknown) => {
+        clearWait();
+        reject(e);
+      };
+      entry.resolveWait = resolveWait;
+      entry.rejectWait = rejectWait;
     });
   }
 

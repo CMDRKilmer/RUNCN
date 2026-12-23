@@ -250,4 +250,79 @@ describe('StepMachine terminal guards', () => {
     expect(harness.onEnd).toHaveBeenCalledTimes(1);
     expect(harness.onEnd).toHaveBeenCalledWith(true);
   });
+
+  it('cancels all remaining steps in a parallel group on skip even after the last-started step completes', async () => {
+    const firstGate = deferred();
+    const secondGate = deferred();
+    const thirdGate = deferred();
+    const afterGate = deferred();
+    let firstCtx!: MockContext;
+    let secondCtx!: MockContext;
+    let lateSubmissions = 0;
+    let afterRuns = 0;
+
+    executors.set('P_1', async ctx => {
+      firstCtx = ctx;
+      await firstGate.promise;
+      if (!ctx.isCancelled()) {
+        lateSubmissions++;
+      }
+      await ctx.complete();
+    });
+    executors.set('P_2', async ctx => {
+      secondCtx = ctx;
+      await secondGate.promise;
+      if (!ctx.isCancelled()) {
+        lateSubmissions++;
+      }
+      await ctx.complete();
+    });
+    executors.set('P_3', async ctx => {
+      await thirdGate.promise;
+      await ctx.complete();
+    });
+    executors.set('AFTER', async ctx => {
+      afterRuns++;
+      await afterGate.promise;
+      await ctx.complete();
+    });
+
+    const harness = createHarness();
+    const machine = harness.create(
+      [
+        { type: 'P_1', parallelGroup: 'buy' },
+        { type: 'P_2', parallelGroup: 'buy' },
+        { type: 'P_3', parallelGroup: 'buy' },
+        { type: 'AFTER' },
+      ],
+      true,
+    );
+    machine.start();
+
+    // Last-started step completes first; earlier parallel steps are still running.
+    thirdGate.resolve();
+    await new Promise(resolve => setTimeout(resolve, 10));
+    expect(machine.isRunning).toBe(true);
+    expect(afterRuns).toBe(0);
+
+    // Skipping must cancel BOTH remaining parallel steps and advance cleanly to AFTER.
+    machine.skip();
+    expect(firstCtx.isCancelled()).toBe(true);
+    expect(secondCtx.isCancelled()).toBe(true);
+    expect(harness.log.skip).toHaveBeenCalledTimes(2);
+    expect(afterRuns).toBe(1);
+
+    // Late resolution of skipped parallel steps must not submit or double-advance.
+    firstGate.resolve();
+    secondGate.resolve();
+    await new Promise(resolve => setTimeout(resolve, 10));
+    expect(lateSubmissions).toBe(0);
+    expect(afterRuns).toBe(1);
+    expect(harness.onEnd).not.toHaveBeenCalled();
+
+    afterGate.resolve();
+    await new Promise(resolve => setTimeout(resolve, 10));
+    expect(harness.onEnd).toHaveBeenCalledTimes(1);
+    expect(harness.onEnd).toHaveBeenCalledWith(true);
+  });
 });
