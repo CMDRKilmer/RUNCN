@@ -4,7 +4,7 @@
 // 背景/约束：
 // - 「条件」标题是 ScrollView 下的 SectionHeader，与紧随其后的 Draft__form
 //   （内含「选择模板」ActionBar）是兄弟容器，跨容器无法纯 CSS 选中目标标题。
-// - 不能移动「选择模板」按钮节点：contd-auto-fill 依赖它在原 form 内定位点击。
+// - 不能移动「选择模板」按钮节点：React 卸载/重绘时按原父子关系移除会抛 NotFoundError。
 // - 因此只加 data 标记，实际重排交给 refined-prun.css：把 form 上移使按钮行
 //   进入标题行，再用 padding 补回让条件表头位置不变。React 重绘只重建节点，
 //   subscribe 会在新节点上重新打标记，幂等。

@@ -51,8 +51,12 @@ function pruneTileStates() {
   }
 }
 
+const pendingPersistentStates = new Map<string, TileState>();
+const watchedPersistentStates = new WeakSet<TileState>();
+
 function removeTileState(id: string) {
   delete userData.tileState[id];
+  pendingPersistentStates.delete(id);
 }
 
 function moveTileState(fromId: string, toId: string) {
@@ -64,24 +68,38 @@ function moveTileState(fromId: string, toId: string) {
 
 export function getTileState<T extends TileState>(tileOrId: PrunTile | string) {
   const id = typeof tileOrId === 'string' ? tileOrId : tileOrId.id;
+  const isPersistent = isNaN(Number(id));
   let state = userData.tileState[id];
-  let isAdded = state !== undefined;
+  if (state !== undefined && isPersistent) {
+    pendingPersistentStates.delete(id);
+  }
+  if (!state && isPersistent) {
+    state = pendingPersistentStates.get(id)!;
+  }
   if (!state) {
     state = reactive({});
+    if (isPersistent) {
+      // 持久化键在首次写入后的 Vue watch 刷新前尚未挂入 userData.tileState；
+      // 暂存同一响应式对象，防止刷新前多次并发调用拿到不同对象并在刷新时互相覆盖。
+      pendingPersistentStates.set(id, state);
+    }
   }
-  const isPersistent = isNaN(Number(id));
-  if (isPersistent) {
+  if (isPersistent && !watchedPersistentStates.has(state)) {
+    watchedPersistentStates.add(state);
     watch(
       state,
       () => {
         const hasKeys = Object.keys(state).length > 0;
-        if (hasKeys && !isAdded) {
+        const current = userData.tileState[id];
+        const isCurrentOwner = current !== undefined && toRaw(current) === toRaw(state);
+        if (hasKeys && current === undefined) {
           userData.tileState[id] = state;
-          isAdded = true;
-        }
-        if (!hasKeys && isAdded) {
+          pendingPersistentStates.delete(id);
+        } else if (!hasKeys && isCurrentOwner) {
           delete userData.tileState[id];
-          isAdded = false;
+          if (userData.tileState[id] === undefined && !pendingPersistentStates.has(id)) {
+            pendingPersistentStates.set(id, state);
+          }
         }
       },
       { deep: true },

@@ -3,9 +3,8 @@ import { shallowRef } from 'vue';
 
 // ── 跨实例的「换汇进行中」锁 ─────────────────────────────────────────
 // Tabs 不保留非活动页签的实例：切到「交易所换汇」会销毁本组件，但 handleSwap
-// 的异步流程仍在跑（它会关掉所有 CONTD 窗口、写同一个 contgen-output key、创建
-// 合同）。切回来时是新实例、phase 回到 idle，玩家能再点一次提交——两套流程就会
-// 互相踩：一方关掉另一方的 CONTD 面板、合同数据互相覆盖、重复建单。
+// 的异步流程仍在跑（通过 socket 依次创建两笔草案并打开各自的 CONTD 窗口）。
+// 切回来时是新实例、phase 回到 idle，玩家若再次点击提交会重复建单。
 //
 // 关键：这段必须放在普通 <script> 里。<script setup> 的顶层声明会被编译进
 // **每个组件实例**的作用域（setup 函数体内），两个实例各有各的 let，锁形同虚设；
@@ -24,7 +23,7 @@ export type SwapOwner = {
    * 合同换汇窗口，它挂载时也要显示「进行中」）。用集合而不是单个回调，避免后
    * 挂载的实例把先前的回调顶掉，导致先那个实例永远停在 first/second。
    */
-  listeners: Set<(phase: SwapPhase, err: string | null) => void>;
+  listeners: Set<(phase: SwapPhase, err: string | null, warn: string | null) => void>;
 };
 
 /** 正在进行的换汇流程；null 表示空闲。实例销毁不释放，只由流程自己结束清除。 */
@@ -32,9 +31,14 @@ export const activeSwap = shallowRef<SwapOwner | null>(null);
 
 /** 广播到指定 owner 的关注者。
  *  收尾时锁可能已经清空，所以广播必须针对 owner 自己的集合，不能读 activeSwap。 */
-export function notifyOwner(owner: SwapOwner, phase: SwapPhase, err: string | null) {
+export function notifyOwner(
+  owner: SwapOwner,
+  phase: SwapPhase,
+  err: string | null,
+  warn: string | null = null,
+) {
   for (const listener of owner.listeners) {
-    listener(phase, err);
+    listener(phase, err, warn);
   }
 }
 </script>
@@ -43,9 +47,8 @@ export function notifyOwner(owner: SwapOwner, phase: SwapPhase, err: string | nu
 // 换汇页：选定 (源货币 -> 目标货币) 与金额，按钮触发两笔 RAT 合同的顺序创建：
 //   1. BUY  RAT @ HRT, currency = 源货币   （玩家付源币买 RAT → 源币出账）
 //   2. SELL RAT @ HRT, currency = 目标货币（玩家卖 RAT 得目标币 → 目标币进账）
-// 复用 CONTGEN/new-and-fill 的 newContractDraftAndFill：把 JSON 写到
-// 'contgen-output' workspace key，让 contd-auto-fill 在新打开的 CONTD 面板里
-// 自动填表并保存。这样走的是与 CONTGEN 完全相同的稳定路径。
+// 复用 CONTGEN/new-and-fill 的 newContractDraftAndFill：通过 WebSocket 直接
+// 创建、写入模板并保存条件，然后分别打开两笔草案各自的 CONTD <naturalId> 窗口。
 
 import { computed, ref, onMounted, onUnmounted } from 'vue';
 import Active from '@src/components/forms/Active.vue';
@@ -57,67 +60,6 @@ import Header from '@src/components/Header.vue';
 import { useTileState } from '@src/store/user-data-tiles';
 import { useXitParameters } from '@src/hooks/use-xit-parameters';
 import { newContractDraftAndFill } from '@src/features/XIT/CONTGEN/new-and-fill';
-import tiles from '@src/infrastructure/prun-ui/tiles';
-import { showBuffer } from '@src/infrastructure/prun-ui/buffers';
-import { closePrunWindow } from '@src/infrastructure/prun-ui/utils/close-prun-window';
-import { closeTileWindow } from '@src/infrastructure/prun-ui/utils/close-prun-window';
-import { sleep } from '@src/utils/sleep';
-
-// 关闭所有 CONTD 面板并新开一块干净的 list。
-//
-// helper 跑完后可能把面板切到 detail 视图。该 tile 在 activeTiles 里
-// 是否仍被追踪不确定——但任何情况下，玩家看到的 CONTD 窗口都必须先
-// 关闭，不然 showBuffer('CONTD', force: true) 想开新面板时会被 activeTiles
-// 视为"复用已存在的"，不会真正新开。
-//
-// 解决：直接遍历 DOM，把所有 .window 里 header 含 "CONTD" 的都点 x 关
-// 掉。DOM 层操作是 user-visible 的最后一层，detail 视图面板一定涵盖。
-// 关闭所有 CONTD 面板（含 list 和 detail）并新开一块干净的 list。
-//
-// 运行时观察（[FX BUY/SELL ...] 诊断日志）显示：force showBuffer 之后
-// activeTiles 里仍可能有上一轮留下的 1+ 块幽灵 tile——它们的 frame
-// DOM 已 disconnect 但 activeTiles 引用没摘掉；helper 内部
-// `tiles.find('CONTD').find(t => !t.docked)` 命中数量不稳定，无法
-// 保证走的就是新开的那块。
-//
-// 修复：完全不走 showBuffer 的 force 路径——改为
-//   1. 关闭所有 activeTiles 里的 CONTD list（不靠 activeTiles 命中
-//      detail；用 DOM 兜底遍历关 detail 视图窗口）；
-//   2. 等 reconcile 清空（多轮 close + sleep 直到 undocked=0）；
-//   3. `showBuffer('CONTD', force: true)` 重新打开——force 路径走
-//      processWindow 新建，1.5 秒内轮询确认 DOM 挂上。
-async function reopenContdListView(): Promise<void> {
-  // 关掉上一笔留下的 CONTD 面板——list 视图 activeTiles 命中关，
-  // detail 视图 activeTiles 看不到（fullCommand 带参数），靠 DOM
-  // 兜底遍历关所有 "CONTD" 开头的 window。
-  for (const win of _$$(document, `.${C.Window.window}`)) {
-    if (_$(win, C.TileFrame.cmd)?.textContent?.trim().startsWith('CONTD') ?? false) {
-      closePrunWindow(win);
-    }
-  }
-  for (let i = 0; i < 5; i++) {
-    const targets = tiles.find('CONTD').filter(t => !t.docked);
-    if (targets.length === 0) {
-      break;
-    }
-    for (const tile of targets) {
-      closeTileWindow(tile);
-    }
-    await sleep(300);
-  }
-  // 关 autoClose——showBuffer 默认 autoClose=true 会立刻点 x 关掉刚开的
-  // 窗口，导致 helper 找不到 ActionBar 上的"新建"按钮。这是长期 bug 的
-  // 根因（玩家之前只能看到第二笔能填，因为某种 race 让第二笔撞上了
-  // 一块幸存的 panel）。现在显式关闭 autoClose，让 panel 真正存活。
-  await showBuffer('CONTD', { force: true, autoClose: false });
-  // 等挂上——helper 内部还有 10 秒 waitForStore 兜底，这里只是稍等。
-  for (let i = 0; i < 15; i++) {
-    await sleep(100);
-    if (tiles.find('CONTD').filter(t => !t.docked).length >= 1) {
-      return;
-    }
-  }
-}
 
 // PrUn 4 种货币：ICA / NCC / AIC / CIS。两侧应严格不同（同一币种互换无意义）。
 // 注：用可变数组（不是 `as const` 元组）——SelectInput 的 props 类型是
@@ -182,11 +124,13 @@ function buildSwapJson(template: 'BUY' | 'SELL', currency: Currency): string {
 // Phase 与锁的类型定义在普通 <script> 里（真正的模块作用域），见文件顶部。
 const phase = ref<SwapPhase>('idle');
 const error = ref<string | null>(null);
+const warning = ref<string | null>(null);
 const isWorking = computed(() => phase.value === 'first' || phase.value === 'second');
 
-const setPhase = (next: SwapPhase, err: string | null = null) => {
+const setPhase = (next: SwapPhase, err: string | null = null, warn: string | null = null) => {
   phase.value = next;
   error.value = err;
+  warning.value = warn;
 };
 
 const canSubmit = computed(() => {
@@ -239,137 +183,65 @@ async function handleSwap() {
   }
   const owner: SwapOwner = { phase: 'first', listeners: new Set() };
   // 本实例可能已被销毁（切了页签），写它的 ref 无意义，但要确认它还在才写。
-  owner.listeners.add((next, err) => {
+  owner.listeners.add((next, err, warn) => {
     if (!disposed) {
-      setPhase(next, err);
+      setPhase(next, err, warn);
     }
   });
   activeSwap.value = owner;
   setPhase('first');
   error.value = null;
+  warning.value = null;
   try {
     await runSwap(owner);
   } catch (e) {
-    // 兜底：任何位置抛出（含 reopenContdListView 的同步异常）都必须释放锁，
+    // 兜底：任何位置抛出都必须释放锁，
     // 否则锁永远留在模块作用域里，之后所有提交都会被拒绝，直到刷新页面。
     releaseSwap(owner, `换汇失败：${e instanceof Error ? e.message : String(e)}`);
   }
 }
 
-/** 等待 CONTD 详情磁贴完成自动填表（Done 或 Error）。 */
-async function waitForContdFill(naturalId: string): Promise<void> {
-  const command = `CONTD ${naturalId}`;
-  let detailTile: PrunTile | undefined;
-  const tileDeadline = Date.now() + 10_000;
-  while (Date.now() < tileDeadline) {
-    detailTile = tiles.find(command).find(t => !t.docked);
-    if (detailTile !== undefined) {
-      break;
-    }
-    await sleep(50);
-  }
-  if (detailTile === undefined) {
-    throw new Error(`等待 ${command} 面板超时`);
-  }
-
-  return new Promise<void>((resolve, reject) => {
-    let settled = false;
-    let observer: MutationObserver | undefined;
-    let timer: ReturnType<typeof setInterval> | undefined;
-    const deadline = Date.now() + 30_000;
-
-    const cleanup = () => {
-      observer?.disconnect();
-      if (timer !== undefined) {
-        clearInterval(timer);
-      }
-    };
-
-    const finish = (err?: Error) => {
-      if (settled) {
-        return;
-      }
-      settled = true;
-      cleanup();
-      if (err !== undefined) {
-        reject(err);
-      } else {
-        resolve();
-      }
-    };
-
-    const check = () => {
-      const row = detailTile.anchor.querySelector<HTMLElement>('[data-rprun-auto-fill]');
-      if (row !== null) {
-        if (row.hasAttribute('data-rprun-status-done')) {
-          finish();
-          return;
-        }
-        if (row.hasAttribute('data-rprun-status-error')) {
-          const msg = row.textContent?.trim() ?? '';
-          finish(new Error(msg !== '' ? msg : 'CONTD 自动填写失败'));
-          return;
-        }
-      }
-      if (!detailTile.anchor.isConnected) {
-        finish(new Error(`${command} 面板已关闭，自动填写未完成`));
-        return;
-      }
-      if (Date.now() >= deadline) {
-        finish(new Error(`等待 ${command} 自动填写超时`));
-      }
-    };
-
-    observer = new MutationObserver(check);
-    observer.observe(detailTile.anchor, {
-      childList: true,
-      subtree: true,
-      attributes: true,
-      attributeFilter: ['data-rprun-status-done', 'data-rprun-status-error'],
-    });
-    timer = setInterval(check, 100);
-    check();
-  });
-}
-
-/** 真正的两笔流程。任何异常都向上抛给 handleSwap 统一释放锁。 */
+/** 真正的两笔流程：依次通过 socket 创建并保存两笔草案，各自打开对应的 CONTD 窗口。 */
 async function runSwap(owner: SwapOwner) {
-  // 走两轮独立的"重建 list 面板 → 创建填表"流程：
-  //   1. 关闭所有 CONTD 面板 → 新开一块 list → 走 helper（BUY RAT currency=源币）
-  //   2. 关掉第一笔的 detail 面板 → 再开一块 list → 再走 helper（SELL RAT currency=目标币）
-  //
-  // 为何这么干——之前反复折戟的两个根因：
-  //   (a) helper 内部把 list 切到 detail 后，UI 显示已"填好保存"但 activeTiles
-  //       里这块 tile 的 fullCommand 已经带 "CD-XXX" 参数。下一轮 helper 内
-  //       部 showBuffer('CONTD') 不带 force 会 focus 它，等不到新建 naturalId
-  //       必然超时——所以"第二笔失败：naturalId 超时"。
-  //   (b) 上一版尝试保留两块 CONTD 面板（BUY detail 与 list 共存），但 helper
-  //       最后一步 dispatch UI_TILES_CHANGE_COMMAND 时会把 list 切走，叠加上
-  //       activeTiles 的状态残留，列表里只有一块能跑通——所以"只创建了一笔"。
-  //
-  // 干净的解决方案：每笔合同前都把当前所有 CONTD 关掉再 force 新开一块 list。
-  // 等于每次都是"第一次"——helper 看到全 activeTiles 里只有一块干净的 list，
-  // 自然能完整跑完。
-  await reopenContdListView();
+  const buyJson = buildSwapJson('BUY', fromCurrency.value);
+  const sellJson = buildSwapJson('SELL', toCurrency.value);
+  const unopened: string[] = [];
+
   owner.phase = 'first';
   notifyOwner(owner, 'first', null);
+  let buyResult: Awaited<ReturnType<typeof newContractDraftAndFill>>;
   try {
-    const firstDraft = await newContractDraftAndFill(buildSwapJson('BUY', fromCurrency.value));
-    await waitForContdFill(firstDraft.newNaturalId);
+    buyResult = await newContractDraftAndFill(buyJson);
   } catch (e) {
     throw new Error(`第一笔合同创建失败：${e instanceof Error ? e.message : String(e)}`);
   }
-  await reopenContdListView();
+  if (!buyResult.bufferOpened) {
+    unopened.push(`CONTD ${buyResult.newNaturalId}`);
+  }
+
   owner.phase = 'second';
   notifyOwner(owner, 'second', null);
+  let sellResult: Awaited<ReturnType<typeof newContractDraftAndFill>>;
   try {
-    const secondDraft = await newContractDraftAndFill(buildSwapJson('SELL', toCurrency.value));
-    await waitForContdFill(secondDraft.newNaturalId);
+    sellResult = await newContractDraftAndFill(sellJson);
   } catch (e) {
-    throw new Error(`第二笔合同创建失败：${e instanceof Error ? e.message : String(e)}`);
+    const buyWindowNote = buyResult.bufferOpened
+      ? ''
+      : `，且第一笔窗口未确认打开，请手动打开 CONTD ${buyResult.newNaturalId}`;
+    throw new Error(
+      `第二笔合同创建失败（第一笔草案 ${buyResult.newNaturalId} 已保存${buyWindowNote}，请勿重复提交换汇）：${e instanceof Error ? e.message : String(e)}`,
+    );
   }
-  // 两笔都成功：先广播「完成」，再释放锁——释放后按钮才会重新可用。
-  notifyOwner(owner, 'done', null);
+  if (!sellResult.bufferOpened) {
+    unopened.push(`CONTD ${sellResult.newNaturalId}`);
+  }
+
+  // 两笔均已保存到服务端：若窗口未确认打开，走橙色警告而非红色报错，以便玩家区分已落库与创建失败。
+  const openWarning =
+    unopened.length > 0
+      ? `两笔草案已保存，但以下窗口未确认打开，请手动打开：${unopened.join('、')}`
+      : null;
+  notifyOwner(owner, 'done', null, openWarning);
   if (activeSwap.value === owner) {
     activeSwap.value = null;
   }
@@ -395,7 +267,7 @@ function releaseSwap(owner: SwapOwner, err: string | null) {
 // 它只广播给还挂着的实例，不直接写已销毁实例的 ref。
 let disposed = false;
 /** 本实例挂在当前锁上的回调；卸载时要摘掉，避免集合里堆已销毁实例的回调。 */
-let swapListener: ((phase: SwapPhase, err: string | null) => void) | undefined;
+let swapListener: ((phase: SwapPhase, err: string | null, warn: string | null) => void) | undefined;
 
 onMounted(() => {
   disposed = false;
@@ -404,13 +276,13 @@ onMounted(() => {
   // 不会被后来的顶掉。
   const owner = activeSwap.value;
   if (owner !== null) {
-    swapListener = (next: SwapPhase, err: string | null) => {
+    swapListener = (next: SwapPhase, err: string | null, warn: string | null) => {
       if (!disposed) {
-        setPhase(next, err);
+        setPhase(next, err, warn);
       }
     };
     owner.listeners.add(swapListener);
-    setPhase(owner.phase, null);
+    setPhase(owner.phase, null, null);
   }
 });
 
@@ -447,6 +319,9 @@ onUnmounted(() => {
 
       <div v-if="validationMessages.length > 0" :class="$style.errors">
         <div v-for="msg in validationMessages" :key="msg">⚠ {{ msg }}</div>
+      </div>
+      <div v-else-if="warning" :class="$style.warning">
+        <div>⚠ {{ warning }}</div>
       </div>
       <div v-else-if="error" :class="$style.errors">
         <div>⚠ {{ error }}</div>
@@ -510,5 +385,14 @@ onUnmounted(() => {
   border-radius: 2px;
   font-size: 11px;
   color: rgb(229, 115, 115);
+}
+
+.warning {
+  padding: 6px 8px;
+  background: rgba(240, 173, 78, 0.12);
+  border: 1px solid rgba(240, 173, 78, 0.45);
+  border-radius: 2px;
+  font-size: 11px;
+  color: var(--rp-cc-status-warning-text, var(--rp-color-orange, #f0ad4e));
 }
 </style>

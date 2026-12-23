@@ -48,6 +48,7 @@ const materialName = computed(() => getMaterialName(material.value) ?? props.tic
 // 接取数量：默认 = 挂单 remainingAmount
 const amount = ref<number>(props.maxAmount);
 const error = ref('');
+const contractWarning = ref('');
 const loading = ref(false);
 // 接取成功后保存完整 task 对象，供"创建合同"按钮调 sendTaskToContd。
 // 任务一定有 listingId（来自 listing 接取路径），无需反转模板。
@@ -126,13 +127,17 @@ async function onCreateContract() {
   }
   creatingContract.value = true;
   error.value = '';
+  contractWarning.value = '';
   try {
-    await sendTaskToContd(
+    const result = await sendTaskToContd(
       claimedTask.value.contractJson,
       claimedTask.value.type,
       false, // creatorIsPublisher（新架构：合同由 claimer 创建）
       true, // taskHasListing：标记走"不反转"分支
     );
+    if (!result.bufferOpened) {
+      contractWarning.value = `草案 ${result.newNaturalId} 已保存，但详情窗口未确认打开，请手动打开 CONTD ${result.newNaturalId}${result.bufferError ? `（${result.bufferError}）` : ''}`;
+    }
   } catch (err) {
     error.value = err instanceof HttpError ? err.message : String(err);
   } finally {
@@ -201,6 +206,7 @@ function onClose() {
         </div>
 
         <div v-if="error" :class="$style.error">{{ error }}</div>
+        <div v-if="contractWarning" :class="$style.warning">{{ contractWarning }}</div>
 
         <div v-if="claimedTask" :class="$style.success">
           <div :class="$style.successMsg">
@@ -363,6 +369,14 @@ function onClose() {
   color: var(--text-negative);
   font-size: 12px;
   padding: 4px 0;
+}
+.warning {
+  color: var(--rp-cc-status-warning-text, var(--rp-color-orange, #f0ad4e));
+  font-size: 12px;
+  padding: 6px 8px;
+  background: rgba(240, 173, 78, 0.12);
+  border: 1px solid rgba(240, 173, 78, 0.45);
+  border-radius: 2px;
 }
 .success {
   color: var(--text-positive, #5cb85c);

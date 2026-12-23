@@ -1,5 +1,8 @@
 // src/features/XIT/ORG/utils.ts
-import { newContractDraftAndFill } from '@src/features/XIT/CONTGEN/new-and-fill';
+import {
+  newContractDraftAndFill,
+  type NewContractDraftResult,
+} from '@src/features/XIT/CONTGEN/new-and-fill';
 import type { TaskContractJson, TaskType } from '@src/infrastructure/org-api/types';
 
 // 合同类型反转规则（架构 §3 + §7.2）：
@@ -32,14 +35,7 @@ export function invertTemplate(
   return template === 'BUY' ? 'SELL' : 'BUY';
 }
 
-// Drives CONTGEN's "create a new contract draft and auto-fill it"
-// flow. Same path CONTGEN's "新建合同并填充" button uses: parks
-// the JSON, opens/refreshes a CONTD list panel, clicks PrUn's
-// native "新建" button, waits for the server-pushed naturalId,
-// then switches the panel to the new draft's detailed view. The
-// contd-auto-fill feature consumes the workspace key on mount and
-// auto-clicks the "填写" button — see contd-auto-fill.ts.
-//
+// 通过 WebSocket 直接新建合同草案、写入模板并保存条件，随后自动打开 `CONTD <naturalId>`。
 // Throws on failure. Callers (TaskDetail) surface the error to
 // the user; the rest of the UI is unaffected.
 export async function sendTaskToContd(
@@ -47,7 +43,7 @@ export async function sendTaskToContd(
   taskType: TaskType,
   creatorIsPublisher = false,
   taskHasListing = false,
-): Promise<{ newNaturalId: string }> {
+): Promise<NewContractDraftResult> {
   // Apply contract-type inversion rules. `taskType` is reserved
   // for future use (LOAN contracts, etc.); for the current BUY/
   // SELL/SHIP set, contractJson.template is authoritative.
