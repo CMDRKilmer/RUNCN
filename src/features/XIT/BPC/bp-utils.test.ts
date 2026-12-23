@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { diffBlueprintNeeds, getBpcEmptyMessage } from '@src/features/XIT/BPC/bp-utils';
+import {
+  buildBpcActPackageName,
+  diffBlueprintNeeds,
+  getBpcEmptyMessage,
+  sanitizeBpcAsciiName,
+} from '@src/features/XIT/BPC/bp-utils';
 
 function blueprint(entries: [string, number][]): PrunApi.Blueprint {
   return {
@@ -171,5 +176,87 @@ describe('XIT/BPC getBpcEmptyMessage', () => {
         transferToShip: false,
       }),
     ).toBe('没有匹配的配件。');
+  });
+});
+
+describe('XIT/BPC ACT package naming', () => {
+  it('sanitizes names to ASCII letters, digits, hyphens, and single spaces', () => {
+    expect(sanitizeBpcAsciiName('  HWS (Mk.II) & 防御!  ')).toBe('HWS Mk II');
+    expect(sanitizeBpcAsciiName('纯中文名称')).toBe('');
+    expect(sanitizeBpcAsciiName('BP-DHEZ-4037')).toBe('BP-DHEZ-4037');
+    expect(sanitizeBpcAsciiName(undefined)).toBe('');
+  });
+
+  it('keeps purchase package names unchanged and ignores originShipRegistration', () => {
+    expect(
+      buildBpcActPackageName({
+        blueprintNaturalId: 'BP-DHEZ-4037',
+        blueprintName: 'HWS Defense Missile',
+        isUpgrade: false,
+        transferOnly: false,
+        originShipRegistration: 'SH-001',
+      }),
+    ).toBe('BP-DHEZ-4037 HWS Defense Missile Buy');
+    expect(
+      buildBpcActPackageName({
+        blueprintNaturalId: 'BP-DHEZ-4037',
+        blueprintName: '中文',
+        isUpgrade: false,
+        transferOnly: true,
+      }),
+    ).toBe('BP-DHEZ-4037 Move');
+    expect(
+      buildBpcActPackageName({
+        isUpgrade: false,
+        transferOnly: false,
+      }),
+    ).toBe('Blueprint Buy');
+  });
+
+  it('includes sanitized originShipRegistration in Upgrade and UpgradeMove package names', () => {
+    const ship1Upgrade = buildBpcActPackageName({
+      blueprintNaturalId: 'BP-NEW-1',
+      blueprintName: 'Hauler Mk2',
+      isUpgrade: true,
+      transferOnly: false,
+      originShipRegistration: 'SH-001',
+    });
+    const ship2Upgrade = buildBpcActPackageName({
+      blueprintNaturalId: 'BP-NEW-1',
+      blueprintName: 'Hauler Mk2',
+      isUpgrade: true,
+      transferOnly: false,
+      originShipRegistration: 'SH-002',
+    });
+    expect(ship1Upgrade).toBe('BP-NEW-1 Hauler Mk2 SH-001 Upgrade');
+    expect(ship2Upgrade).toBe('BP-NEW-1 Hauler Mk2 SH-002 Upgrade');
+    expect(ship1Upgrade).not.toBe(ship2Upgrade);
+
+    expect(
+      buildBpcActPackageName({
+        blueprintNaturalId: 'BP-NEW-1',
+        blueprintName: 'Hauler Mk2',
+        isUpgrade: true,
+        transferOnly: true,
+        originShipRegistration: '船 / AB-12!',
+      }),
+    ).toBe('BP-NEW-1 Hauler Mk2 AB-12 UpgradeMove');
+    expect(
+      buildBpcActPackageName({
+        blueprintNaturalId: 'BP-NEW-1',
+        blueprintName: '中文船',
+        isUpgrade: true,
+        transferOnly: true,
+        originShipRegistration: 'SH-009',
+      }),
+    ).toBe('BP-NEW-1 SH-009 UpgradeMove');
+    expect(
+      buildBpcActPackageName({
+        blueprintNaturalId: 'BP-NEW-1',
+        blueprintName: 'Hauler Mk2',
+        isUpgrade: true,
+        transferOnly: false,
+      }),
+    ).toBe('BP-NEW-1 Hauler Mk2 Upgrade');
   });
 });

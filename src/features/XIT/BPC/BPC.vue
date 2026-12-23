@@ -19,11 +19,13 @@ import { getWarehouseName } from '@src/features/XIT/CART/cart-utils';
 import { configurableValue } from '@src/features/XIT/ACT/shared-types';
 import { getTileState } from '@src/store/user-data-tiles';
 import {
+  buildBpcActPackageName,
   collectBlueprintNeeds,
   computeComponents,
   computeTotals,
   diffBlueprintNeeds,
   getBpcEmptyMessage,
+  sanitizeBpcAsciiName,
   type BpcExchange,
 } from './bp-utils';
 import {
@@ -97,6 +99,7 @@ const originShipOptions = computed(() =>
           : ship.registration;
       return {
         value: ship.id,
+        registration: ship.registration,
         blueprintNaturalId: ship.blueprintNaturalId,
         label: `${displayName} · ${blueprintName}`,
       };
@@ -416,29 +419,17 @@ function generateAct() {
     }
   }
   // 包名用 blueprint.naturalId（必为 ASCII ID 如 BP-DHEZ-4037）做前缀，
-  // 配合 blueprint.name 做完整可读名（如 "BP-DHEZ-4037 HWS Defense Missile Buy"）。
-  // 这样既避开了 PrUn 对非 ASCII 参数解析失败的问题，
-  // 又让 ACT 列表里包名可读。
+  // 配合 blueprint.name 做完整可读名（如 "BP-DHEZ-4037 HWS Defense Missile Buy"）；
+  // 升级模式附来源舰船注册号，避免多艘舰船升级到同一目标蓝图时相互覆盖。
+  // 只有搬运（全部由库存满足）时用 Move / UpgradeMove 后缀，避免覆盖同蓝图的购买包。
   const bp = actionBlueprint.value;
-  const bpId = bp?.naturalId ?? 'Blueprint';
-  // 包名仅保留 ASCII 字母 / 数字 / hyphen（兼容 BP-DHEZ-4037 这类 naturalId）。
-  // 中文 / 括号 / 引号 / & 等符号都会被 strip 掉，避免 PrUn XIT 参数解析失败。
-  // 连续符号 / 空白折叠为单个空格，给后续命令名拼接留可读结构。
-  const asciiName = (bp?.name ?? '')
-    .replace(/[^\x20-\x7E]/g, '')
-    .replace(/[^A-Za-z0-9-]+/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
-  // 只有搬运（全部由库存满足）时用 Move 后缀，避免覆盖同蓝图的购买包。
-  // 升级模式按目标蓝图命名，并与普通采购包区分。
-  const suffix = isUpgrade.value
-    ? transferOnly
-      ? 'UpgradeMove'
-      : 'Upgrade'
-    : transferOnly
-      ? 'Move'
-      : 'Buy';
-  const name = asciiName ? `${bpId} ${asciiName} ${suffix}` : `${bpId} ${suffix}`;
+  const name = buildBpcActPackageName({
+    blueprintNaturalId: bp?.naturalId,
+    blueprintName: bp?.name,
+    isUpgrade: isUpgrade.value,
+    transferOnly,
+    originShipRegistration: selectedOriginShip.value?.registration,
+  });
   const pkg: UserData.ActionPackageData = { global: { name }, groups, actions };
   // 与 CART.generateAct 一致：若同名包已存在则覆盖，避免重复建包。
   const existing = userData.actionPackages.findIndex(p => p.global.name === name);
@@ -476,18 +467,10 @@ function sendToContgen() {
     return;
   }
   // 用 blueprint.name 作合同名——CONTGEN 收到后写到顶部「合同名称」字段。
-  // 与下方 generateAct 用同一段 ASCII 净化（XIT 参数仅吃 ASCII）：
-  //   1. 去非 ASCII 字符；
-  //   2. 把非 [A-Za-z0-9-] 折叠为单个空格；
-  //   3. 收敛尾随 / 重复空白。
-  // BPC 的 generateAct 拼的是 ${bpId} ${asciiName} Buy；这里只给单
-  // 个 name，免得污染用户后续手动改名的空间。
+  // 与 generateAct 复用 sanitizeBpcAsciiName 做 ASCII 净化（XIT 参数仅吃 ASCII）。
+  // 这里只给单个 name，免得污染用户后续手动改名的空间。
   const bp = actionBlueprint.value;
-  const asciiName = (bp?.name ?? '')
-    .replace(/[^\x20-\x7E]/g, '')
-    .replace(/[^A-Za-z0-9-]+/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
+  const asciiName = sanitizeBpcAsciiName(bp?.name);
   const contractName = isUpgrade.value && asciiName.length > 0 ? `${asciiName} Upgrade` : asciiName;
   const payload: { materials: Record<string, number>; name?: string } = { materials };
   if (contractName.length > 0) {

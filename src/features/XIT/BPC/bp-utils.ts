@@ -223,6 +223,42 @@ export function getBpcEmptyMessage(ctx: BpcEmptyMessageContext): string {
   return `没有匹配的${subject}。`;
 }
 
+// 仅保留 ASCII 字母 / 数字 / hyphen（兼容 BP-DHEZ-4037 与舰船注册号），
+// 避免 PrUn XIT 参数解析失败；连续符号与空白折叠为单个空格。
+export function sanitizeBpcAsciiName(raw?: string): string {
+  return (raw ?? '')
+    .replace(/[^\x20-\x7E]/g, '')
+    .replace(/[^A-Za-z0-9-]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export interface BpcActPackageNameOptions {
+  blueprintNaturalId?: string;
+  blueprintName?: string;
+  isUpgrade: boolean;
+  transferOnly: boolean;
+  originShipRegistration?: string;
+}
+
+// 生成 BPC ACT 包名：
+// - 造船采购：`<bpId> [asciiName] <Buy|Move>`
+// - 升级采购：`<bpId> [asciiName] [originShipReg] <Upgrade|UpgradeMove>`
+// 升级模式附加来源舰船注册号，避免多艘船升级到同一目标蓝图时相互覆盖。
+export function buildBpcActPackageName(options: BpcActPackageNameOptions): string {
+  const bpId = sanitizeBpcAsciiName(options.blueprintNaturalId) || 'Blueprint';
+  const asciiName = sanitizeBpcAsciiName(options.blueprintName);
+  const shipReg = options.isUpgrade ? sanitizeBpcAsciiName(options.originShipRegistration) : '';
+  const suffix = options.isUpgrade
+    ? options.transferOnly
+      ? 'UpgradeMove'
+      : 'Upgrade'
+    : options.transferOnly
+      ? 'Move'
+      : 'Buy';
+  return [bpId, asciiName, shipReg, suffix].filter(Boolean).join(' ');
+}
+
 // 计算每种配件在各交易所的买入价及全市场最优价。
 export function computeComponents(
   needs: BpcMaterialNeed[],
