@@ -298,7 +298,12 @@ export function summarizeContractTotalsByCurrency(contracts: readonly PrunApi.Co
   const byCurrency: Record<string, { receivable: number; payable: number }> = {};
   for (const contract of contracts) {
     for (const cond of contract.conditions) {
-      if (cond.type !== 'PAYMENT' || !cond.amount || cond.status === 'FULFILLED') {
+      if (
+        cond.type !== 'PAYMENT' ||
+        !cond.amount ||
+        cond.status === 'FULFILLED' ||
+        cond.status === 'VIOLATED'
+      ) {
         continue;
       }
       const currency = cond.amount.currency;

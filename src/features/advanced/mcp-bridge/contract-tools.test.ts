@@ -752,6 +752,67 @@ describe('mcp-bridge/contract-tools', () => {
     expect(byLocal.get('CONT-TERM')).toBeNull();
   });
 
+  it('excludes VIOLATED and FULFILLED PAYMENT conditions from totalsByCurrency', () => {
+    state.contracts = [
+      makeContract({
+        conditions: [
+          {
+            id: 'pay-violated',
+            index: 0,
+            type: 'PAYMENT',
+            party: 'CUSTOMER',
+            status: 'VIOLATED',
+            dependencies: [],
+            deadlineDuration: null,
+            deadline: null,
+            amount: { amount: 900, currency: 'ICA' },
+          },
+          {
+            id: 'pay-fulfilled',
+            index: 1,
+            type: 'PAYMENT',
+            party: 'PROVIDER',
+            status: 'FULFILLED',
+            dependencies: [],
+            deadlineDuration: null,
+            deadline: null,
+            amount: { amount: 800, currency: 'ICA' },
+          },
+          {
+            id: 'pay-pending',
+            index: 2,
+            type: 'PAYMENT',
+            party: 'CUSTOMER',
+            status: 'PENDING',
+            dependencies: [],
+            deadlineDuration: null,
+            deadline: null,
+            amount: { amount: 300, currency: 'ICA' },
+          },
+          {
+            id: 'pay-recv',
+            index: 3,
+            type: 'PAYMENT',
+            party: 'PROVIDER',
+            status: 'PENDING',
+            dependencies: [],
+            deadlineDuration: null,
+            deadline: null,
+            amount: { amount: 150, currency: 'NCC' },
+          },
+        ],
+      }),
+    ];
+
+    const res = tool('prun_contracts_list').handler({}, { allowWrite: false }) as {
+      totalsByCurrency: Record<string, { receivable: number; payable: number }>;
+    };
+    expect(res.totalsByCurrency).toEqual({
+      ICA: { receivable: 0, payable: 300 },
+      NCC: { receivable: 150, payable: 0 },
+    });
+  });
+
   it('requires C.Tile.tile and scopes fulfill clicks to C.TileFrame.anchor when mounted', async () => {
     const prevC = (globalThis as { C?: unknown }).C;
     (globalThis as { C?: unknown }).C = {
