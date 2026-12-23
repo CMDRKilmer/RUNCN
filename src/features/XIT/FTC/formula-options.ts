@@ -17,7 +17,35 @@ import {
   type FlightRequest,
   type FormulaFlight,
   type FormulaFlightPrecomputed,
+  type FormulaSegment,
 } from '@src/infrastructure/fio/flight-formula';
+
+export function clampReactorUsage(
+  current: number | undefined,
+  minReactorUsage: number | undefined,
+): number {
+  const floor =
+    minReactorUsage !== undefined && Number.isFinite(minReactorUsage)
+      ? Math.min(1, Math.max(0, minReactorUsage))
+      : 0;
+  if (current === undefined || !Number.isFinite(current)) {
+    return Math.min(1, Math.max(0.5, floor));
+  }
+  return Math.min(1, Math.max(floor, current));
+}
+
+export function segmentReactorUsage(
+  option: Pick<FormulaOption, 'reactor' | 'reactorRelevant'>,
+  segment: Pick<FormulaSegment, 'type' | 'ftlFuel'>,
+): number | undefined {
+  if (!option.reactorRelevant) {
+    return undefined;
+  }
+  // DEPARTURE duration is STL-only; mark it only when the first jump charges >= 1 u FTL fuel.
+  return segment.type === 'JUMP' || segment.type === 'CHARGE' || segment.ftlFuel > 0
+    ? option.reactor
+    : undefined;
+}
 
 export interface FormulaPrices {
   stl?: number;

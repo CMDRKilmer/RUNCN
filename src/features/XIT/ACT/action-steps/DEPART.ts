@@ -5,7 +5,7 @@ import { sleep } from '@src/utils/sleep';
 import { getEntityNaturalIdFromAddress } from '@src/infrastructure/prun-api/data/addresses';
 import { getSliderValue, SLIDER_EPSILON } from '@src/infrastructure/prun-ui/utils/set-slider-value';
 import { shipsStore } from '@src/infrastructure/prun-api/data/ships';
-import { getFtcFuelSlider } from '@src/features/XIT/FTC/ftc-fuel-settings';
+import { getFtcFuelSlider, getFtcReactorUsage } from '@src/features/XIT/FTC/ftc-fuel-settings';
 import { waitForFtcCompute } from '@src/features/XIT/FTC/ftc-compute';
 
 interface Data {
@@ -79,27 +79,46 @@ function readGatewayState(tile: PrunTile): boolean {
   return false;
 }
 
-// 等 FTC 最优燃料滑块应用到 SFC 面板（SFC 自动联动计算后写入滑块值）。
+// 等 FTC 最优燃料/反应堆滑块应用到 SFC 面板（SFC 自动联动计算后写入滑块值）。
 // 按**航线**读各自的最优参数：多船环线同时出发时各自面板等自己航线的值；同一艘船换了
 // 目的地时也不会被上一条航线的值误导而带错燃料起飞。
-function waitForFtcFuelSlider(
+// 系内/纯网关航线不会写入反应堆键（reactorTarget === undefined），禁用的反应堆滑块亦跳过。
+function waitForFtcSliders(
   tile: PrunTile,
   registration: string,
   from: string,
   to: string,
   useGateway: boolean,
 ): Promise<boolean> {
-  const target = getFtcFuelSlider(registration, from, to, useGateway);
-  if (target === undefined) {
+  const fuelTarget = getFtcFuelSlider(registration, from, to, useGateway);
+  const reactorTarget = getFtcReactorUsage(registration, from, to, useGateway);
+  if (fuelTarget === undefined && reactorTarget === undefined) {
     return Promise.resolve(false);
   }
   return poll(() => {
-    const slider = findSliderByLabel(tile, '燃料消耗');
-    const value = slider ? getSliderValue(slider) : undefined;
-    if (value !== undefined && Math.abs(value - target) < SLIDER_EPSILON) {
-      return true;
+    if (fuelTarget !== undefined) {
+      const fuelSlider = findSliderByLabel(tile, '燃料消耗');
+      const fuelValue = fuelSlider ? getSliderValue(fuelSlider) : undefined;
+      if (fuelValue === undefined || Math.abs(fuelValue - fuelTarget) >= SLIDER_EPSILON) {
+        return undefined;
+      }
     }
-    return undefined;
+    if (reactorTarget !== undefined) {
+      const reactorSlider = findSliderByLabel(tile, '反应堆使用量');
+      if (!reactorSlider) {
+        return undefined;
+      }
+      if (!reactorSlider.classList.contains('rc-slider-disabled')) {
+        const reactorValue = getSliderValue(reactorSlider);
+        if (
+          reactorValue === undefined ||
+          Math.abs(reactorValue - reactorTarget) >= SLIDER_EPSILON
+        ) {
+          return undefined;
+        }
+      }
+    }
+    return true;
   }, FTC_SLIDER_TIMEOUT).then(x => x === true);
 }
 
@@ -129,11 +148,11 @@ export const DEPART = act.addActionStep<Data>({
       const useGateway = readGatewayState(tile);
       const computed = await waitForFtcCompute(registration, from, to, useGateway, 8000);
       if (computed === 'ok') {
-        const applied = await waitForFtcFuelSlider(tile, registration, from, to, useGateway);
+        const applied = await waitForFtcSliders(tile, registration, from, to, useGateway);
         if (applied) {
           log.info('已应用 FTC 最优燃料方案');
         } else {
-          log.warning('FTC 最优燃料滑块未在限定时间内应用，沿用当前设置');
+          log.warning('FTC 最优燃料/反应堆滑块未在限定时间内应用，沿用当前设置');
         }
       } else if (computed === 'incomplete') {
         // 输入残缺（缺起终点轨道数据/罐容量）：FTC 未写参数，立即沿用当前设置。

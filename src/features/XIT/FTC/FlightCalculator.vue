@@ -14,7 +14,13 @@ import type {
   FlightRequest,
   FormulaSegment,
 } from '@src/infrastructure/fio/flight-formula';
-import { calculateFormulaOptions, type FormulaOptions } from './formula-options';
+import {
+  calculateFormulaOptions,
+  clampReactorUsage,
+  segmentReactorUsage,
+  type FormulaOption,
+  type FormulaOptions,
+} from './formula-options';
 import { loadFormulaInputs } from './formula-inputs';
 import { ensureGatewayConnections } from './gateway-loader';
 import { FUEL_EXCHANGES, ensureFuelPrices, fuelPrices as fuelPriceState } from './fuel-prices';
@@ -45,8 +51,8 @@ const busy = ref(false);
 const message = ref('');
 const result = shallowRef<FormulaOptions>();
 const selected = ref(0);
-// 结果里的反应堆（FTL）档位：对比表按选中的反应堆分组，默认跟推荐方案一致。
-const reactorFilter = ref<number>();
+// 结果里的反应堆（FTL）档位：默认展示全部已扫描组合，也可按反应堆筛选。
+const reactorFilter = ref<'all' | number>('all');
 const blueprints = computed(() => blueprintsStore.all.value ?? []);
 const ships = computed(() =>
   (shipsStore.all.value ?? []).filter(x => x.flightId === null && x.address !== null),
@@ -63,10 +69,12 @@ const current = computed(() => result.value?.options[selected.value]);
 const reactorChoices = computed(() =>
   [...new Set((result.value?.options ?? []).map(x => x.reactor))].sort((a, b) => a - b),
 );
-// 对比表只列同一反应堆的燃料档；切反应堆即查看该 FTL 档的燃料曲线。
-const sameReactor = computed(() => {
-  const reactorValue = reactorFilter.value ?? result.value?.best.reactor;
-  return result.value?.options.filter(x => x.reactor === reactorValue) ?? [];
+// 对比表默认列出全部 (STL, FTL) 组合，选择具体反应堆时仅看该 FTL 档的燃料曲线。
+const displayedOptions = computed(() => {
+  const options = result.value?.options ?? [];
+  return reactorFilter.value === 'all'
+    ? options
+    : options.filter(x => x.reactor === reactorFilter.value);
 });
 const routeLabel = computed(() =>
   current.value?.route.length === 0
@@ -101,10 +109,15 @@ watch(
   blueprint,
   value => {
     emit('blueprint', value?.naturalId ?? '');
-    if (mode.value === 'blueprint' && value !== undefined) {
+    if (value === undefined) {
+      return;
+    }
+    if (mode.value === 'blueprint') {
       stlFuel.value = value.performance.stlFuelCapacity;
       ftlFuel.value = value.performance.ftlFuelCapacity;
-      reactor.value = Math.max(0.5, value.performance.minReactorUsage);
+      reactor.value = clampReactorUsage(undefined, value.performance.minReactorUsage);
+    } else {
+      reactor.value = clampReactorUsage(reactor.value, value.performance.minReactorUsage);
     }
   },
   { immediate: true },
@@ -112,9 +125,11 @@ watch(
 watch([mode, registration], () => {
   if (mode.value === 'ship') {
     readShip();
+    reactor.value = clampReactorUsage(reactor.value, blueprint.value?.performance.minReactorUsage);
   } else if (blueprint.value !== undefined) {
     stlFuel.value = blueprint.value.performance.stlFuelCapacity;
     ftlFuel.value = blueprint.value.performance.ftlFuelCapacity;
+    reactor.value = clampReactorUsage(reactor.value, blueprint.value.performance.minReactorUsage);
   }
 });
 watch(
@@ -140,6 +155,7 @@ watch(
   ],
   () => {
     result.value = undefined;
+    reactorFilter.value = 'all';
     message.value = '';
   },
 );
@@ -246,7 +262,7 @@ async function calculate(optimize: boolean) {
     );
     result.value = output;
     selected.value = output.options.indexOf(output.best);
-    reactorFilter.value = output.best.reactor;
+    reactorFilter.value = 'all';
     message.value = '';
   } catch (error) {
     message.value = error instanceof Error ? error.message : String(error);
@@ -271,6 +287,10 @@ function formatReactor(value: number) {
   return Math.abs(value * 1000 - Math.round(value * 1000)) > 1e-6
     ? value.toFixed(4)
     : value.toFixed(3);
+}
+function formatSegmentReactor(segment: FormulaSegment, option: FormulaOption) {
+  const value = segmentReactorUsage(option, segment);
+  return value === undefined ? '不适用' : formatReactor(value);
 }
 function exportResult() {
   if (result.value !== undefined) {
@@ -439,50 +459,60 @@ function exportResult() {
         new Date(current.arrivalTimeMs).toLocaleString()
       }}。结果供规划参考，飞行前按原生计划确认。</div
     >
-    <details v-if="result.options.length > 1" :class="$style.diagnostic"
+    <details v-if="result.options.length > 1" open :class="$style.diagnostic"
       ><summary>档位对比（点击查看分段）</summary
       ><label v-if="reactorChoices.length > 1" :class="$style.field"
         ><span>反应堆（FTL）档位</span
-        ><select v-model.number="reactorFilter" :class="$style.select"
+        ><select v-model="reactorFilter" :class="$style.select"
+          ><option value="all">全部（{{ result.options.length }}）</option
           ><option v-for="r in reactorChoices" :key="r" :value="r"
             >{{ formatReactor(r) }}{{ r === result.best.reactor ? '（推荐）' : '' }}</option
           ></select
         ></label
-      ><table :class="$style.table"
-        ><thead
-          ><tr
-            ><th>STL 档位</th><th>用时</th><th>STL / FTL 耗油</th><th>成本</th><th>状态</th></tr
-          ></thead
-        ><tbody
-          ><tr
-            v-for="option in sameReactor"
-            :key="option.fuel"
-            :class="[$style.row, option === current ? $style.best : undefined]"
-            @click="selected = result.options.indexOf(option)"
-            ><td>{{ formatFuel(option.fuel) }}</td
-            ><td>{{ duration(option.seconds) }}</td
-            ><td>{{ option.stlFuel }} / {{ option.ftlFuel }}</td
-            ><td>{{ money(option.totalCost) }}</td
-            ><td>{{
-              !option.feasible ? '余油不足' : option === result.best ? '推荐' : '可用'
-            }}</td></tr
-          ></tbody
-        ></table
+      ><div :class="$style.tableScroll"
+        ><table :class="$style.table"
+          ><thead
+            ><tr
+              ><th>STL 档位</th><th>反应堆（FTL）档</th><th>用时</th><th>STL / FTL 耗油</th
+              ><th>成本</th><th>状态</th></tr
+            ></thead
+          ><tbody
+            ><tr
+              v-for="option in displayedOptions"
+              :key="`${option.fuel}:${option.reactor}`"
+              :class="[$style.row, option === current ? $style.best : undefined]"
+              @click="selected = result.options.indexOf(option)"
+              ><td>{{ formatFuel(option.fuel) }}</td
+              ><td>{{ option.reactorRelevant ? formatReactor(option.reactor) : '不适用' }}</td
+              ><td>{{ duration(option.seconds) }}</td
+              ><td>{{ option.stlFuel }} / {{ option.ftlFuel }}</td
+              ><td>{{ money(option.totalCost) }}</td
+              ><td>{{
+                !option.feasible ? '余油不足' : option === result.best ? '推荐' : '可用'
+              }}</td></tr
+            ></tbody
+          ></table
+        ></div
       ></details
     >
     <details open :class="$style.diagnostic"
       ><summary>航线分段（公式预测）</summary
-      ><table :class="$style.planTable"
-        ><thead
-          ><tr><th>阶段</th><th>用时</th><th>STL</th><th>FTL</th></tr></thead
-        ><tbody
-          ><tr v-for="(segment, i) in current.segments" :key="i"
-            ><td>{{ phaseLabels[segment.type] }}</td
-            ><td>{{ duration(segment.seconds) }}</td
-            ><td>{{ segment.stlFuel }}</td
-            ><td>{{ segment.ftlFuel }}</td></tr
-          ></tbody
-        ></table
+      ><div :class="$style.planScroll"
+        ><table :class="$style.planTable"
+          ><thead
+            ><tr
+              ><th>阶段</th><th>反应堆（FTL）档</th><th>用时</th><th>STL</th><th>FTL</th></tr
+            ></thead
+          ><tbody
+            ><tr v-for="(segment, i) in current.segments" :key="i"
+              ><td>{{ phaseLabels[segment.type] }}</td
+              ><td>{{ formatSegmentReactor(segment, current) }}</td
+              ><td>{{ duration(segment.seconds) }}</td
+              ><td>{{ segment.stlFuel }}</td
+              ><td>{{ segment.ftlFuel }}</td></tr
+            ></tbody
+          ></table
+        ></div
       ></details
     >
     <PrunButton neutral @click="exportResult">导出计算结果</PrunButton>

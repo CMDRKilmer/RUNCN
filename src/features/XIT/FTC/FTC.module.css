@@ -96,6 +96,37 @@
   }
 }
 
+.tableScroll {
+  max-height: 320px;
+  overflow: auto;
+  margin-top: 4px;
+
+  & .table {
+    margin-top: 0;
+    border-collapse: separate;
+    border-spacing: 0;
+
+    & th {
+      position: sticky;
+      top: 0;
+      z-index: 1;
+      background: var(--rp-pop-header-bg);
+      color: var(--rp-pop-text-secondary);
+      opacity: 1;
+      white-space: nowrap;
+    }
+  }
+}
+
+.planScroll {
+  overflow-x: auto;
+  margin-top: 4px;
+
+  & .planTable {
+    margin-top: 0;
+  }
+}
+
 .actions {
   display: flex;
   align-items: center;
