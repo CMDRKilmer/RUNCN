@@ -177,7 +177,7 @@ export async function planFormulaFlight(input: FormulaPlanRequest): Promise<Form
     stlFuel,
     ftlFuel,
     fuelUsageFactor: input.fuel ?? 0.5,
-    reactorUsageFactor: input.reactor ?? clampReactorUsage(undefined, minReactor) ?? 0.5,
+    reactorUsageFactor: input.reactor ?? clampReactorUsage(undefined, minReactor),
     preferences: { useGateways: input.useGateway, ftlPreference: 'LEAST_JUMPS' },
   };
   const optimize = input.fuel === undefined;
@@ -318,7 +318,7 @@ export async function createFastFormulaHoursEvaluator(
   const ftlWeight = blueprint.performance.ftlFuelMaterial?.weight ?? 0;
   const payload = input.payload ?? payloadOf(ship, stlFuel, ftlFuel, ftlWeight);
   const minReactor = blueprint.performance.minReactorUsage;
-  const defaultReactor = clampReactorUsage(undefined, minReactor) ?? 0.5;
+  const defaultReactor = clampReactorUsage(undefined, minReactor);
 
   const batch =
     input.preloadedBatch ??

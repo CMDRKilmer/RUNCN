@@ -23,11 +23,11 @@ import {
 export function clampReactorUsage(
   current: number | undefined,
   minReactorUsage: number | undefined,
-): number | undefined {
-  if (minReactorUsage === undefined || !Number.isFinite(minReactorUsage)) {
-    return current;
-  }
-  const floor = Math.min(1, Math.max(0, minReactorUsage));
+): number {
+  const floor =
+    minReactorUsage !== undefined && Number.isFinite(minReactorUsage)
+      ? Math.min(1, Math.max(0, minReactorUsage))
+      : 0;
   if (current === undefined || !Number.isFinite(current)) {
     return Math.min(1, Math.max(0.5, floor));
   }

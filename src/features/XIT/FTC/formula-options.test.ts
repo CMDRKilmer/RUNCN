@@ -120,6 +120,11 @@ describe('XIT/FTC/formula-options', () => {
     expect(clampReactorUsage(0.75, 0.35)).toBe(0.75);
     expect(clampReactorUsage(1.2, 0.35)).toBe(1);
     expect(clampReactorUsage(0.6, undefined)).toBe(0.6);
+    expect(clampReactorUsage(undefined, undefined)).toBe(0.5);
+    expect(clampReactorUsage(Number.NaN, undefined)).toBe(0.5);
+    expect(clampReactorUsage(Number.POSITIVE_INFINITY, Number.NaN)).toBe(0.5);
+    expect(clampReactorUsage(-0.3, undefined)).toBe(0);
+    expect(clampReactorUsage(1.4, Number.NaN)).toBe(1);
   });
 
   it('segmentReactorUsage marks only natural FTL segments and segments carrying FTL fuel', () => {
