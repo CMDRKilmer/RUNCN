@@ -2,6 +2,13 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mockState = vi.hoisted(() => ({
   cxobBooks: new Map<string, PrunApi.CXBroker>(),
+  cxStore: {
+    fetched: false,
+    prices: new Map<
+      string,
+      Map<string, { ExchangeCode: string; MaterialTicker: string; Ask?: number; VWAP7D?: number }>
+    >(),
+  },
   warehouseStock: new Map<
     string,
     Array<{ quantity?: { material: { ticker: string }; amount: number } }>
@@ -37,10 +44,7 @@ vi.mock('@src/features/XIT/ACT/actions/cx-sell/Edit.vue', () => ({ default: {} }
 vi.mock('@src/features/XIT/ACT/material-groups/manual/Edit.vue', () => ({ default: {} }));
 
 vi.mock('@src/infrastructure/fio/cx', () => ({
-  cxStore: {
-    fetched: false,
-    prices: new Map(),
-  },
+  cxStore: mockState.cxStore,
 }));
 
 vi.mock('@src/infrastructure/prun-api/data/cxob', () => ({
@@ -58,7 +62,7 @@ vi.mock('@src/infrastructure/prun-api/comex-socket', () => ({
 vi.mock('@src/infrastructure/prun-api/data/exchanges', () => ({
   exchangesStore: {
     getByCode: (code?: string) =>
-      code ? { code, currency: { code: 'ICA', decimals: 2 } } : undefined,
+      code ? { id: `ex-${code}`, code, currency: { code: 'ICA', decimals: 2 } } : undefined,
     getNaturalIdFromCode: (code: string) => `${code}-NAT`,
   },
 }));
@@ -73,7 +77,16 @@ vi.mock('@src/infrastructure/prun-api/data/warehouses', () => ({
 vi.mock('@src/infrastructure/prun-api/data/storage', () => ({
   storagesStore: {
     getById: (id?: string) =>
-      id ? { id, items: mockState.warehouseStock.get(id) ?? [] } : undefined,
+      id
+        ? {
+            id,
+            items: mockState.warehouseStock.get(id) ?? [],
+            weightCapacity: 10000,
+            weightLoad: 0,
+            volumeCapacity: 10000,
+            volumeLoad: 0,
+          }
+        : undefined,
   },
 }));
 
@@ -90,7 +103,10 @@ vi.mock('@src/infrastructure/prun-api/data/company', () => ({
 import '@src/features/XIT/ACT/material-groups/manual/manual';
 import '@src/features/XIT/ACT/actions/cx-buy/cx-buy';
 import '@src/features/XIT/ACT/actions/cx-sell/cx-sell';
-import { socketGetBrokerData } from '@src/infrastructure/prun-api/comex-socket';
+import {
+  socketGetBrokerData,
+  socketPlaceComexOrder,
+} from '@src/infrastructure/prun-api/comex-socket';
 import { Logger, LogTag } from '@src/features/XIT/ACT/runner/logger';
 import { ActionRunner } from './action-runner';
 
@@ -119,6 +135,8 @@ function makeBroker(
 
 function createRunner() {
   const logs: Array<{ tag: LogTag; message: string }> = [];
+  const onStart = vi.fn();
+  const onEnd = vi.fn();
   const onStatusChanged = vi.fn();
   const runner = new ActionRunner({
     tile: {
@@ -128,13 +146,13 @@ function createRunner() {
     log: new Logger((tag, message) => logs.push({ tag, message })),
     onBufferSplit: vi.fn(),
     shouldSplitBuffer: false,
-    onStart: vi.fn(),
-    onEnd: vi.fn(),
+    onStart,
+    onEnd,
     onStatusChanged,
     onActReady: vi.fn(),
     isAutoAct: () => true,
   });
-  return { runner, logs, onStatusChanged };
+  return { runner, logs, onStart, onEnd, onStatusChanged };
 }
 
 function makeConfig() {
@@ -148,8 +166,12 @@ function makeConfig() {
 describe('ActionRunner.preview forceRefresh and pre-refresh behavior', () => {
   beforeEach(() => {
     mockState.cxobBooks.clear();
+    mockState.cxStore.fetched = false;
+    mockState.cxStore.prices.clear();
     mockState.warehouseStock.clear();
     vi.mocked(socketGetBrokerData).mockReset();
+    vi.mocked(socketPlaceComexOrder).mockReset();
+    vi.mocked(socketPlaceComexOrder).mockResolvedValue(undefined);
   });
 
   it('keeps forceRefresh:false (trigger runs) scoped to missing order books only', async () => {
@@ -306,5 +328,226 @@ describe('ActionRunner.preview forceRefresh and pre-refresh behavior', () => {
     expect(requested).not.toContain('RAT.IC1');
     expect(requested).toContain('SELL1.IC1');
     expect(peakInFlight).toBe(6);
+  });
+
+  it('uses fresh brokers returned by socketGetBrokerData in foreign context without mutating cxobStore', async () => {
+    // 7D VWAP = 100 for all three buy materials; stale FIO Ask / stale cxobStore would put DW (+50%)
+    // before RAT (+5%), and stale RAT cxobStore has 0 supply (which would fail generateSteps).
+    mockState.cxStore.fetched = true;
+    mockState.cxStore.prices.set(
+      'IC1',
+      new Map([
+        ['DW', { ExchangeCode: 'IC1', MaterialTicker: 'DW', Ask: 150, VWAP7D: 100 }],
+        ['RAT', { ExchangeCode: 'IC1', MaterialTicker: 'RAT', Ask: 105, VWAP7D: 100 }],
+        ['FE', { ExchangeCode: 'IC1', MaterialTicker: 'FE', Ask: 100, VWAP7D: 100 }],
+      ]),
+    );
+
+    const staleRat = makeBroker('RAT.IC1', []);
+    const staleDw = makeBroker('DW.IC1', [{ price: 150, amount: 500 }]);
+    const staleFe = makeBroker('FE.IC1', [{ price: 80, amount: 500 }]);
+    const staleOve = makeBroker('OVE.IC1', [], [{ price: 50, amount: 500 }]);
+    mockState.cxobBooks.set('RAT.IC1', staleRat);
+    mockState.cxobBooks.set('DW.IC1', staleDw);
+    mockState.cxobBooks.set('FE.IC1', staleFe);
+    mockState.cxobBooks.set('OVE.IC1', staleOve);
+
+    // Foreign context: socketGetBrokerData resolves fresh books WITHOUT writing to cxobStore.
+    // FE.IC1 rejects to verify fallback to cxobStore when a ticker is not in refreshedBooks.
+    vi.mocked(socketGetBrokerData).mockImplementation(async cxTicker => {
+      if (cxTicker === 'RAT.IC1') {
+        return makeBroker('RAT.IC1', [{ price: 180, amount: 500 }]);
+      }
+      if (cxTicker === 'DW.IC1') {
+        return makeBroker('DW.IC1', [{ price: 110, amount: 500 }]);
+      }
+      if (cxTicker === 'OVE.IC1') {
+        return makeBroker('OVE.IC1', [], [{ price: 200, amount: 500 }]);
+      }
+      throw new Error('timeout');
+    });
+
+    const { runner, logs } = createRunner();
+    const pkg = {
+      global: { name: 'ForeignContextPreview' },
+      groups: [{ name: 'G1', type: 'Manual', materials: { DW: 10, RAT: 10, FE: 10 } }],
+      actions: [
+        {
+          name: 'Buy',
+          type: 'CX Buy',
+          group: 'G1',
+          exchange: 'IC1',
+          buyPartial: false,
+          allowUnfilled: false,
+          useCXInv: false,
+        },
+        {
+          name: 'Sell',
+          type: 'CX Sell',
+          ticker: 'OVE',
+          exchange: 'IC1',
+          amount: 5,
+          sellMode: 'FILL',
+        },
+      ],
+    } as unknown as UserData.ActionPackageData;
+
+    const ok = await runner.preview(pkg, makeConfig(), { forceRefresh: true });
+
+    expect(ok).toBe(true);
+    // cxobStore must remain untouched in foreign context.
+    expect(mockState.cxobBooks.get('RAT.IC1')).toBe(staleRat);
+    expect(mockState.cxobBooks.get('DW.IC1')).toBe(staleDw);
+    expect(mockState.cxobBooks.get('OVE.IC1')).toBe(staleOve);
+    // Each ticker fetched once during preRefresh; failed FE.IC1 is not retried redundantly.
+    expect(socketGetBrokerData).toHaveBeenCalledTimes(4);
+
+    // Total cost = fresh RAT (1,800) + fresh DW (1,100) + cxobStore fallback FE (800) = 3,700 ICA.
+    expect(logs.some(l => l.tag === 'SUMMARY' && l.message.includes('3,700 ICA'))).toBe(true);
+
+    // Preview action order must use fresh fill prices: RAT (+80%) > DW (+10%) > FE (-20%), then OVE sell.
+    const actions = logs.filter(l => l.tag === 'ACTION').map(l => l.message);
+    expect(actions).toHaveLength(4);
+    expect(actions[0]).toContain('购买 10 RAT');
+    expect(actions[0]).toContain('价格限制 180');
+    expect(actions[0]).toContain('总费用 1,800');
+    expect(actions[0]).toContain('+80%');
+    expect(actions[1]).toContain('购买 10 DW');
+    expect(actions[1]).toContain('价格限制 110');
+    expect(actions[1]).toContain('总费用 1,100');
+    expect(actions[1]).toContain('+10%');
+    expect(actions[2]).toContain('购买 10 FE');
+    expect(actions[2]).toContain('价格限制 80');
+    expect(actions[2]).toContain('总费用 800');
+    expect(actions[3]).toContain('填单卖出 5 OVE');
+    expect(actions[3]).toContain('价格 200');
+    expect(actions[3]).toContain('预计入账 1,000');
+  });
+
+  it('uses brokers merged by preloadPriceData when forceRefresh is false in foreign context', async () => {
+    // RAT is cached in cxobStore; DW is missing and fetched by preloadPriceData without mutating cxobStore.
+    mockState.cxobBooks.set('RAT.IC1', makeBroker('RAT.IC1', [{ price: 100, amount: 500 }]));
+    vi.mocked(socketGetBrokerData).mockResolvedValueOnce(
+      makeBroker('DW.IC1', [{ price: 75, amount: 500 }]),
+    );
+
+    const { runner, logs } = createRunner();
+    const pkg = {
+      global: { name: 'ForeignTriggerPreload' },
+      groups: [{ name: 'G1', type: 'Manual', materials: { RAT: 10, DW: 10 } }],
+      actions: [{ name: 'Buy', type: 'CX Buy', group: 'G1', exchange: 'IC1', useCXInv: false }],
+    } as unknown as UserData.ActionPackageData;
+
+    const ok = await runner.preview(pkg, makeConfig(), { forceRefresh: false });
+
+    expect(ok).toBe(true);
+    expect(mockState.cxobBooks.has('DW.IC1')).toBe(false);
+    expect(socketGetBrokerData).toHaveBeenCalledTimes(1);
+    expect(socketGetBrokerData).toHaveBeenCalledWith('DW.IC1', 5000);
+    // Total cost = cached RAT (1,000) + preloaded DW (750) = 1,750 ICA.
+    expect(logs.some(l => l.tag === 'SUMMARY' && l.message.includes('1,750 ICA'))).toBe(true);
+    expect(
+      logs.some(
+        l =>
+          l.tag === 'ACTION' &&
+          l.message.includes('购买 10 DW') &&
+          l.message.includes('价格限制 75') &&
+          l.message.includes('总费用 750'),
+      ),
+    ).toBe(true);
+  });
+
+  it('reuses preview refreshedBooks during runAuto execute in foreign context without leaking to standalone execute or after cancel', async () => {
+    // Stale cxobStore has 0 supply for RAT (fails !buyPartial) and only 3 units for DW (would clamp buyPartial).
+    mockState.cxobBooks.set('RAT.IC1', makeBroker('RAT.IC1', []));
+    mockState.cxobBooks.set('DW.IC1', makeBroker('DW.IC1', [{ price: 100, amount: 3 }]));
+
+    // Foreign context: socketGetBrokerData resolves fresh books WITHOUT updating cxobStore.
+    vi.mocked(socketGetBrokerData).mockImplementation(async cxTicker => {
+      if (cxTicker === 'RAT.IC1') {
+        return makeBroker('RAT.IC1', [{ price: 120, amount: 500 }]);
+      }
+      return makeBroker('DW.IC1', [{ price: 50, amount: 500 }]);
+    });
+
+    const pkg = {
+      global: { name: 'ForeignRunAuto' },
+      groups: [
+        { name: 'G1', type: 'Manual', materials: { RAT: 10 } },
+        { name: 'G2', type: 'Manual', materials: { DW: 10 } },
+      ],
+      actions: [
+        {
+          name: 'BuyRat',
+          type: 'CX Buy',
+          group: 'G1',
+          exchange: 'IC1',
+          buyPartial: false,
+          allowUnfilled: false,
+          useCXInv: false,
+        },
+        {
+          name: 'BuyDw',
+          type: 'CX Buy',
+          group: 'G2',
+          exchange: 'IC1',
+          buyPartial: true,
+          allowUnfilled: false,
+          useCXInv: false,
+        },
+      ],
+    } as unknown as UserData.ActionPackageData;
+
+    // 1. runAuto flow: preview({ forceRefresh: true }) -> execute({ reusePreviewBooks: true }).
+    const { runner, logs, onStart } = createRunner();
+    const ok = await runner.preview(pkg, makeConfig(), { forceRefresh: true });
+    expect(ok).toBe(true);
+    expect(mockState.cxobBooks.get('RAT.IC1')?.sellingOrders).toEqual([]);
+
+    await runner.execute(pkg, makeConfig(), { reusePreviewBooks: true });
+    expect(onStart).toHaveBeenCalledTimes(1);
+    expect(logs.some(l => l.tag === 'ERROR' && l.message.includes('操作包执行失败'))).toBe(false);
+
+    // Both CXPO_BUY steps must be generated with full fresh amounts (10 RAT and 10 DW, not clamped to 3).
+    await vi.waitFor(() => {
+      expect(socketPlaceComexOrder).toHaveBeenCalledTimes(2);
+    });
+    expect(socketPlaceComexOrder).toHaveBeenCalledWith(
+      expect.objectContaining({ materialId: 'mat-RAT', amount: 10, price: 120 }),
+    );
+    expect(socketPlaceComexOrder).toHaveBeenCalledWith(
+      expect.objectContaining({ materialId: 'mat-DW', amount: 10, price: 50 }),
+    );
+    runner.cancel();
+
+    // 2. Consumed lastPreviewBooks must not linger into a subsequent execute({ reusePreviewBooks: true }).
+    logs.length = 0;
+    onStart.mockClear();
+    await runner.execute(pkg, makeConfig(), { reusePreviewBooks: true });
+    expect(onStart).not.toHaveBeenCalled();
+    expect(logs.some(l => l.tag === 'ERROR' && l.message.includes('操作包执行失败'))).toBe(true);
+
+    // 3. Standalone manual execute() (no reusePreviewBooks) must NOT reuse preview books, and must clear them.
+    logs.length = 0;
+    expect(await runner.preview(pkg, makeConfig(), { forceRefresh: true })).toBe(true);
+    await runner.execute(pkg, makeConfig());
+    expect(onStart).not.toHaveBeenCalled();
+    expect(logs.some(l => l.tag === 'ERROR' && l.message.includes('操作包执行失败'))).toBe(true);
+
+    // 4. cancel() must also clear lastPreviewBooks.
+    logs.length = 0;
+    expect(await runner.preview(pkg, makeConfig(), { forceRefresh: true })).toBe(true);
+    runner.cancel();
+    await runner.execute(pkg, makeConfig(), { reusePreviewBooks: true });
+    expect(onStart).not.toHaveBeenCalled();
+    expect(logs.some(l => l.tag === 'ERROR' && l.message.includes('操作包执行失败'))).toBe(true);
+
+    // 5. A subsequent failed preview() must clear previously saved lastPreviewBooks.
+    logs.length = 0;
+    expect(await runner.preview(pkg, makeConfig(), { forceRefresh: true })).toBe(true);
+    expect(await runner.preview(pkg, makeConfig(), { forceRefresh: false })).toBe(false);
+    await runner.execute(pkg, makeConfig(), { reusePreviewBooks: true });
+    expect(onStart).not.toHaveBeenCalled();
+    expect(logs.some(l => l.tag === 'ERROR' && l.message.includes('操作包执行失败'))).toBe(true);
   });
 });

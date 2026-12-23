@@ -233,7 +233,7 @@ async function runAuto(claim: boolean) {
   logScrolling.value = true;
   actReady.value = false;
   beginExecution(claim);
-  runner.execute(pkg, config.value);
+  runner.execute(pkg, config.value, { reusePreviewBooks: true });
 }
 
 function onSkipClick() {

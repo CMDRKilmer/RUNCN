@@ -3,6 +3,7 @@ import {
   ActionStepExecuteContext,
   ActionStepGenerateContext,
   MaterialGroupGenerateContext,
+  OrderBookLookup,
 } from '@src/features/XIT/ACT/shared-types';
 
 interface MaterialGroupInfo<TConfig> {
@@ -58,8 +59,8 @@ function getActionTypes() {
 interface ActionStepInfo<T> {
   type: string;
   preProcessData?: (data: T) => T;
-  description: (data: T) => string;
-  cost?: (data: T) => number | undefined;
+  description: (data: T, getOrderBook?: OrderBookLookup) => string;
+  cost?: (data: T, getOrderBook?: OrderBookLookup) => number | undefined;
   weight?: (data: T) => number | undefined;
   volume?: (data: T) => number | undefined;
   execute: (ctx: ActionStepExecuteContext<T>) => Promise<void>;

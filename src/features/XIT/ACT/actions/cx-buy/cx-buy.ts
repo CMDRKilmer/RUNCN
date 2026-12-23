@@ -60,7 +60,7 @@ act.addAction({
       }
 
       const cxTicker = `${ticker}.${data.exchange}`;
-      const filled = fillAmount(cxTicker, amount, priceLimit);
+      const filled = fillAmount(cxTicker, amount, priceLimit, ctx.getOrderBook?.(cxTicker));
       let bidAmount = amount;
 
       if (filled && filled.amount < amount && !allowUnfilled) {

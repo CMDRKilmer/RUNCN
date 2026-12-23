@@ -104,12 +104,14 @@ function formatSellDescription(data: Data, info: SellPriceInfo | undefined): str
 export const CXPO_SELL = act.addActionStep<Data>({
   type: 'CXPO_SELL',
   preProcessData: data => ({ ...data, ticker: data.ticker.toUpperCase() }),
-  description: data => {
+  description: (data, getOrderBook) => {
+    const cxTicker = `${data.ticker}.${data.exchange}`;
     const info = getSellPriceInfo(
-      `${data.ticker}.${data.exchange}`,
+      cxTicker,
       data.amount,
       data.sellMode,
       data.rank ?? 1,
+      getOrderBook?.(cxTicker),
     );
     return formatSellDescription(data, info);
   },

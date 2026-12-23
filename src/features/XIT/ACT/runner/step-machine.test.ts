@@ -553,47 +553,89 @@ describe('StepMachine terminal guards', () => {
     expect(skipHarness.onEnd).toHaveBeenCalledWith(true);
   });
 
-  it('closes late tracked window if stop() fires while auto-mode requestTile is pending', async () => {
-    const winGate = deferred<PrunTile | undefined>();
-    let returnedTile: PrunTile | undefined = {} as PrunTile;
+  it('passes per-request isCancelled to requestWindow and never calls closeTrackedWindows on late settlement', async () => {
+    const run1Gate = deferred<PrunTile | undefined>();
+    const run2Gate = deferred<PrunTile | undefined>();
+    let run1ReturnedTile: PrunTile | undefined = {} as PrunTile;
+    let run2ReturnedTile: PrunTile | undefined;
 
-    executors.set('OPEN_WIN', async ctx => {
-      returnedTile = await ctx.requestTile('CXPO RAT.IC1', true);
+    executors.set('OPEN_WIN_1', async ctx => {
+      run1ReturnedTile = await ctx.requestTile('CXPO RAT.IC1', true);
+    });
+    executors.set('OPEN_WIN_2', async ctx => {
+      run2ReturnedTile = await ctx.requestTile('CXPO DW.IC1', true);
+      await ctx.complete();
     });
 
-    const stopHarness = createHarness();
-    stopHarness.tileAllocator.requestWindow.mockReturnValueOnce(winGate.promise);
-    const stopMachine = stopHarness.create([{ type: 'OPEN_WIN' }], true);
-    stopMachine.start();
-    stopMachine.stop(false);
+    const harness = createHarness();
+    const callbacks: Array<(() => boolean) | undefined> = [];
+    harness.tileAllocator.requestWindow
+      .mockImplementationOnce((_cmd: string, _silent: boolean, isCancelled?: () => boolean) => {
+        callbacks.push(isCancelled);
+        return run1Gate.promise;
+      })
+      .mockImplementationOnce((_cmd: string, _silent: boolean, isCancelled?: () => boolean) => {
+        callbacks.push(isCancelled);
+        return run2Gate.promise;
+      });
 
-    winGate.resolve({ id: 'tile-1' } as unknown as PrunTile);
+    const run1 = harness.create([{ type: 'OPEN_WIN_1' }], true);
+    run1.start();
+    expect(callbacks[0]?.()).toBe(false);
+
+    // Run 1 stops while requestWindow is in flight; Run 2 starts sharing the same tileAllocator.
+    run1.stop(false);
+    expect(callbacks[0]?.()).toBe(true);
+
+    const run2 = harness.create([{ type: 'OPEN_WIN_2' }], true);
+    run2.start();
+    expect(callbacks[1]?.()).toBe(false);
+
+    // Run 1's late settlement must NOT call closeTrackedWindows() (which would close Run 2's windows).
+    run1Gate.resolve(undefined);
     await new Promise(resolve => setTimeout(resolve, 0));
 
-    expect(returnedTile).toBeUndefined();
-    expect(stopHarness.tileAllocator.closeTrackedWindows).toHaveBeenCalledTimes(1);
+    expect(run1ReturnedTile).toBeUndefined();
+    expect(harness.tileAllocator.closeTrackedWindows).not.toHaveBeenCalled();
+    expect(harness.log.error).not.toHaveBeenCalled();
 
-    // On skip (not stop), requestTile returns undefined without closing other steps' tracked windows.
+    const run2Tile = { id: 'tile-run2' } as unknown as PrunTile;
+    run2Gate.resolve(run2Tile);
+    await new Promise(resolve => setTimeout(resolve, 10));
+
+    expect(run2ReturnedTile).toBe(run2Tile);
+    expect(harness.tileAllocator.closeTrackedWindows).not.toHaveBeenCalled();
+
+    // On skip (not stop), requestWindow also receives an isCancelled callback that flips to true.
     const skipWinGate = deferred<PrunTile | undefined>();
     let skipReturnedTile: PrunTile | undefined = {} as PrunTile;
+    let skipIsCancelled: (() => boolean) | undefined;
     executors.set('OPEN_WIN_SKIP', async ctx => {
-      skipReturnedTile = await ctx.requestTile('CXPO DW.IC1', true);
+      skipReturnedTile = await ctx.requestTile('CXPO OVE.IC1', true);
     });
     executors.set('NEXT', async ctx => {
       await ctx.complete();
     });
 
     const skipHarness = createHarness();
-    skipHarness.tileAllocator.requestWindow.mockReturnValueOnce(skipWinGate.promise);
+    skipHarness.tileAllocator.requestWindow.mockImplementationOnce(
+      (_cmd: string, _silent: boolean, isCancelled?: () => boolean) => {
+        skipIsCancelled = isCancelled;
+        return skipWinGate.promise;
+      },
+    );
     const skipMachine = skipHarness.create([{ type: 'OPEN_WIN_SKIP' }, { type: 'NEXT' }], true);
     skipMachine.start();
+    expect(skipIsCancelled?.()).toBe(false);
     skipMachine.skip();
+    expect(skipIsCancelled?.()).toBe(true);
 
-    skipWinGate.resolve({ id: 'tile-2' } as unknown as PrunTile);
+    skipWinGate.resolve(undefined);
     await new Promise(resolve => setTimeout(resolve, 10));
 
     expect(skipReturnedTile).toBeUndefined();
     expect(skipHarness.tileAllocator.closeTrackedWindows).not.toHaveBeenCalled();
+    expect(skipHarness.log.error).not.toHaveBeenCalled();
   });
 
   it('resolves manual waiters and gates cacheDescription in FIFO wait-arrival order when P2 arrives before P1', async () => {
@@ -682,5 +724,206 @@ describe('StepMachine terminal guards', () => {
 
     machine.skip();
     expect(harness.log.skip).toHaveBeenCalledWith('已缓存报价：135.25');
+  });
+
+  it('skips only the displayed waiting step in a manual parallel batch while letting in-flight P1 finish before advancing', async () => {
+    let autoAct = true;
+    const pre1 = deferred();
+    const pre2 = deferred();
+    const post1 = deferred();
+    let ctx1!: MockContext;
+    let ctx2!: MockContext;
+    let p1Completed = false;
+    let p2CleanedUp = false;
+    let afterRuns = 0;
+
+    executors.set('P_1', async ctx => {
+      ctx1 = ctx;
+      await pre1.promise;
+      ctx.cacheDescription('Sell P1 @ 100');
+      await ctx.waitAct();
+      await post1.promise;
+      if (!ctx.isCancelled()) {
+        p1Completed = true;
+      }
+      await ctx.complete();
+    });
+    executors.set('P_2', async ctx => {
+      ctx2 = ctx;
+      await pre2.promise;
+      ctx.cacheDescription('Sell P2 @ 200');
+      try {
+        await ctx.waitAct();
+      } finally {
+        p2CleanedUp = true;
+      }
+      await ctx.complete();
+    });
+    executors.set('AFTER', async ctx => {
+      afterRuns++;
+      await ctx.complete();
+    });
+
+    const harness = createHarness();
+    const machine = harness.create(
+      [
+        { type: 'P_1', parallelGroup: 'cx-sell' },
+        { type: 'P_2', parallelGroup: 'cx-sell' },
+        { type: 'AFTER' },
+      ],
+      () => autoAct,
+    );
+    machine.start();
+
+    // Toggle auto mode off; P1 enters waitAct() and is confirmed by user, so P1 is now mid-execution.
+    autoAct = false;
+    pre1.resolve();
+    await new Promise(resolve => setTimeout(resolve, 0));
+    machine.act();
+
+    // P2 now reaches waitAct() and is displayed on screen while P1 is still in flight.
+    pre2.resolve();
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(harness.onStatusChanged).toHaveBeenLastCalledWith('Sell P2 @ 200');
+
+    // Clicking Skip must skip ONLY P2, leaving P1 uncancelled and holding AFTER until P1 completes.
+    machine.skip();
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(ctx2.isCancelled()).toBe(true);
+    expect(p2CleanedUp).toBe(true);
+    expect(ctx1.isCancelled()).toBe(false);
+    expect(harness.log.skip).toHaveBeenCalledTimes(1);
+    expect(harness.log.skip).toHaveBeenCalledWith('Sell P2 @ 200');
+    expect(afterRuns).toBe(0);
+    expect(machine.isRunning).toBe(true);
+
+    // Once P1 finishes, the batch drains cleanly and advances to AFTER.
+    post1.resolve();
+    await vi.waitFor(() => {
+      expect(harness.onEnd).toHaveBeenCalledTimes(1);
+    });
+    expect(p1Completed).toBe(true);
+    expect(afterRuns).toBe(1);
+    expect(harness.onEnd).toHaveBeenCalledWith(true);
+  });
+
+  it('skips only the first waiting step when P2 and P1 are both waiting and immediately prompts P1', async () => {
+    let autoAct = true;
+    const pre1 = deferred();
+    const pre2 = deferred();
+    let ctx1!: MockContext;
+    let ctx2!: MockContext;
+    let p2CleanedUp = false;
+    const executed: string[] = [];
+
+    executors.set('P_1', async ctx => {
+      ctx1 = ctx;
+      await pre1.promise;
+      ctx.cacheDescription('Sell P1 @ 100');
+      await ctx.waitAct();
+      executed.push('P_1');
+      await ctx.complete();
+    });
+    executors.set('P_2', async ctx => {
+      ctx2 = ctx;
+      await pre2.promise;
+      ctx.cacheDescription('Sell P2 @ 200');
+      try {
+        await ctx.waitAct();
+      } finally {
+        p2CleanedUp = true;
+      }
+      executed.push('P_2');
+      await ctx.complete();
+    });
+    executors.set('AFTER', async ctx => {
+      executed.push('AFTER');
+      await ctx.complete();
+    });
+
+    const harness = createHarness();
+    const machine = harness.create(
+      [
+        { type: 'P_1', parallelGroup: 'cx-sell' },
+        { type: 'P_2', parallelGroup: 'cx-sell' },
+        { type: 'AFTER' },
+      ],
+      () => autoAct,
+    );
+    machine.start();
+
+    // Toggle auto mode off; P2 arrives at waitAct() before P1 so P2 is displayed on screen.
+    autoAct = false;
+    pre2.resolve();
+    await new Promise(resolve => setTimeout(resolve, 0));
+    pre1.resolve();
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(harness.onStatusChanged).toHaveBeenLastCalledWith('Sell P2 @ 200');
+
+    // First skip() must skip ONLY P2 and immediately prompt P1 without advancing to AFTER.
+    harness.onStatusChanged.mockClear();
+    harness.onActReady.mockClear();
+    machine.skip();
+    await new Promise(resolve => setTimeout(resolve, 0));
+
+    expect(ctx2.isCancelled()).toBe(true);
+    expect(p2CleanedUp).toBe(true);
+    expect(ctx1.isCancelled()).toBe(false);
+    expect(harness.log.skip).toHaveBeenCalledTimes(1);
+    expect(harness.log.skip).toHaveBeenCalledWith('Sell P2 @ 200');
+    expect(harness.onStatusChanged).toHaveBeenLastCalledWith('Sell P1 @ 100');
+    expect(harness.onActReady).toHaveBeenCalledTimes(1);
+    expect(executed).toEqual([]);
+
+    // Confirming P1 completes the parallel batch and runs AFTER.
+    machine.act();
+    await vi.waitFor(() => {
+      expect(harness.onEnd).toHaveBeenCalledTimes(1);
+    });
+    expect(executed).toEqual(['P_1', 'AFTER']);
+    expect(harness.onEnd).toHaveBeenCalledWith(true);
+  });
+
+  it('skips a manual-mode step with parallelGroup cleanly without underflowing activeParallelRunning', async () => {
+    const executed: string[] = [];
+    executors.set('M_PAR_1', async ctx => {
+      ctx.cacheDescription('Manual buy RAT');
+      await ctx.waitAct();
+      executed.push('M_PAR_1');
+      await ctx.complete();
+    });
+    executors.set('M_PAR_2', async ctx => {
+      ctx.cacheDescription('Manual buy DW');
+      await ctx.waitAct();
+      executed.push('M_PAR_2');
+      await ctx.complete();
+    });
+
+    const harness = createHarness();
+    const machine = harness.create(
+      [
+        { type: 'M_PAR_1', parallelGroup: 'cx-buy' },
+        { type: 'M_PAR_2', parallelGroup: 'cx-buy' },
+      ],
+      false,
+    );
+    machine.start();
+    await Promise.resolve();
+
+    expect(harness.onStatusChanged).toHaveBeenLastCalledWith('Manual buy RAT');
+    machine.skip();
+    await Promise.resolve();
+
+    expect(harness.log.skip).toHaveBeenCalledTimes(1);
+    expect(harness.log.skip).toHaveBeenCalledWith('Manual buy RAT');
+    expect(harness.onStatusChanged).toHaveBeenLastCalledWith('Manual buy DW');
+    expect(machine.isRunning).toBe(true);
+
+    machine.act();
+    await vi.waitFor(() => {
+      expect(harness.onEnd).toHaveBeenCalledTimes(1);
+    });
+    expect(executed).toEqual(['M_PAR_2']);
+    expect(harness.onEnd).toHaveBeenCalledWith(true);
   });
 });

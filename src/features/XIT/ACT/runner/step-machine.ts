@@ -21,6 +21,7 @@ const AssertionError = new Error('Assertion failed');
 
 interface ActiveStepEntry {
   step: ActionStep;
+  inParallelBatch: boolean;
   cancel: () => void;
   getDescription: () => string | undefined;
   resolveWait?: () => void;
@@ -78,6 +79,22 @@ export class StepMachine {
 
   skip() {
     if (!this.ensureRunning()) {
+      return;
+    }
+    const waiting = this.getFirstWaitingEntry();
+    if (waiting) {
+      this.waitingEntries.delete(waiting);
+      this.activeSteps.delete(waiting);
+      const info = act.getActionStepInfo(waiting.step.type);
+      this.log.skip(waiting.getDescription() ?? info.description(waiting.step));
+      waiting.cancel();
+      // 拒绝挂起的 waitAct，确保步骤的 finally 清理（如 unwatch）被执行。
+      waiting.rejectWait?.(new Error('ACT_SKIPPED'));
+      if (waiting.inParallelBatch) {
+        this.activeParallelRunning = Math.max(0, this.activeParallelRunning - 1);
+      }
+      this.syncWaitingPrompt();
+      this.startNext();
       return;
     }
     const entries = [...this.activeSteps];
@@ -169,6 +186,7 @@ export class StepMachine {
     const isStepInactive = () => this.stopped || stepCancelled;
     const entry: ActiveStepEntry = {
       step: next,
+      inParallelBatch,
       cancel: () => {
         stepCancelled = true;
         settled = true;
@@ -306,12 +324,8 @@ export class StepMachine {
       // 自动模式：独立窗口执行（复用预开窗口），不使用右侧 companion 小窗。
       // silent=false 时窗口保持可见（如 OPEN_SFC 需要玩家在面板中手动提交飞行）。
       this.emitProgressStatus(`正在打开 ${command}...`, entry);
-      const tile = await this.options.tileAllocator.requestWindow(command, silent);
+      const tile = await this.options.tileAllocator.requestWindow(command, silent, isInactive);
       if (isInactive()) {
-        if (this.stopped) {
-          // stop() 可能在 requestWindow() 推入 trackedWindows 之前已执行过清理，此处补关避免隐藏窗泄漏。
-          this.options.tileAllocator.closeTrackedWindows();
-        }
         return undefined;
       }
       if (tile === undefined) {

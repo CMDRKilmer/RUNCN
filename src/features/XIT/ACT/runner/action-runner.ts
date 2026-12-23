@@ -9,7 +9,11 @@ import {
 } from '@src/features/XIT/ACT/runner/tile-allocator';
 import { StepMachine } from '@src/features/XIT/ACT/runner/step-machine';
 import { StepGenerator } from '@src/features/XIT/ACT/runner/step-generator';
-import { ActionPackageConfig, ActionStep } from '@src/features/XIT/ACT/shared-types';
+import {
+  ActionPackageConfig,
+  ActionStep,
+  OrderBookLookup,
+} from '@src/features/XIT/ACT/shared-types';
 import { showBuffer } from '@src/infrastructure/prun-ui/buffers';
 import { sleep } from '@src/utils/sleep';
 import { cxobStore } from '@src/infrastructure/prun-api/data/cxob';
@@ -37,6 +41,9 @@ export class ActionRunner {
   private readonly stepGenerator: StepGenerator;
   private stepMachine?: StepMachine;
   private preOpenedWindows: Element[] = [];
+  // 保存最近一次成功 preview 拉回的订单簿，仅在 runAuto 紧接的 execute({ reusePreviewBooks: true }) 中消费一次，
+  // 避免外部 context 下 preview 刚刷新成功、execute 却回退到过期 cxobStore。
+  private lastPreviewBooks?: Map<string, PrunApi.CXBroker>;
 
   constructor(private options: ActionRunnerOptions) {
     this.tileAllocator = new TileAllocator(options);
@@ -60,15 +67,18 @@ export class ActionRunner {
       this.log.error('操作包已在运行中');
       return false;
     }
+    this.lastPreviewBooks = undefined;
     // 创建副本以防止执行期间的修改。
     const copy = structuredClone(deepToRaw(pkg));
     const forceRefresh = options?.forceRefresh === true;
     // 用户显式触发预览/自动时，先刷新 CX Buy / CX Sell 目标盘口再生成步骤，
     // 避免过期 cxobStore 导致 CX Buy 在 generateSteps 阶段误判缺货或截断购买量。
-    const refreshedTickers = forceRefresh
-      ? await this.preRefreshTargetPriceData(copy, config)
-      : new Set<string>();
-    const { steps, fail } = await this.stepGenerator.generateSteps(copy, config);
+    const attemptedTickers = new Set<string>();
+    const refreshedBooks = forceRefresh
+      ? await this.preRefreshTargetPriceData(copy, config, attemptedTickers)
+      : new Map<string, PrunApi.CXBroker>();
+    const getOrderBook: OrderBookLookup = cxTicker => refreshedBooks.get(cxTicker.toUpperCase());
+    const { steps, fail } = await this.stepGenerator.generateSteps(copy, config, getOrderBook);
     if (steps.length === 0) {
       return false;
     }
@@ -76,7 +86,7 @@ export class ActionRunner {
       this.log.info('已为有效操作生成步骤：');
     }
     // 静默预加载其余 CXPO 价格数据（跳过已在上方刷新过的 ticker；触发器保持仅补拉缺失项）
-    await this.preloadPriceData(steps, forceRefresh, refreshedTickers);
+    await this.preloadPriceData(steps, forceRefresh, attemptedTickers, refreshedBooks);
     // 计算总计并显示在最上方。
     const costByCurrency = new Map<string, number>();
     let missingPriceCount = 0;
@@ -87,7 +97,7 @@ export class ActionRunner {
     for (const step of steps) {
       const stepInfo = act.getActionStepInfo(step.type);
       if (stepInfo.cost) {
-        const cost = stepInfo.cost(step);
+        const cost = stepInfo.cost(step, getOrderBook);
         if (cost !== undefined) {
           const exchange = (step as ActionStep & { exchange?: string }).exchange;
           const currency = exchangesStore.getByCode(exchange)?.currency.code ?? '?';
@@ -162,21 +172,33 @@ export class ActionRunner {
     }
     // 再显示每个步骤的详情（仅在预览展示层对同交易所连续 CXPO_BUY 步骤按价格偏离排序，
     // 不改变实际执行顺序）
-    for (const step of sortPreviewStepsByDeviation(steps)) {
+    for (const step of sortPreviewStepsByDeviation(steps, getOrderBook)) {
       const stepInfo = act.getActionStepInfo(step.type);
-      this.log.action(stepInfo.description(step));
+      this.log.action(stepInfo.description(step, getOrderBook));
+    }
+    if (!fail) {
+      this.lastPreviewBooks = refreshedBooks;
     }
     return !fail;
   }
 
-  async execute(pkg: UserData.ActionPackageData, config: ActionPackageConfig) {
+  async execute(
+    pkg: UserData.ActionPackageData,
+    config: ActionPackageConfig,
+    options?: { reusePreviewBooks?: boolean },
+  ) {
     if (this.isRunning) {
       this.log.error('操作包已在运行中');
       return;
     }
+    const previewBooks = options?.reusePreviewBooks ? this.lastPreviewBooks : undefined;
+    this.lastPreviewBooks = undefined;
     // 创建副本以防止执行期间的修改。
     const copy = structuredClone(deepToRaw(pkg));
-    const { steps, fail } = await this.stepGenerator.generateSteps(copy, config);
+    const getOrderBook: OrderBookLookup | undefined = previewBooks
+      ? cxTicker => previewBooks.get(cxTicker.toUpperCase())
+      : undefined;
+    const { steps, fail } = await this.stepGenerator.generateSteps(copy, config, getOrderBook);
     if (fail) {
       this.log.error('操作包执行失败');
       return;
@@ -221,6 +243,7 @@ export class ActionRunner {
   }
 
   cancel() {
+    this.lastPreviewBooks = undefined;
     this.stepMachine?.cancel();
     this.stepMachine = undefined;
     this.closePreOpenedWindows();
@@ -230,6 +253,7 @@ export class ActionRunner {
   private async preRefreshTargetPriceData(
     pkg: UserData.ActionPackageData,
     config: ActionPackageConfig,
+    attemptedTickers?: Set<string>,
   ) {
     const tickers = new Set<string>();
     const warByExchange = new Map<string, Record<string, number>>();
@@ -259,7 +283,7 @@ export class ActionRunner {
     for (const action of pkg.actions) {
       if (action.type === 'CX Sell') {
         if (action.ticker && action.exchange && (action.amount ?? 0) > 0) {
-          tickers.add(`${action.ticker.toUpperCase()}.${action.exchange}`);
+          tickers.add(`${action.ticker.toUpperCase()}.${action.exchange.toUpperCase()}`);
         }
         continue;
       }
@@ -305,18 +329,23 @@ export class ActionRunner {
         if (isNaN(priceLimit) || (allowUnfilled && !isFinite(priceLimit))) {
           continue;
         }
-        tickers.add(`${ticker.toUpperCase()}.${action.exchange}`);
+        tickers.add(`${ticker.toUpperCase()}.${action.exchange.toUpperCase()}`);
       }
     }
 
-    await this.fetchBrokerDataBatch([...tickers]);
-    return tickers;
+    if (attemptedTickers) {
+      for (const ticker of tickers) {
+        attemptedTickers.add(ticker);
+      }
+    }
+    return await this.fetchBrokerDataBatch([...tickers]);
   }
 
   private async preloadPriceData(
     steps: ActionStep[],
     forceRefresh: boolean,
-    alreadyRefreshed: ReadonlySet<string>,
+    alreadyAttempted: ReadonlySet<string>,
+    refreshedBooks: Map<string, PrunApi.CXBroker>,
   ) {
     const cxTickers = [
       ...new Set(
@@ -324,20 +353,26 @@ export class ActionRunner {
           .filter(s => s.type === 'CXPO_BUY' || s.type === 'CXPO_SELL')
           .map(s => {
             const data = s as ActionStep & { ticker: string; exchange: string };
-            return `${data.ticker.toUpperCase()}.${data.exchange}`;
+            return `${data.ticker.toUpperCase()}.${data.exchange.toUpperCase()}`;
           })
           .filter(
             cxTicker =>
-              !alreadyRefreshed.has(cxTicker) && (forceRefresh || !cxobStore.getByTicker(cxTicker)),
+              !alreadyAttempted.has(cxTicker) &&
+              !refreshedBooks.has(cxTicker) &&
+              (forceRefresh || !cxobStore.getByTicker(cxTicker)),
           ),
       ),
     ];
-    await this.fetchBrokerDataBatch(cxTickers);
+    const fetched = await this.fetchBrokerDataBatch(cxTickers);
+    for (const [cxTicker, broker] of fetched) {
+      refreshedBooks.set(cxTicker, broker);
+    }
   }
 
   private async fetchBrokerDataBatch(cxTickers: readonly string[]) {
+    const books = new Map<string, PrunApi.CXBroker>();
     if (cxTickers.length === 0) {
-      return;
+      return books;
     }
     this.options.onStatusChanged(`正在获取 ${cxTickers.length} 个订单簿数据...`);
     const PRELOAD_CONCURRENCY = 6;
@@ -347,10 +382,14 @@ export class ActionRunner {
       Array.from({ length: workerCount }, async () => {
         while (index < cxTickers.length) {
           const cxTicker = cxTickers[index++]!;
-          await socketGetBrokerData(cxTicker, 5000).catch(() => undefined);
+          const broker = await socketGetBrokerData(cxTicker, 5000).catch(() => undefined);
+          if (broker) {
+            books.set(cxTicker.toUpperCase(), broker);
+          }
         }
       }),
     );
+    return books;
   }
 
   private async preOpenTiles(steps: ActionStep[]) {
