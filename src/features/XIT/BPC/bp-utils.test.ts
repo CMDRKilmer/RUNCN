@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { diffBlueprintNeeds } from '@src/features/XIT/BPC/bp-utils';
+import { diffBlueprintNeeds, getBpcEmptyMessage } from '@src/features/XIT/BPC/bp-utils';
 
 function blueprint(entries: [string, number][]): PrunApi.Blueprint {
   return {
@@ -55,10 +55,13 @@ describe('XIT/BPC diffBlueprintNeeds', () => {
     expect(result).toEqual([]);
   });
 
-  it('aggregates duplicate tickers and handles an undefined blueprint', () => {
-    expect(diffBlueprintNeeds(undefined, blueprint([['A', 30]]))).toMatchObject([
-      { ticker: 'A', originAmount: 0, targetAmount: 30, amount: 30 },
-    ]);
+  it('returns empty when either blueprint is undefined', () => {
+    expect(diffBlueprintNeeds(undefined, blueprint([['A', 30]]))).toEqual([]);
+    expect(diffBlueprintNeeds(blueprint([['A', 30]]), undefined)).toEqual([]);
+    expect(diffBlueprintNeeds(undefined, undefined)).toEqual([]);
+  });
+
+  it('aggregates duplicate tickers and handles empty blueprints', () => {
     expect(
       diffBlueprintNeeds(
         blueprint([
@@ -69,5 +72,101 @@ describe('XIT/BPC diffBlueprintNeeds', () => {
       ),
     ).toMatchObject([{ ticker: 'A', originAmount: 15, targetAmount: 20, amount: 5 }]);
     expect(diffBlueprintNeeds(blueprint([]), blueprint([]))).toEqual([]);
+  });
+
+  it('ignores negative and non-finite quantities', () => {
+    expect(diffBlueprintNeeds(blueprint([['OLD', -5]]), blueprint([['NEW', 10]]))).toEqual([
+      {
+        ticker: 'NEW',
+        name: 'NEW',
+        originAmount: 0,
+        targetAmount: 10,
+        amount: 10,
+      },
+    ]);
+    expect(diffBlueprintNeeds(blueprint([['A', -5]]), blueprint([['A', 10]]))).toEqual([
+      {
+        ticker: 'A',
+        name: 'A',
+        originAmount: 0,
+        targetAmount: 10,
+        amount: 10,
+      },
+    ]);
+    expect(diffBlueprintNeeds(blueprint([['A', 10]]), blueprint([['A', -5]]))).toEqual([]);
+    expect(diffBlueprintNeeds(blueprint([['A', Number.NaN]]), blueprint([['A', 10]]))).toEqual([]);
+    expect(
+      diffBlueprintNeeds(blueprint([['A', Number.POSITIVE_INFINITY]]), blueprint([['A', 10]])),
+    ).toEqual([]);
+    expect(diffBlueprintNeeds(blueprint([['A', 10]]), blueprint([['A', Number.NaN]]))).toEqual([]);
+    expect(
+      diffBlueprintNeeds(blueprint([['A', 10]]), blueprint([['A', Number.POSITIVE_INFINITY]])),
+    ).toEqual([]);
+  });
+});
+
+describe('XIT/BPC getBpcEmptyMessage', () => {
+  it('distinguishes upgrade empty-diff reasons', () => {
+    const base = {
+      isUpgrade: true,
+      needsCount: 0,
+      allCoveredByInventory: false,
+      transferToShip: false,
+      shipsFetched: true,
+      hasShips: true,
+      hasSelectedShip: true,
+      hasOriginBlueprint: true,
+      hasTargetBlueprint: true,
+      sameBlueprint: false,
+    };
+
+    expect(getBpcEmptyMessage({ ...base, shipsFetched: false, hasShips: false })).toBe(
+      '舰船数据尚未加载（请先打开 SHYP 命令）。',
+    );
+    expect(getBpcEmptyMessage({ ...base, hasShips: false })).toBe('当前没有可用舰船。');
+    expect(getBpcEmptyMessage({ ...base, hasSelectedShip: false })).toBe('请先选择现有舰船。');
+    expect(getBpcEmptyMessage({ ...base, hasOriginBlueprint: false })).toBe(
+      '无法读取现有舰船当前蓝图的物料清单，暂不能计算升级差额。',
+    );
+    expect(getBpcEmptyMessage({ ...base, hasTargetBlueprint: false })).toBe('请先选择新蓝图。');
+    expect(getBpcEmptyMessage({ ...base, sameBlueprint: true })).toBe(
+      '现有舰船与新蓝图没有需要补的物料（物料清单一致）。',
+    );
+    expect(getBpcEmptyMessage(base)).toBe('新蓝图相对现有舰船没有需要补的物料。');
+  });
+
+  it('handles purchase, inventory-covered, and search-empty states', () => {
+    expect(
+      getBpcEmptyMessage({
+        isUpgrade: false,
+        needsCount: 0,
+        allCoveredByInventory: false,
+        transferToShip: false,
+      }),
+    ).toBe('该蓝图暂无物料清单。');
+    expect(
+      getBpcEmptyMessage({
+        isUpgrade: true,
+        needsCount: 3,
+        allCoveredByInventory: true,
+        transferToShip: false,
+      }),
+    ).toBe('全部需补物料已由 CX 仓库满足，无需采购；勾选「转移到飞船」可生成搬运包。');
+    expect(
+      getBpcEmptyMessage({
+        isUpgrade: true,
+        needsCount: 3,
+        allCoveredByInventory: true,
+        transferToShip: true,
+      }),
+    ).toBe('全部需补物料已由 CX 仓库满足，可生成搬运包。');
+    expect(
+      getBpcEmptyMessage({
+        isUpgrade: false,
+        needsCount: 3,
+        allCoveredByInventory: false,
+        transferToShip: false,
+      }),
+    ).toBe('没有匹配的配件。');
   });
 });

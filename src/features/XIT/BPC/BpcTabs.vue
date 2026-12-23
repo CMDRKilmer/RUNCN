@@ -3,7 +3,7 @@
 // 选中态由 C.Tabs.tabActive + toggleIndicator 下划线表达，不使用自定义蓝色填充。
 const { tabs, domIdPrefix, ariaLabel } = defineProps<{
   tabs: { id: T; label: string }[];
-  domIdPrefix?: string;
+  domIdPrefix: string;
   ariaLabel?: string;
 }>();
 const model = defineModel<T>({ required: true });
@@ -12,16 +12,18 @@ function select(id: T) {
   model.value = id;
 }
 
-function tabDomId(id: T): string | undefined {
-  return domIdPrefix === undefined ? undefined : `${domIdPrefix}-${id}`;
+function tabDomId(id: T): string {
+  return `${domIdPrefix}-tab-${id}`;
 }
 
 function onKeydown(event: KeyboardEvent, index: number) {
   if (event.key === 'Enter' || event.key === ' ') {
     event.preventDefault();
-    const tab = tabs.at(index);
-    if (tab !== undefined) {
-      select(tab.id);
+    if (!event.repeat) {
+      const tab = tabs.at(index);
+      if (tab !== undefined) {
+        select(tab.id);
+      }
     }
     return;
   }
@@ -45,9 +47,7 @@ function onKeydown(event: KeyboardEvent, index: number) {
   }
   select(tab.id);
   const id = tabDomId(tab.id);
-  if (id !== undefined) {
-    document.getElementById(id)?.focus();
-  }
+  void nextTick(() => document.getElementById(id)?.focus());
 }
 </script>
 
@@ -95,16 +95,15 @@ function onKeydown(event: KeyboardEvent, index: number) {
 }
 
 .header {
+  display: flex;
+  flex-direction: column;
   flex: 0 0 auto;
 }
 
 .tab {
   display: inline-flex;
   align-items: center;
-  /* FLEET 的页签条本身没有相邻的 controlLabel；放到 BPC 工具栏后，
-   * 原生 3px 上下内边距会让文字比同排按钮/标签低约 1.28px。
-   * 只调整页签内部文字基线，不改变下划线位置和页签高度。 */
-  padding: 1.72px 8px 4.28px !important;
+  flex: 1 1 auto;
   white-space: nowrap;
   cursor: pointer;
 }

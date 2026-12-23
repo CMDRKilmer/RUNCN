@@ -145,30 +145,85 @@ export interface BpcUpgradeNeed extends BpcMaterialNeed {
 // 升级材料按旧/新蓝图 BOM 的逐物料正差额计算：
 //   need = max(target - origin, 0)
 // 只返回需要补的正差额；旧物料不返还，不能抵扣其他物料。
+// 任一蓝图缺失时返回空数组，避免把未知旧蓝图误当成空 BOM 导致全量采购。
 export function diffBlueprintNeeds(
   origin?: PrunApi.Blueprint,
   target?: PrunApi.Blueprint,
 ): BpcUpgradeNeed[] {
+  if (!origin || !target) {
+    return [];
+  }
   const originNeeds = new Map(collectBlueprintNeeds(origin).map(x => [x.ticker, x]));
-  const targetNeeds = new Map(collectBlueprintNeeds(target).map(x => [x.ticker, x]));
-  // 按目标蓝图顺序返回需要补的正差额项。
-  const tickers = new Set([...targetNeeds.keys(), ...originNeeds.keys()]);
+  const targetNeeds = collectBlueprintNeeds(target);
   const rows: BpcUpgradeNeed[] = [];
-  for (const ticker of tickers) {
-    const oldItem = originNeeds.get(ticker);
-    const newItem = targetNeeds.get(ticker);
-    const originAmount = oldItem?.amount ?? 0;
-    const targetAmount = newItem?.amount ?? 0;
-    const amount = Math.max(targetAmount - originAmount, 0);
+  // 仅按目标蓝图顺序遍历，并跳过非有限数值 / 负旧用量引发的异常行。
+  for (const newItem of targetNeeds) {
+    const rawOriginAmount = originNeeds.get(newItem.ticker)?.amount ?? 0;
+    const targetAmount = newItem.amount;
+    if (!Number.isFinite(targetAmount) || !Number.isFinite(rawOriginAmount)) {
+      continue;
+    }
+    const originAmount = Math.max(rawOriginAmount, 0);
+    const amount = targetAmount - originAmount;
+    if (amount <= 0) {
+      continue;
+    }
     rows.push({
-      ticker,
-      name: newItem?.name ?? oldItem?.name ?? ticker,
+      ticker: newItem.ticker,
+      name: newItem.name,
       originAmount,
       targetAmount,
       amount,
     });
   }
-  return rows.filter(x => x.amount > 0);
+  return rows;
+}
+
+export interface BpcEmptyMessageContext {
+  isUpgrade: boolean;
+  needsCount: number;
+  allCoveredByInventory: boolean;
+  transferToShip: boolean;
+  shipsFetched?: boolean;
+  hasShips?: boolean;
+  hasSelectedShip?: boolean;
+  hasOriginBlueprint?: boolean;
+  hasTargetBlueprint?: boolean;
+  sameBlueprint?: boolean;
+}
+
+export function getBpcEmptyMessage(ctx: BpcEmptyMessageContext): string {
+  const subject = ctx.isUpgrade ? '需补物料' : '配件';
+  if (ctx.needsCount === 0) {
+    if (ctx.isUpgrade) {
+      if (!ctx.shipsFetched) {
+        return '舰船数据尚未加载（请先打开 SHYP 命令）。';
+      }
+      if (!ctx.hasShips) {
+        return '当前没有可用舰船。';
+      }
+      if (!ctx.hasSelectedShip) {
+        return '请先选择现有舰船。';
+      }
+      if (!ctx.hasOriginBlueprint) {
+        return '无法读取现有舰船当前蓝图的物料清单，暂不能计算升级差额。';
+      }
+      if (!ctx.hasTargetBlueprint) {
+        return '请先选择新蓝图。';
+      }
+      if (ctx.sameBlueprint) {
+        return '现有舰船与新蓝图没有需要补的物料（物料清单一致）。';
+      }
+      return '新蓝图相对现有舰船没有需要补的物料。';
+    }
+    return '该蓝图暂无物料清单。';
+  }
+  if (ctx.allCoveredByInventory) {
+    return ctx.transferToShip
+      ? `全部${subject}已由 CX 仓库满足，可生成搬运包。`
+      : `全部${subject}已由 CX 仓库满足，无需采购；勾选「转移到飞船」可生成搬运包。`;
+  }
+  return `没有匹配的${subject}。`;
 }
 
 // 计算每种配件在各交易所的买入价及全市场最优价。

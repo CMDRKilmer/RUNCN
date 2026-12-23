@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useId } from 'vue';
 import MaterialIcon from '@src/components/MaterialIcon.vue';
 import SearchInput from '@src/components/forms/SearchInput.vue';
 import PrunLink from '@src/components/PrunLink.vue';
@@ -22,6 +23,7 @@ import {
   computeComponents,
   computeTotals,
   diffBlueprintNeeds,
+  getBpcEmptyMessage,
   type BpcExchange,
 } from './bp-utils';
 import {
@@ -33,6 +35,7 @@ import {
   type CxTransferRequest,
 } from './bp-inventory';
 
+const domIdPrefix = useId();
 const search = ref('');
 type BpcMode = 'purchase' | 'upgrade';
 const mode = ref<BpcMode>('purchase');
@@ -45,7 +48,8 @@ const modeTabs: { id: BpcMode; label: string }[] = [
 // 蓝图列表按名称排序。访问 blueprintsStore.all 会触发一次 BLU 缓冲窗请求
 // （request-hooks 内部有 singleBufferRequest 守卫，只开一次）。
 // 与 BLU 的隐藏清单联动：在 BLU「指令」列隐藏过的蓝图（存 naturalId 或 id）
-// 造船采购和升级采购的下拉都默认不再出现；BLU 右上角开关打开「显示隐藏蓝图」时这里也恢复完整列表。
+// 造船采购「蓝图」和升级采购「新蓝图」下拉默认不再出现；升级采购「现有舰船」刻意保留已隐藏蓝图的舰船。
+// BLU 右上角开关打开「显示隐藏蓝图」时这里也恢复完整列表。
 const hiddenBlueprints = computed(() => new Set(userData.settings.hiddenBlueprints ?? []));
 const showHiddenBlueprints = computed(() => userData.settings.showHiddenBlueprints ?? false);
 const allBlueprints = computed(() =>
@@ -75,24 +79,27 @@ function blueprintDisplayName(blueprint: PrunApi.Blueprint | undefined): string 
 }
 
 const selectedBlueprintId = ref('');
-const originBlueprintId = ref('');
 const originShipId = ref('');
+let lastOriginBlueprintId = '';
 const targetBlueprintId = ref('');
 const selectedTickers = ref<Set<string>>(new Set());
 
+const shipsFetched = computed(() => shipsStore.fetched.value);
 const originShipOptions = computed(() =>
   (shipsStore.all.value ?? [])
-    .flatMap(ship => {
+    .map(ship => {
       const blueprint = allBlueprintsByNaturalId.value.get(ship.blueprintNaturalId);
-      const blueprintName = blueprint ? blueprint.name?.trim() || '未命名' : '未知蓝图';
-      return [
-        {
-          value: ship.id,
-          blueprintNaturalId: ship.blueprintNaturalId,
-          shipName: ship.name?.trim() || ship.registration,
-          label: `${ship.name?.trim() || ship.registration} (${ship.registration}) · ${blueprintName}`,
-        },
-      ];
+      const blueprintName = blueprint ? blueprintDisplayName(blueprint) : '未知蓝图';
+      const trimmedName = ship.name?.trim();
+      const displayName =
+        trimmedName && trimmedName !== ship.registration
+          ? `${trimmedName} (${ship.registration})`
+          : ship.registration;
+      return {
+        value: ship.id,
+        blueprintNaturalId: ship.blueprintNaturalId,
+        label: `${displayName} · ${blueprintName}`,
+      };
     })
     .sort((a, b) => a.label.localeCompare(b.label)),
 );
@@ -100,12 +107,32 @@ const originShipOptions = computed(() =>
 const selectedOriginShip = computed(() =>
   originShipOptions.value.find(ship => ship.value === originShipId.value),
 );
-const originDisplayName = computed(() => selectedOriginShip.value?.label ?? '未选择舰船');
-const targetDisplayName = computed(() =>
-  targetBlueprint.value !== undefined
-    ? blueprintDisplayName(targetBlueprint.value)
-    : '未选择新蓝图',
+
+// 现有舰船列出全部本地舰船（含停靠与航行中）；目标蓝图选择仍受 BLU 隐藏设置约束。
+// 先于 blueprints 的 immediate watch 执行，避免挂载时目标蓝图误默认成现有舰船自身蓝图。
+watch(
+  originShipOptions,
+  options => {
+    const current = options.find(ship => ship.value === originShipId.value);
+    if (current !== undefined) {
+      lastOriginBlueprintId = current.blueprintNaturalId;
+      return;
+    }
+    const match =
+      (lastOriginBlueprintId
+        ? options.find(ship => ship.blueprintNaturalId === lastOriginBlueprintId)
+        : undefined) ?? options[0];
+    originShipId.value = match?.value ?? '';
+    lastOriginBlueprintId = match?.blueprintNaturalId ?? '';
+  },
+  { immediate: true },
 );
+watch(originShipId, id => {
+  const ship = originShipOptions.value.find(option => option.value === id);
+  if (ship) {
+    lastOriginBlueprintId = ship.blueprintNaturalId;
+  }
+});
 watch(
   blueprints,
   list => {
@@ -116,48 +143,41 @@ watch(
       selectedBlueprintId.value = list[0].naturalId;
     }
     if (!list.some(bp => bp.naturalId === targetBlueprintId.value)) {
+      const currentOriginBlueprintId = selectedOriginShip.value?.blueprintNaturalId;
       targetBlueprintId.value =
-        list.find(bp => bp.naturalId !== originBlueprintId.value)?.naturalId ?? list[0].naturalId;
+        list.find(bp => bp.naturalId !== currentOriginBlueprintId)?.naturalId ?? list[0].naturalId;
     }
   },
   { immediate: true },
 );
 
-watch([mode, selectedBlueprintId, originBlueprintId, targetBlueprintId], () => {
-  selectedTickers.value = new Set();
-});
-
-// 现有舰船列出全部本地舰船（含停靠与航行中）；目标蓝图选择仍受 BLU 隐藏设置约束。
 watch(
-  originShipOptions,
-  options => {
-    const current = options.find(ship => ship.value === originShipId.value);
-    if (current !== undefined) {
-      if (originBlueprintId.value !== current.blueprintNaturalId) {
-        originBlueprintId.value = current.blueprintNaturalId;
-      }
-      return;
-    }
-    const match =
-      options.find(ship => ship.blueprintNaturalId === originBlueprintId.value) ?? options[0];
-    originShipId.value = match?.value ?? '';
-    originBlueprintId.value = match?.blueprintNaturalId ?? '';
+  [
+    mode,
+    selectedBlueprintId,
+    () => selectedOriginShip.value?.blueprintNaturalId,
+    targetBlueprintId,
+  ],
+  () => {
+    selectedTickers.value = new Set();
   },
-  { immediate: true },
 );
-watch(originShipId, id => {
-  const ship = originShipOptions.value.find(option => option.value === id);
-  if (ship) {
-    originBlueprintId.value = ship.blueprintNaturalId;
-  }
-});
 
 const selectedBlueprint = computed(() =>
   blueprints.value.find(bp => bp.naturalId === selectedBlueprintId.value),
 );
-const originBlueprint = computed(() => allBlueprintsByNaturalId.value.get(originBlueprintId.value));
+const originBlueprint = computed(() => {
+  const blueprintId = selectedOriginShip.value?.blueprintNaturalId;
+  return blueprintId ? allBlueprintsByNaturalId.value.get(blueprintId) : undefined;
+});
 const targetBlueprint = computed(() =>
   blueprints.value.find(bp => bp.naturalId === targetBlueprintId.value),
+);
+const originDisplayName = computed(() => selectedOriginShip.value?.label ?? '未选择舰船');
+const targetDisplayName = computed(() =>
+  targetBlueprint.value !== undefined
+    ? blueprintDisplayName(targetBlueprint.value)
+    : '未选择新蓝图',
 );
 const actionBlueprint = computed(() =>
   isUpgrade.value ? targetBlueprint.value : selectedBlueprint.value,
@@ -173,7 +193,9 @@ const exchanges: BpcExchange[] = [
 ];
 
 const upgradeDiff = computed(() =>
-  selectedOriginShip.value === undefined
+  selectedOriginShip.value === undefined ||
+  originBlueprint.value === undefined ||
+  targetBlueprint.value === undefined
     ? []
     : diffBlueprintNeeds(originBlueprint.value, targetBlueprint.value),
 );
@@ -536,21 +558,23 @@ const filtered = computed(() => {
   );
 });
 
-const emptyMessage = computed(() => {
-  const subject = isUpgrade.value ? '需补物料' : '配件';
-  if (needs.value.length === 0) {
-    if (isUpgrade.value) {
-      return '现有舰船与新蓝图没有需要补的物料（物料清单一致）。';
-    }
-    return '该蓝图暂无物料清单。';
-  }
-  if (allCoveredByInventory.value) {
-    return transferToShip.value
-      ? `全部${subject}已由 CX 仓库满足，可生成搬运包。`
-      : `全部${subject}已由 CX 仓库满足，无需采购；勾选「转移到飞船」可生成搬运包。`;
-  }
-  return `没有匹配的${subject}。`;
-});
+const emptyMessage = computed(() =>
+  getBpcEmptyMessage({
+    isUpgrade: isUpgrade.value,
+    needsCount: needs.value.length,
+    allCoveredByInventory: allCoveredByInventory.value,
+    transferToShip: transferToShip.value,
+    shipsFetched: shipsFetched.value,
+    hasShips: originShipOptions.value.length > 0,
+    hasSelectedShip: selectedOriginShip.value !== undefined,
+    hasOriginBlueprint: originBlueprint.value !== undefined,
+    hasTargetBlueprint: targetBlueprint.value !== undefined,
+    sameBlueprint:
+      originBlueprint.value !== undefined &&
+      targetBlueprint.value !== undefined &&
+      originBlueprint.value.naturalId === targetBlueprint.value.naturalId,
+  }),
+);
 
 function priceOf(
   component: { prices: Map<string, { price: number; amount: number; live: boolean }> },
@@ -571,18 +595,18 @@ function isBest(component: { bestExchange?: string }, code: string) {
 <template>
   <div :class="$style.page">
     <div :class="$style.controls">
-      <BpcTabs v-model="mode" :tabs="modeTabs" dom-id-prefix="bpc-mode" aria-label="模式" />
+      <BpcTabs v-model="mode" :tabs="modeTabs" :dom-id-prefix="domIdPrefix" aria-label="模式" />
       <template v-if="isUpgrade">
         <label :class="$style.control">
           <span :class="$style.controlLabel">现有舰船</span>
           <select
-            id="bpc-origin-ship"
+            :id="`${domIdPrefix}-origin-ship`"
             v-model="originShipId"
             name="bpc-origin-ship"
             :class="$style.select"
             style="width: 275px">
             <option v-if="originShipOptions.length === 0" value="" disabled>
-              没有可用舰船（舰船数据未加载）
+              {{ shipsFetched ? '当前没有可用舰船' : '没有可用舰船（舰船数据未加载）' }}
             </option>
             <option v-for="ship in originShipOptions" :key="ship.value" :value="ship.value">
               {{ ship.label }}
@@ -592,7 +616,7 @@ function isBest(component: { bestExchange?: string }, code: string) {
         <label :class="$style.control">
           <span :class="$style.controlLabel">新蓝图</span>
           <select
-            id="bpc-target-blueprint"
+            :id="`${domIdPrefix}-target-blueprint`"
             v-model="targetBlueprintId"
             name="bpc-target-blueprint"
             :class="$style.select"
