@@ -82,27 +82,36 @@ function warehouseAmountOf(storage: PrunApi.Store | undefined, ticker: string) {
   );
 }
 
+function formatSellDescription(data: Data, info: SellPriceInfo | undefined): string {
+  const { ticker, exchange, amount, sellMode } = data;
+  const rank = data.rank ?? 1;
+  const modeLabel = sellMode === 'FILL' ? '填单卖出' : '挂单卖出';
+  if (!info) {
+    return `在 ${exchange} 上${modeLabel} ${fixed0(amount)} ${ticker}（暂无价格数据）`;
+  }
+  let description =
+    sellMode === 'FILL'
+      ? `在 ${exchange} 上填单卖出 ${fixed0(amount)} ${ticker}，价格 ${fixed02(info.price)}`
+      : `在 ${exchange} 上挂单卖出 ${fixed0(amount)} ${ticker}，压至卖价第 ${rank} 名（${fixed02(info.price)}）`;
+  if (sellMode === 'FILL' && info.fillable < amount) {
+    description += `（预计入账 ${fixed0(info.proceeds)}，部分将按该价挂单）`;
+  } else {
+    description += `（预计入账 ${fixed0(info.proceeds)}）`;
+  }
+  return description;
+}
+
 export const CXPO_SELL = act.addActionStep<Data>({
   type: 'CXPO_SELL',
   preProcessData: data => ({ ...data, ticker: data.ticker.toUpperCase() }),
   description: data => {
-    const { ticker, exchange, amount, sellMode } = data;
-    const rank = data.rank ?? 1;
-    const modeLabel = sellMode === 'FILL' ? '填单卖出' : '挂单卖出';
-    const info = getSellPriceInfo(`${ticker}.${exchange}`, amount, sellMode, rank);
-    if (!info) {
-      return `在 ${exchange} 上${modeLabel} ${fixed0(amount)} ${ticker}（暂无价格数据）`;
-    }
-    let description =
-      sellMode === 'FILL'
-        ? `在 ${exchange} 上填单卖出 ${fixed0(amount)} ${ticker}，价格 ${fixed02(info.price)}`
-        : `在 ${exchange} 上挂单卖出 ${fixed0(amount)} ${ticker}，压至卖价第 ${rank} 名（${fixed02(info.price)}）`;
-    if (sellMode === 'FILL' && info.fillable < amount) {
-      description += `（预计入账 ${fixed0(info.proceeds)}，部分将按该价挂单）`;
-    } else {
-      description += `（预计入账 ${fixed0(info.proceeds)}）`;
-    }
-    return description;
+    const info = getSellPriceInfo(
+      `${data.ticker}.${data.exchange}`,
+      data.amount,
+      data.sellMode,
+      data.rank ?? 1,
+    );
+    return formatSellDescription(data, info);
   },
   execute: async ctx => {
     const { data, log, setStatus, requestTile, waitAct, waitActionFeedback, complete, skip, fail } =
@@ -172,6 +181,7 @@ export const CXPO_SELL = act.addActionStep<Data>({
     const priceInput = inputs[1];
     assert(priceInput !== undefined, 'Missing price input');
 
+    let confirmedInfo: SellPriceInfo | undefined;
     const unwatch = watchEffect(() => {
       const currentStoreBook = cxobStore.getByTicker(cxTicker);
       const orderBook =
@@ -179,6 +189,7 @@ export const CXPO_SELL = act.addActionStep<Data>({
           ? currentStoreBook
           : preCheckBroker;
       const info = getSellPriceInfo(cxTicker, amount, sellMode, data.rank, orderBook);
+      confirmedInfo = info;
 
       if (!info) {
         // 订单簿数据尚未加载，等待响应式更新后重试。
@@ -196,8 +207,8 @@ export const CXPO_SELL = act.addActionStep<Data>({
       changeInputValue(quantityInput, amount.toString());
       changeInputValue(priceInput, fixed02ng(info.price));
 
-      // 在点击卖出按钮之前缓存描述，因为点击后订单簿数据会发生变化。
-      ctx.cacheDescription();
+      // 按当前展示的盘口直接缓存描述，避免外部 context 下回退到共享缓存导致价格不一致。
+      ctx.cacheDescription(formatSellDescription(data, info));
       window.getSelection()?.removeAllRanges();
     });
 
@@ -210,7 +221,8 @@ export const CXPO_SELL = act.addActionStep<Data>({
       return;
     }
 
-    // 确认后重新拉取实时盘口，确保提交价格来自本次卖单边界的最新盘口而非过期缓存。
+    // 确认后重新拉取实时盘口，确保提交价格来自本次卖单边界的最新盘口而非过期缓存；
+    // 若盘口劣化（卖价低于确认价或 FILL 可立即成交量下降），中止卖出而不静默降价提交。
     let freshBroker: PrunApi.CXBroker;
     setStatus(`正在刷新 ${cxTicker} 订单簿...`);
     try {
@@ -231,7 +243,26 @@ export const CXPO_SELL = act.addActionStep<Data>({
       fail(`${ticker} 无法确定卖出价格`);
       return;
     }
-    ctx.cacheDescription();
+    if (!confirmedInfo) {
+      fail(`${ticker} 确认前缺少有效卖价，已中止卖出`);
+      return;
+    }
+    if (info.price < confirmedInfo.price) {
+      fail(
+        `${ticker} 最新卖出价低于确认价（${fixed02(confirmedInfo.price)} → ${fixed02(info.price)}），已中止卖出`,
+      );
+      return;
+    }
+    if (
+      sellMode === 'FILL' &&
+      Math.min(amount, info.fillable) < Math.min(amount, confirmedInfo.fillable)
+    ) {
+      fail(
+        `${ticker} 买一可成交量已下降（${fixed0(Math.min(amount, confirmedInfo.fillable))} → ${fixed0(Math.min(amount, info.fillable))}），已中止卖出`,
+      );
+      return;
+    }
+    ctx.cacheDescription(formatSellDescription(data, info));
 
     // 卖出按钮限定在按钮区内查找，避免误点买入按钮（CXOS 同款定位）。
     const buttonsField = form.children.item(12);

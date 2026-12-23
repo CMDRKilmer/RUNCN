@@ -439,10 +439,23 @@ describe('XIT/FLEET/use-chain-planning cxobStore reactivity', () => {
     expect(state.estimateCalls).toBe(2);
     expect(planning.flightEstimates.value.get('S1')?.ok).toBe(true);
 
-    // Once estimation succeeds, another identical-signature update must reuse the signature.
+    // Stable effectiveMarketSupplyKey path ('a' -> 'a') keeps shipPlans reference and skips re-estimation.
+    const afterRecoveryPlans = planning.shipPlans.value;
     setBroker('RAT.AI1', 60);
     await nextTick();
     await Promise.resolve();
+    expect(planning.shipPlans.value).toBe(afterRecoveryPlans);
+    expect(state.estimateCalls).toBe(2);
+
+    // Force baseShipPlans to genuinely recompute ('a' -> 'u' restores the unknown-supply warning)
+    // while keeping stops and legPayloads identical; exercises the planSignature dedup branch.
+    state.supply.delete('RAT.AI1');
+    state.supplyVersion.value++;
+    triggerRef(state.supplyVersion as ReturnType<typeof ref>);
+    await nextTick();
+    await Promise.resolve();
+    expect(planning.shipPlans.value).not.toBe(afterRecoveryPlans);
+    expect(planning.shipPlans.value[0].plan.warnings.some(w => w.includes('供给未知'))).toBe(true);
     expect(state.estimateCalls).toBe(2);
   });
 });

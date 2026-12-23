@@ -1,8 +1,10 @@
 import {
   type ActionAck,
   onActionAck,
+  onApiMessage,
   onApiMessageForce,
 } from '@src/infrastructure/prun-api/data/api-messages';
+import { markBrokerActionStale } from '@src/infrastructure/prun-api/data/cxob';
 import { companyContextId } from '@src/infrastructure/prun-api/data/user-data';
 import { sendServerMessage } from '@src/infrastructure/prun-api/socket-io-middleware';
 
@@ -51,6 +53,17 @@ interface PendingOrderRequest {
 
 const pendingBrokers = new Map<string, PendingBrokerRequest>();
 const pendingOrders = new Map<string, PendingOrderRequest>();
+
+onApiMessage({
+  CLIENT_CONNECTION_OPENED() {
+    for (const [actionId, req] of pendingBrokers) {
+      clearTimeout(req.timer);
+      markBrokerActionStale(actionId);
+      req.reject(new Error('游戏连接已重置，请重试'));
+    }
+    pendingBrokers.clear();
+  },
+});
 
 onApiMessageForce({
   COMEX_BROKER_DATA(data: PrunApi.CXBroker, actionId?: string) {
@@ -185,6 +198,7 @@ export function socketGetBrokerData(
   return new Promise<PrunApi.CXBroker>((resolve, reject) => {
     const timer = setTimeout(() => {
       pendingBrokers.delete(actionId);
+      markBrokerActionStale(actionId);
       reject(new Error(`获取 ${cxTicker} 订单簿超时`));
     }, timeoutMs);
     pendingBrokers.set(actionId, { resolve, reject, timer });

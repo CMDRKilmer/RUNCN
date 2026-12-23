@@ -75,7 +75,7 @@ export function listenPrunApi() {
 export const isRecordingPrunLog = ref(false);
 export const prunLog = ref([] as Message[]);
 
-async function processEvent(message: Message | undefined) {
+async function processEvent(message: Message | undefined, actionId?: string) {
   if (!message || !message.messageType || !message.payload) {
     return;
   }
@@ -88,7 +88,9 @@ async function processEvent(message: Message | undefined) {
       if (isRecordingPrunLog.value) {
         prunLog.value.push(message);
       }
-      return processEvent(message.payload.message);
+      const innerActionId =
+        typeof message.payload.actionId === 'string' ? message.payload.actionId : undefined;
+      return processEvent(message.payload.message, innerActionId);
     } else {
       if (isRecordingPrunLog.value) {
         prunLog.value.push(message);
@@ -96,6 +98,7 @@ async function processEvent(message: Message | undefined) {
       const storeAction = {
         type: message.messageType,
         data: message.payload,
+        ...(actionId !== undefined ? { actionId } : {}),
       };
       const result = dispatch(storeAction);
       // 阻止 COMPANY_DATA 消息直到初始加载完成，

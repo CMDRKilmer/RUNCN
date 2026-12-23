@@ -62,7 +62,7 @@ export function dispatch(message: Message) {
   const handlers = registry.get(message.type);
   if (handlers) {
     for (const handler of handlers) {
-      const result = handler(message.data);
+      const result = handler(message.data, message.actionId);
       if (result) {
         changed = true;
       }

@@ -165,7 +165,7 @@ async function onPreviewClick() {
   logScrolling.value = false;
   clearLog();
   isPreviewing.value = true;
-  await runner.preview(pkg, config.value);
+  await runner.preview(pkg, config.value, { forceRefresh: true });
   isPreviewing.value = false;
   status.value = undefined;
 }
@@ -221,7 +221,7 @@ async function runAuto(claim: boolean) {
   clearLog();
   returnCommand = undefined;
   isPreviewing.value = true;
-  const ok = await runner.preview(pkg, config.value);
+  const ok = await runner.preview(pkg, config.value, { forceRefresh: claim });
   isPreviewing.value = false;
   if (!ok) {
     autoAct.value = false;

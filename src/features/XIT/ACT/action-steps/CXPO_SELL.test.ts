@@ -154,6 +154,7 @@ describe('XIT/ACT/action-steps/CXPO_SELL broker freshness', () => {
     vi.mocked(socketGetBrokerData).mockResolvedValueOnce(preCheck).mockResolvedValueOnce(fresh);
 
     let priceBeforeWaitAct = '';
+    const cacheDescription = vi.fn();
     const complete = vi.fn();
     const fail = vi.fn();
     const stepInfo = act.getActionStepInfo('CXPO_SELL');
@@ -171,7 +172,7 @@ describe('XIT/ACT/action-steps/CXPO_SELL broker freshness', () => {
         priceBeforeWaitAct = priceInput.value;
       }),
       waitActionFeedback: vi.fn(async () => {}),
-      cacheDescription: vi.fn(),
+      cacheDescription,
       complete,
       skip: vi.fn(),
       fail,
@@ -192,9 +193,144 @@ describe('XIT/ACT/action-steps/CXPO_SELL broker freshness', () => {
     expect(priceBeforeWaitAct).toBe('110');
     expect(priceInput.value).toBe('135.25');
     expect(qtyInput.value).toBe('20');
+    // Cached descriptions must carry the explicit computed prices rather than reading stale cxobStore (90).
+    expect(cacheDescription).toHaveBeenNthCalledWith(1, expect.stringContaining('110'));
+    expect(cacheDescription).toHaveBeenLastCalledWith(expect.stringContaining('135.25'));
     expect(clickElement).toHaveBeenCalledWith(sellButton);
     expect(complete).toHaveBeenCalledTimes(1);
     expect(fail).not.toHaveBeenCalled();
+  });
+
+  it('aborts without clicking sell when post-waitAct price drops below confirmed price', async () => {
+    const preCheck = makeBroker('RAT.IC1', 120, 125);
+    const worse = makeBroker('RAT.IC1', 95, 100);
+
+    const qtyInput = { value: '' };
+    const priceInput = { value: '' };
+    const sellButton = { tagName: 'BUTTON' };
+    const form = {
+      children: {
+        item: (index: number) => (index === 12 ? { __sellButton: sellButton } : null),
+      },
+    };
+
+    vi.stubGlobal(
+      '$',
+      vi.fn(async () => form),
+    );
+    vi.stubGlobal(
+      '_$$',
+      vi.fn(() => [qtyInput, priceInput]),
+    );
+    vi.stubGlobal(
+      '_$',
+      vi.fn(() => sellButton),
+    );
+
+    vi.mocked(socketGetBrokerData).mockResolvedValueOnce(preCheck).mockResolvedValueOnce(worse);
+
+    const complete = vi.fn();
+    const fail = vi.fn();
+    const stepInfo = act.getActionStepInfo('CXPO_SELL');
+    await stepInfo.execute({
+      data: {
+        type: 'CXPO_SELL',
+        exchange: 'IC1',
+        ticker: 'RAT',
+        amount: 20,
+        sellMode: 'FILL',
+      },
+      log: { warning: vi.fn(), info: vi.fn(), error: vi.fn() } as never,
+      setStatus: vi.fn(),
+      waitAct: vi.fn(async () => {}),
+      waitActionFeedback: vi.fn(async () => {}),
+      cacheDescription: vi.fn(),
+      complete,
+      skip: vi.fn(),
+      fail,
+      assert: (cond: unknown, msg: string) => {
+        if (!cond) {
+          throw new Error(msg);
+        }
+      },
+      requestTile: vi.fn(async () => ({ anchor: {} }) as unknown as PrunTile),
+      isCancelled: () => false,
+    });
+
+    expect(clickElement).not.toHaveBeenCalled();
+    expect(complete).not.toHaveBeenCalled();
+    expect(fail).toHaveBeenCalledWith(expect.stringContaining('低于确认价'));
+  });
+
+  it('aborts without clicking sell when FILL immediate fillable volume drops after waitAct', async () => {
+    const preCheck = makeBroker('RAT.IC1', 120, 125);
+    const degraded = {
+      ...makeBroker('RAT.IC1', 120, 125),
+      buyingOrders: [
+        {
+          id: 'bid-1',
+          trader: { id: 'other-co' },
+          amount: 5,
+          limit: { amount: 120, currency: 'ICA' },
+        },
+      ],
+    } as unknown as PrunApi.CXBroker;
+
+    const qtyInput = { value: '' };
+    const priceInput = { value: '' };
+    const sellButton = { tagName: 'BUTTON' };
+    const form = {
+      children: {
+        item: (index: number) => (index === 12 ? { __sellButton: sellButton } : null),
+      },
+    };
+
+    vi.stubGlobal(
+      '$',
+      vi.fn(async () => form),
+    );
+    vi.stubGlobal(
+      '_$$',
+      vi.fn(() => [qtyInput, priceInput]),
+    );
+    vi.stubGlobal(
+      '_$',
+      vi.fn(() => sellButton),
+    );
+
+    vi.mocked(socketGetBrokerData).mockResolvedValueOnce(preCheck).mockResolvedValueOnce(degraded);
+
+    const complete = vi.fn();
+    const fail = vi.fn();
+    const stepInfo = act.getActionStepInfo('CXPO_SELL');
+    await stepInfo.execute({
+      data: {
+        type: 'CXPO_SELL',
+        exchange: 'IC1',
+        ticker: 'RAT',
+        amount: 20,
+        sellMode: 'FILL',
+      },
+      log: { warning: vi.fn(), info: vi.fn(), error: vi.fn() } as never,
+      setStatus: vi.fn(),
+      waitAct: vi.fn(async () => {}),
+      waitActionFeedback: vi.fn(async () => {}),
+      cacheDescription: vi.fn(),
+      complete,
+      skip: vi.fn(),
+      fail,
+      assert: (cond: unknown, msg: string) => {
+        if (!cond) {
+          throw new Error(msg);
+        }
+      },
+      requestTile: vi.fn(async () => ({ anchor: {} }) as unknown as PrunTile),
+      isCancelled: () => false,
+    });
+
+    expect(clickElement).not.toHaveBeenCalled();
+    expect(complete).not.toHaveBeenCalled();
+    expect(fail).toHaveBeenCalledWith(expect.stringContaining('可成交量已下降'));
   });
 
   it('fails without clicking sell when post-waitAct broker refresh fails', async () => {

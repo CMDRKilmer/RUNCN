@@ -1,5 +1,10 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { dispatchActionAck, dispatchForce } from '@src/infrastructure/prun-api/data/api-messages';
+import {
+  dispatch,
+  dispatchActionAck,
+  dispatchForce,
+} from '@src/infrastructure/prun-api/data/api-messages';
+import { cxobStore } from '@src/infrastructure/prun-api/data/cxob';
 
 const sendServerMessageMock = vi.fn();
 
@@ -126,19 +131,65 @@ describe('comex-socket', () => {
       );
     });
 
-    it('rejects on custom timeoutMs when no broker response arrives', async () => {
+    it('rejects on custom timeoutMs and ignores late broker responses in cxobStore', async () => {
       vi.useFakeTimers();
       try {
-        sendServerMessageMock.mockReturnValue(true);
+        let timedOutActionId = '';
+        sendServerMessageMock.mockImplementation((msg: { payload: { actionId: string } }) => {
+          timedOutActionId = msg.payload.actionId;
+          return true;
+        });
         const promise = socketGetBrokerData('SLOW.IC1', 5000);
         const expectation = expect(promise).rejects.toThrow('获取 SLOW.IC1 订单簿超时');
         await vi.advanceTimersByTimeAsync(4999);
         expect(sendServerMessageMock).toHaveBeenCalledTimes(1);
         await vi.advanceTimersByTimeAsync(1);
         await expectation;
+
+        // Newer response arrives and writes fresh supply = 200.
+        dispatch({
+          type: 'COMEX_BROKER_DATA',
+          data: { id: 'b-slow', ticker: 'SLOW.IC1', supply: 200 },
+          actionId: 'fresh-action-id',
+        });
+        expect(cxobStore.getByTicker('SLOW.IC1')?.supply).toBe(200);
+
+        // Late response for the timed-out actionId must not overwrite the newer snapshot.
+        dispatch({
+          type: 'COMEX_BROKER_DATA',
+          data: { id: 'b-slow', ticker: 'SLOW.IC1', supply: 10 },
+          actionId: timedOutActionId,
+        });
+        expect(cxobStore.getByTicker('SLOW.IC1')?.supply).toBe(200);
       } finally {
         vi.useRealTimers();
       }
+    });
+
+    it('rejects pending broker requests on CLIENT_CONNECTION_OPENED and blocks late stale writes', async () => {
+      let oldActionId = '';
+      sendServerMessageMock.mockImplementation((msg: { payload: { actionId: string } }) => {
+        oldActionId = msg.payload.actionId;
+        return true;
+      });
+      const promise = socketGetBrokerData('RECON.IC1', 5000);
+      dispatch({ type: 'CLIENT_CONNECTION_OPENED' });
+      await expect(promise).rejects.toThrow('连接已重置');
+
+      dispatch({
+        type: 'COMEX_BROKER_DATA',
+        data: { id: 'b-recon', ticker: 'RECON.IC1', supply: 500 },
+        actionId: 'post-reconnect-action',
+      });
+      expect(cxobStore.getByTicker('RECON.IC1')?.supply).toBe(500);
+
+      // Late packet from pre-reconnect actionId must be dropped.
+      dispatch({
+        type: 'COMEX_BROKER_DATA',
+        data: { id: 'b-recon', ticker: 'RECON.IC1', supply: 1 },
+        actionId: oldActionId,
+      });
+      expect(cxobStore.getByTicker('RECON.IC1')?.supply).toBe(500);
     });
   });
 

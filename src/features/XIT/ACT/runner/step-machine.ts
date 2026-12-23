@@ -23,6 +23,7 @@ export class StepMachine {
   private next?: ActionStep;
   private nextAct?: () => void;
   private waitActReject?: (e: unknown) => void;
+  private cancelCurrentStep?: () => void;
   private stopped = false;
   // 并行组：自动模式下同一组的连续步骤同时启动（如多窗口并发购买），
   // 组内全部完成（activeParallelRunning 归零）后才推进到下一步。
@@ -67,8 +68,14 @@ export class StepMachine {
     }
     const info = act.getActionStepInfo(next.type);
     this.log.skip(info.description(next));
+    const cancelStep = this.cancelCurrentStep;
+    const rejectWait = this.waitActReject;
+    this.cancelCurrentStep = undefined;
     this.nextAct = undefined;
     this.waitActReject = undefined;
+    cancelStep?.();
+    // 拒绝挂起的 waitAct，确保步骤的 finally 清理（如 unwatch）被执行。
+    rejectWait?.(new Error('ACT_SKIPPED'));
     // 释放被跳过步骤占用的并行计数。否则 startNext 会因 activeParallelRunning > 0
     // 提前返回，带 parallelGroup 的步骤（如 CXPO_BUY）跳过后会卡死。
     if (next.parallelGroup) {
@@ -93,9 +100,12 @@ export class StepMachine {
     this.stopped = true;
     this.next = undefined;
     this.activeParallelRunning = 0;
+    const cancelStep = this.cancelCurrentStep;
     const reject = this.waitActReject;
+    this.cancelCurrentStep = undefined;
     this.nextAct = undefined;
     this.waitActReject = undefined;
+    cancelStep?.();
     // 拒绝挂起的 waitAct，让步骤的 execute 走清理路径（如关闭打开的窗口）。
     reject?.(new Error('ACT_CANCELLED'));
     this.options.onEnd(success);
@@ -141,19 +151,39 @@ export class StepMachine {
     const info = act.getActionStepInfo(next.type);
     let description: string | undefined;
     let settled = false;
+    let stepCancelled = false;
+    const isStepInactive = () => this.stopped || stepCancelled;
+    const cancelStep = () => {
+      stepCancelled = true;
+      settled = true;
+    };
+    this.cancelCurrentStep = cancelStep;
     const log = this.options.log;
     info
       .execute({
         data: next,
         log,
-        setStatus: status => this.options.onStatusChanged(status),
+        setStatus: status => {
+          if (!isStepInactive()) {
+            this.options.onStatusChanged(status);
+          }
+        },
         waitAct: async status => {
+          if (isStepInactive()) {
+            throw new Error('ACT_SKIPPED');
+          }
           status ??= description ?? info.description(next);
           await this.waitAct(status);
         },
         waitActionFeedback: async tile => {
+          if (isStepInactive()) {
+            return;
+          }
           this.options.onStatusChanged('等待操作反馈...');
           const error = await waitActionFeedback(tile);
+          if (isStepInactive()) {
+            return;
+          }
           if (error) {
             log.error(error);
             log.error(description ?? info.description(next));
@@ -162,18 +192,21 @@ export class StepMachine {
             return;
           }
         },
-        cacheDescription: () => {
-          description = info.description(next);
+        cacheDescription: (text?: string) => {
+          if (isStepInactive()) {
+            return;
+          }
+          description = text ?? info.description(next);
           this.options.onStatusChanged(description, true);
         },
         complete: async () => {
-          if (settled || this.stopped) {
+          if (settled || isStepInactive()) {
             return;
           }
           settled = true;
           // 等待片刻以便数据更新。
           await sleep(0);
-          if (this.stopped) {
+          if (isStepInactive()) {
             return;
           }
           log.success(description ?? info.description(next));
@@ -182,11 +215,14 @@ export class StepMachine {
           }
           if (this.next === next) {
             this.next = undefined;
+            if (this.cancelCurrentStep === cancelStep) {
+              this.cancelCurrentStep = undefined;
+            }
           }
           this.startNext();
         },
         skip: () => {
-          if (settled || this.stopped) {
+          if (settled || isStepInactive()) {
             return;
           }
           settled = true;
@@ -195,6 +231,9 @@ export class StepMachine {
             this.nextAct = undefined;
             this.waitActReject = undefined;
             this.next = undefined;
+            if (this.cancelCurrentStep === cancelStep) {
+              this.cancelCurrentStep = undefined;
+            }
           }
           if (next.parallelGroup) {
             this.activeParallelRunning--;
@@ -202,7 +241,7 @@ export class StepMachine {
           this.startNext();
         },
         fail: message => {
-          if (settled || this.stopped) {
+          if (settled || isStepInactive()) {
             return;
           }
           settled = true;
@@ -219,26 +258,36 @@ export class StepMachine {
             throw AssertionError;
           }
         },
-        requestTile: async (command, silent) => await this.requestTile(command, silent),
-        isCancelled: () => this.stopped,
+        requestTile: async (command, silent) =>
+          await this.requestTile(command, silent, isStepInactive),
+        isCancelled: () => isStepInactive(),
       })
       .catch(e => {
-        if (this.stopped) {
+        if (isStepInactive()) {
           return;
         }
-        if (e !== AssertionError && !(e instanceof Error && e.message === 'ACT_CANCELLED')) {
+        if (
+          e !== AssertionError &&
+          !(e instanceof Error && (e.message === 'ACT_CANCELLED' || e.message === 'ACT_SKIPPED'))
+        ) {
           log.runtimeError(e);
         }
         this.stop();
       });
   }
 
-  private async requestTile(command: string, silent = true) {
+  private async requestTile(command: string, silent = true, isInactive: () => boolean) {
+    if (isInactive()) {
+      return undefined;
+    }
     if (this.options.isAutoAct()) {
       // 自动模式：独立窗口执行（复用预开窗口），不使用右侧 companion 小窗。
       // silent=false 时窗口保持可见（如 OPEN_SFC 需要玩家在面板中手动提交飞行）。
       this.options.onStatusChanged(`正在打开 ${command}...`);
       const tile = await this.options.tileAllocator.requestWindow(command, silent);
+      if (isInactive()) {
+        return undefined;
+      }
       if (tile === undefined) {
         this.log.error(`无法打开 ${command}`);
         this.stop();
@@ -251,8 +300,14 @@ export class StepMachine {
       return tile;
     }
     await this.waitAct(`打开 ${command}`);
+    if (isInactive()) {
+      return undefined;
+    }
     this.options.onStatusChanged(`正在打开 ${command}...`);
     tile = await this.options.tileAllocator.requestTile(command);
+    if (isInactive()) {
+      return undefined;
+    }
     if (tile === undefined) {
       this.log.error(`无法打开 ${command}`);
       this.stop();

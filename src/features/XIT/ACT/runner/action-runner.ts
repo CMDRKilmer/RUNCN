@@ -12,6 +12,7 @@ import { StepGenerator } from '@src/features/XIT/ACT/runner/step-generator';
 import { ActionPackageConfig, ActionStep } from '@src/features/XIT/ACT/shared-types';
 import { showBuffer } from '@src/infrastructure/prun-ui/buffers';
 import { sleep } from '@src/utils/sleep';
+import { cxobStore } from '@src/infrastructure/prun-api/data/cxob';
 import { socketGetBrokerData } from '@src/infrastructure/prun-api/comex-socket';
 import { exchangesStore } from '@src/infrastructure/prun-api/data/exchanges';
 import { fixed0, fixed2 } from '@src/utils/format';
@@ -48,7 +49,11 @@ export class ActionRunner {
     return this.stepMachine?.isRunning ?? false;
   }
 
-  async preview(pkg: UserData.ActionPackageData, config: ActionPackageConfig) {
+  async preview(
+    pkg: UserData.ActionPackageData,
+    config: ActionPackageConfig,
+    options?: { forceRefresh?: boolean },
+  ) {
     if (this.isRunning) {
       this.log.error('操作包已在运行中');
       return false;
@@ -62,8 +67,8 @@ export class ActionRunner {
     if (fail) {
       this.log.info('已为有效操作生成步骤：');
     }
-    // 静默预加载 CXPO 价格数据
-    await this.preloadPriceData(steps);
+    // 静默预加载 CXPO 价格数据（仅用户显式点击预览/自动时刷新已有缓存，触发器保持仅补拉缺失项）
+    await this.preloadPriceData(steps, options?.forceRefresh === true);
     // 计算总计并显示在最上方。
     const costByCurrency = new Map<string, number>();
     let missingPriceCount = 0;
@@ -214,8 +219,7 @@ export class ActionRunner {
     this.tileAllocator.closeTrackedWindows();
   }
 
-  private async preloadPriceData(steps: ActionStep[]) {
-    // 预览由用户显式点击触发：始终拉取最新盘口，避免复用 FLEET 等页面预填的过期缓存。
+  private async preloadPriceData(steps: ActionStep[], forceRefresh: boolean) {
     const cxTickers = [
       ...new Set(
         steps
@@ -223,14 +227,25 @@ export class ActionRunner {
           .map(s => {
             const data = s as ActionStep & { ticker: string; exchange: string };
             return `${data.ticker}.${data.exchange}`;
-          }),
+          })
+          .filter(cxTicker => forceRefresh || !cxobStore.getByTicker(cxTicker)),
       ),
     ];
     if (cxTickers.length === 0) {
       return;
     }
     this.options.onStatusChanged(`正在获取 ${cxTickers.length} 个订单簿数据...`);
-    await Promise.allSettled(cxTickers.map(cxTicker => socketGetBrokerData(cxTicker, 5000)));
+    const PRELOAD_CONCURRENCY = 6;
+    let index = 0;
+    const workerCount = Math.min(PRELOAD_CONCURRENCY, cxTickers.length);
+    await Promise.all(
+      Array.from({ length: workerCount }, async () => {
+        while (index < cxTickers.length) {
+          const cxTicker = cxTickers[index++]!;
+          await socketGetBrokerData(cxTicker, 5000).catch(() => undefined);
+        }
+      }),
+    );
   }
 
   private async preOpenTiles(steps: ActionStep[]) {

@@ -5,6 +5,9 @@ import type { TileAllocator } from '@src/features/XIT/ACT/runner/tile-allocator'
 
 type MockContext = {
   data: ActionStep;
+  setStatus: (status: string) => void;
+  waitAct: (status?: string) => Promise<void>;
+  cacheDescription: (text?: string) => void;
   complete: () => Promise<void>;
   skip: () => void;
   fail: (message?: string) => void;
@@ -51,6 +54,7 @@ function createHarness() {
     log,
     onStart,
     onEnd,
+    onStatusChanged,
     create(steps: ActionStep[], autoAct = true) {
       return new StepMachine(steps, {
         tile: {} as PrunTile,
@@ -163,6 +167,86 @@ describe('StepMachine terminal guards', () => {
     expect(harness.log.success).toHaveBeenCalledTimes(2);
     expect(harness.log.skip).not.toHaveBeenCalled();
     expect(harness.log.error).not.toHaveBeenCalled();
+    expect(harness.onEnd).toHaveBeenCalledTimes(1);
+    expect(harness.onEnd).toHaveBeenCalledWith(true);
+  });
+
+  it('invalidates skipped in-flight step so late side effects and complete do not double-advance', async () => {
+    const firstGate = deferred();
+    const secondGate = deferred();
+    let firstCtx!: MockContext;
+    let firstSubmitted = false;
+    let secondRuns = 0;
+
+    executors.set('STEP_1', async ctx => {
+      firstCtx = ctx;
+      await firstGate.promise;
+      if (!ctx.isCancelled()) {
+        firstSubmitted = true;
+      }
+      ctx.setStatus('stale status');
+      ctx.cacheDescription('stale desc');
+      await ctx.complete();
+    });
+    executors.set('STEP_2', async ctx => {
+      secondRuns++;
+      await secondGate.promise;
+      await ctx.complete();
+    });
+
+    const harness = createHarness();
+    const machine = harness.create([{ type: 'STEP_1' }, { type: 'STEP_2' }], false);
+    machine.start();
+
+    expect(firstCtx.isCancelled()).toBe(false);
+    machine.skip();
+    expect(firstCtx.isCancelled()).toBe(true);
+    expect(secondRuns).toBe(1);
+
+    harness.onStatusChanged.mockClear();
+    firstGate.resolve();
+    await new Promise(resolve => setTimeout(resolve, 10));
+
+    expect(firstSubmitted).toBe(false);
+    expect(harness.onStatusChanged).not.toHaveBeenCalled();
+    expect(secondRuns).toBe(1);
+    expect(harness.onEnd).not.toHaveBeenCalled();
+
+    secondGate.resolve();
+    await new Promise(resolve => setTimeout(resolve, 10));
+    expect(harness.onEnd).toHaveBeenCalledTimes(1);
+    expect(harness.onEnd).toHaveBeenCalledWith(true);
+  });
+
+  it('rejects pending waitAct on skip so finally cleanup runs without stopping the package', async () => {
+    let cleanedUp = false;
+    let secondRuns = 0;
+
+    executors.set('WAIT_STEP', async ctx => {
+      try {
+        await ctx.waitAct();
+      } finally {
+        cleanedUp = true;
+      }
+    });
+    executors.set('NEXT_STEP', async ctx => {
+      secondRuns++;
+      ctx.cacheDescription('自定义描述：价格 135.25');
+      await ctx.complete();
+    });
+
+    const harness = createHarness();
+    const machine = harness.create([{ type: 'WAIT_STEP' }, { type: 'NEXT_STEP' }], false);
+    machine.start();
+    await Promise.resolve();
+
+    machine.skip();
+    await new Promise(resolve => setTimeout(resolve, 10));
+
+    expect(cleanedUp).toBe(true);
+    expect(secondRuns).toBe(1);
+    expect(harness.log.runtimeError).not.toHaveBeenCalled();
+    expect(harness.log.success).toHaveBeenCalledWith('自定义描述：价格 135.25');
     expect(harness.onEnd).toHaveBeenCalledTimes(1);
     expect(harness.onEnd).toHaveBeenCalledWith(true);
   });
