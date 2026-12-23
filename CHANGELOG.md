@@ -2,7 +2,30 @@
 
 ## [Unreleased]
 
-> 本节内容在下次发布时会被移入版本号段。当前为空时不发布。
+### ✨ Features
+
+- **`MCP`** 升级桥接协议至 `v3` 并新增 7 个合同工具（工具总数 9 → 16）：`prun_contracts_list`（多币种汇总、筛选、未加载提示 `DATA_NOT_READY`）、`prun_contracts_get`（条件依赖、`actionable`/`overdue`、出发目标与 ETA）、`prun_contracts_pending_actions`（可执行自我条款、逾期数与往来账汇总）、`prun_contracts_list_drafts`、`prun_contracts_draft`（单份 `plan`/`create`/`update`、6 种模板、`openBuffer`/`toGenerator`、`plan` 支持 `allowWrite: false` 只读查地址、`BUY`/`SELL` 同币种双向 CX 均价偏离保护）、`prun_contracts_prepare_depart`（复用 `openSfcAndFill`，预填目的地不自动起飞）、`prun_contracts_fulfill`（`preview`/`execute`、`allowWrite` + `confirm: true`、单合同范围与单飞锁，复用 `cont-confirm-all` 中文「完成」按钮与「操作成功」toast 匹配并返回执行前后状态 diff）；`prun_status` 同步补充 `contracts` / `contractDrafts` 就绪状态。
+- **`CONTD`** 合同草案创建与填充全面改用 WebSocket 直连。
+- **`XIT/BPC`** 拆分为「造船采购 / 升级采购」双页签（原生 `C.Tabs` 下划线样式）：升级采购按新旧蓝图 BOM 正差额 `max(target - origin, 0)` 计算补料，支持选择隐藏蓝图的现有舰船、准确区分空状态提示、生成带原舰船注册号 ASCII 的独立升级 ACT 包名并隔离多窗口 DOM ID。
+- **`XIT/GOVH`** 补给表新增「维持」倒计时列（支持天/时/分/秒及 `soon`/`即将` 文案显示，低库存行保持黄底黄字且全主题对比度达标），推荐与性价比改为固定长期日维护成本口径，多栋建筑降级建议改为逐栋扣减剩余供给；补齐 `FACILITY_CAPACITY.next` 回退、周期/倒计时有限性校验与 `price === 0` 排序一致性。
+- **`XIT/FLEET`** 航线卡片折叠态下按飞行阶段着色站点摘要箭头（`→` 取目标站状态，`↺` 采用真实返航段语义：返航途中蓝 / 停靠始发站黄 / 其余含去程及停靠中间站为灰），展开后恢复默认灰色。
+- **`XIT/FLEET`** 航线规划改为单选船只并按对应市场计价。
+- **`XIT/ACT`** CX 购买改用 WebSocket 直连，价格概览与预览日志统一按对应市场 Ask 相对 7D 均价偏离排序。
+- **`SHYP`** 造船项目材料分配新增 `ALL` 按钮。
+
+### 🔧 Improvements
+
+- **`XIT/FLEET`** 按飞行时间排序时保持同星系产业链顺序。
+- **`MCP`** 统一构建并将 MCP Server 打包为单文件，补充 `esbuild` 允许构建配置。
+- **`XIT/BPC`** 移除造船项目补料。
+- **依赖** 升级开发依赖 `vite`（`7.3.7` → `7.3.8`）。
+
+### 🐞 Fixes
+
+- **`XIT/FTC`** 补齐反应堆（FTL）档位在 `FlightCalculator`「档位对比」（默认展开、显示全部 `(STL, FTL)` 行、粘性表头与筛选重置）和「航线分段」中的展示与裁剪；`FTC.vue` 矩阵扫描新增反应堆输入；`ACT` `DEPART` 同步等待「燃料消耗」与「反应堆使用量」滑条；修复 `formula-plan.ts` 中 `fuelUsageFactor` 误用 `minReactor` 回退与 `clampReactorUsage` 未清理非有限/缺失下限的问题。
+- **`XIT/PWARN` / `XIT/FLEET`** 循环生产换单按续产处理。
+- **`XIT/REPD`** 状态卡片继承看板字体。
+- **界面** 持久化隐藏左侧栏状态。
 
 ---
 
