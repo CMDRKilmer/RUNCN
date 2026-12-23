@@ -5,6 +5,7 @@ const state = {
   drafts: [] as PrunApi.ContractDraft[],
   cxFetched: true,
   cxPrices: new Map<string, Map<string, { PriceAverage?: number; VWAP7D?: number }>>(),
+  exchanges: [] as PrunApi.Exchange[],
   orderBooks: new Map<
     string,
     {
@@ -13,6 +14,7 @@ const state = {
       sellingOrders: { amount: number | null; limit: { amount: number } }[];
     }
   >(),
+  buildPayloadError: undefined as Error | undefined,
   createResult: {
     id: 'draft-new',
     naturalId: 'CD-NEW-1',
@@ -105,10 +107,15 @@ vi.mock('@src/infrastructure/prun-api/contract-draft-socket', async () => {
   return {
     ContractDraftError: actual.ContractDraftError,
     validateDraftConfig: actual.validateDraftConfig,
-    buildDraftTemplatePayload: vi.fn(async (cfg: { template: string }) => ({
-      template: cfg.template,
-      parameters: { template: cfg.template, mock: true },
-    })),
+    buildDraftTemplatePayload: vi.fn(async (cfg: { template: string }) => {
+      if (state.buildPayloadError) {
+        throw state.buildPayloadError;
+      }
+      return {
+        template: cfg.template,
+        parameters: { template: cfg.template, mock: true },
+      };
+    }),
     createAndFillDraftBySocket: vi.fn(async () => {
       if (state.createError) {
         throw state.createError;
@@ -166,11 +173,19 @@ vi.mock('@src/infrastructure/prun-api/data/exchanges', () => {
   ];
   return {
     exchangesStore: {
-      all: { value: exchanges },
-      getByCode: (code?: string) => exchanges.find(x => x.code === code),
+      all: {
+        get value() {
+          return state.exchanges.length > 0 ? state.exchanges : exchanges;
+        },
+      },
+      getByCode: (code?: string) =>
+        (state.exchanges.length > 0 ? state.exchanges : exchanges).find(x => x.code === code),
       getByNaturalId: (nat?: string) =>
-        exchanges.find(x => x.address.lines[0]?.entity?.naturalId === nat),
-      getByName: (name?: string) => exchanges.find(x => x.name === name),
+        (state.exchanges.length > 0 ? state.exchanges : exchanges).find(
+          x => x.address.lines[0]?.entity?.naturalId === nat,
+        ),
+      getByName: (name?: string) =>
+        (state.exchanges.length > 0 ? state.exchanges : exchanges).find(x => x.name === name),
     },
   };
 });
@@ -246,7 +261,9 @@ describe('mcp-bridge/contract-draft-tools', () => {
       ['IC1', new Map([['RAT', { PriceAverage: 100 }]])],
       ['CI1', new Map([['RAT', { PriceAverage: 500 }]])],
     ]);
+    state.exchanges = [];
     state.orderBooks = new Map();
+    state.buildPayloadError = undefined;
     state.createError = undefined;
     vi.clearAllMocks();
   });
@@ -441,5 +458,177 @@ describe('mcp-bridge/contract-draft-tools', () => {
         naturalId: 'CD-PART-1',
       },
     });
+  });
+
+  it('covers review edge cases: confirm type, SELL guard, negative threshold, update lookup, toGenerator pre-validation, and currency fail-closed', async () => {
+    const sellConfig = {
+      template: 'SELL',
+      currency: 'ICA',
+      location: 'HRT',
+      items: [{ commodity: 'RAT', amount: 10, price: 50 }],
+    };
+
+    await expect(
+      draftTool().handler(
+        { mode: 'create', config: sellConfig, confirmPriceDeviation: 'true' },
+        { allowWrite: true },
+      ),
+    ).rejects.toMatchObject({ code: 'INVALID_PARAMS' });
+
+    await expect(
+      draftTool().handler(
+        { mode: 'plan', config: sellConfig, maxDeviationPercent: -1 },
+        { allowWrite: false },
+      ),
+    ).rejects.toMatchObject({ code: 'INVALID_PARAMS' });
+
+    await expect(
+      draftTool().handler({ mode: 'create', config: sellConfig }, { allowWrite: true }),
+    ).rejects.toMatchObject({ code: 'PRICE_TOO_LOW' });
+
+    await expect(
+      draftTool().handler(
+        { mode: 'update', naturalId: 'CD-OLD-1', config: sellConfig },
+        { allowWrite: true },
+      ),
+    ).rejects.toMatchObject({ code: 'PRICE_TOO_LOW' });
+
+    // draftId + naturalId mismatch
+    await expect(
+      draftTool().handler(
+        {
+          mode: 'update',
+          draftId: 'draft-1',
+          naturalId: 'CD-OTHER',
+          config: sellConfig,
+          confirmPriceDeviation: true,
+        },
+        { allowWrite: true },
+      ),
+    ).rejects.toMatchObject({ code: 'INVALID_PARAMS' });
+
+    // update NOT_FOUND vs DATA_NOT_READY
+    await expect(
+      draftTool().handler(
+        {
+          mode: 'update',
+          naturalId: 'CD-MISSING',
+          config: sellConfig,
+          confirmPriceDeviation: true,
+        },
+        { allowWrite: true },
+      ),
+    ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+
+    state.draftsFetched = false;
+    state.drafts = [];
+    await expect(
+      draftTool().handler(
+        {
+          mode: 'update',
+          naturalId: 'CD-MISSING',
+          config: sellConfig,
+          confirmPriceDeviation: true,
+        },
+        { allowWrite: true },
+      ),
+    ).rejects.toMatchObject({ code: 'DATA_NOT_READY' });
+    state.draftsFetched = true;
+
+    // toGenerator: true cannot combine with openBuffer: false
+    await expect(
+      draftTool().handler(
+        {
+          mode: 'create',
+          config: sellConfig,
+          confirmPriceDeviation: true,
+          toGenerator: true,
+          openBuffer: false,
+        },
+        { allowWrite: true },
+      ),
+    ).rejects.toMatchObject({ code: 'INVALID_PARAMS' });
+
+    // toGenerator: true pre-validates material/location before creating empty draft
+    state.buildPayloadError = new Error('未找到物料「NOPE」');
+    await expect(
+      draftTool().handler(
+        {
+          mode: 'create',
+          config: {
+            template: 'BUY',
+            currency: 'ICA',
+            location: 'HRT',
+            items: [{ commodity: 'NOPE', amount: 1, price: 1 }],
+          },
+          confirmPriceDeviation: true,
+          toGenerator: true,
+        },
+        { allowWrite: true },
+      ),
+    ).rejects.toMatchObject({ code: 'INVALID_DRAFT_CONFIG' });
+    expect(newContractDraftToGenerator).not.toHaveBeenCalled();
+    state.buildPayloadError = undefined;
+
+    // Multi-item PRICE_TOO_HIGH + PRICE_UNKNOWN; UNIVERSE and cross-currency exchanges excluded
+    state.cxPrices = new Map([
+      ['IC1', new Map([['RAT', { PriceAverage: 100 }]])],
+      ['CI1', new Map([['XYZ', { PriceAverage: 50 }]])],
+      ['UNIVERSE', new Map([['XYZ', { PriceAverage: 50 }]])],
+    ]);
+    const multiPlan = (await draftTool().handler(
+      {
+        mode: 'plan',
+        config: {
+          template: 'BUY',
+          currency: 'ICA',
+          location: 'HRT',
+          items: [
+            { commodity: 'RAT', amount: 10, price: 150 },
+            { commodity: 'XYZ', amount: 5, price: 50 },
+          ],
+        },
+      },
+      { allowWrite: false },
+    )) as {
+      pricing: {
+        guardCode: string;
+        tooHighItems: Array<{ ticker: string }>;
+        unknownPriceItems: Array<{ ticker: string }>;
+      };
+    };
+    expect(multiPlan.pricing.guardCode).toBe('PRICE_TOO_HIGH');
+    expect(multiPlan.pricing.tooHighItems.map(x => x.ticker)).toEqual(['RAT']);
+    expect(multiPlan.pricing.unknownPriceItems.map(x => x.ticker)).toEqual(['XYZ']);
+
+    // Missing exchangeCurrency fails closed instead of using local exchangeFio
+    state.exchanges = [
+      {
+        id: 'ex-ic1',
+        code: 'IC1',
+        name: 'Hortus Station Commodity Exchange',
+        currency: { code: '', name: '', numericCode: 0, decimals: 2 },
+        operator: { id: 'op', code: 'IC', name: 'IC' },
+        address: {
+          lines: [
+            { entity: { id: 'st-hrt', naturalId: 'HRT', name: 'Hortus Station' }, type: 'STATION' },
+          ],
+        },
+      },
+    ];
+    state.cxPrices = new Map([['IC1', new Map([['RAT', { PriceAverage: 100 }]])]]);
+    const failClosed = (await draftTool().handler(
+      {
+        mode: 'plan',
+        config: {
+          template: 'BUY',
+          currency: 'ICA',
+          location: 'HRT',
+          items: [{ commodity: 'RAT', amount: 10, price: 150 }],
+        },
+      },
+      { allowWrite: false },
+    )) as { pricing: { guardCode: string } };
+    expect(failClosed.pricing.guardCode).toBe('PRICE_UNKNOWN');
   });
 });

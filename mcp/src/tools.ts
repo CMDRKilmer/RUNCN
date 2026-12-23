@@ -420,7 +420,7 @@ export const TOOL_SPECS: readonly ToolSpec[] = [
   {
     name: 'prun_contracts_list',
     description:
-      'List player and faction contracts with filtering by status, category (all/accept/haul/loan/faction), party, partner, or search text (localId/name/partner/ticker). Returns compact rows with progress, receivable, next self deadline, shipment depart targets, delivery ETAs, multi-currency-aware totals, and optional haul/loan/faction summary rollups. Throws DATA_NOT_READY if contracts have not been loaded yet (open CONTS in game first).',
+      'List player and faction contracts with filtering by status, category (all/accept/haul/loan/faction), party, partner, or search text (localId/name/partner/ticker). Returns compact rows with progress, receivable, next self deadline, shipment depart targets, delivery ETAs, multi-currency-aware totals, and optional haul/loan/faction summary rollups. Scalar totals and summary.{transport,loans} sums are invalid when hasMixedCurrency is true (use totalsByCurrency instead). Throws DATA_NOT_READY if contracts have not been loaded yet (open CONTS in game first).',
     inputSchema: {
       status: z
         .array(
@@ -613,7 +613,7 @@ export const TOOL_SPECS: readonly ToolSpec[] = [
         .boolean()
         .optional()
         .describe(
-          'For mode="create": create an empty draft and stage config into the embedded CONTGEN editor instead of saving a VALID template (default false).',
+          'For mode="create": pre-validate, create an empty draft, and stage config into the embedded CONTGEN editor instead of saving a VALID template (default false; cannot be combined with openBuffer: false).',
         ),
       maxDeviationPercent: z
         .number()

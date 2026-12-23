@@ -26,6 +26,12 @@ function makeRoot(params: { buttons?: FakeButton[]; toasts?: FakeToast[]; isConn
   const toasts = params.toasts ?? [];
   return {
     isConnected: params.isConnected ?? true,
+    contains: (node: unknown) => {
+      if (toasts.includes(node as FakeToast) || buttons.includes(node as FakeButton)) {
+        return true;
+      }
+      return toasts.some(t => t.parentElement === node);
+    },
     querySelectorAll(selector: string) {
       if (selector === 'button') {
         return buttons;
@@ -145,6 +151,38 @@ describe('core/contract-confirm', () => {
       clicksAttempted: 0,
       toastsDismissed: 0,
       stoppedReason: 'disconnected',
+    });
+  });
+
+  it('never climbs toast clicks past root boundary', async () => {
+    const outsideParent = makeToast('window-chrome');
+    const rootToast = makeToast('操作成功！（点击以清除）', { parent: outsideParent });
+    const root = {
+      isConnected: true,
+      contains: (node: unknown) => node === rootToast,
+      querySelectorAll(selector: string) {
+        return selector === 'div' ? [rootToast] : [];
+      },
+    } as unknown as HTMLElement;
+    rootToast.parentElement = root as unknown as FakeToast;
+    const rootClick = makeButton('root');
+    (root as unknown as { click: () => void; parentElement: FakeToast | null }).click = () => {
+      rootClick.click();
+    };
+    (root as unknown as { parentElement: FakeToast | null }).parentElement = outsideParent;
+
+    const result = await confirmAllConditionsInRoot(root, {
+      maxIterations: 5,
+      sleepFn: async () => {},
+    });
+
+    expect(rootToast.clicked).toBe(1);
+    expect(rootClick.clicked).toBe(1);
+    expect(outsideParent.clicked).toBe(0);
+    expect(result).toEqual({
+      clicksAttempted: 0,
+      toastsDismissed: 2,
+      stoppedReason: 'no_more_buttons',
     });
   });
 });

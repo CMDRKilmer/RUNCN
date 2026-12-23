@@ -29,18 +29,26 @@ export async function dismissConfirmToast(
   toast: HTMLElement,
   clickedDismissElements: WeakSet<HTMLElement>,
   options?: {
+    root?: HTMLElement;
     delayMs?: number;
     sleepFn?: (ms: number) => Promise<unknown>;
     onDismiss?: (target: HTMLElement) => void;
   },
 ): Promise<boolean> {
+  const root = options?.root;
   // React 的点击处理器可能在 toast 的祖先元素上，而叶子 div 点击无效。
-  // 从叶子向上逐级点击，直到 toast 消失；已点击过的元素不再重复点击。
+  // 从叶子向上逐级点击，直到 toast 消失；已点击过的元素不再重复点击，且绝不越出 root。
   let target: HTMLElement | null = toast;
   while (target !== null && clickedDismissElements.has(target)) {
+    if (root !== undefined && target === root) {
+      return false;
+    }
     target = target.parentElement;
   }
   if (target === null) {
+    return false;
+  }
+  if (root !== undefined && target !== root && !root.contains(target)) {
     return false;
   }
   options?.onDismiss?.(target);
@@ -87,6 +95,7 @@ export async function confirmAllConditionsInRoot(
     const toast = findSuccessToast(root);
     if (toast !== undefined) {
       const dismissed = await dismissConfirmToast(toast, clickedDismissElements, {
+        root,
         delayMs,
         sleepFn,
         onDismiss: options?.onDismissToast,

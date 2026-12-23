@@ -56,7 +56,7 @@ const ALL_STATUS_SET = new Set<string>(ALL_CONTRACT_STATUSES);
 
 export type ContractCategoryFilter = 'all' | 'accept' | 'haul' | 'loan' | 'faction';
 
-function cleanNumber(value: number): number {
+export function cleanNumber(value: number): number {
   return Number(value.toPrecision(12));
 }
 
@@ -160,15 +160,33 @@ export function resolveContractFromList(
   if (!contractId && !localId) {
     throw new McpBridgeError('INVALID_PARAMS', '必须提供 contractId 或 localId');
   }
-  let matched: PrunApi.Contract | undefined;
-  if (contractId) {
-    const idLower = contractId.toLowerCase();
-    matched = contracts.find(x => x.id === contractId || x.id.toLowerCase() === idLower);
+  const byId = contractId
+    ? contracts.find(x => x.id === contractId || x.id.toLowerCase() === contractId.toLowerCase())
+    : undefined;
+  const byLocalId = localId
+    ? contracts.find(x => x.localId.toLowerCase() === localId.toLowerCase())
+    : undefined;
+  if (contractId && localId) {
+    if (byId !== undefined && byLocalId !== undefined && byId.id !== byLocalId.id) {
+      throw new McpBridgeError(
+        'INVALID_PARAMS',
+        `contractId（${contractId}）与 localId（${localId}）指向不同合同`,
+      );
+    }
+    if (byId !== undefined && byLocalId === undefined) {
+      throw new McpBridgeError(
+        'INVALID_PARAMS',
+        `contractId（${contractId}）存在，但 localId（${localId}）不匹配该合同`,
+      );
+    }
+    if (byId === undefined && byLocalId !== undefined) {
+      throw new McpBridgeError(
+        'INVALID_PARAMS',
+        `localId（${localId}）存在，但 contractId（${contractId}）不匹配该合同`,
+      );
+    }
   }
-  if (matched === undefined && localId) {
-    const localLower = localId.toLowerCase();
-    matched = contracts.find(x => x.localId.toLowerCase() === localLower);
-  }
+  const matched = byId ?? byLocalId;
   if (matched === undefined) {
     throw new McpBridgeError('NOT_FOUND', `未找到合同：${contractId ?? localId}`);
   }
@@ -183,6 +201,9 @@ export function isConditionActionableForSelf(
   contract: PrunApi.Contract,
   condition: PrunApi.ContractCondition,
 ): boolean {
+  if (!isContractActiveStatus(contract.status) || contract.status === 'OPEN') {
+    return false;
+  }
   if (!isSelfCondition(contract, condition)) {
     return false;
   }
@@ -225,6 +246,8 @@ export function summarizeCondition(
     deadline,
     deadlineIso: toIsoOrNull(deadline),
     overdue:
+      isContractActiveStatus(contract.status) &&
+      contract.status !== 'OPEN' &&
       condition.status !== 'FULFILLED' &&
       condition.status !== 'VIOLATED' &&
       deadline !== null &&
@@ -548,7 +571,10 @@ export function evaluateDraftPriceDeviation(
     input.exchangeCode !== undefined && input.exchangeCode.trim().length > 0
       ? input.exchangeCode.trim().toUpperCase()
       : null;
-  const exchangeCurrency = input.exchangeCurrency?.trim().toUpperCase() ?? null;
+  const rawExchangeCurrency = input.exchangeCurrency?.trim().toUpperCase() ?? '';
+  const exchangeCurrency = rawExchangeCurrency.length > 0 ? rawExchangeCurrency : null;
+  const exchangeCurrencyMatches =
+    exchangeCode !== null && exchangeCurrency !== null && exchangeCurrency === currency;
   const currencyMismatch =
     exchangeCode !== null && exchangeCurrency !== null && exchangeCurrency !== currency;
 
@@ -561,11 +587,13 @@ export function evaluateDraftPriceDeviation(
     const rowTotal = cleanNumber(unitPrice * row.amount);
     totalPrice += rowTotal;
 
-    const useLocalExchange = exchangeCode !== null && !currencyMismatch;
+    const useLocalExchange = exchangeCurrencyMatches;
     const orderBook = useLocalExchange ? input.getOrderBook?.(ticker, exchangeCode) : undefined;
-    const bookCurrency = orderBook?.currency?.code?.trim().toUpperCase() ?? null;
+    const rawBookCurrency = orderBook?.currency?.code?.trim().toUpperCase() ?? '';
+    const bookCurrency = rawBookCurrency.length > 0 ? rawBookCurrency : null;
     const validOrderBook =
-      orderBook !== undefined && (bookCurrency === null || bookCurrency === currency)
+      orderBook !== undefined &&
+      (bookCurrency === currency || (bookCurrency === null && exchangeCurrencyMatches))
         ? orderBook
         : undefined;
     const exchangeFio = useLocalExchange ? input.getFioPrice?.(exchangeCode, ticker) : undefined;

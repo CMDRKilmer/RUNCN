@@ -21,6 +21,7 @@ import { calcItemsEstimatedTotal } from '@src/features/XIT/CONTGEN/draft-pricing
 import { optBoolean, optNumber, optRecord, optString, sanitizeJson } from './helpers';
 import { DEFAULT_MAX_PREMIUM_PERCENT } from './fleet-pricing';
 import {
+  cleanNumber,
   evaluateDraftPriceDeviation,
   requireContractDraftsStoreReady,
   summarizeDraft,
@@ -151,18 +152,20 @@ function wrapContractDraftError(error: unknown): McpBridgeError {
 
 function calcEstimatedDraftTotal(config: DraftConfig): number | null {
   if (config.template === 'BUY' || config.template === 'SELL') {
-    return calcItemsEstimatedTotal(
-      config.items.map(x => ({
-        ticker: x.commodity,
-        amount: x.amount,
-        price: x.price ?? config.price,
-      })),
+    return cleanNumber(
+      calcItemsEstimatedTotal(
+        config.items.map(x => ({
+          ticker: x.commodity,
+          amount: x.amount,
+          price: x.price ?? config.price,
+        })),
+      ),
     );
   }
   if (config.template === 'SHIP') {
-    return config.price ?? null;
+    return config.price !== undefined ? cleanNumber(config.price) : null;
   }
-  return config.amount ?? null;
+  return config.amount !== undefined ? cleanNumber(config.amount) : null;
 }
 
 export function createContractDraftTools(): McpToolDefinition[] {
@@ -245,9 +248,18 @@ export function createContractDraftTools(): McpToolDefinition[] {
         }
 
         if (mode === 'create') {
-          const openBuffer = optBoolean(params, 'openBuffer') ?? true;
+          const openBufferParam = optBoolean(params, 'openBuffer');
+          if (toGenerator && openBufferParam === false) {
+            throw new McpBridgeError(
+              'INVALID_PARAMS',
+              'toGenerator: true 会打开 CONTD 供内嵌 CONTGEN 消费草稿，不能同时传 openBuffer: false',
+            );
+          }
+          const openBuffer = openBufferParam ?? true;
           try {
             if (toGenerator) {
+              // 建空草案前先完成物料 ID 与地点编码校验，避免失败后在服务端留下无法删除的空草案。
+              await buildDraftTemplatePayload(config);
               const result = await newContractDraftToGenerator(JSON.stringify(config));
               return sanitizeJson({
                 mode: 'create',
@@ -290,9 +302,30 @@ export function createContractDraftTools(): McpToolDefinition[] {
           throw new McpBridgeError('INVALID_PARAMS', 'mode="update" 必须提供 draftId 或 naturalId');
         }
 
-        const existing =
-          (draftId !== undefined ? contractDraftsStore.getById(draftId) : undefined) ??
-          (naturalId !== undefined ? contractDraftsStore.getByNaturalId(naturalId) : undefined);
+        const byId = draftId !== undefined ? contractDraftsStore.getById(draftId) : undefined;
+        const byNaturalId =
+          naturalId !== undefined ? contractDraftsStore.getByNaturalId(naturalId) : undefined;
+        if (draftId !== undefined && naturalId !== undefined) {
+          if (byId !== undefined && byNaturalId !== undefined && byId.id !== byNaturalId.id) {
+            throw new McpBridgeError(
+              'INVALID_PARAMS',
+              `draftId（${draftId}）与 naturalId（${naturalId}）指向不同草案`,
+            );
+          }
+          if (byId !== undefined && byNaturalId === undefined) {
+            throw new McpBridgeError(
+              'INVALID_PARAMS',
+              `draftId（${draftId}）存在，但 naturalId（${naturalId}）不匹配该草案`,
+            );
+          }
+          if (byId === undefined && byNaturalId !== undefined) {
+            throw new McpBridgeError(
+              'INVALID_PARAMS',
+              `naturalId（${naturalId}）存在，但 draftId（${draftId}）不匹配该草案`,
+            );
+          }
+        }
+        const existing = byId ?? byNaturalId;
         if (existing === undefined) {
           if (
             !contractDraftsStore.fetched.value &&

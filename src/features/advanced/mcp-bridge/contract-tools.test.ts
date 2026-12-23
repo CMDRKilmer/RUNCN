@@ -23,7 +23,7 @@ const state = {
   confirmResult: {
     clicksAttempted: 1,
     toastsDismissed: 0,
-    stoppedReason: 'no_more_buttons' as const,
+    stoppedReason: 'no_more_buttons' as 'no_more_buttons' | 'max_iterations' | 'disconnected',
   },
   onConfirm: undefined as (() => void) | undefined,
 };
@@ -137,12 +137,16 @@ vi.mock('@src/features/XIT/CONTSS/delivery-eta', () => ({
   getDeliveryEstimates: () => [],
 }));
 
-vi.mock('@src/core/contract-confirm', () => ({
-  confirmAllConditionsInRoot: vi.fn(async () => {
-    state.onConfirm?.();
-    return state.confirmResult;
-  }),
-}));
+vi.mock('@src/core/contract-confirm', async importOriginal => {
+  const actual = await importOriginal<typeof import('@src/core/contract-confirm')>();
+  return {
+    ...actual,
+    confirmAllConditionsInRoot: vi.fn(async () => {
+      state.onConfirm?.();
+      return state.confirmResult;
+    }),
+  };
+});
 
 vi.mock('@src/infrastructure/prun-ui/buffers', () => ({
   showBuffer: vi.fn(async () => state.showBufferResult),
@@ -231,6 +235,8 @@ describe('mcp-bridge/contract-tools', () => {
     state.showBufferResult = {
       isConnected: true,
       querySelector: () => null,
+      querySelectorAll: (selector: string) =>
+        selector === 'button' ? [{ textContent: '完成', disabled: false }] : [],
     } as unknown as HTMLDivElement;
     state.confirmResult = {
       clicksAttempted: 1,
@@ -510,5 +516,173 @@ describe('mcp-bridge/contract-tools', () => {
         { allowWrite: true },
       ),
     ).rejects.toMatchObject({ code: 'CONTRACT_OPEN' });
+  });
+
+  it('handles status:[], invalid filters, and contractId/localId mismatch', () => {
+    const empty = tool('prun_contracts_list').handler({ status: [] }, { allowWrite: false }) as {
+      count: number;
+    };
+    expect(empty.count).toBe(0);
+
+    expect(() =>
+      tool('prun_contracts_list').handler({ status: ['BOGUS'] }, { allowWrite: false }),
+    ).toThrowError(expect.objectContaining({ code: 'INVALID_PARAMS' }));
+    expect(() =>
+      tool('prun_contracts_list').handler({ category: 'bogus' }, { allowWrite: false }),
+    ).toThrowError(expect.objectContaining({ code: 'INVALID_PARAMS' }));
+    expect(() =>
+      tool('prun_contracts_list').handler({ party: 'BROKER' }, { allowWrite: false }),
+    ).toThrowError(expect.objectContaining({ code: 'INVALID_PARAMS' }));
+
+    state.contracts = [
+      makeContract({ id: 'c-1', localId: 'CONT-1' }),
+      makeContract({ id: 'c-2', localId: 'CONT-2' }),
+    ];
+    expect(() =>
+      tool('prun_contracts_get').handler(
+        { contractId: 'c-1', localId: 'CONT-2' },
+        { allowWrite: false },
+      ),
+    ).toThrowError(expect.objectContaining({ code: 'INVALID_PARAMS' }));
+    expect(() =>
+      tool('prun_contracts_get').handler(
+        { contractId: 'c-1', localId: 'CONT-MISSING' },
+        { allowWrite: false },
+      ),
+    ).toThrowError(expect.objectContaining({ code: 'INVALID_PARAMS' }));
+  });
+
+  it('suppresses actionable/overdue on OPEN/terminal contracts and rejects missing dependency IDs', () => {
+    state.contracts = [
+      makeContract({ status: 'OPEN' }),
+      makeContract({ id: 'c-done', localId: 'CONT-DONE', status: 'FULFILLED' }),
+      makeContract({
+        id: 'c-dangling',
+        localId: 'CONT-DANGLING',
+        conditions: [
+          {
+            id: 'cond-x',
+            index: 0,
+            type: 'PAYMENT',
+            party: 'CUSTOMER',
+            status: 'PENDING',
+            dependencies: ['missing-dep'],
+            deadlineDuration: null,
+            deadline: { timestamp: 1_000 },
+            amount: { amount: 100, currency: 'ICA' },
+          },
+        ],
+      }),
+    ];
+
+    const openDetail = tool('prun_contracts_get').handler(
+      { localId: 'CONT-1' },
+      { allowWrite: false },
+    ) as { conditions: Array<{ actionable: boolean; overdue: boolean }> };
+    expect(openDetail.conditions[0]).toMatchObject({ actionable: false, overdue: false });
+
+    const doneDetail = tool('prun_contracts_get').handler(
+      { localId: 'CONT-DONE' },
+      { allowWrite: false },
+    ) as { conditions: Array<{ actionable: boolean; overdue: boolean }> };
+    expect(doneDetail.conditions[0]).toMatchObject({ actionable: false, overdue: false });
+
+    const pending = tool('prun_contracts_pending_actions').handler({}, { allowWrite: false }) as {
+      actionableCount: number;
+    };
+    expect(pending.actionableCount).toBe(0);
+  });
+
+  it('validates confirm type, inactive/empty guards, BUFFER_UNAVAILABLE, lock release, and warnings', async () => {
+    await expect(
+      tool('prun_contracts_fulfill').handler(
+        { mode: 'execute', localId: 'CONT-1', confirm: 'true' },
+        { allowWrite: true },
+      ),
+    ).rejects.toMatchObject({ code: 'INVALID_PARAMS' });
+    await expect(
+      tool('prun_contracts_fulfill').handler(
+        { mode: 'execute', localId: 'CONT-1', confirm: false },
+        { allowWrite: true },
+      ),
+    ).rejects.toMatchObject({ code: 'CONFIRMATION_REQUIRED' });
+
+    state.contracts = [makeContract({ status: 'FULFILLED' })];
+    await expect(
+      tool('prun_contracts_fulfill').handler(
+        { mode: 'execute', localId: 'CONT-1', confirm: true },
+        { allowWrite: true },
+      ),
+    ).rejects.toMatchObject({ code: 'CONTRACT_NOT_ACTIVE' });
+
+    state.contracts = [
+      makeContract({
+        conditions: [{ ...makeContract().conditions[0], status: 'FULFILLED' }],
+      }),
+    ];
+    await expect(
+      tool('prun_contracts_fulfill').handler(
+        { mode: 'execute', localId: 'CONT-1', confirm: true },
+        { allowWrite: true },
+      ),
+    ).rejects.toMatchObject({ code: 'NO_ACTIONABLE_CONDITIONS' });
+
+    state.contracts = [makeContract()];
+    state.showBufferResult = undefined;
+    await expect(
+      tool('prun_contracts_fulfill').handler(
+        { mode: 'execute', localId: 'CONT-1', confirm: true },
+        { allowWrite: true },
+      ),
+    ).rejects.toMatchObject({ code: 'BUFFER_UNAVAILABLE' });
+
+    // Lock must be released after throw; next call runs and surfaces async render + warnings.
+    let polls = 0;
+    state.showBufferResult = {
+      isConnected: true,
+      querySelector: () => null,
+      querySelectorAll: (selector: string) => {
+        if (selector !== 'button') {
+          return [];
+        }
+        polls += 1;
+        return polls >= 2 ? [{ textContent: '完成', disabled: false }] : [];
+      },
+    } as unknown as HTMLDivElement;
+
+    state.confirmResult = {
+      clicksAttempted: 0,
+      toastsDismissed: 0,
+      stoppedReason: 'no_more_buttons',
+    };
+    const zeroClick = (await tool('prun_contracts_fulfill').handler(
+      { mode: 'execute', localId: 'CONT-1', confirm: true },
+      { allowWrite: true },
+    )) as { warnings: string[] };
+    expect(polls).toBeGreaterThanOrEqual(2);
+    expect(zeroClick.warnings.some(w => w.includes('中文「完成」'))).toBe(true);
+
+    state.confirmResult = {
+      clicksAttempted: 50,
+      toastsDismissed: 0,
+      stoppedReason: 'max_iterations',
+    };
+    const capped = (await tool('prun_contracts_fulfill').handler(
+      { mode: 'execute', localId: 'CONT-1', confirm: true },
+      { allowWrite: true },
+    )) as { warnings: string[] };
+    expect(capped.warnings.some(w => w.includes('contractsStore'))).toBe(true);
+    expect(capped.warnings.some(w => w.includes('50'))).toBe(true);
+
+    state.confirmResult = {
+      clicksAttempted: 1,
+      toastsDismissed: 0,
+      stoppedReason: 'disconnected',
+    };
+    const disc = (await tool('prun_contracts_fulfill').handler(
+      { mode: 'execute', localId: 'CONT-1', confirm: true },
+      { allowWrite: true },
+    )) as { warnings: string[] };
+    expect(disc.warnings.some(w => w.includes('关闭'))).toBe(true);
   });
 });

@@ -7,7 +7,11 @@ import {
   selfNonCurrentConditions,
 } from '@src/core/balance/contract-conditions';
 import { buildShipmentIndex, getDepartTargets, openSfcAndFill } from '@src/core/contract-shipment';
-import { confirmAllConditionsInRoot } from '@src/core/contract-confirm';
+import {
+  confirmAllConditionsInRoot,
+  findDoneButton,
+  findTerminateButton,
+} from '@src/core/contract-confirm';
 import { calculateContractTotals } from '@src/features/XIT/CONTS/utils';
 import {
   getLedgerOutstanding,
@@ -22,6 +26,7 @@ import {
   type ContractCategoryFilter,
   diffContractConditions,
   getActionableSelfConditions,
+  isConditionActionableForSelf,
   isContractActiveStatus,
   matchesContractCategory,
   matchesContractSearch,
@@ -50,10 +55,15 @@ const FULFILL_DOM_CAVEAT =
   'Uses CONT DOM button matching (/^完成/) and success toast (/操作成功/) from cont-confirm-all.ts; does not support English UI button labels, cannot target individual conditionId values, and has no WebSocket ACK guarantee. Check before/after status diff to verify actual results.';
 
 const CONFIRM_SETTLE_DELAY_MS = 500;
+const CONT_RENDER_TIMEOUT_MS = 8000;
+const CONT_RENDER_POLL_MS = 120;
 
 let fulfillInFlight = false;
 
-function ensureContWindowUsable(windowEl: HTMLDivElement | undefined, command: string) {
+function ensureContWindowUsable(
+  windowEl: HTMLDivElement | undefined,
+  command: string,
+): HTMLElement {
   if (windowEl === undefined) {
     throw new McpBridgeError('BUFFER_UNAVAILABLE', `无法打开 ${command} 窗口`);
   }
@@ -67,6 +77,31 @@ function ensureContWindowUsable(windowEl: HTMLDivElement | undefined, command: s
     if (C.Tile?.warning && windowEl.querySelector(`.${C.Tile.warning}`) !== null) {
       throw new McpBridgeError('BUFFER_UNAVAILABLE', `窗口 ${command} 打开时出现警告`);
     }
+    if (C.Tile?.tile) {
+      const tileEl = windowEl.querySelector<HTMLElement>(`.${C.Tile.tile}`);
+      if (tileEl === null) {
+        throw new McpBridgeError('BUFFER_UNAVAILABLE', `窗口未加载磁贴（${command}）`);
+      }
+      return tileEl;
+    }
+  }
+  return windowEl;
+}
+
+async function waitForContActionButtons(
+  windowEl: HTMLDivElement,
+  command: string,
+): Promise<HTMLElement> {
+  const deadline = Date.now() + CONT_RENDER_TIMEOUT_MS;
+  while (true) {
+    const scope = ensureContWindowUsable(windowEl, command);
+    if (findDoneButton(scope) !== undefined || findTerminateButton(scope) !== undefined) {
+      return scope;
+    }
+    if (Date.now() >= deadline) {
+      return scope;
+    }
+    await sleep(CONT_RENDER_POLL_MS);
   }
 }
 
@@ -98,7 +133,7 @@ export function createContractTools(): McpToolDefinition[] {
 
         const all = contractsStore.all.value ?? [];
         const filtered = all.filter(contract => {
-          if (statusFilter.size > 0 && !statusFilter.has(contract.status)) {
+          if (!statusFilter.has(contract.status)) {
             return false;
           }
           if (!matchesContractCategory(contract, category)) {
@@ -177,7 +212,7 @@ export function createContractTools(): McpToolDefinition[] {
 
         const actionable = (selfCurrentConditions.value ?? [])
           .filter(x => matchesPartner(x.contract))
-          .filter(x => x.dependencies.every(dep => dep.status === 'FULFILLED'))
+          .filter(x => isConditionActionableForSelf(x.contract, x.condition))
           .map(x => ({
             contractId: x.contract.id,
             localId: x.contract.localId,
@@ -444,8 +479,9 @@ export function createContractTools(): McpToolDefinition[] {
             size: matchBufferSize(command),
           });
           ensureContWindowUsable(windowEl, command);
+          const scopeEl = await waitForContActionButtons(windowEl!, command);
 
-          const clickResult = await confirmAllConditionsInRoot(windowEl!);
+          const clickResult = await confirmAllConditionsInRoot(scopeEl);
           await sleep(CONFIRM_SETTLE_DELAY_MS);
 
           const updatedContract = contractsStore.getById(contract.id) ?? contract;
