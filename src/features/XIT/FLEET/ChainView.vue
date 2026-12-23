@@ -61,6 +61,7 @@ import {
   matchRunningRoutes,
   recordsToRemoveAfterDelete,
   routeProgressText,
+  routeReturnArrowState,
   routeStopStates,
   withoutRouteDefinition,
   type RouteStopState,
@@ -2753,7 +2754,9 @@ function flightTotalText(shipId: string): string {
                         !isRouteExpanded(nativeRouteCardKey(item.entry))
                           ? $style[
                               markClassKey(
-                                routeStopStates(item.entry.record, item.entry.ship)[0] ?? 'pending',
+                                routeReturnArrowState(
+                                  routeStopStates(item.entry.record, item.entry.ship),
+                                ),
                               )
                             ]
                           : undefined,

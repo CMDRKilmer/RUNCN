@@ -733,6 +733,13 @@ export function routeProgressText(record: NativeRouteRecord, ship: PrunApi.Ship 
   return `${current}/${record.waypoints.length}`;
 }
 
+// 紧凑循环航线归航箭头（↺）的阶段态：仅正在返航或停靠出发站时着色，
+// 去程/途中停靠时站点 0 虽为 done（已离港），返航段尚未开始，保持 pending。
+export function routeReturnArrowState(states: readonly RouteStopState[]): RouteStopState {
+  const origin = states[0];
+  return origin === 'transit' || origin === 'arrived' ? origin : 'pending';
+}
+
 function sameWaypoint(a: NativeRouteWaypointRecord, b: NativeRouteWaypointRecord) {
   if (typeof b.encoded === 'string') {
     return typeof a.encoded === 'string'
