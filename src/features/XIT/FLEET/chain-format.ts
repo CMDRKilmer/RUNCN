@@ -9,6 +9,21 @@ export interface MarketBillCost {
   marketLimits: Record<string, number>;
 }
 
+function normalizePurchaseBill(record: Readonly<Record<string, number>>): Map<string, number> {
+  const bill = new Map<string, number>();
+  for (const [rawTicker, amount] of Object.entries(record)) {
+    if (!Number.isFinite(amount) || amount <= 0) {
+      continue;
+    }
+    const ticker = rawTicker.trim().toUpperCase();
+    if (!ticker) {
+      continue;
+    }
+    bill.set(ticker, (bill.get(ticker) ?? 0) + amount);
+  }
+  return bill;
+}
+
 /**
  * 提取采购清单中需要拉取实时盘口的 `TICKER.EXCHANGE` 去重列表（与 `estimateMarketBillCost` 同口径）。
  */
@@ -20,18 +35,7 @@ export function purchaseBillOrderBookKeys(
   if (!code) {
     return [];
   }
-  const keys = new Set<string>();
-  for (const [rawTicker, amount] of Object.entries(record)) {
-    if (!Number.isFinite(amount) || amount <= 0) {
-      continue;
-    }
-    const ticker = rawTicker.trim().toUpperCase();
-    if (!ticker) {
-      continue;
-    }
-    keys.add(`${ticker}.${code}`);
-  }
-  return [...keys];
+  return [...normalizePurchaseBill(record).keys()].map(ticker => `${ticker}.${code}`);
 }
 
 /**
@@ -46,39 +50,35 @@ export function estimateMarketBillCost(
   getOrderBook: (ticker: string, exchangeCode: string) => OrderBookSnapshot | undefined,
 ): MarketBillCost {
   const code = exchangeCode.trim().toUpperCase();
+  const bill = normalizePurchaseBill(record);
+  if (bill.size === 0) {
+    return { cost: 0, marketLimits: {} };
+  }
+  if (!code) {
+    return { cost: undefined, marketLimits: {} };
+  }
+
   const marketLimits: Record<string, number> = {};
   let total = 0;
   let hasPricedItem = false;
-  let hasPositiveAmount = false;
 
-  for (const [rawTicker, amount] of Object.entries(record)) {
-    if (!Number.isFinite(amount) || amount <= 0) {
-      continue;
-    }
-    hasPositiveAmount = true;
-    const ticker = rawTicker.trim().toUpperCase();
-    if (!ticker || !code) {
-      continue;
-    }
+  for (const [ticker, amount] of bill) {
     const book = getOrderBook(ticker, code);
     if (book === undefined) {
       continue;
     }
     const fill = estimateOrderBookFill(book.sellingOrders, amount);
     if (fill === undefined) {
-      marketLimits[ticker] = (marketLimits[ticker] ?? 0) + amount;
+      marketLimits[ticker] = amount;
       continue;
     }
     total += fill.totalPrice;
     hasPricedItem = true;
     if (fill.insufficientOrderBook) {
-      marketLimits[ticker] = (marketLimits[ticker] ?? 0) + (amount - fill.fillableQuantity);
+      marketLimits[ticker] = amount - fill.fillableQuantity;
     }
   }
 
-  if (!hasPositiveAmount) {
-    return { cost: 0, marketLimits };
-  }
   return {
     cost: hasPricedItem ? Number(total.toPrecision(12)) : undefined,
     marketLimits,

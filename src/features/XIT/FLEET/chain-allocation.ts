@@ -447,6 +447,13 @@ function chunkBasesByCapacity(
  * 跨段产物经出发地仓库（取货）接力。
  * 无货舱（或剩余舱容为 0）的船不参与分段。
  */
+function normalizeBrokerSupply(value: number | undefined): number | undefined {
+  if (value === undefined || typeof value !== 'number' || Number.isNaN(value)) {
+    return undefined;
+  }
+  return value === Infinity ? Infinity : Math.max(0, Math.floor(value));
+}
+
 export function splitChainPlanAcrossShips(
   plan: ChainPlan,
   ships: DispatchShip[],
@@ -464,6 +471,8 @@ export function splitChainPlanAcrossShips(
     manualBaseOrder?: boolean;
     waypointSortMode?: ChainWaypointSortMode;
     buyGap?: boolean;
+    /** Pre-resolved exchange supply snapshot; bypasses direct cxobStore lookups when provided. */
+    marketSupply?: Readonly<Record<string, Readonly<Record<string, number>>>>;
   },
 ): ShipChainPlan[] {
   const byId = new Map(bases.map(b => [b.naturalId, b] as const));
@@ -533,14 +542,27 @@ export function splitChainPlanAcrossShips(
       stock = shipWarehouseStock(ship) ?? {};
       warehouses.set(warehouseKey, stock);
     }
+    const hasMarketSupply = options?.marketSupply !== undefined;
     let supply = markets.get(ship.exchangeCode);
     if (supply === undefined) {
       supply = {};
       markets.set(ship.exchangeCode, supply);
-      for (const ticker of Object.keys(plan.purchaseBill)) {
-        const broker = cxobStore.getByTicker(`${ticker}.${ship.exchangeCode}`);
-        if (broker !== undefined) {
-          supply[ticker] = Math.max(0, Math.floor(broker.supply));
+      if (hasMarketSupply) {
+        const snapshot = options.marketSupply![ship.exchangeCode];
+        if (snapshot !== undefined) {
+          for (const [ticker, amount] of Object.entries(snapshot)) {
+            const normalized = normalizeBrokerSupply(amount);
+            if (normalized !== undefined) {
+              supply[ticker] = normalized;
+            }
+          }
+        }
+      } else {
+        for (const ticker of Object.keys(plan.purchaseBill)) {
+          const broker = cxobStore.getByTicker(`${ticker}.${ship.exchangeCode}`);
+          if (broker !== undefined) {
+            supply[ticker] = Math.max(0, Math.floor(broker.supply));
+          }
         }
       }
     }
@@ -559,7 +581,7 @@ export function splitChainPlanAcrossShips(
       purchaseStock: supply,
       groupProducedTickers,
       buyGap: options?.buyGap,
-      exchangeCode: ship.exchangeCode,
+      exchangeCode: hasMarketSupply ? undefined : ship.exchangeCode,
       ...(arrivalHoursByNaturalId !== undefined ? { arrivalHoursByNaturalId } : {}),
     });
     if (sub && (sub.stops.length > 0 || options?.includeEmptyPlans === true)) {
@@ -568,9 +590,13 @@ export function splitChainPlanAcrossShips(
       }
       for (const [ticker, amount] of Object.entries(sub.purchaseBill)) {
         const available =
-          supply[ticker] ?? cxobStore.getByTicker(`${ticker}.${ship.exchangeCode}`)?.supply;
-        if (available !== undefined) {
-          supply[ticker] = Math.max(0, Math.floor(available) - amount);
+          supply[ticker] ??
+          (hasMarketSupply
+            ? options.marketSupply![ship.exchangeCode]?.[ticker]
+            : cxobStore.getByTicker(`${ticker}.${ship.exchangeCode}`)?.supply);
+        const normalized = normalizeBrokerSupply(available);
+        if (normalized !== undefined) {
+          supply[ticker] = normalized === Infinity ? Infinity : Math.max(0, normalized - amount);
         }
       }
       result.push({ ship, plan: sub });

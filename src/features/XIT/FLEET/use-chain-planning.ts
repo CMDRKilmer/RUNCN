@@ -24,6 +24,7 @@ import { fitTargetDays, getSuppliesCap } from '@src/features/XIT/FLEET/supplies-
 import { shipLabel, formatFlightDuration } from './chain-format';
 import { shipsStore } from '@src/infrastructure/prun-api/data/ships';
 import { blueprintsStore } from '@src/infrastructure/prun-api/data/blueprints';
+import { cxobStore } from '@src/infrastructure/prun-api/data/cxob';
 import { starsVersion } from '@src/infrastructure/prun-api/data/stars';
 import { routesStore } from '@src/infrastructure/fio/routes';
 import { fixed0 } from '@src/utils/format';
@@ -31,6 +32,7 @@ import { gameNow, orbitVersion } from '@src/infrastructure/fio/orbit';
 import { comparePlanets } from '@src/core/game-lookups';
 import { getBaseProducts } from '@src/core/base-products';
 import { getBaseStorageAnalysis } from '@src/core/storage-analysis';
+import { combinedBaseBill } from '@src/features/XIT/FLEET/utils';
 import {
   collectBaseSystems,
   collectChainPlanningSnapshot,
@@ -382,6 +384,136 @@ export function useChainPlanning(input: {
     return stock;
   });
 
+  function resolveMaxSupplyDays(bases: readonly ChainPlannerBase[]): number | undefined {
+    const resupplyBases = bases.filter(base => base.config.resupply);
+    if (resupplyBases.length === 0) {
+      return undefined;
+    }
+    const storageCap = Math.max(...resupplyBases.map(base => getSuppliesCap(base.site)));
+    const requestedDays = input.maxSupplyDays?.();
+    return requestedDays !== undefined && Number.isFinite(requestedDays)
+      ? Math.max(0, Math.min(requestedDays, storageCap))
+      : storageCap;
+  }
+
+  // Narrow cxobStore reactivity to only relevant (exchange, ticker) demand ceilings so
+  // unrelated or abundant order books do not restart fitTargetDays / flight estimation.
+  const supplyDemandContext = computed(() => {
+    const bases = selectedBases.value;
+    const ships = usableChainShips.value;
+    const buyGap = input.buyGap?.() === true;
+    const groupProduced = new Set<string>();
+    const ceilings: Record<string, number> = {};
+    if (bases.length === 0 || ships.length === 0) {
+      return { exchanges: [] as string[], ceilings, groupProduced, buyGap };
+    }
+    const exchanges = [...new Set(ships.map(ship => ship.exchangeCode))].sort();
+    for (const base of bases) {
+      const configured = getBaseProducts(base.siteId);
+      if (configured === undefined) {
+        continue;
+      }
+      const burn = effectiveBurn(base.siteId);
+      if (!burn) {
+        continue;
+      }
+      for (const ticker of configured) {
+        const mat = burn[ticker];
+        if (mat !== undefined && mat.output > 0) {
+          groupProduced.add(ticker);
+        }
+      }
+    }
+    const cap = resolveMaxSupplyDays(bases);
+    for (const base of bases) {
+      if (!base.config.cxBuy) {
+        continue;
+      }
+      const isResupply = base.config.resupply === true;
+      const baseCap =
+        isResupply && cap !== undefined ? Math.min(cap, getSuppliesCap(base.site)) : undefined;
+      if (isResupply && (baseCap === undefined || !Number.isFinite(baseCap))) {
+        const burn = effectiveBurn(base.siteId);
+        if (burn) {
+          for (const [ticker, mat] of Object.entries(burn)) {
+            if ((mat.input > 0 || mat.workforce > 0) && (buyGap || !groupProduced.has(ticker))) {
+              ceilings[ticker] = Infinity;
+            }
+          }
+        }
+        const bill = combinedBaseBill(base.naturalId, base.config, base.site) ?? {};
+        for (const [ticker, amount] of Object.entries(bill)) {
+          if (Number.isFinite(amount) && amount > 0 && (buyGap || !groupProduced.has(ticker))) {
+            ceilings[ticker] = Infinity;
+          }
+        }
+        continue;
+      }
+      const billConfig = isResupply ? { ...base.config, days: baseCap! } : base.config;
+      const bill = combinedBaseBill(base.naturalId, billConfig, base.site) ?? {};
+      for (const [ticker, amount] of Object.entries(bill)) {
+        if (!(Number.isFinite(amount) && amount > 0)) {
+          continue;
+        }
+        if (!buyGap && groupProduced.has(ticker)) {
+          continue;
+        }
+        if (ceilings[ticker] === Infinity) {
+          continue;
+        }
+        ceilings[ticker] = (ceilings[ticker] ?? 0) + amount;
+      }
+    }
+    return { exchanges, ceilings, groupProduced, buyGap };
+  });
+
+  const effectiveMarketSupplyKey = computed(() => {
+    const { exchanges, ceilings, groupProduced, buyGap } = supplyDemandContext.value;
+    const tickers = Object.keys(ceilings).sort();
+    if (exchanges.length === 0 || tickers.length === 0) {
+      return '';
+    }
+    const parts: string[] = [];
+    for (const exchange of exchanges) {
+      for (const ticker of tickers) {
+        const ceiling = Math.ceil(ceilings[ticker]!);
+        const trackUnknown = buyGap && groupProduced.has(ticker);
+        const raw = cxobStore.getByTicker(`${ticker}.${exchange}`)?.supply;
+        let state: string;
+        if (raw === undefined || typeof raw !== 'number' || Number.isNaN(raw)) {
+          state = 'u';
+        } else if (raw === Infinity) {
+          state = trackUnknown ? 'a' : 'u';
+        } else {
+          const floored = Math.max(0, Math.floor(raw));
+          if (Number.isFinite(ceiling) && floored >= ceiling) {
+            state = trackUnknown ? 'a' : 'u';
+          } else {
+            state = String(floored);
+          }
+        }
+        parts.push(`${exchange}|${ticker}|${state}`);
+      }
+    }
+    return parts.join(';');
+  });
+
+  const effectiveMarketSupply = computed<Record<string, Record<string, number>>>(() => {
+    const key = effectiveMarketSupplyKey.value;
+    const result: Record<string, Record<string, number>> = {};
+    if (key === '') {
+      return result;
+    }
+    for (const entry of key.split(';')) {
+      const [exchange, ticker, state] = entry.split('|');
+      if (!exchange || !ticker || !state || state === 'u') {
+        continue;
+      }
+      (result[exchange] ??= {})[ticker] = state === 'a' ? Infinity : Number(state);
+    }
+    return result;
+  });
+
   function splitCandidate(
     plan: ChainPlan,
     bases: ChainPlannerBase[],
@@ -393,6 +525,7 @@ export function useChainPlanning(input: {
       manualBaseOrder: input.manualBaseOrder?.(),
       waypointSortMode: input.waypointSortMode?.(),
       buyGap: input.buyGap?.(),
+      marketSupply: effectiveMarketSupply.value,
     });
   }
 
@@ -530,16 +663,10 @@ export function useChainPlanning(input: {
         snapshot,
       };
     };
-    const resupplyBases = bases.filter(base => base.config.resupply);
-    if (resupplyBases.length === 0) {
+    const cap = resolveMaxSupplyDays(bases);
+    if (cap === undefined) {
       return { ...planAt(), fittedDays: undefined };
     }
-    const storageCap = Math.max(...resupplyBases.map(base => getSuppliesCap(base.site)));
-    const requestedDays = input.maxSupplyDays?.();
-    const cap =
-      requestedDays !== undefined && Number.isFinite(requestedDays)
-        ? Math.max(0, Math.min(requestedDays, storageCap))
-        : storageCap;
     const days = fitTargetDays(cap, target => {
       const candidate = planAt(target);
       if (!candidate.plan || !fitsChainPlan(candidate.plan)) {
@@ -1217,18 +1344,22 @@ export function useChainPlanning(input: {
   // 环线计划变化时逐段估算飞行时间（FTC 最优燃油计划，下游基地用未来位置）。
   // 预估基于 baseShipPlans（不含到达时刻产出），避免最终适配结果反向触发估时。
   let flightTimeToken = 0;
+  let lastFlightTimePlanSignature = '';
   function registerFlightTimeWatch() {
     watch(
       [baseShipPlans, () => shipsStore.fetched.value, flightTimeOrderStatus],
       async ([plans, shipsFetched, orderStatus]) => {
-        const token = ++flightTimeToken;
         // 等待飞行时间排序完成再估时，避免在临时回退顺序上多算一轮。
         if (orderStatus === 'computing') {
+          flightTimeToken++;
+          lastFlightTimePlanSignature = '';
           flightTimesLoading.value = false;
           return;
         }
         // 船数据未就绪时跳过（估算需读取飞船实时质量/加速度与蓝图）。
         if (!shipsFetched) {
+          flightTimeToken++;
+          lastFlightTimePlanSignature = '';
           flightTimesLoading.value = false;
           return;
         }
@@ -1262,9 +1393,26 @@ export function useChainPlanning(input: {
           });
         }
         if (entries.size === 0) {
+          flightTimeToken++;
+          lastFlightTimePlanSignature = '';
           flightTimesLoading.value = false;
           return;
         }
+        const planSignature = JSON.stringify(
+          [...entries.entries()].map(([shipId, info]) => [
+            shipId,
+            info.origin,
+            info.ship.blueprintNaturalId,
+            Math.round((info.ship.condition ?? 0) * 1000),
+            info.stops.map(s => s.naturalId),
+            info.legPayloads ?? [],
+          ]),
+        );
+        if (planSignature === lastFlightTimePlanSignature) {
+          return;
+        }
+        lastFlightTimePlanSignature = planSignature;
+        const token = ++flightTimeToken;
         flightTimesLoading.value = true;
         const estimates = new Map<string, ChainFlightEstimate>(flightEstimates.value);
         const startAtMs = gameNow();
@@ -1283,6 +1431,7 @@ export function useChainPlanning(input: {
         } catch (e) {
           console.warn('[XIT/FLEET] flightTime estimate failed', e);
           if (token === flightTimeToken) {
+            lastFlightTimePlanSignature = '';
             const cleaned = new Map(flightEstimates.value);
             for (const shipId of entries.keys()) {
               cleaned.delete(shipId);
@@ -1304,6 +1453,7 @@ export function useChainPlanning(input: {
     allocToken++;
     timingCache = undefined;
     flightTimeToken++;
+    lastFlightTimePlanSignature = '';
     flightTimeOrderToken++;
     clearFlightTimeOrderDebounce();
     flightTimeOrderAbort?.abort();

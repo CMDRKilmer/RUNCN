@@ -88,7 +88,7 @@ import {
   sustainRounds,
 } from './native-route-loop';
 import { cxobStore } from '@src/infrastructure/prun-api/data/cxob';
-import { socketGetBrokerData } from '@src/infrastructure/prun-api/comex-socket';
+import { useOrderBookLoader } from './use-order-book-loader';
 import { shipsStore } from '@src/infrastructure/prun-api/data/ships';
 import { exchangesStore } from '@src/infrastructure/prun-api/data/exchanges';
 import { storagesStore } from '@src/infrastructure/prun-api/data/storage';
@@ -1607,16 +1607,6 @@ function billCost(record: Record<string, number>, exchangeCode: string): MarketB
   );
 }
 
-const ORDER_BOOK_TIMEOUT_MS = 5000;
-const ORDER_BOOK_CONCURRENCY = 6;
-const ORDER_BOOK_RETRY_COOLDOWN_MS = 30_000;
-const inFlightOrderBookKeys = new Set<string>();
-const activeOrderBookKeys = shallowRef(new Set<string>());
-const failedOrderBookKeys = shallowRef(new Map<string, number>());
-let orderBookQueue: string[] = [];
-let activeOrderBookWorkers = 0;
-let orderBookDisposed = false;
-
 const planOrderBookKeys = computed(() => {
   const map = new Map<string, string[]>();
   for (const sp of planTables.value) {
@@ -1638,107 +1628,10 @@ const requiredOrderBookKeys = computed(() => {
   return [...keys].sort();
 });
 
-const requiredOrderBookKeySet = computed(() => new Set(requiredOrderBookKeys.value));
-
-function syncActiveOrderBookKeys() {
-  activeOrderBookKeys.value = new Set([...orderBookQueue, ...inFlightOrderBookKeys]);
-}
-
-function setOrderBookFailed(key: string, failedAt?: number) {
-  const next = new Map(failedOrderBookKeys.value);
-  if (failedAt === undefined) {
-    next.delete(key);
-  } else {
-    next.set(key, failedAt);
-  }
-  failedOrderBookKeys.value = next;
-}
-
-function pumpOrderBookQueue() {
-  while (
-    !orderBookDisposed &&
-    activeOrderBookWorkers < ORDER_BOOK_CONCURRENCY &&
-    orderBookQueue.length > 0
-  ) {
-    activeOrderBookWorkers++;
-    void (async () => {
-      try {
-        while (!orderBookDisposed) {
-          const key = orderBookQueue.shift();
-          if (key === undefined) {
-            break;
-          }
-          if (
-            chainTab.value !== 'plan' ||
-            !requiredOrderBookKeySet.value.has(key) ||
-            cxobStore.getByTicker(key) !== undefined ||
-            inFlightOrderBookKeys.has(key)
-          ) {
-            syncActiveOrderBookKeys();
-            continue;
-          }
-          inFlightOrderBookKeys.add(key);
-          syncActiveOrderBookKeys();
-          try {
-            await socketGetBrokerData(key, ORDER_BOOK_TIMEOUT_MS);
-            if (orderBookDisposed) {
-              break;
-            }
-            if (cxobStore.getByTicker(key) !== undefined) {
-              if (failedOrderBookKeys.value.has(key)) {
-                setOrderBookFailed(key);
-              }
-            } else {
-              setOrderBookFailed(key, Date.now());
-            }
-          } catch {
-            if (!orderBookDisposed) {
-              setOrderBookFailed(key, Date.now());
-            }
-          } finally {
-            inFlightOrderBookKeys.delete(key);
-            if (!orderBookDisposed) {
-              syncActiveOrderBookKeys();
-            }
-          }
-        }
-      } finally {
-        activeOrderBookWorkers--;
-        if (!orderBookDisposed && orderBookQueue.length > 0) {
-          pumpOrderBookQueue();
-        }
-      }
-    })();
-  }
-}
-
-function syncOrderBookRequests() {
-  if (orderBookDisposed || chainTab.value !== 'plan') {
-    orderBookQueue = [];
-    syncActiveOrderBookKeys();
-    return;
-  }
-  const now = Date.now();
-  orderBookQueue = requiredOrderBookKeys.value.filter(key => {
-    if (cxobStore.getByTicker(key) !== undefined || inFlightOrderBookKeys.has(key)) {
-      return false;
-    }
-    const failedAt = failedOrderBookKeys.value.get(key);
-    return failedAt === undefined || now - failedAt >= ORDER_BOOK_RETRY_COOLDOWN_MS;
-  });
-  syncActiveOrderBookKeys();
-  if (orderBookQueue.length > 0) {
-    pumpOrderBookQueue();
-  }
-}
-
-watch([() => chainTab.value, () => requiredOrderBookKeys.value.join(',')], syncOrderBookRequests, {
-  immediate: true,
-});
-
-onBeforeUnmount(() => {
-  orderBookDisposed = true;
-  orderBookQueue = [];
+const { activeOrderBookKeys, failedOrderBookKeys } = useOrderBookLoader({
+  active: () => chainTab.value === 'plan',
+  keys: () => requiredOrderBookKeys.value,
+  resetKey: () => `${chainGroup.value ?? ''}\0${chainShipIds.value?.[0] ?? ''}`,
 });
 
 const planBillCosts = computed(() => {
@@ -1771,14 +1664,55 @@ const planBillStatus = computed(() => {
   return map;
 });
 
-function formatMarketCost(cost: number | undefined, exchangeCode: string) {
+function formatMarketCost(cost: number | undefined, exchangeCode: string): string | undefined {
   if (cost === undefined) {
-    return '--';
+    return undefined;
   }
   const code = exchangeCode.trim().toUpperCase();
   const currency = exchangesStore.getByCode(code)?.currency.code;
-  return currency ? `${fixed0(cost)} ${currency}` : '--';
+  return currency ? `${fixed0(cost)} ${currency}` : undefined;
 }
+
+const planBillViews = computed(() => {
+  const map = new Map<
+    string,
+    { valueText: string; statusText: string | undefined; statusIsWarn: boolean }
+  >();
+  for (const sp of planTables.value) {
+    const shipId = sp.ship.ship.id;
+    const cost = planBillCosts.value.get(shipId)?.cost;
+    const formattedCost = formatMarketCost(cost, sp.ship.exchangeCode);
+    const { pendingCount, failedCount } = planBillStatus.value.get(shipId) ?? {
+      pendingCount: 0,
+      failedCount: 0,
+    };
+    if (pendingCount > 0) {
+      let statusText: string | undefined;
+      if (failedCount > 0) {
+        statusText = `补全盘口中（剩 ${pendingCount} 项，失败 ${failedCount} 项）`;
+      } else if (formattedCost !== undefined) {
+        statusText = `补全盘口中（剩 ${pendingCount} 项）`;
+      }
+      map.set(shipId, {
+        valueText: formattedCost ?? '加载中…',
+        statusText,
+        statusIsWarn: failedCount > 0,
+      });
+      continue;
+    }
+    map.set(shipId, {
+      valueText: formattedCost ?? '--',
+      statusText:
+        failedCount > 0
+          ? cost === undefined
+            ? `盘口获取失败（${failedCount} 项）`
+            : `部分盘口未加载（${failedCount} 项）`
+          : undefined,
+      statusIsWarn: failedCount > 0,
+    });
+  }
+  return map;
+});
 
 function formatMaterials(record: Record<string, number>) {
   return Object.entries(record)
@@ -2333,33 +2267,15 @@ function flightTotalText(shipId: string): string {
             </div>
             <template v-if="Object.keys(sp.plan.purchaseBill).length > 0">
               <div :class="$style.kpiVal">
-                <template
-                  v-if="
-                    planBillCosts.get(sp.ship.ship.id)?.cost === undefined &&
-                    (planBillStatus.get(sp.ship.ship.id)?.pendingCount ?? 0) > 0
-                  ">
-                  加载中…
-                </template>
-                <template v-else>{{
-                  formatMarketCost(planBillCosts.get(sp.ship.ship.id)?.cost, sp.ship.exchangeCode)
-                }}</template>
+                {{ planBillViews.get(sp.ship.ship.id)?.valueText ?? '--' }}
               </div>
               <div
-                v-if="
-                  planBillCosts.get(sp.ship.ship.id)?.cost !== undefined &&
-                  (planBillStatus.get(sp.ship.ship.id)?.pendingCount ?? 0) > 0
+                v-if="planBillViews.get(sp.ship.ship.id)?.statusText"
+                :class="
+                  planBillViews.get(sp.ship.ship.id)?.statusIsWarn ? $style.opsWarn : $style.kpiSub
                 "
-                :class="$style.kpiSub">
-                补全盘口中（剩 {{ planBillStatus.get(sp.ship.ship.id)?.pendingCount }} 项）
-              </div>
-              <div
-                v-else-if="(planBillStatus.get(sp.ship.ship.id)?.failedCount ?? 0) > 0"
-                :class="$style.opsWarn">
-                {{
-                  planBillCosts.get(sp.ship.ship.id)?.cost === undefined
-                    ? `盘口获取失败（${planBillStatus.get(sp.ship.ship.id)?.failedCount} 项）`
-                    : `部分盘口未加载（${planBillStatus.get(sp.ship.ship.id)?.failedCount} 项）`
-                }}
+                role="status">
+                {{ planBillViews.get(sp.ship.ship.id)?.statusText }}
               </div>
               <div
                 v-if="formatMaterials(planBillCosts.get(sp.ship.ship.id)?.marketLimits ?? {})"

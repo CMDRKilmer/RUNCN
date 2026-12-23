@@ -132,6 +132,45 @@ describe('XIT/FLEET/chain-format estimateMarketBillCost', () => {
       marketLimits: {},
     });
   });
+
+  it('aggregates mixed-case and whitespace duplicate tickers before walking sell tiers', () => {
+    const queried: string[] = [];
+    const books: Record<string, OrderBookSnapshot> = {
+      'RAT.IC1': {
+        sellingOrders: [
+          { amount: 10, limit: { amount: 100 } },
+          { amount: 3, limit: { amount: 150 } },
+        ],
+      },
+    };
+
+    const result = estimateMarketBillCost({ ' rat ': 10, RAT: 5 }, ' ic1 ', (ticker, exchange) => {
+      queried.push(`${ticker}.${exchange}`);
+      return books[`${ticker}.${exchange}`];
+    });
+
+    // Aggregated RAT = 15: 10*100 + 3*150 = 1450 (short 2).
+    // Without aggregation, RAT=10 and RAT=5 would both take the 100 tier (1500, short 0).
+    expect(queried).toEqual(['RAT.IC1']);
+    expect(result).toEqual({
+      cost: 1450,
+      marketLimits: { RAT: 2 },
+    });
+  });
+
+  it('returns 0 cost without querying when only blank tickers have positive amounts', () => {
+    let called = false;
+    const result = estimateMarketBillCost({ '   ': 3, '\t': 2 }, 'IC1', () => {
+      called = true;
+      return { sellingOrders: [] };
+    });
+
+    expect(called).toBe(false);
+    expect(result).toEqual({
+      cost: 0,
+      marketLimits: {},
+    });
+  });
 });
 
 describe('XIT/FLEET/chain-format purchaseBillOrderBookKeys', () => {
