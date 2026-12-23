@@ -1,21 +1,11 @@
 {
-  "inputs": [
-    {
-      "type": "promptString",
-      "id": "rprun-mcp-token",
-      "description": "Refined PrUn MCP token (from XIT SET -> MCP in game)",
-      "password": true
-    }
-  ],
-  "servers": {
-    "refined-prun": {
-      "type": "stdio",
-      "command": "node",
-      "args": ["${workspaceFolder}/mcp/dist/index.js"],
-      "env": {
-        "RPRUN_MCP_PORT": "24785",
-        "RPRUN_MCP_TOKEN": "${input:rprun-mcp-token}"
-      }
-    }
-  }
+	"inputs": [
+		{
+			"type": "promptString",
+			"id": "rprun-mcp-token",
+			"description": "Refined PrUn MCP token (from XIT SET -> MCP in game)",
+			"password": true
+		}
+	],
+	"servers": {}
 }
