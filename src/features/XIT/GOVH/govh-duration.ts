@@ -11,13 +11,14 @@ export function parseIntervalText(text: string): number | undefined {
   return Number.isFinite(days) && days > 0 ? days : undefined;
 }
 
-// 支持「1天 10小时内」「1 day 10 hours」「1d 10h」「30m」。
-// 必须至少命中一个时间单位；只有数字（例如进度 50/50）返回 undefined。
+// 支持「1天 10小时内」「1 day 10 hours」「1d 10h」「30m」「45s」「45秒」「soon」「即将」。
+// 必须至少命中一个时间单位或 imminent 文案；只有数字（例如进度 50/50）返回 undefined。
 export function parseDurationText(text: string): number | undefined {
   const units = [
     { hours: 24, pattern: /(\d+)\s*(?:天|days?|d)(?![a-z])/i },
     { hours: 1, pattern: /(\d+)\s*(?:小时|hours?|hrs?|h)(?![a-z])/i },
     { hours: 1 / 60, pattern: /(\d+)\s*(?:分钟|minutes?|mins?|m)(?![a-z])/i },
+    { hours: 1 / 3600, pattern: /(\d+)\s*(?:秒|seconds?|secs?|s)(?![a-z])/i },
   ];
   let matched = false;
   let totalHours = 0;
@@ -29,7 +30,13 @@ export function parseDurationText(text: string): number | undefined {
     matched = true;
     totalHours += Number(match[1]) * hours;
   }
-  return matched ? totalHours / 24 : undefined;
+  if (matched) {
+    return totalHours / 24;
+  }
+  if (/(?<![a-z])soon(?![a-z])/i.test(text) || /即将/.test(text)) {
+    return 0;
+  }
+  return undefined;
 }
 
 interface CountdownNodeLike {
