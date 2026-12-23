@@ -685,4 +685,127 @@ describe('mcp-bridge/contract-tools', () => {
     )) as { warnings: string[] };
     expect(disc.warnings.some(w => w.includes('关闭'))).toBe(true);
   });
+
+  it('skips VIOLATED and FULFILLED self conditions when computing nextSelfDeadline', () => {
+    state.contracts = [
+      makeContract({
+        conditions: [
+          {
+            id: 'cond-violated',
+            index: 0,
+            type: 'PAYMENT',
+            party: 'CUSTOMER',
+            status: 'VIOLATED',
+            dependencies: [],
+            deadlineDuration: null,
+            deadline: { timestamp: 500 },
+            amount: { amount: 100, currency: 'ICA' },
+          },
+          {
+            id: 'cond-fulfilled',
+            index: 1,
+            type: 'PAYMENT',
+            party: 'CUSTOMER',
+            status: 'FULFILLED',
+            dependencies: [],
+            deadlineDuration: null,
+            deadline: { timestamp: 600 },
+            amount: { amount: 100, currency: 'ICA' },
+          },
+          {
+            id: 'cond-pending',
+            index: 2,
+            type: 'PAYMENT',
+            party: 'CUSTOMER',
+            status: 'PENDING',
+            dependencies: [],
+            deadlineDuration: null,
+            deadline: { timestamp: 2_000 },
+            amount: { amount: 100, currency: 'ICA' },
+          },
+        ],
+      }),
+      makeContract({
+        id: 'c-term-only',
+        localId: 'CONT-TERM',
+        conditions: [
+          {
+            id: 'cond-v-only',
+            index: 0,
+            type: 'PAYMENT',
+            party: 'CUSTOMER',
+            status: 'VIOLATED',
+            dependencies: [],
+            deadlineDuration: null,
+            deadline: { timestamp: 500 },
+            amount: { amount: 100, currency: 'ICA' },
+          },
+        ],
+      }),
+    ];
+
+    const list = tool('prun_contracts_list').handler({}, { allowWrite: false }) as {
+      contracts: Array<{ localId: string; nextSelfDeadline: number | null }>;
+    };
+    const byLocal = new Map(list.contracts.map(c => [c.localId, c.nextSelfDeadline]));
+    expect(byLocal.get('CONT-1')).toBe(2_000);
+    expect(byLocal.get('CONT-TERM')).toBeNull();
+  });
+
+  it('requires C.Tile.tile and scopes fulfill clicks to C.TileFrame.anchor when mounted', async () => {
+    const prevC = (globalThis as { C?: unknown }).C;
+    (globalThis as { C?: unknown }).C = {
+      PanelSelector: { input: 'PanelSelector__input' },
+      Tile: { tile: 'Tile__tile', warning: 'Tile__warning' },
+      TileFrame: { anchor: 'TileFrame__anchor' },
+    };
+    try {
+      // Missing C.Tile.tile rejects with BUFFER_UNAVAILABLE
+      state.showBufferResult = {
+        isConnected: true,
+        querySelector: () => null,
+        querySelectorAll: () => [],
+      } as unknown as HTMLDivElement;
+      await expect(
+        tool('prun_contracts_fulfill').handler(
+          { mode: 'execute', localId: 'CONT-1', confirm: true },
+          { allowWrite: true },
+        ),
+      ).rejects.toMatchObject({ code: 'BUFFER_UNAVAILABLE' });
+
+      // Mounted tile + anchor scopes clicks strictly to anchorEl (matching cont-confirm-all.ts)
+      const anchorEl = {
+        isConnected: true,
+        querySelectorAll: (selector: string) =>
+          selector === 'button' ? [{ textContent: '完成', disabled: false }] : [],
+      } as unknown as HTMLElement;
+      const tileEl = {
+        isConnected: true,
+        querySelector: (selector: string) => (selector === '.TileFrame__anchor' ? anchorEl : null),
+        querySelectorAll: () => [],
+      } as unknown as HTMLElement;
+      state.showBufferResult = {
+        isConnected: true,
+        querySelector: (selector: string) => (selector === '.Tile__tile' ? tileEl : null),
+        querySelectorAll: () => [],
+      } as unknown as HTMLDivElement;
+
+      state.confirmResult = {
+        clicksAttempted: 1,
+        toastsDismissed: 0,
+        stoppedReason: 'no_more_buttons',
+      };
+      await tool('prun_contracts_fulfill').handler(
+        { mode: 'execute', localId: 'CONT-1', confirm: true },
+        { allowWrite: true },
+      );
+      expect(confirmAllConditionsInRoot).toHaveBeenLastCalledWith(anchorEl);
+    } finally {
+      if (prevC === undefined) {
+        delete (globalThis as { C?: unknown }).C;
+      } else {
+        (globalThis as { C?: unknown }).C = prevC;
+      }
+    }
+  });
 });

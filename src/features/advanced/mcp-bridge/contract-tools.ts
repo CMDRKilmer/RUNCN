@@ -82,6 +82,14 @@ function ensureContWindowUsable(
       if (tileEl === null) {
         throw new McpBridgeError('BUFFER_UNAVAILABLE', `窗口未加载磁贴（${command}）`);
       }
+      // DOM hierarchy (tiles.ts): windowEl -> C.Tile.tile -> C.TileFrame.frame -> C.TileFrame.anchor.
+      // Match cont-confirm-all.ts by scoping clicks/toast traversal to tile.anchor when mounted.
+      if (C.TileFrame?.anchor) {
+        const anchorEl = tileEl.querySelector<HTMLElement>(`.${C.TileFrame.anchor}`);
+        if (anchorEl !== null) {
+          return anchorEl;
+        }
+      }
       return tileEl;
     }
   }
@@ -478,7 +486,6 @@ export function createContractTools(): McpToolDefinition[] {
             autoClose: false,
             size: matchBufferSize(command),
           });
-          ensureContWindowUsable(windowEl, command);
           const scopeEl = await waitForContActionButtons(windowEl!, command);
 
           const clickResult = await confirmAllConditionsInRoot(scopeEl);

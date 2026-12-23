@@ -360,7 +360,11 @@ export function summarizeContractRow(
 ) {
   let nextSelfDeadline: number | null = null;
   for (const cond of contract.conditions) {
-    if (!isSelfCondition(contract, cond) || cond.status === 'FULFILLED') {
+    if (
+      !isSelfCondition(contract, cond) ||
+      cond.status === 'FULFILLED' ||
+      cond.status === 'VIOLATED'
+    ) {
       continue;
     }
     const deadline = toFiniteTimestamp(calculateDeadline(contract, cond));
