@@ -3,6 +3,7 @@ import { isEmpty } from 'ts-extras';
 import StatusFilter from '@src/components/StatusFilter.vue';
 import LoanRow from '@src/features/XIT/LOAN/LoanRow.vue';
 import { formatAmount, isLoanContract } from '@src/features/XIT/CONTS/utils';
+import { getLoanSummary, isBorrowingContract } from '@src/features/XIT/CONTS/summaries';
 import { contractsStore } from '@src/infrastructure/prun-api/data/contracts';
 import hub from '@src/features/XIT/CONTS/conts-hub.module.css';
 
@@ -10,14 +11,6 @@ const activeFilters = ref(
   new Set<string>(['OPEN', 'CLOSED', 'PARTIALLY_FULFILLED', 'DEADLINE_EXCEEDED']),
 );
 const showFilters = ref(false);
-
-function isBorrowing(contract: PrunApi.Contract) {
-  const payout = contract.conditions.find(x => x.type === 'LOAN_PAYOUT');
-  if (!payout) {
-    return false;
-  }
-  return payout.party !== contract.party;
-}
 
 const loanContracts = computed(() =>
   (contractsStore.all.value ?? []).filter(
@@ -27,64 +20,15 @@ const loanContracts = computed(() =>
 
 const borrowed = computed(() =>
   loanContracts.value
-    .filter(isBorrowing)
+    .filter(isBorrowingContract)
     .sort((a, b) => (b.date?.timestamp ?? 0) - (a.date?.timestamp ?? 0)),
 );
 
 const lent = computed(() =>
   loanContracts.value
-    .filter(x => !isBorrowing(x))
+    .filter(x => !isBorrowingContract(x))
     .sort((a, b) => (b.date?.timestamp ?? 0) - (a.date?.timestamp ?? 0)),
 );
-
-function getLoanSummary(contracts: PrunApi.Contract[]) {
-  let totalPrincipal = 0;
-  let totalPaid = 0;
-  let remainingInterest = 0;
-  let totalInstallments = 0;
-  let fulfilledInstallments = 0;
-  let currency = '';
-  let hasMixedCurrency = false;
-
-  function trackCurrency(next: string) {
-    if (!currency) {
-      currency = next;
-    } else if (currency !== next) {
-      hasMixedCurrency = true;
-    }
-  }
-
-  for (const contract of contracts) {
-    for (const cond of contract.conditions) {
-      if (cond.type === 'LOAN_PAYOUT' && cond.amount) {
-        totalPrincipal += cond.amount.amount;
-        trackCurrency(cond.amount.currency);
-      }
-      if (cond.type === 'LOAN_INSTALLMENT') {
-        totalInstallments++;
-        if (cond.status === 'FULFILLED') {
-          fulfilledInstallments++;
-          if (cond.repayment) {
-            totalPaid += cond.repayment.amount;
-            trackCurrency(cond.repayment.currency);
-          }
-        } else if (cond.interest) {
-          remainingInterest += cond.interest.amount;
-          trackCurrency(cond.interest.currency);
-        }
-      }
-    }
-  }
-
-  return {
-    totalPrincipal: totalPrincipal - totalPaid,
-    totalInterest: remainingInterest,
-    remainingInstallments: totalInstallments - fulfilledInstallments,
-    fulfilledInstallments,
-    currency,
-    hasMixedCurrency,
-  };
-}
 
 const borrowedSummary = computed(() => getLoanSummary(borrowed.value));
 const lentSummary = computed(() => getLoanSummary(lent.value));

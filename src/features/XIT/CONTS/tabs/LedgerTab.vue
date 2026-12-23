@@ -2,21 +2,22 @@
 import SelectInput from '@src/components/forms/SelectInput.vue';
 import ContractLink from '@src/features/XIT/CONTS/ContractLink.vue';
 import { getStatusClass, getStatusText } from '@src/features/XIT/CONTS/utils';
-import { contractsStore, isFactionContract } from '@src/infrastructure/prun-api/data/contracts';
-import { ddmmyyyy, fixed02 } from '@src/utils/format';
+import {
+  getLedgerOutstanding,
+  getPartnerKey,
+  getPartnerLabel,
+} from '@src/features/XIT/CONTS/summaries';
+import { contractsStore } from '@src/infrastructure/prun-api/data/contracts';
+import { ddmmyyyy } from '@src/utils/format';
 import hub from '@src/features/XIT/CONTS/conts-hub.module.css';
 
 const selected = ref('');
-const partnerKey = (partner: PrunApi.ContractPartner) => partner.id ?? partner.code ?? partner.name;
 
 const partnerOptions = computed(() => {
   const options = new Map<string, string>();
   for (const contract of contractsStore.all.value ?? []) {
     const partner = contract.partner;
-    options.set(
-      partnerKey(partner),
-      partner.code ? `${partner.name} (${partner.code})` : partner.name,
-    );
+    options.set(getPartnerKey(partner), getPartnerLabel(partner));
   }
   const sorted = [...options]
     .sort((a, b) => a[1].localeCompare(b[1]))
@@ -26,7 +27,7 @@ const partnerOptions = computed(() => {
 
 const recent = computed(() =>
   (contractsStore.all.value ?? [])
-    .filter(x => partnerKey(x.partner) === selected.value)
+    .filter(x => getPartnerKey(x.partner) === selected.value)
     .sort((a, b) => b.date.timestamp - a.date.timestamp),
 );
 
@@ -35,83 +36,7 @@ const active = computed(() => recent.value.filter(x => activeIds.value.has(x.id)
 const history = computed(() => recent.value.filter(x => !activeIds.value.has(x.id)).slice(0, 20));
 const displayedContracts = computed(() => [...active.value, ...history.value]);
 
-const materialActions: Partial<Record<PrunApi.ContractConditionType, string>> = {
-  DELIVERY: '待交付',
-  PROVISION: '待供货',
-  PROVISION_SHIPMENT: '待供货',
-  PICKUP: '待提货',
-  COMEX_PURCHASE_PICKUP: '待提货',
-};
-
-function paymentAmount(condition: PrunApi.ContractCondition) {
-  if (condition.type === 'PAYMENT' || condition.type === 'LOAN_PAYOUT') {
-    return condition.amount;
-  }
-  if (condition.type !== 'LOAN_INSTALLMENT') {
-    return undefined;
-  }
-  const { total, repayment, interest } = condition;
-  const currency = repayment?.currency ?? interest?.currency;
-  return (
-    total ??
-    (currency === undefined
-      ? undefined
-      : { currency, amount: (repayment?.amount ?? 0) + (interest?.amount ?? 0) })
-  );
-}
-
-interface OutstandingItem {
-  contract: PrunApi.Contract;
-  condition: PrunApi.ContractCondition;
-  action: string;
-  detail: string;
-  isPayable?: boolean;
-}
-
-const outstanding = computed<OutstandingItem[]>(() => {
-  const result: OutstandingItem[] = [];
-  for (const contract of active.value) {
-    for (const condition of contract.conditions) {
-      if (condition.status === 'FULFILLED' || condition.status === 'VIOLATED') {
-        continue;
-      }
-      if (condition.status === 'PARTLY_FULFILLED' && condition.pickedUp == null) {
-        continue;
-      }
-
-      const party = condition.party === contract.party ? '我方' : '对方';
-      const payment = paymentAmount(condition);
-      if (payment) {
-        const detail = `${fixed02(payment.amount)} ${payment.currency}`;
-        result.push({
-          contract,
-          condition,
-          action: `${party}待付`,
-          detail,
-          isPayable: party === '我方',
-        });
-        continue;
-      }
-
-      const action = materialActions[condition.type];
-      const quantity = condition.quantity;
-      if (
-        action === undefined ||
-        !quantity?.material.ticker ||
-        (condition.type === 'PROVISION_SHIPMENT' && !isFactionContract(contract))
-      ) {
-        continue;
-      }
-      const remaining = quantity.amount - (condition.pickedUp?.amount ?? 0);
-      if (remaining <= 0) {
-        continue;
-      }
-      const detail = `${fixed02(remaining)} ${quantity.material.ticker}`;
-      result.push({ contract, condition, action: `${party}${action}`, detail });
-    }
-  }
-  return result;
-});
+const outstanding = computed(() => getLedgerOutstanding(active.value));
 </script>
 
 <template>

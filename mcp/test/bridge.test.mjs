@@ -35,6 +35,13 @@ const EXPECTED_TOOLS = [
   'prun_fleet_manage_route',
   'prun_fleet_purchase',
   'prun_fleet_update_config',
+  'prun_contracts_list',
+  'prun_contracts_get',
+  'prun_contracts_pending_actions',
+  'prun_contracts_list_drafts',
+  'prun_contracts_draft',
+  'prun_contracts_prepare_depart',
+  'prun_contracts_fulfill',
 ];
 
 const messageQueues = new WeakMap();
@@ -344,9 +351,9 @@ test('Full MCP + WS bridge E2E: handshake, 9 tools, prun_status, RPC roundtrip, 
   let extWs2;
 
   try {
-    // 1. Verify all 9 FLEET + base tools are registered with exact names.
+    // 1. Verify all 16 base + FLEET + contract tools are registered with exact names.
     const listResult = await client.listTools();
-    assert.equal(listResult.tools.length, 9);
+    assert.equal(listResult.tools.length, EXPECTED_TOOLS.length);
     const actualNames = listResult.tools.map(t => t.name);
     assert.deepEqual(actualNames, EXPECTED_TOOLS);
 
@@ -656,7 +663,7 @@ test('CLI entrypoint dist/index.js works over stdio transport', async () => {
   try {
     await client.connect(transport);
     const listed = await client.listTools();
-    assert.equal(listed.tools.length, 9);
+    assert.equal(listed.tools.length, EXPECTED_TOOLS.length);
     assert.deepEqual(
       listed.tools.map(t => t.name),
       EXPECTED_TOOLS,
@@ -1146,5 +1153,101 @@ test('Client mode never sends plaintext token and rejects rogue host with invali
   } finally {
     await clientBridge.close();
     await new Promise(resolve => rogueServer.close(() => resolve()));
+  }
+});
+
+test('Contract MCP tools expose schemas, annotations, PROTOCOL_VERSION=3, and forward params', async () => {
+  assert.equal(PROTOCOL_VERSION, 3);
+  const token = 'contract-tools-test-token';
+  const bridge = new WsBridge({ port: 0, token, allowAnyOrigin: true, log: () => {} });
+  await bridge.start();
+
+  const mcpServer = createPrunMcpServer(bridge);
+  const client = new Client({ name: 'contract-test-client', version: '1.0.0' });
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  await mcpServer.connect(serverTransport);
+  await client.connect(clientTransport);
+
+  let extWs;
+  const receivedCalls = [];
+
+  try {
+    const listed = await client.listTools();
+    const byName = new Map(listed.tools.map(t => [t.name, t]));
+    assert.deepEqual(
+      listed.tools.map(t => t.name),
+      EXPECTED_TOOLS,
+    );
+    assert.equal(byName.get('prun_contracts_list').annotations?.readOnlyHint, true);
+    assert.equal(byName.get('prun_contracts_get').annotations?.readOnlyHint, true);
+    assert.equal(byName.get('prun_contracts_pending_actions').annotations?.readOnlyHint, true);
+    assert.equal(byName.get('prun_contracts_list_drafts').annotations?.readOnlyHint, true);
+    assert.equal(byName.get('prun_contracts_draft').annotations?.readOnlyHint, false);
+    assert.equal(byName.get('prun_contracts_prepare_depart').annotations?.readOnlyHint, false);
+    assert.equal(byName.get('prun_contracts_fulfill').annotations?.destructiveHint, true);
+    assert.equal(
+      'confirmPriceDeviation' in byName.get('prun_contracts_draft').inputSchema.properties,
+      true,
+    );
+    assert.equal('confirm' in byName.get('prun_contracts_fulfill').inputSchema.properties, true);
+
+    const conn = await connectAndAuthenticate(bridge.getPort(), token, {
+      companyCode: 'ACME',
+      allowWrite: true,
+    });
+    extWs = conn.ws;
+    extWs.on('message', raw => {
+      const msg = JSON.parse(raw.toString('utf8'));
+      if (msg.type !== 'request') {
+        return;
+      }
+      receivedCalls.push({ method: msg.method, params: msg.params });
+      extWs.send(
+        JSON.stringify({
+          type: 'response',
+          id: msg.id,
+          ok: true,
+          result: { echoedMethod: msg.method, echoedParams: msg.params },
+        }),
+      );
+    });
+
+    await client.callTool({
+      name: 'prun_contracts_list',
+      arguments: { category: 'haul', includeSummary: true },
+    });
+    await client.callTool({
+      name: 'prun_contracts_draft',
+      arguments: {
+        mode: 'create',
+        confirmPriceDeviation: true,
+        config: {
+          template: 'BUY',
+          currency: 'ICA',
+          location: 'HRT',
+          items: [{ commodity: 'RAT', amount: 10, price: 150 }],
+        },
+      },
+    });
+    await client.callTool({
+      name: 'prun_contracts_fulfill',
+      arguments: { mode: 'execute', localId: 'CONT-1', confirm: true },
+    });
+
+    assert.deepEqual(
+      receivedCalls.map(c => c.method),
+      ['prun_contracts_list', 'prun_contracts_draft', 'prun_contracts_fulfill'],
+    );
+    assert.equal(receivedCalls[0].params.category, 'haul');
+    assert.equal(receivedCalls[1].params.confirmPriceDeviation, true);
+    assert.equal(receivedCalls[1].params.config.template, 'BUY');
+    assert.equal(receivedCalls[2].params.confirm, true);
+  } finally {
+    if (extWs !== undefined) {
+      extWs.terminate();
+    }
+    await client.close();
+    await mcpServer.close();
+    await bridge.close();
   }
 });

@@ -25,6 +25,7 @@ vi.mock('@src/infrastructure/prun-api/data/company', () => ({
 }));
 vi.mock('@src/infrastructure/prun-api/data/sites', () => ({
   sitesStore: {
+    fetched: { value: true },
     all: {
       get value() {
         return mockData.sites;
@@ -33,28 +34,46 @@ vi.mock('@src/infrastructure/prun-api/data/sites', () => ({
   },
 }));
 vi.mock('@src/infrastructure/prun-api/data/storage', () => ({
-  storagesStore: { getByAddressableId: () => mockData.stores },
+  storagesStore: {
+    fetched: { value: true },
+    all: { value: [] },
+    getByAddressableId: () => mockData.stores,
+  },
 }));
 vi.mock('@src/infrastructure/prun-api/data/ships', () => ({
-  shipsStore: { all: { value: [] } },
+  shipsStore: { fetched: { value: true }, all: { value: [] } },
 }));
 vi.mock('@src/infrastructure/prun-api/data/flights', () => ({
-  flightsStore: { all: { value: [] } },
+  flightsStore: { fetched: { value: true }, all: { value: [] } },
 }));
 vi.mock('@src/infrastructure/prun-api/data/production', () => ({
-  productionStore: { getBySiteId: () => mockData.production },
+  productionStore: {
+    fetched: { value: true },
+    all: { value: [] },
+    getBySiteId: () => mockData.production,
+  },
 }));
 vi.mock('@src/infrastructure/prun-api/data/workforces', () => ({
-  workforcesStore: { getById: () => mockData.workforce },
+  workforcesStore: {
+    fetched: { value: true },
+    all: { value: [] },
+    getById: () => mockData.workforce,
+  },
 }));
 vi.mock('@src/infrastructure/prun-api/data/warehouses', () => ({
-  warehousesStore: { all: { value: [] } },
+  warehousesStore: { fetched: { value: true }, all: { value: [] } },
 }));
 vi.mock('@src/infrastructure/prun-api/data/materials', () => ({
-  materialsStore: { all: { value: [] } },
+  materialsStore: { fetched: { value: true }, all: { value: [] } },
 }));
 vi.mock('@src/infrastructure/prun-api/data/planets', () => ({
-  planetsStore: { all: { value: [] } },
+  planetsStore: { fetched: { value: true }, all: { value: [] } },
+}));
+vi.mock('@src/infrastructure/prun-api/data/contracts', () => ({
+  contractsStore: { fetched: { value: false }, all: { value: undefined } },
+}));
+vi.mock('@src/infrastructure/prun-api/data/contract-drafts', () => ({
+  contractDraftsStore: { fetched: { value: true }, all: { value: [{ id: 'd-1' }] } },
 }));
 vi.mock('@src/infrastructure/prun-api/data/addresses', () => ({
   getEntityNameFromAddress: () => 'Montem',
@@ -363,6 +382,20 @@ async function queryBases(params: Record<string, unknown> = {}) {
 }
 
 describe('mcp-bridge/base-tools prun_get_bases', () => {
+  it('prun_status reports contracts and contractDrafts store readiness', async () => {
+    const statusTool = createBaseTools().find(x => x.name === 'prun_status');
+    if (statusTool === undefined) {
+      throw new Error('prun_status tool not found');
+    }
+    const result = (await statusTool.handler({}, { allowWrite: false })) as {
+      stores: {
+        contracts: { fetched: boolean; count: number };
+        contractDrafts: { fetched: boolean; count: number };
+      };
+    };
+    expect(result.stores.contracts).toEqual({ fetched: false, count: 0 });
+    expect(result.stores.contractDrafts).toEqual({ fetched: true, count: 1 });
+  });
   beforeEach(() => {
     resetMockData();
   });
