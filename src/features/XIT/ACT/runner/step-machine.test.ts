@@ -54,6 +54,7 @@ function createHarness() {
   const tileAllocator = {
     requestWindow: vi.fn(),
     requestTile: vi.fn(),
+    isPendingWindowTile: vi.fn<(tile: PrunTile) => boolean>(() => false),
     closeTrackedWindows: vi.fn(),
   };
   return {
@@ -925,5 +926,71 @@ describe('StepMachine terminal guards', () => {
     });
     expect(executed).toEqual(['M_PAR_2']);
     expect(harness.onEnd).toHaveBeenCalledWith(true);
+  });
+
+  it('skips tiles marked as pending windows in manual requestTile', async () => {
+    const pendingTile = { id: 'pending-tile' } as unknown as PrunTile;
+    const reusableTile = { id: 'reusable-tile' } as unknown as PrunTile;
+    const allocatedTile = { id: 'allocated-tile' } as unknown as PrunTile;
+    let foundTiles: PrunTile[] = [];
+
+    vi.stubGlobal('tiles', {
+      find: () => foundTiles,
+    });
+
+    try {
+      // 1. When both a pending window tile and a reusable tile match, skip the pending one and reuse the second.
+      let receivedTile1: PrunTile | undefined;
+      executors.set('MANUAL_REQ_1', async ctx => {
+        receivedTile1 = await ctx.requestTile('CXPO RAT.IC1');
+        await ctx.complete();
+      });
+
+      const harness1 = createHarness();
+      harness1.tileAllocator.isPendingWindowTile.mockImplementation(
+        (tile: PrunTile) => tile === pendingTile,
+      );
+      foundTiles = [pendingTile, reusableTile];
+
+      const machine1 = harness1.create([{ type: 'MANUAL_REQ_1' }], false);
+      machine1.start();
+      await vi.waitFor(() => {
+        expect(harness1.onEnd).toHaveBeenCalledTimes(1);
+      });
+      expect(receivedTile1).toBe(reusableTile);
+      expect(harness1.tileAllocator.requestTile).not.toHaveBeenCalled();
+
+      // 2. When the only matching tile is pending, skip it, prompt manual open, and allocate via tileAllocator.
+      let receivedTile2: PrunTile | undefined;
+      executors.set('MANUAL_REQ_2', async ctx => {
+        receivedTile2 = await ctx.requestTile('CXPO DW.IC1');
+        await ctx.complete();
+      });
+
+      const harness2 = createHarness();
+      harness2.tileAllocator.isPendingWindowTile.mockImplementation(
+        (tile: PrunTile) => tile === pendingTile,
+      );
+      harness2.tileAllocator.requestTile.mockResolvedValueOnce(allocatedTile);
+      foundTiles = [pendingTile];
+
+      const machine2 = harness2.create([{ type: 'MANUAL_REQ_2' }], false);
+      machine2.start();
+      await Promise.resolve();
+
+      expect(harness2.onStatusChanged).toHaveBeenLastCalledWith('打开 CXPO DW.IC1');
+      expect(harness2.onActReady).toHaveBeenCalledTimes(1);
+      expect(harness2.tileAllocator.requestTile).not.toHaveBeenCalled();
+
+      machine2.act();
+      await vi.waitFor(() => {
+        expect(harness2.onEnd).toHaveBeenCalledTimes(1);
+      });
+      expect(harness2.tileAllocator.requestTile).toHaveBeenCalledWith('CXPO DW.IC1');
+      expect(receivedTile2).toBe(allocatedTile);
+      expect(harness2.onEnd).toHaveBeenCalledWith(true);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

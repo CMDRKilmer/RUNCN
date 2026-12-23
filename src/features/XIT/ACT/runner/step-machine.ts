@@ -334,8 +334,10 @@ export class StepMachine {
       }
       return tile;
     }
-    // 手动模式：优先复用已开窗口，否则在右侧 companion 小窗中执行
-    let tile = tiles.find(command, true)[0];
+    // 手动模式：优先复用已开窗口（跳过正在等待归属或即将取消关闭的窗口），否则在右侧 companion 小窗中执行
+    let tile = tiles
+      .find(command, true)
+      .find(x => !this.options.tileAllocator.isPendingWindowTile?.(x));
     if (tile !== undefined) {
       return tile;
     }

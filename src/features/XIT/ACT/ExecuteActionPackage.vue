@@ -233,7 +233,14 @@ async function runAuto(claim: boolean) {
   logScrolling.value = true;
   actReady.value = false;
   beginExecution(claim);
-  runner.execute(pkg, config.value, { reusePreviewBooks: true });
+  const started = await runner.execute(pkg, config.value, { reusePreviewBooks: true });
+  if (!started) {
+    autoAct.value = false;
+    status.value = undefined;
+    returnCommand = undefined;
+    // 执行前步骤生成失败不会走到 onEnd：同样重置自动状态并置位完成信号。
+    getPackageFinished(pkg.global.name).value = true;
+  }
 }
 
 function onSkipClick() {

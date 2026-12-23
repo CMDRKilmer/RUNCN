@@ -104,7 +104,7 @@ export class TileAllocator {
     }
   }
 
-  private isPendingWindowTile(tile: PrunTile) {
+  isPendingWindowTile(tile: PrunTile) {
     for (const win of this.pendingWindows) {
       if (typeof win.contains === 'function' && win.contains(tile.container)) {
         return true;

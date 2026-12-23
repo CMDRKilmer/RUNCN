@@ -1,7 +1,7 @@
 import { act } from '@src/features/XIT/ACT/act-registry';
 import { C } from '@src/infrastructure/prun-ui/prun-css';
 import { deepToRaw } from '@src/utils/deep-to-raw';
-import { Logger } from '@src/features/XIT/ACT/runner/logger';
+import { Logger, LogTag } from '@src/features/XIT/ACT/runner/logger';
 import {
   TileAllocator,
   hideWindow,
@@ -78,15 +78,45 @@ export class ActionRunner {
       ? await this.preRefreshTargetPriceData(copy, config, attemptedTickers)
       : new Map<string, PrunApi.CXBroker>();
     const getOrderBook: OrderBookLookup = cxTicker => refreshedBooks.get(cxTicker.toUpperCase());
-    const { steps, fail } = await this.stepGenerator.generateSteps(copy, config, getOrderBook);
+    const bufferedLogs: Array<{ tag: LogTag; msg: string }> = [];
+    const previewGenerator = new StepGenerator({
+      log: new Logger((tag, msg) => bufferedLogs.push({ tag, msg })),
+      onStatusChanged: status => this.options.onStatusChanged(status),
+    });
+    const flushLogs = () => {
+      for (const entry of bufferedLogs) {
+        this.log.logMessage(entry.tag, entry.msg);
+      }
+    };
+    let { steps, fail } = await previewGenerator.generateSteps(copy, config, getOrderBook);
+    if (steps.length === 0) {
+      flushLogs();
+      return false;
+    }
+    // 静默预加载其余 CXPO 价格数据（跳过已在上方刷新过的 ticker；触发器保持仅补拉缺失项）
+    const preloadedCount = await this.preloadPriceData(
+      steps,
+      forceRefresh,
+      attemptedTickers,
+      refreshedBooks,
+    );
+    if (preloadedCount > 0) {
+      // 补拉到新订单簿后用最新盘口重跑一次步骤生成，确保缺货校验与部分购买截断基于最新盘口，
+      // 且仅输出最终一轮日志，避免重复告警。
+      bufferedLogs.length = 0;
+      ({ steps, fail } = await previewGenerator.generateSteps(
+        structuredClone(deepToRaw(pkg)),
+        config,
+        getOrderBook,
+      ));
+    }
+    flushLogs();
     if (steps.length === 0) {
       return false;
     }
     if (fail) {
       this.log.info('已为有效操作生成步骤：');
     }
-    // 静默预加载其余 CXPO 价格数据（跳过已在上方刷新过的 ticker；触发器保持仅补拉缺失项）
-    await this.preloadPriceData(steps, forceRefresh, attemptedTickers, refreshedBooks);
     // 计算总计并显示在最上方。
     const costByCurrency = new Map<string, number>();
     let missingPriceCount = 0;
@@ -186,10 +216,10 @@ export class ActionRunner {
     pkg: UserData.ActionPackageData,
     config: ActionPackageConfig,
     options?: { reusePreviewBooks?: boolean },
-  ) {
+  ): Promise<boolean> {
     if (this.isRunning) {
       this.log.error('操作包已在运行中');
-      return;
+      return false;
     }
     const previewBooks = options?.reusePreviewBooks ? this.lastPreviewBooks : undefined;
     this.lastPreviewBooks = undefined;
@@ -201,7 +231,7 @@ export class ActionRunner {
     const { steps, fail } = await this.stepGenerator.generateSteps(copy, config, getOrderBook);
     if (fail) {
       this.log.error('操作包执行失败');
-      return;
+      return false;
     }
     this.log.info('操作包开始执行');
     if (this.options.isAutoAct()) {
@@ -226,6 +256,7 @@ export class ActionRunner {
     });
     this.stepMachine = machine;
     machine.start();
+    return true;
   }
 
   act() {
@@ -363,10 +394,12 @@ export class ActionRunner {
           ),
       ),
     ];
+    const beforeSize = refreshedBooks.size;
     const fetched = await this.fetchBrokerDataBatch(cxTickers);
     for (const [cxTicker, broker] of fetched) {
       refreshedBooks.set(cxTicker, broker);
     }
+    return refreshedBooks.size - beforeSize;
   }
 
   private async fetchBrokerDataBatch(cxTickers: readonly string[]) {

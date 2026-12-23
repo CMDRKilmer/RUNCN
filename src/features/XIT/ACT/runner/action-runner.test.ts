@@ -546,8 +546,113 @@ describe('ActionRunner.preview forceRefresh and pre-refresh behavior', () => {
     logs.length = 0;
     expect(await runner.preview(pkg, makeConfig(), { forceRefresh: true })).toBe(true);
     expect(await runner.preview(pkg, makeConfig(), { forceRefresh: false })).toBe(false);
-    await runner.execute(pkg, makeConfig(), { reusePreviewBooks: true });
+    expect(await runner.execute(pkg, makeConfig(), { reusePreviewBooks: true })).toBe(false);
     expect(onStart).not.toHaveBeenCalled();
     expect(logs.some(l => l.tag === 'ERROR' && l.message.includes('操作包执行失败'))).toBe(true);
+  });
+
+  it('re-validates steps after preloadPriceData fetches missing books on forceRefresh:false and rejects insufficient supply without saving lastPreviewBooks', async () => {
+    // DW is cached with partial supply (produces a warning); RAT is initially missing from cxobStore.
+    mockState.cxobBooks.set('DW.IC1', makeBroker('DW.IC1', [{ price: 50, amount: 4 }]));
+    // preloadPriceData fetches an insufficient RAT book in foreign context (without mutating cxobStore).
+    vi.mocked(socketGetBrokerData).mockResolvedValueOnce(
+      makeBroker('RAT.IC1', [{ price: 100, amount: 3 }]),
+    );
+
+    const { runner, logs, onStart } = createRunner();
+    const pkg = {
+      global: { name: 'TriggerInsufficientPreload' },
+      groups: [
+        { name: 'G1', type: 'Manual', materials: { DW: 10 } },
+        { name: 'G2', type: 'Manual', materials: { RAT: 10 } },
+      ],
+      actions: [
+        {
+          name: 'BuyDw',
+          type: 'CX Buy',
+          group: 'G1',
+          exchange: 'IC1',
+          buyPartial: true,
+          allowUnfilled: false,
+          useCXInv: false,
+        },
+        {
+          name: 'BuyRat',
+          type: 'CX Buy',
+          group: 'G2',
+          exchange: 'IC1',
+          buyPartial: false,
+          allowUnfilled: false,
+          useCXInv: false,
+        },
+      ],
+    } as unknown as UserData.ActionPackageData;
+
+    const ok = await runner.preview(pkg, makeConfig(), { forceRefresh: false });
+
+    expect(ok).toBe(false);
+    expect(socketGetBrokerData).toHaveBeenCalledTimes(1);
+    expect(socketGetBrokerData).toHaveBeenCalledWith('RAT.IC1', 5000);
+    // Shortage error from the second pass is logged once, and DW's partial warning is not duplicated.
+    expect(
+      logs.filter(l => l.tag === 'ERROR' && l.message.includes('没有足够的材料购买 10 RAT')),
+    ).toHaveLength(1);
+    expect(
+      logs.filter(l => l.tag === 'WARNING' && l.message.includes('6 DW 将不会在 IC1 上购买')),
+    ).toHaveLength(1);
+
+    // Failed preview must not save lastPreviewBooks: once cxobStore has enough RAT, execute({ reusePreviewBooks: true })
+    // falls back to cxobStore and starts cleanly instead of reusing the insufficient preloaded book.
+    mockState.cxobBooks.set('RAT.IC1', makeBroker('RAT.IC1', [{ price: 100, amount: 500 }]));
+    const started = await runner.execute(pkg, makeConfig(), { reusePreviewBooks: true });
+    expect(started).toBe(true);
+    expect(onStart).toHaveBeenCalledTimes(1);
+    runner.cancel();
+  });
+
+  it('returns false from execute() when generateSteps fails or runner is already running, and true when started', async () => {
+    // Insufficient RAT causes generateSteps to fail before StepMachine starts.
+    mockState.cxobBooks.set('RAT.IC1', makeBroker('RAT.IC1', []));
+    const pkg = {
+      global: { name: 'ExecuteReturnValue' },
+      groups: [{ name: 'G1', type: 'Manual', materials: { RAT: 10 } }],
+      actions: [
+        {
+          name: 'BuyRat',
+          type: 'CX Buy',
+          group: 'G1',
+          exchange: 'IC1',
+          buyPartial: false,
+          allowUnfilled: false,
+          useCXInv: false,
+        },
+      ],
+    } as unknown as UserData.ActionPackageData;
+
+    const { runner, logs, onStart } = createRunner();
+    const failedStart = await runner.execute(pkg, makeConfig());
+    expect(failedStart).toBe(false);
+    expect(onStart).not.toHaveBeenCalled();
+    expect(logs.some(l => l.tag === 'ERROR' && l.message.includes('操作包执行失败'))).toBe(true);
+
+    // Once sufficient supply exists, execute() starts StepMachine and returns true.
+    // Hold socketPlaceComexOrder pending if reached so the runner stays running for the concurrent execute() check.
+    let resolveOrder: (() => void) | undefined;
+    vi.mocked(socketPlaceComexOrder).mockImplementationOnce(
+      () => new Promise<void>(resolve => (resolveOrder = resolve)),
+    );
+    mockState.cxobBooks.set('RAT.IC1', makeBroker('RAT.IC1', [{ price: 100, amount: 500 }]));
+    logs.length = 0;
+
+    const started = await runner.execute(pkg, makeConfig());
+    expect(started).toBe(true);
+    expect(onStart).toHaveBeenCalledTimes(1);
+
+    const concurrentStart = await runner.execute(pkg, makeConfig());
+    expect(concurrentStart).toBe(false);
+    expect(logs.some(l => l.tag === 'ERROR' && l.message.includes('操作包已在运行中'))).toBe(true);
+
+    runner.cancel();
+    resolveOrder?.();
   });
 });
