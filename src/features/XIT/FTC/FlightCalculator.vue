@@ -115,7 +115,7 @@ watch(
     if (mode.value === 'blueprint') {
       stlFuel.value = value.performance.stlFuelCapacity;
       ftlFuel.value = value.performance.ftlFuelCapacity;
-      reactor.value = Math.min(1, Math.max(0.5, value.performance.minReactorUsage));
+      reactor.value = clampReactorUsage(undefined, value.performance.minReactorUsage);
     } else {
       reactor.value = clampReactorUsage(reactor.value, value.performance.minReactorUsage);
     }
@@ -155,6 +155,7 @@ watch(
   ],
   () => {
     result.value = undefined;
+    reactorFilter.value = 'all';
     message.value = '';
   },
 );
@@ -496,20 +497,22 @@ function exportResult() {
     >
     <details open :class="$style.diagnostic"
       ><summary>航线分段（公式预测）</summary
-      ><table :class="$style.planTable"
-        ><thead
-          ><tr
-            ><th>阶段</th><th>反应堆（FTL）档</th><th>用时</th><th>STL</th><th>FTL</th></tr
-          ></thead
-        ><tbody
-          ><tr v-for="(segment, i) in current.segments" :key="i"
-            ><td>{{ phaseLabels[segment.type] }}</td
-            ><td>{{ formatSegmentReactor(segment, current) }}</td
-            ><td>{{ duration(segment.seconds) }}</td
-            ><td>{{ segment.stlFuel }}</td
-            ><td>{{ segment.ftlFuel }}</td></tr
-          ></tbody
-        ></table
+      ><div :class="$style.planScroll"
+        ><table :class="$style.planTable"
+          ><thead
+            ><tr
+              ><th>阶段</th><th>反应堆（FTL）档</th><th>用时</th><th>STL</th><th>FTL</th></tr
+            ></thead
+          ><tbody
+            ><tr v-for="(segment, i) in current.segments" :key="i"
+              ><td>{{ phaseLabels[segment.type] }}</td
+              ><td>{{ formatSegmentReactor(segment, current) }}</td
+              ><td>{{ duration(segment.seconds) }}</td
+              ><td>{{ segment.stlFuel }}</td
+              ><td>{{ segment.ftlFuel }}</td></tr
+            ></tbody
+          ></table
+        ></div
       ></details
     >
     <PrunButton neutral @click="exportResult">导出计算结果</PrunButton>

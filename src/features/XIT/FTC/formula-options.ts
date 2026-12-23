@@ -27,10 +27,11 @@ export function clampReactorUsage(
   if (minReactorUsage === undefined || !Number.isFinite(minReactorUsage)) {
     return current;
   }
+  const floor = Math.min(1, Math.max(0, minReactorUsage));
   if (current === undefined || !Number.isFinite(current)) {
-    return Math.min(1, Math.max(0.5, minReactorUsage));
+    return Math.min(1, Math.max(0.5, floor));
   }
-  return Math.min(1, Math.max(minReactorUsage, current));
+  return Math.min(1, Math.max(floor, current));
 }
 
 export function segmentReactorUsage(
@@ -40,6 +41,7 @@ export function segmentReactorUsage(
   if (!option.reactorRelevant) {
     return undefined;
   }
+  // DEPARTURE duration is STL-only; mark it only when the first jump charges >= 1 u FTL fuel.
   return segment.type === 'JUMP' || segment.type === 'CHARGE' || segment.ftlFuel > 0
     ? option.reactor
     : undefined;

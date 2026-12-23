@@ -112,6 +112,10 @@ describe('XIT/FTC/formula-options', () => {
     expect(clampReactorUsage(undefined, 0.3)).toBe(0.5);
     expect(clampReactorUsage(undefined, 0.65)).toBe(0.65);
     expect(clampReactorUsage(Number.NaN, 0.4)).toBe(0.5);
+    expect(clampReactorUsage(Number.POSITIVE_INFINITY, 0.4)).toBe(0.5);
+    expect(clampReactorUsage(-0.5, -0.2)).toBe(0);
+    expect(clampReactorUsage(0.2, 1.5)).toBe(1);
+    expect(clampReactorUsage(undefined, 1.5)).toBe(1);
     expect(clampReactorUsage(0.2, 0.35)).toBe(0.35);
     expect(clampReactorUsage(0.75, 0.35)).toBe(0.75);
     expect(clampReactorUsage(1.2, 0.35)).toBe(1);
