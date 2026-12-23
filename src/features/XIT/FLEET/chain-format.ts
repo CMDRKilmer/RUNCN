@@ -10,6 +10,31 @@ export interface MarketBillCost {
 }
 
 /**
+ * 提取采购清单中需要拉取实时盘口的 `TICKER.EXCHANGE` 去重列表（与 `estimateMarketBillCost` 同口径）。
+ */
+export function purchaseBillOrderBookKeys(
+  record: Readonly<Record<string, number>>,
+  exchangeCode: string,
+): string[] {
+  const code = exchangeCode.trim().toUpperCase();
+  if (!code) {
+    return [];
+  }
+  const keys = new Set<string>();
+  for (const [rawTicker, amount] of Object.entries(record)) {
+    if (!Number.isFinite(amount) || amount <= 0) {
+      continue;
+    }
+    const ticker = rawTicker.trim().toUpperCase();
+    if (!ticker) {
+      continue;
+    }
+    keys.add(`${ticker}.${code}`);
+  }
+  return [...keys];
+}
+
+/**
  * 按指定交易所的实时盘口卖单（cxobStore）逐档估算采购金额，并记录盘口不足/无卖单缺口。
  * - `book === undefined` 视为盘口数据尚未到达，不计入 `marketLimits`（与 loopStartup 一致）。
  * - `book` 已到达但卖单不足或为空时，有货部分计入 `cost`，缺口记入 `marketLimits`。

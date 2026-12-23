@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { OrderBookSnapshot } from '@src/features/advanced/mcp-bridge/fleet-pricing';
-import { estimateMarketBillCost } from './chain-format';
+import { estimateMarketBillCost, purchaseBillOrderBookKeys } from './chain-format';
 
 describe('XIT/FLEET/chain-format estimateMarketBillCost', () => {
   it('prices multi-tier and MM infinite sell orders across materials', () => {
@@ -131,5 +131,20 @@ describe('XIT/FLEET/chain-format estimateMarketBillCost', () => {
       cost: 0,
       marketLimits: {},
     });
+  });
+});
+
+describe('XIT/FLEET/chain-format purchaseBillOrderBookKeys', () => {
+  it('normalizes, filters non-positive amounts, and deduplicates ticker.exchange keys', () => {
+    const keys = purchaseBillOrderBookKeys(
+      { ' rat ': 10, RAT: 5, DW: 0, FE: -2, '   ': 3, SFK: Number.NaN, kom: 1 },
+      ' ic1 ',
+    );
+
+    expect(keys).toEqual(['RAT.IC1', 'KOM.IC1']);
+  });
+
+  it('returns empty list when exchangeCode is blank', () => {
+    expect(purchaseBillOrderBookKeys({ RAT: 10 }, '   ')).toEqual([]);
   });
 });

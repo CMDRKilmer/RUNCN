@@ -13,6 +13,7 @@ import {
   shipLabel,
   formatFlightDuration,
   estimateMarketBillCost,
+  purchaseBillOrderBookKeys,
   type MarketBillCost,
 } from './chain-format';
 import type { ShipChainPlan } from './chain-allocation';
@@ -87,6 +88,7 @@ import {
   sustainRounds,
 } from './native-route-loop';
 import { cxobStore } from '@src/infrastructure/prun-api/data/cxob';
+import { socketGetBrokerData } from '@src/infrastructure/prun-api/comex-socket';
 import { shipsStore } from '@src/infrastructure/prun-api/data/ships';
 import { exchangesStore } from '@src/infrastructure/prun-api/data/exchanges';
 import { storagesStore } from '@src/infrastructure/prun-api/data/storage';
@@ -1605,12 +1607,166 @@ function billCost(record: Record<string, number>, exchangeCode: string): MarketB
   );
 }
 
+const ORDER_BOOK_TIMEOUT_MS = 5000;
+const ORDER_BOOK_CONCURRENCY = 6;
+const ORDER_BOOK_RETRY_COOLDOWN_MS = 30_000;
+const inFlightOrderBookKeys = new Set<string>();
+const activeOrderBookKeys = shallowRef(new Set<string>());
+const failedOrderBookKeys = shallowRef(new Map<string, number>());
+let orderBookQueue: string[] = [];
+let activeOrderBookWorkers = 0;
+let orderBookDisposed = false;
+
+const planOrderBookKeys = computed(() => {
+  const map = new Map<string, string[]>();
+  for (const sp of planTables.value) {
+    const keys = purchaseBillOrderBookKeys(sp.plan.purchaseBill, sp.ship.exchangeCode);
+    if (keys.length > 0) {
+      map.set(sp.ship.ship.id, keys);
+    }
+  }
+  return map;
+});
+
+const requiredOrderBookKeys = computed(() => {
+  const keys = new Set<string>();
+  for (const list of planOrderBookKeys.value.values()) {
+    for (const key of list) {
+      keys.add(key);
+    }
+  }
+  return [...keys].sort();
+});
+
+const requiredOrderBookKeySet = computed(() => new Set(requiredOrderBookKeys.value));
+
+function syncActiveOrderBookKeys() {
+  activeOrderBookKeys.value = new Set([...orderBookQueue, ...inFlightOrderBookKeys]);
+}
+
+function setOrderBookFailed(key: string, failedAt?: number) {
+  const next = new Map(failedOrderBookKeys.value);
+  if (failedAt === undefined) {
+    next.delete(key);
+  } else {
+    next.set(key, failedAt);
+  }
+  failedOrderBookKeys.value = next;
+}
+
+function pumpOrderBookQueue() {
+  while (
+    !orderBookDisposed &&
+    activeOrderBookWorkers < ORDER_BOOK_CONCURRENCY &&
+    orderBookQueue.length > 0
+  ) {
+    activeOrderBookWorkers++;
+    void (async () => {
+      try {
+        while (!orderBookDisposed) {
+          const key = orderBookQueue.shift();
+          if (key === undefined) {
+            break;
+          }
+          if (
+            chainTab.value !== 'plan' ||
+            !requiredOrderBookKeySet.value.has(key) ||
+            cxobStore.getByTicker(key) !== undefined ||
+            inFlightOrderBookKeys.has(key)
+          ) {
+            syncActiveOrderBookKeys();
+            continue;
+          }
+          inFlightOrderBookKeys.add(key);
+          syncActiveOrderBookKeys();
+          try {
+            await socketGetBrokerData(key, ORDER_BOOK_TIMEOUT_MS);
+            if (orderBookDisposed) {
+              break;
+            }
+            if (cxobStore.getByTicker(key) !== undefined) {
+              if (failedOrderBookKeys.value.has(key)) {
+                setOrderBookFailed(key);
+              }
+            } else {
+              setOrderBookFailed(key, Date.now());
+            }
+          } catch {
+            if (!orderBookDisposed) {
+              setOrderBookFailed(key, Date.now());
+            }
+          } finally {
+            inFlightOrderBookKeys.delete(key);
+            if (!orderBookDisposed) {
+              syncActiveOrderBookKeys();
+            }
+          }
+        }
+      } finally {
+        activeOrderBookWorkers--;
+        if (!orderBookDisposed && orderBookQueue.length > 0) {
+          pumpOrderBookQueue();
+        }
+      }
+    })();
+  }
+}
+
+function syncOrderBookRequests() {
+  if (orderBookDisposed || chainTab.value !== 'plan') {
+    orderBookQueue = [];
+    syncActiveOrderBookKeys();
+    return;
+  }
+  const now = Date.now();
+  orderBookQueue = requiredOrderBookKeys.value.filter(key => {
+    if (cxobStore.getByTicker(key) !== undefined || inFlightOrderBookKeys.has(key)) {
+      return false;
+    }
+    const failedAt = failedOrderBookKeys.value.get(key);
+    return failedAt === undefined || now - failedAt >= ORDER_BOOK_RETRY_COOLDOWN_MS;
+  });
+  syncActiveOrderBookKeys();
+  if (orderBookQueue.length > 0) {
+    pumpOrderBookQueue();
+  }
+}
+
+watch([() => chainTab.value, () => requiredOrderBookKeys.value.join(',')], syncOrderBookRequests, {
+  immediate: true,
+});
+
+onBeforeUnmount(() => {
+  orderBookDisposed = true;
+  orderBookQueue = [];
+});
+
 const planBillCosts = computed(() => {
   const map = new Map<string, MarketBillCost>();
   for (const sp of planTables.value) {
     if (Object.keys(sp.plan.purchaseBill).length > 0) {
       map.set(sp.ship.ship.id, billCost(sp.plan.purchaseBill, sp.ship.exchangeCode));
     }
+  }
+  return map;
+});
+
+const planBillStatus = computed(() => {
+  const map = new Map<string, { pendingCount: number; failedCount: number }>();
+  for (const [shipId, keys] of planOrderBookKeys.value.entries()) {
+    let pendingCount = 0;
+    let failedCount = 0;
+    for (const key of keys) {
+      if (cxobStore.getByTicker(key) !== undefined) {
+        continue;
+      }
+      if (activeOrderBookKeys.value.has(key)) {
+        pendingCount++;
+      } else if (failedOrderBookKeys.value.has(key)) {
+        failedCount++;
+      }
+    }
+    map.set(shipId, { pendingCount, failedCount });
   }
   return map;
 });
@@ -2177,8 +2333,32 @@ function flightTotalText(shipId: string): string {
             </div>
             <template v-if="Object.keys(sp.plan.purchaseBill).length > 0">
               <div :class="$style.kpiVal">
-                {{
+                <template
+                  v-if="
+                    planBillCosts.get(sp.ship.ship.id)?.cost === undefined &&
+                    (planBillStatus.get(sp.ship.ship.id)?.pendingCount ?? 0) > 0
+                  ">
+                  加载中…
+                </template>
+                <template v-else>{{
                   formatMarketCost(planBillCosts.get(sp.ship.ship.id)?.cost, sp.ship.exchangeCode)
+                }}</template>
+              </div>
+              <div
+                v-if="
+                  planBillCosts.get(sp.ship.ship.id)?.cost !== undefined &&
+                  (planBillStatus.get(sp.ship.ship.id)?.pendingCount ?? 0) > 0
+                "
+                :class="$style.kpiSub">
+                补全盘口中（剩 {{ planBillStatus.get(sp.ship.ship.id)?.pendingCount }} 项）
+              </div>
+              <div
+                v-else-if="(planBillStatus.get(sp.ship.ship.id)?.failedCount ?? 0) > 0"
+                :class="$style.opsWarn">
+                {{
+                  planBillCosts.get(sp.ship.ship.id)?.cost === undefined
+                    ? `盘口获取失败（${planBillStatus.get(sp.ship.ship.id)?.failedCount} 项）`
+                    : `部分盘口未加载（${planBillStatus.get(sp.ship.ship.id)?.failedCount} 项）`
                 }}
               </div>
               <div
