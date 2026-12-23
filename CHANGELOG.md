@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+> 本节内容在下次发布时会被移入版本号段。当前为空时不发布。
+
+---
+
+## [26.12.23] - 2026-12-23
 ### ✨ Features
 
 - **`MCP`** 升级桥接协议至 `v3` 并新增 7 个合同工具（工具总数 9 → 16）：`prun_contracts_list`（多币种汇总、筛选、未加载提示 `DATA_NOT_READY`）、`prun_contracts_get`（条件依赖、`actionable`/`overdue`、出发目标与 ETA）、`prun_contracts_pending_actions`（可执行自我条款、逾期数与往来账汇总）、`prun_contracts_list_drafts`、`prun_contracts_draft`（单份 `plan`/`create`/`update`、6 种模板、`openBuffer`/`toGenerator`、`plan` 支持 `allowWrite: false` 只读查地址、`BUY`/`SELL` 同币种双向 CX 均价偏离保护）、`prun_contracts_prepare_depart`（复用 `openSfcAndFill`，预填目的地不自动起飞）、`prun_contracts_fulfill`（`preview`/`execute`、`allowWrite` + `confirm: true`、单合同范围与单飞锁，复用 `cont-confirm-all` 中文「完成」按钮与「操作成功」toast 匹配并返回执行前后状态 diff）；`prun_status` 同步补充 `contracts` / `contractDrafts` 就绪状态。
@@ -26,6 +31,8 @@
 - **`XIT/PWARN` / `XIT/FLEET`** 循环生产换单按续产处理。
 - **`XIT/REPD`** 状态卡片继承看板字体。
 - **界面** 持久化隐藏左侧栏状态。
+
+---
 
 ---
 
