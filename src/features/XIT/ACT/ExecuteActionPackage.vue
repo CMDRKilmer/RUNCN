@@ -198,10 +198,10 @@ function onActClick() {
   runner.act();
 }
 
-// 运行中切换自动模式：开启后从当前步骤起自动继续；若正停在手动等待处立即继续
+// 运行中切换自动模式：开启后从当前步骤起自动继续；若正停在手动等待处立即唤醒全部等待步骤
 function onToggleAutoMidRun() {
   autoAct.value = !autoAct.value;
-  if (autoAct.value && actReady.value) {
+  if (autoAct.value && isRunning.value) {
     onActClick();
   }
 }

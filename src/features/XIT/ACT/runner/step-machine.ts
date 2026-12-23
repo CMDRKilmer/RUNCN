@@ -22,13 +22,19 @@ const AssertionError = new Error('Assertion failed');
 interface ActiveStepEntry {
   step: ActionStep;
   cancel: () => void;
+  getDescription: () => string | undefined;
   resolveWait?: () => void;
   rejectWait?: (e: unknown) => void;
+  waitStatus?: string;
+  usesDefaultWaitStatus?: boolean;
 }
 
 export class StepMachine {
   private readonly activeSteps = new Set<ActiveStepEntry>();
+  // 手动等待队列（按到达 waitAct 的 FIFO 顺序），确保展示给用户的提示与 act() 放行的步骤一致。
+  private readonly waitingEntries = new Set<ActiveStepEntry>();
   private stopped = false;
+  private runGeneration = 0;
   // 并行组：自动模式下同一组的连续步骤同时启动（如多窗口并发购买），
   // 组内全部完成（activeParallelRunning 归零）后才推进到下一步。
   private activeParallelRunning = 0;
@@ -56,12 +62,18 @@ export class StepMachine {
     if (!this.ensureRunning()) {
       return;
     }
-    for (const entry of [...this.activeSteps]) {
-      if (entry.resolveWait) {
-        entry.resolveWait();
-        return;
+    if (this.options.isAutoAct()) {
+      for (const entry of [...this.waitingEntries]) {
+        entry.resolveWait?.();
       }
+      return;
     }
+    const first = this.getFirstWaitingEntry();
+    if (!first) {
+      return;
+    }
+    first.resolveWait?.();
+    this.syncWaitingPrompt();
   }
 
   skip() {
@@ -72,12 +84,14 @@ export class StepMachine {
     if (entries.length === 0) {
       return;
     }
+    this.runGeneration++;
     this.activeSteps.clear();
+    this.waitingEntries.clear();
     // 释放所有被跳过步骤占用的并行计数，确保并行组被跳过后能正常推进到下一步。
     this.activeParallelRunning = 0;
     for (const entry of entries) {
       const info = act.getActionStepInfo(entry.step.type);
-      this.log.skip(info.description(entry.step));
+      this.log.skip(entry.getDescription() ?? info.description(entry.step));
       entry.cancel();
       // 拒绝挂起的 waitAct，确保步骤的 finally 清理（如 unwatch）被执行。
       entry.rejectWait?.(new Error('ACT_SKIPPED'));
@@ -98,8 +112,10 @@ export class StepMachine {
       return;
     }
     this.stopped = true;
+    this.runGeneration++;
     const entries = [...this.activeSteps];
     this.activeSteps.clear();
+    this.waitingEntries.clear();
     this.activeParallelRunning = 0;
     for (const entry of entries) {
       entry.cancel();
@@ -113,8 +129,8 @@ export class StepMachine {
     if (this.stopped) {
       return;
     }
-    // 并行组未排空时等待组内步骤完成
-    if (this.activeParallelRunning > 0) {
+    // 并行组或当前步骤未排空时等待在跑步骤完成
+    if (this.activeParallelRunning > 0 || this.activeSteps.size > 0) {
       return;
     }
     if (this.steps.length === 0) {
@@ -124,25 +140,27 @@ export class StepMachine {
     }
     const next = this.steps.shift()!;
     const group = next.parallelGroup;
-    if (group && this.options.isAutoAct()) {
-      // 自动模式：同一并行组的连续步骤同时启动（多窗口并发）
-      this.startStep(next);
-      while (this.steps.length > 0) {
-        const candidate = this.steps[0];
-        if (candidate.parallelGroup !== group) {
-          break;
-        }
-        this.steps.shift();
-        this.startStep(candidate);
+    const batch: ActionStep[] = [next];
+    const inParallelBatch = Boolean(group && this.options.isAutoAct());
+    if (inParallelBatch) {
+      // 自动模式：先一次性收集同一并行组的连续步骤再启动，避免首步同步 skip/fail 重入破坏队列
+      while (this.steps.length > 0 && this.steps[0].parallelGroup === group) {
+        batch.push(this.steps.shift()!);
       }
-      return;
+      this.activeParallelRunning += batch.length;
     }
-    this.startStep(next);
+    const batchGeneration = this.runGeneration;
+    for (const step of batch) {
+      if (this.stopped || this.runGeneration !== batchGeneration) {
+        break;
+      }
+      this.startStep(step, inParallelBatch);
+    }
   }
 
-  private startStep(next: ActionStep) {
-    if (next.parallelGroup) {
-      this.activeParallelRunning++;
+  private startStep(next: ActionStep, inParallelBatch: boolean) {
+    if (this.stopped) {
+      return;
     }
     const info = act.getActionStepInfo(next.type);
     let description: string | undefined;
@@ -155,6 +173,7 @@ export class StepMachine {
         stepCancelled = true;
         settled = true;
       },
+      getDescription: () => description,
     };
     this.activeSteps.add(entry);
     const log = this.options.log;
@@ -164,21 +183,22 @@ export class StepMachine {
         log,
         setStatus: status => {
           if (!isStepInactive()) {
-            this.options.onStatusChanged(status);
+            this.emitProgressStatus(status, entry);
           }
         },
         waitAct: async status => {
           if (isStepInactive()) {
-            throw new Error('ACT_SKIPPED');
+            throw new Error(this.stopped ? 'ACT_CANCELLED' : 'ACT_SKIPPED');
           }
+          const usesDefaultStatus = status === undefined;
           status ??= description ?? info.description(next);
-          await this.waitAct(status, entry);
+          await this.waitAct(status, entry, isStepInactive, usesDefaultStatus);
         },
         waitActionFeedback: async tile => {
           if (isStepInactive()) {
             return;
           }
-          this.options.onStatusChanged('等待操作反馈...');
+          this.emitProgressStatus('等待操作反馈...', entry);
           const error = await waitActionFeedback(tile);
           if (isStepInactive()) {
             return;
@@ -196,7 +216,13 @@ export class StepMachine {
             return;
           }
           description = text ?? info.description(next);
-          this.options.onStatusChanged(description, true);
+          if (entry.resolveWait && entry.usesDefaultWaitStatus) {
+            entry.waitStatus = description;
+          }
+          const waiting = this.getFirstWaitingEntry();
+          if (!waiting || waiting === entry) {
+            this.options.onStatusChanged(description, true);
+          }
         },
         complete: async () => {
           if (settled || isStepInactive()) {
@@ -209,10 +235,12 @@ export class StepMachine {
             return;
           }
           this.activeSteps.delete(entry);
+          this.waitingEntries.delete(entry);
           log.success(description ?? info.description(next));
-          if (next.parallelGroup) {
+          if (inParallelBatch) {
             this.activeParallelRunning--;
           }
+          this.syncWaitingPrompt();
           this.startNext();
         },
         skip: () => {
@@ -221,10 +249,12 @@ export class StepMachine {
           }
           settled = true;
           this.activeSteps.delete(entry);
+          this.waitingEntries.delete(entry);
           log.skip(description ?? info.description(next));
-          if (next.parallelGroup) {
+          if (inParallelBatch) {
             this.activeParallelRunning--;
           }
+          this.syncWaitingPrompt();
           this.startNext();
         },
         fail: message => {
@@ -275,9 +305,13 @@ export class StepMachine {
     if (this.options.isAutoAct()) {
       // 自动模式：独立窗口执行（复用预开窗口），不使用右侧 companion 小窗。
       // silent=false 时窗口保持可见（如 OPEN_SFC 需要玩家在面板中手动提交飞行）。
-      this.options.onStatusChanged(`正在打开 ${command}...`);
+      this.emitProgressStatus(`正在打开 ${command}...`, entry);
       const tile = await this.options.tileAllocator.requestWindow(command, silent);
       if (isInactive()) {
+        if (this.stopped) {
+          // stop() 可能在 requestWindow() 推入 trackedWindows 之前已执行过清理，此处补关避免隐藏窗泄漏。
+          this.options.tileAllocator.closeTrackedWindows();
+        }
         return undefined;
       }
       if (tile === undefined) {
@@ -291,11 +325,11 @@ export class StepMachine {
     if (tile !== undefined) {
       return tile;
     }
-    await this.waitAct(`打开 ${command}`, entry);
+    await this.waitAct(`打开 ${command}`, entry, isInactive);
     if (isInactive()) {
       return undefined;
     }
-    this.options.onStatusChanged(`正在打开 ${command}...`);
+    this.emitProgressStatus(`正在打开 ${command}...`, entry);
     tile = await this.options.tileAllocator.requestTile(command);
     if (isInactive()) {
       return undefined;
@@ -307,18 +341,31 @@ export class StepMachine {
     return tile;
   }
 
-  private async waitAct(status: string, entry: ActiveStepEntry) {
+  private async waitAct(
+    status: string,
+    entry: ActiveStepEntry,
+    isInactive: () => boolean,
+    usesDefaultWaitStatus = false,
+  ) {
+    if (isInactive()) {
+      throw new Error(this.stopped ? 'ACT_CANCELLED' : 'ACT_SKIPPED');
+    }
     if (this.options.isAutoAct()) {
-      this.options.onStatusChanged(status);
+      this.emitProgressStatus(status, entry);
       await sleep(50);
+      if (isInactive()) {
+        throw new Error(this.stopped ? 'ACT_CANCELLED' : 'ACT_SKIPPED');
+      }
       return;
     }
-    this.options.onStatusChanged(status);
-    this.options.onActReady();
+    const hasEarlierWaiter = this.getFirstWaitingEntry() !== undefined;
     await new Promise<void>((resolve, reject) => {
       const clearWait = () => {
         if (entry.resolveWait === resolveWait) {
           entry.resolveWait = undefined;
+          entry.waitStatus = undefined;
+          entry.usesDefaultWaitStatus = false;
+          this.waitingEntries.delete(entry);
         }
         if (entry.rejectWait === rejectWait) {
           entry.rejectWait = undefined;
@@ -332,9 +379,57 @@ export class StepMachine {
         clearWait();
         reject(e);
       };
+      entry.waitStatus = status;
+      entry.usesDefaultWaitStatus = usesDefaultWaitStatus;
       entry.resolveWait = resolveWait;
       entry.rejectWait = rejectWait;
+      this.waitingEntries.add(entry);
+      if (!hasEarlierWaiter) {
+        this.options.onStatusChanged(status);
+        this.options.onActReady();
+      }
     });
+    if (isInactive()) {
+      throw new Error(this.stopped ? 'ACT_CANCELLED' : 'ACT_SKIPPED');
+    }
+  }
+
+  private getFirstWaitingEntry() {
+    for (const entry of this.waitingEntries) {
+      if (entry.resolveWait) {
+        return entry;
+      }
+    }
+    return undefined;
+  }
+
+  private emitProgressStatus(status: string, entry: ActiveStepEntry) {
+    const waiting = this.getFirstWaitingEntry();
+    if (waiting && waiting !== entry) {
+      return;
+    }
+    this.options.onStatusChanged(status);
+  }
+
+  private syncWaitingPrompt() {
+    if (this.stopped) {
+      return;
+    }
+    const waiting = [...this.waitingEntries].filter(entry => entry.resolveWait !== undefined);
+    if (waiting.length === 0) {
+      return;
+    }
+    if (this.options.isAutoAct()) {
+      for (const entry of waiting) {
+        entry.resolveWait?.();
+      }
+      return;
+    }
+    const next = waiting[0]!;
+    if (next.waitStatus !== undefined) {
+      this.options.onStatusChanged(next.waitStatus);
+    }
+    this.options.onActReady();
   }
 
   private ensureRunning() {

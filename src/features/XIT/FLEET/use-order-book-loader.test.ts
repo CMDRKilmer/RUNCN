@@ -381,19 +381,166 @@ describe('XIT/FLEET/use-order-book-loader', () => {
   });
 
   it('stops processing queued keys and ignores late settlements after scope dispose', async () => {
+    const deferreds = new Map<string, Deferred>();
+    const keys = Array.from({ length: ORDER_BOOK_CONCURRENCY + 2 }, (_, i) => `M${i}.IC1`);
+    const loader = setupLoader({
+      keys,
+      fetchImpl: key => {
+        const d = createDeferred();
+        deferreds.set(key, d);
+        return d.promise;
+      },
+    });
+
+    await flushAsync();
+    // 6 requests are in flight while the remaining 2 sit in orderBookQueue.
+    expect(loader.calls).toHaveLength(ORDER_BOOK_CONCURRENCY);
+    expect(loader.activeOrderBookKeys.value.size).toBe(keys.length);
+
+    loader.scope.stop();
+    for (const [index, key] of keys.slice(0, ORDER_BOOK_CONCURRENCY).entries()) {
+      if (index % 2 === 0) {
+        deferreds.get(key)!.reject(new Error('late error'));
+      } else {
+        deferreds.get(key)!.resolve();
+      }
+    }
+    await flushAsync();
+
+    // Queued keys (M6.IC1, M7.IC1) must never be started and late settlements must not mark failures.
+    expect(loader.calls).toHaveLength(ORDER_BOOK_CONCURRENCY);
+    expect(loader.failedOrderBookKeys.value.size).toBe(0);
+  });
+
+  it('clears active keys and avoids poisoning failedOrderBookKeys across isOwnContext true -> false -> true', async () => {
     const first = createDeferred();
+    let attempt = 0;
     const loader = setupLoader({
       keys: ['RAT.IC1'],
-      fetchImpl: () => first.promise,
+      fetchImpl: async key => {
+        attempt++;
+        if (attempt === 1) {
+          // Simulate ACTION_COMPLETED resolving without populating cxobStore in foreign context.
+          await first.promise;
+          return;
+        }
+        loader.books.set(key, { ticker: key });
+      },
     });
 
     await flushAsync();
     expect(loader.calls).toEqual(['RAT.IC1']);
+    expect(loader.activeOrderBookKeys.value.has('RAT.IC1')).toBe(true);
 
-    loader.scope.stop();
-    first.reject(new Error('late error'));
+    // Switch to foreign context while request is in flight: active keys clear immediately.
+    loader.isOwnContext.value = false;
+    await flushAsync();
+    expect(loader.canFetchOrderBooks.value).toBe(false);
+    expect(loader.activeOrderBookKeys.value.size).toBe(0);
+
+    // In-flight request settles without populating cxobStore; must not poison failedOrderBookKeys.
+    first.resolve();
     await flushAsync();
     expect(loader.failedOrderBookKeys.value.size).toBe(0);
+
+    // Returning to own context immediately re-fetches and populates the order book.
+    loader.isOwnContext.value = true;
+    await flushAsync();
+    expect(loader.calls).toEqual(['RAT.IC1', 'RAT.IC1']);
+    expect(loader.books.has('RAT.IC1')).toBe(true);
+    expect(loader.failedOrderBookKeys.value.size).toBe(0);
+
+    // Also verify same-tick foreign transition before watcher flush does not poison failedOrderBookKeys,
+    // and returning false -> true after a reconnect wipe preserves pausedAfterWipe.
+    const second = createDeferred();
+    loader.books.delete('RAT.IC1');
+    loader.fetchOrderBook.mockImplementationOnce(async () => {
+      await second.promise;
+    });
+    loader.keys.value = ['DW.IC1'];
+    await flushAsync();
+    expect(loader.calls).toEqual(['RAT.IC1', 'RAT.IC1', 'DW.IC1']);
+
+    // Flip foreign context and resolve in the same tick before Vue's watcher runs.
+    loader.isOwnContext.value = false;
+    second.resolve();
+    await flushAsync();
+    expect(loader.failedOrderBookKeys.value.size).toBe(0);
+
+    // Wipe while in foreign context, then return to own context: stay paused until manual retry.
+    loader.storeResetVersion.value++;
+    await flushAsync();
+    loader.isOwnContext.value = true;
+    await flushAsync();
+    expect(loader.calls).toEqual(['RAT.IC1', 'RAT.IC1', 'DW.IC1']);
+  });
+
+  it('does not auto-refetch when storeResetVersion increments in the same flush as a keys change', async () => {
+    const loader = setupLoader({
+      keys: ['RAT.IC1'],
+    });
+
+    await flushAsync();
+    expect(loader.calls).toEqual(['RAT.IC1']);
+    expect(loader.books.has('RAT.IC1')).toBe(true);
+
+    // Same synchronous tick: wipe store, increment resetVersion, and change keys.
+    loader.books.clear();
+    loader.storeResetVersion.value++;
+    loader.keys.value = ['RAT.IC1', 'DW.IC1'];
+    await flushAsync();
+
+    expect(loader.calls).toEqual(['RAT.IC1']);
+    expect(loader.activeOrderBookKeys.value.size).toBe(0);
+    expect(loader.failedOrderBookKeys.value.size).toBe(0);
+
+    // Manual retry resumes and fetches both keys.
+    loader.retryOrderBooks();
+    await flushAsync();
+    expect(loader.calls).toEqual(['RAT.IC1', 'RAT.IC1', 'DW.IC1']);
+  });
+
+  it('resets state on direct or indirect companyContextId switch while staying paused on same-company reconnect', async () => {
+    let shouldFail = true;
+    const loader = setupLoader({
+      keys: ['RAT.IC1'],
+      companyContextId: 'company-1',
+      fetchImpl: async key => {
+        if (shouldFail) {
+          throw new Error('fail');
+        }
+        loader.books.set(key, { ticker: key });
+      },
+    });
+
+    await flushAsync();
+    expect(loader.calls).toEqual(['RAT.IC1']);
+    expect(loader.failedOrderBookKeys.value.has('RAT.IC1')).toBe(true);
+
+    // Direct company switch clears failures and fetches once for the new company.
+    shouldFail = false;
+    loader.companyContextId.value = 'company-2';
+    await flushAsync();
+    expect(loader.calls).toEqual(['RAT.IC1', 'RAT.IC1']);
+    expect(loader.failedOrderBookKeys.value.size).toBe(0);
+    expect(loader.books.has('RAT.IC1')).toBe(true);
+
+    // Same-company reconnect wipe ('company-2' -> undefined with wipe -> 'company-2') stays paused.
+    loader.books.clear();
+    loader.companyContextId.value = undefined;
+    loader.storeResetVersion.value++;
+    await flushAsync();
+    loader.companyContextId.value = 'company-2';
+    await flushAsync();
+    expect(loader.calls).toEqual(['RAT.IC1', 'RAT.IC1']);
+
+    // Indirect switch to a different company ('company-2' -> undefined -> 'company-3') unpauses and fetches.
+    loader.companyContextId.value = undefined;
+    await flushAsync();
+    loader.companyContextId.value = 'company-3';
+    await flushAsync();
+    expect(loader.calls).toEqual(['RAT.IC1', 'RAT.IC1', 'RAT.IC1']);
+    expect(loader.books.has('RAT.IC1')).toBe(true);
   });
 
   it('uses default cxobStore.resetVersion and own-context check', async () => {

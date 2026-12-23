@@ -560,8 +560,9 @@ export function splitChainPlanAcrossShips(
       } else {
         for (const ticker of Object.keys(plan.purchaseBill)) {
           const broker = cxobStore.getByTicker(`${ticker}.${ship.exchangeCode}`);
-          if (broker !== undefined) {
-            supply[ticker] = Math.max(0, Math.floor(broker.supply));
+          const normalized = normalizeBrokerSupply(broker?.supply);
+          if (normalized !== undefined) {
+            supply[ticker] = normalized;
           }
         }
       }

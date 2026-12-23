@@ -59,6 +59,7 @@ export function useOrderBookLoader(options: OrderBookLoaderOptions) {
   let requestEpoch = 0;
   let pausedAfterWipe = false;
   let disposed = false;
+  let lastKnownCompanyContextId: string | undefined;
 
   const requiredKeySet = computed(() => new Set(options.keys()));
 
@@ -146,11 +147,16 @@ export function useOrderBookLoader(options: OrderBookLoaderOptions) {
               if (disposed) {
                 break;
               }
-              if (epoch === requestEpoch) {
+              if (epoch === requestEpoch && getIsOwnContext() && Boolean(getCompanyContextId())) {
                 setOrderBookFailed(key, getOrderBook(key) === undefined);
               }
             } catch {
-              if (!disposed && epoch === requestEpoch) {
+              if (
+                !disposed &&
+                epoch === requestEpoch &&
+                getIsOwnContext() &&
+                Boolean(getCompanyContextId())
+              ) {
                 setOrderBookFailed(key, true);
               }
             } finally {
@@ -215,14 +221,29 @@ export function useOrderBookLoader(options: OrderBookLoaderOptions) {
 
   watch(
     [
+      () => getStoreResetVersion(),
       () => options.active(),
       () => options.keys().join(','),
       () => options.resetKey(),
       () => getCompanyContextId(),
       () => getIsOwnContext(),
     ],
-    ([isActive, , nextResetKey, nextContextId], prevValues) => {
-      const [prevActive, , prevResetKey, prevContextId] = prevValues ?? [];
+    ([nextResetVersion, isActive, , nextResetKey, nextContextId, nextOwnContext], prevValues) => {
+      const [prevResetVersion, prevActive, , prevResetKey, prevContextId, prevOwnContext] =
+        prevValues ?? [];
+
+      if (nextContextId !== undefined && lastKnownCompanyContextId === undefined) {
+        lastKnownCompanyContextId = nextContextId;
+      }
+
+      if (prevResetVersion !== undefined && nextResetVersion !== prevResetVersion) {
+        if (nextContextId !== undefined) {
+          lastKnownCompanyContextId = nextContextId;
+        }
+        handleStoreWipe();
+        return;
+      }
+
       if (
         (prevActive === true && !isActive) ||
         (prevActive === false && isActive) ||
@@ -231,24 +252,31 @@ export function useOrderBookLoader(options: OrderBookLoaderOptions) {
         pausedAfterWipe = false;
         clearFailedOrderBooks();
       }
-      if (prevContextId && nextContextId && nextContextId !== prevContextId) {
+      if (prevOwnContext === true && !nextOwnContext) {
+        requestEpoch++;
+        inFlightEpochs.clear();
+      } else if (prevOwnContext === false && nextOwnContext) {
+        clearFailedOrderBooks();
+      }
+      if (prevContextId !== undefined && nextContextId === undefined) {
+        requestEpoch++;
+        inFlightEpochs.clear();
+      } else if (
+        nextContextId !== undefined &&
+        lastKnownCompanyContextId !== undefined &&
+        nextContextId !== lastKnownCompanyContextId
+      ) {
         requestEpoch++;
         pausedAfterWipe = false;
         inFlightEpochs.clear();
         clearFailedOrderBooks();
       }
+      if (nextContextId !== undefined) {
+        lastKnownCompanyContextId = nextContextId;
+      }
       syncOrderBookRequests();
     },
     { immediate: true },
-  );
-
-  watch(
-    () => getStoreResetVersion(),
-    (version, prevVersion) => {
-      if (prevVersion !== undefined && version !== prevVersion) {
-        handleStoreWipe();
-      }
-    },
   );
 
   onScopeDispose(() => {

@@ -399,6 +399,42 @@ describe('XIT/FLEET/use-chain-planning cxobStore reactivity', () => {
     expect(missingPlans[0].plan.purchaseBill.RAT).toBe(10);
   });
 
+  it('normalizes NaN broker.supply in the direct cxobStore branch of splitChainPlanAcrossShips', () => {
+    const producer = makeBase('P', { days: 10 });
+    const consumer = makeBase('C', { days: 10 });
+    state.products.P = ['RAT'];
+    state.burns.P = {
+      burn: { RAT: { input: 0, output: 1, workforce: 0, inventory: 0, daysLeft: Infinity } },
+    };
+    state.burns.C = {
+      burn: { RAT: { input: 1, output: 0, workforce: 0, inventory: 0, daysLeft: 0 } },
+    };
+    state.bills.P = {};
+    state.bills.C = { RAT: 10 };
+    const vessel = makeShip('S1', 'AI1', 100);
+    const plan = planChainRoute({
+      originNaturalId: 'CX',
+      capacity: { weight: 100, volume: 100, freeWeight: 100, freeVolume: 100 },
+      bases: [producer, consumer],
+      buyGap: true,
+    })!;
+
+    state.supply.set('RAT.AI1', Number.NaN);
+    const plans = splitChainPlanAcrossShips(
+      plan,
+      [vessel],
+      [producer, consumer],
+      undefined,
+      undefined,
+      {
+        buyGap: true,
+      },
+    );
+    expect(plans[0].plan.purchaseBill.RAT).toBe(10);
+    expect(Number.isNaN(plans[0].plan.purchaseBill.RAT)).toBe(false);
+    expect(plans[0].plan.warnings.some(w => w.includes('供给未知'))).toBe(true);
+  });
+
   it('does not retain reusable flight estimate signature when estimate returns ok:false', async () => {
     const producer = makeBase('P', { days: 10 });
     const consumer = makeBase('C', { days: 10 });

@@ -15,6 +15,8 @@ import { sleep } from '@src/utils/sleep';
 import { cxobStore } from '@src/infrastructure/prun-api/data/cxob';
 import { socketGetBrokerData } from '@src/infrastructure/prun-api/comex-socket';
 import { exchangesStore } from '@src/infrastructure/prun-api/data/exchanges';
+import { warehousesStore } from '@src/infrastructure/prun-api/data/warehouses';
+import { storagesStore } from '@src/infrastructure/prun-api/data/storage';
 import { fixed0, fixed2 } from '@src/utils/format';
 import { sortPreviewStepsByDeviation } from '@src/features/XIT/ACT/actions/cx-buy/utils';
 
@@ -60,6 +62,12 @@ export class ActionRunner {
     }
     // 创建副本以防止执行期间的修改。
     const copy = structuredClone(deepToRaw(pkg));
+    const forceRefresh = options?.forceRefresh === true;
+    // 用户显式触发预览/自动时，先刷新 CX Buy / CX Sell 目标盘口再生成步骤，
+    // 避免过期 cxobStore 导致 CX Buy 在 generateSteps 阶段误判缺货或截断购买量。
+    const refreshedTickers = forceRefresh
+      ? await this.preRefreshTargetPriceData(copy, config)
+      : new Set<string>();
     const { steps, fail } = await this.stepGenerator.generateSteps(copy, config);
     if (steps.length === 0) {
       return false;
@@ -67,8 +75,8 @@ export class ActionRunner {
     if (fail) {
       this.log.info('已为有效操作生成步骤：');
     }
-    // 静默预加载 CXPO 价格数据（仅用户显式点击预览/自动时刷新已有缓存，触发器保持仅补拉缺失项）
-    await this.preloadPriceData(steps, options?.forceRefresh === true);
+    // 静默预加载其余 CXPO 价格数据（跳过已在上方刷新过的 ticker；触发器保持仅补拉缺失项）
+    await this.preloadPriceData(steps, forceRefresh, refreshedTickers);
     // 计算总计并显示在最上方。
     const costByCurrency = new Map<string, number>();
     let missingPriceCount = 0;
@@ -219,18 +227,115 @@ export class ActionRunner {
     this.tileAllocator.closeTrackedWindows();
   }
 
-  private async preloadPriceData(steps: ActionStep[], forceRefresh: boolean) {
+  private async preRefreshTargetPriceData(
+    pkg: UserData.ActionPackageData,
+    config: ActionPackageConfig,
+  ) {
+    const tickers = new Set<string>();
+    const warByExchange = new Map<string, Record<string, number>>();
+    const silentLog = new Logger(() => {});
+
+    const getWarehouseStock = (exchange: string) => {
+      let stock = warByExchange.get(exchange);
+      if (stock !== undefined) {
+        return stock;
+      }
+      stock = {};
+      const naturalId = exchangesStore.getNaturalIdFromCode(exchange);
+      const warehouse = warehousesStore.getByEntityNaturalId(naturalId);
+      const inv = storagesStore.getById(warehouse?.storeId);
+      if (inv) {
+        for (const mat of inv.items) {
+          const quantity = mat.quantity;
+          if (quantity) {
+            stock[quantity.material.ticker] = quantity.amount;
+          }
+        }
+      }
+      warByExchange.set(exchange, stock);
+      return stock;
+    };
+
+    for (const action of pkg.actions) {
+      if (action.type === 'CX Sell') {
+        if (action.ticker && action.exchange && (action.amount ?? 0) > 0) {
+          tickers.add(`${action.ticker.toUpperCase()}.${action.exchange}`);
+        }
+        continue;
+      }
+      if (action.type !== 'CX Buy' || !action.exchange || !action.group) {
+        continue;
+      }
+      const group = pkg.groups.find(x => x.name === action.group);
+      const groupInfo = group ? act.getMaterialGroupInfo(group.type) : undefined;
+      if (!group || !groupInfo) {
+        continue;
+      }
+      let materials: Record<string, number> | undefined;
+      try {
+        materials = await groupInfo.generateMaterialBill({
+          data: group,
+          config: config.materialGroups[group.name!] ?? {},
+          globalOptions: config.globalOptions ?? {},
+          log: silentLog,
+          setStatus: status => this.options.onStatusChanged(status),
+        });
+      } catch {
+        continue;
+      }
+      if (!materials) {
+        continue;
+      }
+      const useCXInv = action.useCXInv ?? true;
+      const allowUnfilled = action.allowUnfilled ?? false;
+      const warehouse = useCXInv ? getWarehouseStock(action.exchange) : undefined;
+      for (const [ticker, rawAmount] of Object.entries(materials)) {
+        let amount = rawAmount;
+        if (warehouse) {
+          const stock = warehouse[ticker] ?? 0;
+          const reserved = action.cxInvReserve?.[ticker] ?? 0;
+          const used = Math.min(amount, Math.max(0, stock - reserved));
+          warehouse[ticker] = stock - used;
+          amount -= used;
+        }
+        if (amount <= 0) {
+          continue;
+        }
+        const priceLimit = action.priceLimits?.[ticker] ?? Infinity;
+        if (isNaN(priceLimit) || (allowUnfilled && !isFinite(priceLimit))) {
+          continue;
+        }
+        tickers.add(`${ticker.toUpperCase()}.${action.exchange}`);
+      }
+    }
+
+    await this.fetchBrokerDataBatch([...tickers]);
+    return tickers;
+  }
+
+  private async preloadPriceData(
+    steps: ActionStep[],
+    forceRefresh: boolean,
+    alreadyRefreshed: ReadonlySet<string>,
+  ) {
     const cxTickers = [
       ...new Set(
         steps
           .filter(s => s.type === 'CXPO_BUY' || s.type === 'CXPO_SELL')
           .map(s => {
             const data = s as ActionStep & { ticker: string; exchange: string };
-            return `${data.ticker}.${data.exchange}`;
+            return `${data.ticker.toUpperCase()}.${data.exchange}`;
           })
-          .filter(cxTicker => forceRefresh || !cxobStore.getByTicker(cxTicker)),
+          .filter(
+            cxTicker =>
+              !alreadyRefreshed.has(cxTicker) && (forceRefresh || !cxobStore.getByTicker(cxTicker)),
+          ),
       ),
     ];
+    await this.fetchBrokerDataBatch(cxTickers);
+  }
+
+  private async fetchBrokerDataBatch(cxTickers: readonly string[]) {
     if (cxTickers.length === 0) {
       return;
     }

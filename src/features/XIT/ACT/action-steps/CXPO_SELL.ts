@@ -192,8 +192,9 @@ export const CXPO_SELL = act.addActionStep<Data>({
       confirmedInfo = info;
 
       if (!info) {
-        // 订单簿数据尚未加载，等待响应式更新后重试。
-        setStatus(`等待 ${cxTicker} 订单簿数据加载...`);
+        // 订单簿暂无可用报价：显式缓存描述（keepReady=true），避免 waitAct 回退到过期 cxobStore
+        // 或在盘口临时清空时把 actReady 置 false 导致取消/跳过按钮锁死。
+        ctx.cacheDescription(formatSellDescription(data, undefined));
         return;
       }
 
@@ -220,6 +221,10 @@ export const CXPO_SELL = act.addActionStep<Data>({
     if (ctx.isCancelled()) {
       return;
     }
+    if (!confirmedInfo) {
+      fail(`${ticker} 确认前缺少有效卖价，已中止卖出`);
+      return;
+    }
 
     // 确认后重新拉取实时盘口，确保提交价格来自本次卖单边界的最新盘口而非过期缓存；
     // 若盘口劣化（卖价低于确认价或 FILL 可立即成交量下降），中止卖出而不静默降价提交。
@@ -241,10 +246,6 @@ export const CXPO_SELL = act.addActionStep<Data>({
     const info = getSellPriceInfo(cxTicker, amount, sellMode, data.rank, freshBroker);
     if (!info) {
       fail(`${ticker} 无法确定卖出价格`);
-      return;
-    }
-    if (!confirmedInfo) {
-      fail(`${ticker} 确认前缺少有效卖价，已中止卖出`);
       return;
     }
     if (info.price < confirmedInfo.price) {
