@@ -13,12 +13,12 @@ import {
   socketPlaceComexOrder,
 } from '@src/infrastructure/prun-api/comex-socket';
 
-const STORAGE_UPDATE_TIMEOUT_MS = 5000;
+export const STORAGE_UPDATE_TIMEOUT_MS = 5000;
 
-function waitForStorageUpdate(
+export function waitForStorageUpdate(
   condition: () => boolean,
-  isCancelled: () => boolean,
-  timeoutMs: number,
+  isCancelled: () => boolean = () => false,
+  timeoutMs = STORAGE_UPDATE_TIMEOUT_MS,
 ): Promise<boolean> {
   if (condition()) {
     return Promise.resolve(true);

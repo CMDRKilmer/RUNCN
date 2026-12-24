@@ -9,9 +9,14 @@ import { cxobStore } from '@src/infrastructure/prun-api/data/cxob';
 import { socketGetBrokerData } from '@src/infrastructure/prun-api/comex-socket';
 import { isFiniteOrder, getSellLimitPrice } from '@src/core/orders';
 import { companyStore } from '@src/infrastructure/prun-api/data/company';
-import { watchWhile } from '@src/utils/watch';
 import { sleep } from '@src/utils/sleep';
 import { AssertFn } from '@src/features/XIT/ACT/shared-types';
+import {
+  STORAGE_UPDATE_TIMEOUT_MS,
+  waitForStorageUpdate,
+} from '@src/features/XIT/ACT/action-steps/CXPO_BUY';
+
+const BROKER_FETCH_TIMEOUT_MS = 5000;
 
 interface Data {
   exchange: string;
@@ -155,11 +160,12 @@ export const CXPO_SELL = act.addActionStep<Data>({
     }
 
     // 确认前主动拉取实时盘口，避免直接复用 FLEET 等模块先前填充的旧缓存报价。
+    const storeResetVersionBeforeFetch = cxobStore.resetVersion.value;
     const storeBookBeforeFetch = cxobStore.getByTicker(cxTicker);
     let preCheckBroker: PrunApi.CXBroker;
     setStatus(`正在获取 ${cxTicker} 订单簿...`);
     try {
-      preCheckBroker = await socketGetBrokerData(cxTicker);
+      preCheckBroker = await socketGetBrokerData(cxTicker, BROKER_FETCH_TIMEOUT_MS);
     } catch (e: unknown) {
       if (ctx.isCancelled()) {
         return;
@@ -184,16 +190,20 @@ export const CXPO_SELL = act.addActionStep<Data>({
     assert(priceInput !== undefined, 'Missing price input');
 
     let confirmedInfo: SellPriceInfo | undefined;
+    let lastPartialWarningKey: string | undefined;
     const unwatch = watchEffect(() => {
       const currentStoreBook = cxobStore.getByTicker(cxTicker);
-      const orderBook =
-        currentStoreBook && currentStoreBook !== storeBookBeforeFetch
+      const storeWasReset = cxobStore.resetVersion.value !== storeResetVersionBeforeFetch;
+      const orderBook = storeWasReset
+        ? currentStoreBook
+        : currentStoreBook && currentStoreBook !== storeBookBeforeFetch
           ? currentStoreBook
           : preCheckBroker;
       const info = getSellPriceInfo(cxTicker, amount, sellMode, data.rank, orderBook);
       confirmedInfo = info;
 
       if (!info) {
+        lastPartialWarningKey = undefined;
         // 订单簿暂无可用报价：显式缓存描述（keepReady=true），避免 waitAct 回退到过期 cxobStore
         // 或在盘口临时清空时把 actReady 置 false 导致取消/跳过按钮锁死。
         ctx.cacheDescription(formatSellDescription(data, undefined));
@@ -201,10 +211,16 @@ export const CXPO_SELL = act.addActionStep<Data>({
       }
 
       if (sellMode === 'FILL' && info.fillable < amount) {
-        log.warning(
-          `${ticker} 买一量不足：${fixed0(info.fillable)} 将立即成交，` +
-            `剩余 ${fixed0(amount - info.fillable)} 将按 ${fixed02(info.price)} 挂单`,
-        );
+        const warningKey = `${info.price}:${info.fillable}`;
+        if (warningKey !== lastPartialWarningKey) {
+          lastPartialWarningKey = warningKey;
+          log.warning(
+            `${ticker} 买一量不足：${fixed0(info.fillable)} 将立即成交，` +
+              `剩余 ${fixed0(amount - info.fillable)} 将按 ${fixed02(info.price)} 挂单`,
+          );
+        }
+      } else {
+        lastPartialWarningKey = undefined;
       }
 
       changeInputValue(quantityInput, amount.toString());
@@ -233,7 +249,7 @@ export const CXPO_SELL = act.addActionStep<Data>({
     let freshBroker: PrunApi.CXBroker;
     setStatus(`正在刷新 ${cxTicker} 订单簿...`);
     try {
-      freshBroker = await socketGetBrokerData(cxTicker);
+      freshBroker = await socketGetBrokerData(cxTicker, BROKER_FETCH_TIMEOUT_MS);
     } catch (e: unknown) {
       if (ctx.isCancelled()) {
         return;
@@ -291,6 +307,12 @@ export const CXPO_SELL = act.addActionStep<Data>({
       if (ctx.isCancelled()) {
         return;
       }
+      if (quantityInput.value !== quantityText || priceInput.value !== priceText) {
+        fail(
+          `${ticker} 订单表单值被重置（数量 ${quantityInput.value}，价格 ${priceInput.value}），已中止卖出`,
+        );
+        return;
+      }
     }
 
     await clickElement(sellButton);
@@ -303,7 +325,17 @@ export const CXPO_SELL = act.addActionStep<Data>({
     if (sellMode === 'FILL' && info.fillable > 0) {
       const currentAmount = warehouseAmountOf(cxWarehouse.value, ticker);
       setStatus('等待存储更新...');
-      await watchWhile(() => warehouseAmountOf(cxWarehouse.value, ticker) === currentAmount);
+      const updated = await waitForStorageUpdate(
+        () => warehouseAmountOf(cxWarehouse.value, ticker) !== currentAmount,
+        () => ctx.isCancelled(),
+        STORAGE_UPDATE_TIMEOUT_MS,
+      );
+      if (ctx.isCancelled()) {
+        return;
+      }
+      if (!updated) {
+        log.warning(`${ticker} 卖单已提交，但仓库数量未在预期时间内变化（可能未立即成交）`);
+      }
     } else {
       setStatus('卖单已挂出');
     }

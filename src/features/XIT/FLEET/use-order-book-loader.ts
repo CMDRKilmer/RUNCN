@@ -41,7 +41,8 @@ function defaultIsOwnContext() {
  * （并发上限 6、单次超时 5s）——服务端通信玩家点击规则里批准的例外（PR #244 许可例外）。
  *
  * 不做后台定时重试，也不在断线重连清空 cxobStore 后自动重拉；
- * 请求失败或重连清空后，由用户显式点击「重试」按钮（或重新切入页签 / 切换计划）再拉取。
+ * 普通请求失败可在显式点击「重试」按钮（或重新切入页签 / 切换计划）后再拉取；
+ * 断线重连清空后的暂停（pausedAfterWipe）仅在显式点击「重试」按钮（或切换公司账号）时解除。
  */
 export function useOrderBookLoader(options: OrderBookLoaderOptions) {
   const getStoreResetVersion = options.storeResetVersion ?? (() => cxobStore.resetVersion.value);
@@ -147,16 +148,11 @@ export function useOrderBookLoader(options: OrderBookLoaderOptions) {
               if (disposed) {
                 break;
               }
-              if (epoch === requestEpoch && getIsOwnContext() && Boolean(getCompanyContextId())) {
+              if (epoch === requestEpoch && canFetchNow()) {
                 setOrderBookFailed(key, getOrderBook(key) === undefined);
               }
             } catch {
-              if (
-                !disposed &&
-                epoch === requestEpoch &&
-                getIsOwnContext() &&
-                Boolean(getCompanyContextId())
-              ) {
+              if (epoch === requestEpoch && canFetchNow()) {
                 setOrderBookFailed(key, true);
               }
             } finally {
@@ -249,7 +245,6 @@ export function useOrderBookLoader(options: OrderBookLoaderOptions) {
         (prevActive === false && isActive) ||
         (prevValues !== undefined && nextResetKey !== prevResetKey)
       ) {
-        pausedAfterWipe = false;
         clearFailedOrderBooks();
       }
       if (prevOwnContext === true && !nextOwnContext) {

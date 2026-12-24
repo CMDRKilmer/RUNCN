@@ -1700,14 +1700,15 @@ const planBillViews = computed(() => {
       missingCount: 0,
     };
     if (pendingCount > 0) {
+      const valueText = formattedCost ?? (cost === undefined ? '加载中…' : '--');
       let statusText: string | undefined;
       if (failedCount > 0) {
         statusText = `补全盘口中（剩 ${pendingCount} 项，失败 ${failedCount} 项）`;
-      } else if (formattedCost !== undefined) {
+      } else if (valueText !== '加载中…') {
         statusText = `补全盘口中（剩 ${pendingCount} 项）`;
       }
       map.set(shipId, {
-        valueText: formattedCost ?? '加载中…',
+        valueText,
         statusText,
         statusIsWarn: failedCount > 0,
         canRetry: false,
@@ -1715,12 +1716,14 @@ const planBillViews = computed(() => {
       continue;
     }
     if (failedCount > 0) {
+      const prefix = formattedCost === undefined ? '盘口' : '部分盘口';
+      const statusText =
+        missingCount > failedCount
+          ? `${prefix}未加载（${missingCount} 项，失败 ${failedCount} 项）`
+          : `${prefix}获取失败（${failedCount} 项）`;
       map.set(shipId, {
         valueText: formattedCost ?? '--',
-        statusText:
-          cost === undefined
-            ? `盘口获取失败（${failedCount} 项）`
-            : `部分盘口未加载（${missingCount} 项）`,
+        statusText,
         statusIsWarn: true,
         canRetry: canRetryNow,
       });
@@ -1730,7 +1733,7 @@ const planBillViews = computed(() => {
       map.set(shipId, {
         valueText: formattedCost ?? '--',
         statusText:
-          cost === undefined
+          formattedCost === undefined
             ? `盘口未加载（${missingCount} 项）`
             : `部分盘口未加载（${missingCount} 项）`,
         statusIsWarn: true,
@@ -2310,9 +2313,10 @@ function flightTotalText(shipId: string): string {
                 "
                 :class="
                   planBillViews.get(sp.ship.ship.id)?.statusIsWarn ? $style.opsWarn : $style.kpiSub
-                "
-                role="status">
-                <span>{{ planBillViews.get(sp.ship.ship.id)?.statusText }}</span>
+                ">
+                <span v-if="planBillViews.get(sp.ship.ship.id)?.statusText" role="status">{{
+                  planBillViews.get(sp.ship.ship.id)?.statusText
+                }}</span>
                 <button
                   v-if="planBillViews.get(sp.ship.ship.id)?.canRetry"
                   type="button"

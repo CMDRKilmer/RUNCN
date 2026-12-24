@@ -315,4 +315,53 @@ describe('TileAllocator.requestWindow cancellation isolation', () => {
     expect(cancelledWin.closeBtn.click).toHaveBeenCalledTimes(1);
     expect(cancelledWin.isConnected).toBe(false);
   });
+
+  it('registers pendingWindows via onWindowCreated before showBuffer resolves so cancel+reuse skips it', async () => {
+    const req1Gate = deferred<HTMLDivElement>();
+    const win1 = makeFakeWindow('early-pending-1');
+    const win2 = makeFakeWindow('early-pending-2');
+    tileByContainer.set(win1.body.__tileEl.parentElement, win1.tile);
+    tileByContainer.set(win2.body.__tileEl.parentElement, win2.tile);
+
+    vi.mocked(showBuffer)
+      .mockImplementationOnce((command, options) => {
+        options?.onWindowCreated?.(win1 as unknown as HTMLDivElement);
+        existingByCommand.set(command, [win1.tile]);
+        return req1Gate.promise;
+      })
+      .mockImplementationOnce(async (command, options) => {
+        options?.onWindowCreated?.(win2 as unknown as HTMLDivElement);
+        const list = existingByCommand.get(command) ?? [];
+        existingByCommand.set(command, [...list, win2.tile]);
+        return win2 as unknown as HTMLDivElement;
+      });
+
+    const allocator = createAllocator();
+    let req1Cancelled = false;
+    const req1Promise = allocator.requestWindow('CXPO RAT.IC1', true, () => req1Cancelled);
+
+    // Before req1's showBuffer resolves, win1 is already in tiles: cancel req1 and start req2.
+    req1Cancelled = true;
+    expect(allocator.isPendingWindowTile(win1.tile)).toBe(true);
+    const req2Tile = await allocator.requestWindow('CXPO RAT.IC1', true, () => false);
+    expect(req2Tile).toBe(win2.tile);
+    expect(showBuffer).toHaveBeenCalledTimes(2);
+
+    // Resolving req1 closes ONLY win1, leaving win2 untouched.
+    req1Gate.resolve(win1 as unknown as HTMLDivElement);
+    expect(await req1Promise).toBeUndefined();
+    expect(win1.closeBtn.click).toHaveBeenCalledTimes(1);
+    expect(win2.closeBtn.click).not.toHaveBeenCalled();
+    expect(allocator.isPendingWindowTile(win1.tile)).toBe(false);
+  });
+
+  it('passes force:true in manual requestTile fallback so showBuffer cannot reuse a pending window', async () => {
+    const manualWin = makeFakeWindow('manual-tile');
+    vi.mocked(showBuffer).mockResolvedValueOnce(manualWin as unknown as HTMLDivElement);
+
+    const allocator = createAllocator();
+    await allocator.requestTile('CXPO RAT.IC1');
+
+    expect(showBuffer).toHaveBeenCalledWith('CXPO RAT.IC1', { force: true, autoSubmit: true });
+  });
 });

@@ -86,7 +86,9 @@ export class StepMachine {
       this.waitingEntries.delete(waiting);
       this.activeSteps.delete(waiting);
       const info = act.getActionStepInfo(waiting.step.type);
-      this.log.skip(waiting.getDescription() ?? info.description(waiting.step));
+      this.log.skip(
+        waiting.getDescription() ?? waiting.waitStatus ?? info.description(waiting.step),
+      );
       waiting.cancel();
       // 拒绝挂起的 waitAct，确保步骤的 finally 清理（如 unwatch）被执行。
       waiting.rejectWait?.(new Error('ACT_SKIPPED'));
@@ -108,7 +110,7 @@ export class StepMachine {
     this.activeParallelRunning = 0;
     for (const entry of entries) {
       const info = act.getActionStepInfo(entry.step.type);
-      this.log.skip(entry.getDescription() ?? info.description(entry.step));
+      this.log.skip(entry.getDescription() ?? entry.waitStatus ?? info.description(entry.step));
       entry.cancel();
       // 拒绝挂起的 waitAct，确保步骤的 finally 清理（如 unwatch）被执行。
       entry.rejectWait?.(new Error('ACT_SKIPPED'));
@@ -372,7 +374,9 @@ export class StepMachine {
       if (isInactive()) {
         throw new Error(this.stopped ? 'ACT_CANCELLED' : 'ACT_SKIPPED');
       }
-      return;
+      if (this.options.isAutoAct()) {
+        return;
+      }
     }
     const hasEarlierWaiter = this.getFirstWaitingEntry() !== undefined;
     await new Promise<void>((resolve, reject) => {

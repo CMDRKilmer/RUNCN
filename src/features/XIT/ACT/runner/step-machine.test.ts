@@ -993,4 +993,49 @@ describe('StepMachine terminal guards', () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it('logs waitStatus on skip when cacheDescription was not called instead of calling live description', async () => {
+    executors.set('WAIT_ONLY', async ctx => {
+      await ctx.waitAct('打开 CXPO RAT.IC1');
+    });
+
+    const harness = createHarness();
+    const machine = harness.create([{ type: 'WAIT_ONLY' }], false);
+    machine.start();
+    await Promise.resolve();
+
+    machine.skip();
+    expect(harness.log.skip).toHaveBeenCalledWith('打开 CXPO RAT.IC1');
+  });
+
+  it('falls back into manual wait when autoAct is toggled off during auto-mode sleep(50)', async () => {
+    let autoAct = true;
+    const executed: string[] = [];
+    executors.set('AUTO_TO_MANUAL', async ctx => {
+      await ctx.waitAct('Confirm step');
+      executed.push('AUTO_TO_MANUAL');
+      await ctx.complete();
+    });
+
+    const harness = createHarness();
+    const machine = harness.create([{ type: 'AUTO_TO_MANUAL' }], () => autoAct);
+    machine.start();
+    await Promise.resolve();
+
+    // Flip autoAct OFF while inside the 50ms auto grace delay.
+    autoAct = false;
+    await new Promise(resolve => setTimeout(resolve, 70));
+
+    expect(executed).toEqual([]);
+    expect(harness.onActReady).toHaveBeenCalledTimes(1);
+    expect(harness.onStatusChanged).toHaveBeenLastCalledWith('Confirm step');
+    expect(machine.isRunning).toBe(true);
+
+    machine.act();
+    await vi.waitFor(() => {
+      expect(harness.onEnd).toHaveBeenCalledTimes(1);
+    });
+    expect(executed).toEqual(['AUTO_TO_MANUAL']);
+    expect(harness.onEnd).toHaveBeenCalledWith(true);
+  });
 });

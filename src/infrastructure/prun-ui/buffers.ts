@@ -47,6 +47,8 @@ interface ShowBufferOptions {
    * 跟玩家手敲同一条命令开出来的不一样。需要与手敲一致时显式传尺寸。
    */
   size?: [number, number];
+  /** 新建窗口刚插入 DOM、尚未执行命令提交前触发，供调用方提前登记窗口归属。 */
+  onWindowCreated?: (window: HTMLDivElement) => void;
 }
 
 export async function showBuffer(command: string, options?: ShowBufferOptions) {
@@ -104,6 +106,7 @@ export async function showBuffer(command: string, options?: ShowBufferOptions) {
       });
       create.click();
     });
+    options?.onWindowCreated?.(newWindow);
     await processWindow(newWindow, command, options);
     return newWindow;
   } finally {

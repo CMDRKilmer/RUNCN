@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mockState = vi.hoisted(() => ({
   cxobBooks: new Map<string, PrunApi.CXBroker>(),
+  cxobResetVersion: { value: 0 },
   cxStore: {
     fetched: false,
     prices: new Map<
@@ -50,6 +51,7 @@ vi.mock('@src/infrastructure/fio/cx', () => ({
 vi.mock('@src/infrastructure/prun-api/data/cxob', () => ({
   cxobStore: {
     getByTicker: (key: string) => mockState.cxobBooks.get(key),
+    resetVersion: mockState.cxobResetVersion,
   },
 }));
 
@@ -107,6 +109,8 @@ import {
   socketGetBrokerData,
   socketPlaceComexOrder,
 } from '@src/infrastructure/prun-api/comex-socket';
+import { showBuffer } from '@src/infrastructure/prun-ui/buffers';
+import { closeWindow, hideWindow } from '@src/features/XIT/ACT/runner/tile-allocator';
 import { Logger, LogTag } from '@src/features/XIT/ACT/runner/logger';
 import { ActionRunner } from './action-runner';
 
@@ -166,12 +170,16 @@ function makeConfig() {
 describe('ActionRunner.preview forceRefresh and pre-refresh behavior', () => {
   beforeEach(() => {
     mockState.cxobBooks.clear();
+    mockState.cxobResetVersion.value = 0;
     mockState.cxStore.fetched = false;
     mockState.cxStore.prices.clear();
     mockState.warehouseStock.clear();
     vi.mocked(socketGetBrokerData).mockReset();
     vi.mocked(socketPlaceComexOrder).mockReset();
     vi.mocked(socketPlaceComexOrder).mockResolvedValue(undefined);
+    vi.mocked(showBuffer).mockReset();
+    vi.mocked(closeWindow).mockReset();
+    vi.mocked(hideWindow).mockReset();
   });
 
   it('keeps forceRefresh:false (trigger runs) scoped to missing order books only', async () => {
@@ -654,5 +662,218 @@ describe('ActionRunner.preview forceRefresh and pre-refresh behavior', () => {
 
     runner.cancel();
     resolveOrder?.();
+  });
+
+  it('invalidates preview books when cxobStore.resetVersion changes during or after preview', async () => {
+    // Stale/empty cxobStore in foreign context: preview succeeds from socketGetBrokerData only when not invalidated.
+    const pkg = {
+      global: { name: 'ReconnectSnapshot' },
+      groups: [{ name: 'G1', type: 'Manual', materials: { RAT: 10, DW: 10 } }],
+      actions: [
+        {
+          name: 'Buy',
+          type: 'CX Buy',
+          group: 'G1',
+          exchange: 'IC1',
+          buyPartial: false,
+          allowUnfilled: false,
+          useCXInv: false,
+        },
+      ],
+    } as unknown as UserData.ActionPackageData;
+
+    // Case 1: reconnect happens mid-preview while DW.IC1 fails (missing DW skips shortage check in generateSteps).
+    mockState.cxobBooks.set('RAT.IC1', makeBroker('RAT.IC1', [{ price: 100, amount: 2 }]));
+    vi.mocked(socketGetBrokerData).mockImplementation(async cxTicker => {
+      if (cxTicker === 'RAT.IC1') {
+        return makeBroker('RAT.IC1', [{ price: 100, amount: 5 }]);
+      }
+      mockState.cxobResetVersion.value++;
+      throw new Error('游戏连接已重置，请重试');
+    });
+
+    const { runner, logs, onStart } = createRunner();
+    const ok = await runner.preview(
+      {
+        ...pkg,
+        actions: [{ ...pkg.actions[0], buyPartial: true }],
+      } as UserData.ActionPackageData,
+      makeConfig(),
+      { forceRefresh: true },
+    );
+    expect(ok).toBe(true);
+
+    // Post-reconnect cxobStore and socket now have full supply: stale pre-reconnect RAT (amount 5) must NOT be reused.
+    mockState.cxobBooks.set('RAT.IC1', makeBroker('RAT.IC1', [{ price: 120, amount: 500 }]));
+    mockState.cxobBooks.set('DW.IC1', makeBroker('DW.IC1', [{ price: 50, amount: 500 }]));
+    vi.mocked(socketGetBrokerData).mockImplementation(async cxTicker =>
+      cxTicker === 'RAT.IC1'
+        ? makeBroker('RAT.IC1', [{ price: 120, amount: 500 }])
+        : makeBroker('DW.IC1', [{ price: 50, amount: 500 }]),
+    );
+    vi.mocked(socketPlaceComexOrder).mockClear();
+    const started1 = await runner.execute(
+      {
+        ...pkg,
+        actions: [{ ...pkg.actions[0], buyPartial: true }],
+      } as UserData.ActionPackageData,
+      makeConfig(),
+      { reusePreviewBooks: true },
+    );
+    expect(started1).toBe(true);
+    await vi.waitFor(() => {
+      expect(socketPlaceComexOrder).toHaveBeenCalledTimes(2);
+    });
+    expect(socketPlaceComexOrder).toHaveBeenCalledWith(
+      expect.objectContaining({ materialId: 'mat-RAT', amount: 10, price: 120 }),
+    );
+    runner.cancel();
+
+    // Case 2: reconnect happens strictly between preview() returning and execute() starting.
+    mockState.cxobBooks.clear();
+    mockState.cxobBooks.set('RAT.IC1', makeBroker('RAT.IC1', []));
+    mockState.cxobBooks.set('DW.IC1', makeBroker('DW.IC1', [{ price: 50, amount: 500 }]));
+    vi.mocked(socketGetBrokerData).mockImplementation(async cxTicker =>
+      makeBroker(cxTicker, [{ price: 90, amount: 500 }]),
+    );
+    logs.length = 0;
+    onStart.mockClear();
+    expect(await runner.preview(pkg, makeConfig(), { forceRefresh: true })).toBe(true);
+    mockState.cxobResetVersion.value++;
+    const started2 = await runner.execute(pkg, makeConfig(), { reusePreviewBooks: true });
+    expect(started2).toBe(false);
+    expect(onStart).not.toHaveBeenCalled();
+    expect(logs.some(l => l.tag === 'ERROR' && l.message.includes('操作包执行失败'))).toBe(true);
+  });
+
+  it('guards concurrent preview() and execute() re-entrancy during preview and preOpenTiles', async () => {
+    let resolvePreviewFetch: ((broker: PrunApi.CXBroker) => void) | undefined;
+    vi.mocked(socketGetBrokerData).mockImplementationOnce(
+      () => new Promise<PrunApi.CXBroker>(resolve => (resolvePreviewFetch = resolve)),
+    );
+
+    const buyPkg = {
+      global: { name: 'GuardPreview' },
+      groups: [{ name: 'G1', type: 'Manual', materials: { RAT: 10 } }],
+      actions: [{ name: 'Buy', type: 'CX Buy', group: 'G1', exchange: 'IC1', useCXInv: false }],
+    } as unknown as UserData.ActionPackageData;
+
+    const { runner, logs, onStart } = createRunner();
+    const firstPreview = runner.preview(buyPkg, makeConfig(), { forceRefresh: true });
+    const concurrentPreview = await runner.preview(buyPkg, makeConfig(), { forceRefresh: false });
+    const concurrentExecute = await runner.execute(buyPkg, makeConfig());
+
+    expect(concurrentPreview).toBe(false);
+    expect(concurrentExecute).toBe(false);
+    expect(logs.filter(l => l.tag === 'ERROR' && l.message.includes('正在预览中'))).toHaveLength(2);
+
+    resolvePreviewFetch?.(makeBroker('RAT.IC1', [{ price: 100, amount: 500 }]));
+    expect(await firstPreview).toBe(true);
+
+    // Concurrent execute() during preOpenTiles must not start a second StepMachine.
+    let resolveShowBuffer: ((win: HTMLDivElement) => void) | undefined;
+    const win1 = { isConnected: true } as unknown as HTMLDivElement;
+    vi.mocked(showBuffer).mockImplementationOnce(
+      () => new Promise<HTMLDivElement>(resolve => (resolveShowBuffer = resolve)),
+    );
+    const sellPkg = {
+      global: { name: 'GuardPreOpen' },
+      groups: [],
+      actions: [
+        {
+          name: 'Sell',
+          type: 'CX Sell',
+          ticker: 'RAT',
+          exchange: 'IC1',
+          amount: 5,
+          sellMode: 'FILL',
+        },
+      ],
+    } as unknown as UserData.ActionPackageData;
+
+    logs.length = 0;
+    const firstExec = runner.execute(sellPkg, makeConfig());
+    await vi.waitFor(() => {
+      expect(showBuffer).toHaveBeenCalledTimes(1);
+    });
+    const secondExec = await runner.execute(sellPkg, makeConfig());
+    expect(secondExec).toBe(false);
+    expect(logs.some(l => l.tag === 'ERROR' && l.message.includes('操作包已在运行中'))).toBe(true);
+
+    runner.cancel();
+    resolveShowBuffer?.(win1);
+    expect(await firstExec).toBe(false);
+    expect(onStart).not.toHaveBeenCalled();
+    expect(closeWindow).toHaveBeenCalledWith(win1);
+  });
+
+  it('closes opened windows and returns false when preOpenTiles throws', async () => {
+    const win1 = { isConnected: true } as unknown as HTMLDivElement;
+    vi.mocked(showBuffer)
+      .mockResolvedValueOnce(win1)
+      .mockRejectedValueOnce(new Error('showBuffer timeout'));
+
+    const sellPkg = {
+      global: { name: 'PreOpenThrow' },
+      groups: [],
+      actions: [
+        {
+          name: 'Sell1',
+          type: 'CX Sell',
+          ticker: 'RAT',
+          exchange: 'IC1',
+          amount: 5,
+          sellMode: 'FILL',
+        },
+        {
+          name: 'Sell2',
+          type: 'CX Sell',
+          ticker: 'DW',
+          exchange: 'IC1',
+          amount: 5,
+          sellMode: 'FILL',
+        },
+      ],
+    } as unknown as UserData.ActionPackageData;
+
+    const { runner, logs, onStart } = createRunner();
+    const started = await runner.execute(sellPkg, makeConfig());
+
+    expect(started).toBe(false);
+    expect(onStart).not.toHaveBeenCalled();
+    expect(hideWindow).toHaveBeenCalledWith(win1);
+    expect(closeWindow).toHaveBeenCalledWith(win1);
+    expect(logs.some(l => l.tag === 'ERROR' && l.message.includes('预加载交易所窗口失败'))).toBe(
+      true,
+    );
+  });
+
+  it('clones pass-2 preview generation from the initial pkg snapshot when preload fetches missing books', async () => {
+    mockState.cxobBooks.set('DW.IC1', makeBroker('DW.IC1', [{ price: 50, amount: 500 }]));
+    const pkg = {
+      global: { name: 'SnapshotConsistency' },
+      groups: [
+        { name: 'G1', type: 'Manual', materials: { DW: 10 } },
+        { name: 'G2', type: 'Manual', materials: { RAT: 10 } },
+      ],
+      actions: [
+        { name: 'BuyDw', type: 'CX Buy', group: 'G1', exchange: 'IC1', useCXInv: false },
+        { name: 'BuyRat', type: 'CX Buy', group: 'G2', exchange: 'IC1', useCXInv: false },
+      ],
+    } as unknown as UserData.ActionPackageData;
+
+    vi.mocked(socketGetBrokerData).mockImplementationOnce(async cxTicker => {
+      // Mutate original pkg during preload async gap; pass 2 must still validate the initial snapshot.
+      pkg.groups[1].materials!.RAT = 1;
+      return makeBroker(cxTicker, [{ price: 100, amount: 5 }]);
+    });
+
+    const { runner, logs } = createRunner();
+    const ok = await runner.preview(pkg, makeConfig(), { forceRefresh: false });
+
+    expect(ok).toBe(false);
+    expect(
+      logs.some(l => l.tag === 'ERROR' && l.message.includes('没有足够的材料购买 10 RAT')),
+    ).toBe(true);
   });
 });

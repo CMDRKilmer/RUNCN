@@ -77,16 +77,27 @@ export class TileAllocator {
     if (existing !== undefined) {
       return existing;
     }
-    const window = await showBuffer(command, { force: true, autoSubmit: true });
-    if (window === undefined) {
-      return undefined;
-    }
-    if (isCancelled?.()) {
-      closeWindow(window);
-      return undefined;
-    }
-    this.pendingWindows.add(window);
+    let createdWindow: Element | undefined;
     try {
+      const window = await showBuffer(command, {
+        force: true,
+        autoSubmit: true,
+        onWindowCreated: win => {
+          createdWindow = win;
+          this.pendingWindows.add(win);
+        },
+      });
+      if (window === undefined) {
+        return undefined;
+      }
+      if (createdWindow === undefined) {
+        createdWindow = window;
+        this.pendingWindows.add(window);
+      }
+      if (isCancelled?.()) {
+        closeWindow(window);
+        return undefined;
+      }
       await sleep(0);
       if (isCancelled?.()) {
         closeWindow(window);
@@ -100,7 +111,9 @@ export class TileAllocator {
       const tileEl = body ? _$(body, C.Tile.tile) : undefined;
       return tiles.findByContainer(tileEl?.parentElement)[0];
     } finally {
-      this.pendingWindows.delete(window);
+      if (createdWindow !== undefined) {
+        this.pendingWindows.delete(createdWindow);
+      }
     }
   }
 
@@ -162,7 +175,7 @@ async function changeTileCommand(tile: HTMLElement, command: string) {
 }
 
 async function requestTile(command: string) {
-  const window = await showBuffer(command, { autoSubmit: true });
+  const window = await showBuffer(command, { force: true, autoSubmit: true });
   await sleep(0);
   const body = _$(window, C.Window.body);
   return body ? _$(body, C.Tile.tile) : undefined;

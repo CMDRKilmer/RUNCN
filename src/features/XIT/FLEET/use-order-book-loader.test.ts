@@ -574,4 +574,62 @@ describe('XIT/FLEET/use-order-book-loader', () => {
     await flushAsync();
     expect(socketGetBrokerData).toHaveBeenCalledTimes(2);
   });
+
+  it('does not record failedOrderBookKeys when an in-flight request settles after active becomes false', async () => {
+    const failedDeferred = createDeferred();
+    const emptyDeferred = createDeferred();
+    const loader = setupLoader({
+      keys: ['RAT.IC1', 'DW.IC1'],
+      fetchImpl: key => (key === 'RAT.IC1' ? failedDeferred.promise : emptyDeferred.promise),
+    });
+
+    await flushAsync();
+    expect(loader.calls).toEqual(['RAT.IC1', 'DW.IC1']);
+    expect(loader.activeOrderBookKeys.value.size).toBe(2);
+
+    loader.active.value = false;
+    await flushAsync();
+
+    failedDeferred.reject(new Error('late error after leaving tab'));
+    emptyDeferred.resolve();
+    await flushAsync();
+
+    expect(loader.failedOrderBookKeys.value.size).toBe(0);
+    expect(loader.activeOrderBookKeys.value.size).toBe(0);
+  });
+
+  it('keeps pausedAfterWipe across active toggles and resetKey changes until explicit retry', async () => {
+    const loader = setupLoader({
+      keys: ['RAT.IC1'],
+    });
+
+    await flushAsync();
+    expect(loader.calls).toEqual(['RAT.IC1']);
+    expect(loader.books.has('RAT.IC1')).toBe(true);
+
+    // Reconnect wipe pauses auto-fetch.
+    loader.books.clear();
+    loader.storeResetVersion.value++;
+    await flushAsync();
+    expect(loader.calls).toEqual(['RAT.IC1']);
+
+    // Leaving and re-entering the tab must not bypass pausedAfterWipe.
+    loader.active.value = false;
+    await flushAsync();
+    loader.active.value = true;
+    await flushAsync();
+    expect(loader.calls).toEqual(['RAT.IC1']);
+
+    // Switching group/ship (resetKey) must not bypass pausedAfterWipe either.
+    loader.resetKey.value = 'group-b\0ship-2';
+    await flushAsync();
+    expect(loader.calls).toEqual(['RAT.IC1']);
+
+    // Explicit retry clears pausedAfterWipe and refetches missing order books.
+    loader.retryOrderBooks(['RAT.IC1']);
+    await flushAsync();
+    expect(loader.calls).toEqual(['RAT.IC1', 'RAT.IC1']);
+    expect(loader.books.has('RAT.IC1')).toBe(true);
+    expect(loader.failedOrderBookKeys.value.size).toBe(0);
+  });
 });
