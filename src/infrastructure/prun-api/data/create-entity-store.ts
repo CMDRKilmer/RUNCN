@@ -15,6 +15,7 @@ export function createEntityStore<T>(options?: EntityStoreOptions<T>) {
   let entities = shallowReactive({} as Record<string, T>);
   const prefixStoreRef = shallowRef(new PrefixStore<T>());
   const fetched = ref(false);
+  const resetVersion = ref(0);
 
   function rebuildPrefixStore() {
     const prefixStore = prefixStoreRef.value;
@@ -31,6 +32,7 @@ export function createEntityStore<T>(options?: EntityStoreOptions<T>) {
         fetched.value = false;
         entities = shallowReactive({} as Record<string, T>);
         prefixStoreRef.value = new PrefixStore<T>();
+        resetVersion.value++;
       },
     });
   }
@@ -38,6 +40,7 @@ export function createEntityStore<T>(options?: EntityStoreOptions<T>) {
   return {
     state: {
       fetched,
+      resetVersion,
       entities: computed(() => {
         return fetched.value ? entities : undefined;
       }),

@@ -33,6 +33,8 @@ export class TileAllocator {
   // 自动模式静默打开的独立窗口，执行结束后统一关闭。
   // silent=false 的窗口（如 OPEN_SFC 航行控制面板）保持可见且不跟踪，留给玩家操作。
   private trackedWindows: Element[] = [];
+  // 正在 showBuffer → sleep(0) 期间尚未归属完成的窗口，防止同命令并发请求复用后被取消逻辑误关。
+  private readonly pendingWindows = new Set<Element>();
 
   constructor(options: TileAllocatorOptions) {
     const { tile, shouldSplitBuffer = true } = options;
@@ -65,20 +67,71 @@ export class TileAllocator {
   // showBuffer 无 force 时可能命中 companion 所在的窗口，命中则强制开独立窗口。
   // silent=true：隐藏窗口（静默执行），执行结束后由 closeTrackedWindows 统一关闭；
   // silent=false（如 OPEN_SFC）：保持可见，执行完留在屏幕供玩家操作，不跟踪不关闭。
-  async requestWindow(command: string, silent = true) {
-    const existing = tiles.find(command, true).find(x => !this.isCompanion(x));
+  async requestWindow(command: string, silent = true, isCancelled?: () => boolean) {
+    if (isCancelled?.()) {
+      return undefined;
+    }
+    const existing = tiles
+      .find(command, true)
+      .find(x => !this.isCompanion(x) && !this.isPendingWindowTile(x));
     if (existing !== undefined) {
       return existing;
     }
-    const window = await showBuffer(command, { force: true, autoSubmit: true });
-    await sleep(0);
-    if (silent) {
-      hideWindow(window);
-      this.trackedWindows.push(window);
+    let createdWindow: Element | undefined;
+    try {
+      const window = await showBuffer(command, {
+        force: true,
+        autoSubmit: true,
+        onWindowCreated: win => {
+          createdWindow = win;
+          this.pendingWindows.add(win);
+        },
+      });
+      if (window === undefined) {
+        return undefined;
+      }
+      if (createdWindow === undefined) {
+        createdWindow = window;
+        this.pendingWindows.add(window);
+      }
+      if (isCancelled?.()) {
+        closeWindow(window);
+        return undefined;
+      }
+      await sleep(0);
+      if (isCancelled?.()) {
+        closeWindow(window);
+        return undefined;
+      }
+      if (silent) {
+        hideWindow(window);
+        this.trackedWindows.push(window);
+      }
+      const body = _$(window, C.Window.body);
+      const tileEl = body ? _$(body, C.Tile.tile) : undefined;
+      return tiles.findByContainer(tileEl?.parentElement)[0];
+    } finally {
+      if (createdWindow !== undefined) {
+        this.pendingWindows.delete(createdWindow);
+      }
     }
-    const body = _$(window, C.Window.body);
-    const tileEl = body ? _$(body, C.Tile.tile) : undefined;
-    return tiles.findByContainer(tileEl?.parentElement)[0];
+  }
+
+  isPendingWindowTile(tile: PrunTile) {
+    for (const win of this.pendingWindows) {
+      if (typeof win.contains === 'function' && win.contains(tile.container)) {
+        return true;
+      }
+      const body = _$(win, C.Window.body);
+      if (body !== undefined && body === tile.container) {
+        return true;
+      }
+      const tileEl = body ? _$(body, C.Tile.tile) : undefined;
+      if (tileEl?.parentElement != null && tileEl.parentElement === tile.container) {
+        return true;
+      }
+    }
+    return false;
   }
 
   /** 关闭自动模式打开且尚未关闭的窗口。 */
@@ -122,7 +175,7 @@ async function changeTileCommand(tile: HTMLElement, command: string) {
 }
 
 async function requestTile(command: string) {
-  const window = await showBuffer(command, { autoSubmit: true });
+  const window = await showBuffer(command, { force: true, autoSubmit: true });
   await sleep(0);
   const body = _$(window, C.Window.body);
   return body ? _$(body, C.Tile.tile) : undefined;

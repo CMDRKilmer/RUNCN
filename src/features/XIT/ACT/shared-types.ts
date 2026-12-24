@@ -28,6 +28,8 @@ export interface MaterialGroupGenerateContext<
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export type AssertFn = (condition: any, message: string) => asserts condition;
 
+export type OrderBookLookup = (cxTicker: string) => PrunApi.CXBroker | undefined;
+
 export interface ActionStepGenerateContext<
   TConfig,
 > extends ActionRunnerContext<UserData.ActionData> {
@@ -41,6 +43,8 @@ export interface ActionStepGenerateContext<
   assert: AssertFn;
   getMaterialGroup: (name: string | undefined) => Promise<Record<string, number> | undefined>;
   emitStep: (step: ActionStep) => void;
+  /** 可选：读取本次预加载拉回的实时订单簿，避免外部 context 下回退到过期 cxobStore。 */
+  getOrderBook?: OrderBookLookup;
   state: {
     WAR: {
       [exchange: string]: {
@@ -54,7 +58,7 @@ export interface ActionStepExecuteContext<T> extends ActionRunnerContext<T> {
   setStatus: (status: string) => void;
   waitAct: (status?: string) => Promise<void>;
   waitActionFeedback: (tile: PrunTile) => Promise<void>;
-  cacheDescription: () => void;
+  cacheDescription: (text?: string) => void;
   complete: () => void;
   skip: () => void;
   fail: (message?: string) => void;

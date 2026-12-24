@@ -13,12 +13,12 @@ import {
   socketPlaceComexOrder,
 } from '@src/infrastructure/prun-api/comex-socket';
 
-const STORAGE_UPDATE_TIMEOUT_MS = 5000;
+export const STORAGE_UPDATE_TIMEOUT_MS = 5000;
 
-function waitForStorageUpdate(
+export function waitForStorageUpdate(
   condition: () => boolean,
-  isCancelled: () => boolean,
-  timeoutMs: number,
+  isCancelled: () => boolean = () => false,
+  timeoutMs = STORAGE_UPDATE_TIMEOUT_MS,
 ): Promise<boolean> {
   if (condition()) {
     return Promise.resolve(true);
@@ -196,10 +196,10 @@ function computeDeviation(current: number | null, average: number | null) {
 export const CXPO_BUY = act.addActionStep<Data>({
   type: 'CXPO_BUY',
   preProcessData: data => ({ ...data, ticker: data.ticker.toUpperCase() }),
-  description: data => {
+  description: (data, getOrderBook) => {
     const { ticker, exchange } = data;
     const cxTicker = `${ticker}.${exchange}`;
-    const filled = fillAmount(cxTicker, data.amount, data.priceLimit);
+    const filled = fillAmount(cxTicker, data.amount, data.priceLimit, getOrderBook?.(cxTicker));
     const amount = filled?.amount ?? data.amount;
     const priceLimit = filled?.priceLimit ?? data.priceLimit;
     const allowUnfilled = data.allowUnfilled ?? false;
@@ -255,9 +255,9 @@ export const CXPO_BUY = act.addActionStep<Data>({
     }
     return description;
   },
-  cost: data => {
+  cost: (data, getOrderBook) => {
     const cxTicker = `${data.ticker}.${data.exchange}`;
-    return fillAmount(cxTicker, data.amount, data.priceLimit)?.cost;
+    return fillAmount(cxTicker, data.amount, data.priceLimit, getOrderBook?.(cxTicker))?.cost;
   },
   weight: data => {
     const material = materialsStore.getByTicker(data.ticker);

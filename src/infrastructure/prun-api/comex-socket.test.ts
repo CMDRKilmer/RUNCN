@@ -1,15 +1,31 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { dispatchActionAck, dispatchForce } from '@src/infrastructure/prun-api/data/api-messages';
+import {
+  dispatch,
+  dispatchActionAck,
+  dispatchForce,
+} from '@src/infrastructure/prun-api/data/api-messages';
+import { cxobStore } from '@src/infrastructure/prun-api/data/cxob';
 
 const sendServerMessageMock = vi.fn();
+let capturedMiddleware: { onMessage: (message: unknown) => Promise<boolean> } | undefined;
 
 vi.mock('@src/infrastructure/prun-api/socket-io-middleware', () => ({
+  default: (middleware: { onMessage: (message: unknown) => Promise<boolean> }) => {
+    capturedMiddleware = middleware;
+  },
   sendServerMessage: (...args: unknown[]) => sendServerMessageMock(...args),
 }));
 
 vi.mock('@src/infrastructure/prun-api/data/user-data', () => ({
   companyContextId: { value: 'ctx-company-1' },
+  userContextIds: { value: new Set(['ctx-company-1']) },
 }));
+
+vi.mock('@src/infrastructure/prun-api/data/screens', () => ({
+  context: { value: undefined },
+}));
+
+import { listenPrunApi } from '@src/infrastructure/prun-api/prun-api-listener';
 
 import {
   ComexOrderUnconfirmedError,
@@ -125,6 +141,204 @@ describe('comex-socket', () => {
         '获取订单簿失败：UNEXPECTED_EVENT',
       );
     });
+
+    it('rejects on custom timeoutMs and ignores late broker responses in cxobStore', async () => {
+      vi.useFakeTimers();
+      try {
+        let timedOutActionId = '';
+        sendServerMessageMock.mockImplementation((msg: { payload: { actionId: string } }) => {
+          timedOutActionId = msg.payload.actionId;
+          return true;
+        });
+        const promise = socketGetBrokerData('SLOW.IC1', 5000);
+        const expectation = expect(promise).rejects.toThrow('获取 SLOW.IC1 订单簿超时');
+        await vi.advanceTimersByTimeAsync(4999);
+        expect(sendServerMessageMock).toHaveBeenCalledTimes(1);
+        await vi.advanceTimersByTimeAsync(1);
+        await expectation;
+
+        // Newer response arrives and writes fresh supply = 200.
+        dispatch({
+          type: 'COMEX_BROKER_DATA',
+          data: { id: 'b-slow', ticker: 'SLOW.IC1', supply: 200 },
+          actionId: 'fresh-action-id',
+        });
+        expect(cxobStore.getByTicker('SLOW.IC1')?.supply).toBe(200);
+
+        // Late response for the timed-out actionId must not overwrite the newer snapshot.
+        dispatchForce({
+          type: 'COMEX_BROKER_DATA',
+          data: { id: 'b-slow', ticker: 'SLOW.IC1', supply: 10 },
+          actionId: timedOutActionId,
+        });
+        dispatch({
+          type: 'COMEX_BROKER_DATA',
+          data: { id: 'b-slow', ticker: 'SLOW.IC1', supply: 10 },
+          actionId: timedOutActionId,
+        });
+        expect(cxobStore.getByTicker('SLOW.IC1')?.supply).toBe(200);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('rejects pending broker requests on CLIENT_CONNECTION_OPENED and blocks late stale writes', async () => {
+      vi.useFakeTimers();
+      try {
+        const oldActionIds: string[] = [];
+        sendServerMessageMock.mockImplementation((msg: { payload: { actionId: string } }) => {
+          oldActionIds.push(msg.payload.actionId);
+          return true;
+        });
+        const p1 = socketGetBrokerData('RECON1.IC1', 5000);
+        const p2 = socketGetBrokerData('RECON2.IC1', 5000);
+        dispatch({ type: 'CLIENT_CONNECTION_OPENED' });
+        expect(vi.getTimerCount()).toBe(0);
+        await expect(p1).rejects.toThrow('连接已重置');
+        await expect(p2).rejects.toThrow('连接已重置');
+        await vi.advanceTimersByTimeAsync(5000);
+
+        dispatch({
+          type: 'COMEX_BROKER_DATA',
+          data: { id: 'b-recon-1', ticker: 'RECON1.IC1', supply: 500 },
+          actionId: 'post-reconnect-action-1',
+        });
+        dispatch({
+          type: 'COMEX_BROKER_DATA',
+          data: { id: 'b-recon-2', ticker: 'RECON2.IC1', supply: 600 },
+          actionId: 'post-reconnect-action-2',
+        });
+        expect(cxobStore.getByTicker('RECON1.IC1')?.supply).toBe(500);
+        expect(cxobStore.getByTicker('RECON2.IC1')?.supply).toBe(600);
+
+        // Late packets from pre-reconnect actionIds must be ignored on both force and normal channels.
+        dispatchForce({
+          type: 'COMEX_BROKER_DATA',
+          data: { id: 'b-recon-1', ticker: 'RECON1.IC1', supply: 1 },
+          actionId: oldActionIds[0],
+        });
+        dispatch({
+          type: 'COMEX_BROKER_DATA',
+          data: { id: 'b-recon-1', ticker: 'RECON1.IC1', supply: 1 },
+          actionId: oldActionIds[0],
+        });
+        dispatchForce({
+          type: 'COMEX_BROKER_DATA',
+          data: { id: 'b-recon-2', ticker: 'RECON2.IC1', supply: 2 },
+          actionId: oldActionIds[1],
+        });
+        dispatch({
+          type: 'COMEX_BROKER_DATA',
+          data: { id: 'b-recon-2', ticker: 'RECON2.IC1', supply: 2 },
+          actionId: oldActionIds[1],
+        });
+        expect(cxobStore.getByTicker('RECON1.IC1')?.supply).toBe(500);
+        expect(cxobStore.getByTicker('RECON2.IC1')?.supply).toBe(600);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('forwards ACTION_COMPLETED.payload.actionId through prun-api-listener to block stale writes', async () => {
+      vi.useFakeTimers();
+      try {
+        listenPrunApi();
+        expect(capturedMiddleware).toBeDefined();
+        let timedOutActionId = '';
+        sendServerMessageMock.mockImplementation((msg: { payload: { actionId: string } }) => {
+          timedOutActionId = msg.payload.actionId;
+          return true;
+        });
+        const promise = socketGetBrokerData('LIST.IC1', 5000);
+        const expectation = expect(promise).rejects.toThrow('获取 LIST.IC1 订单簿超时');
+        await vi.advanceTimersByTimeAsync(5000);
+        await expectation;
+
+        await capturedMiddleware!.onMessage({
+          messageType: 'ACTION_COMPLETED',
+          payload: {
+            actionId: 'fresh-listener-action',
+            status: 0,
+            message: {
+              messageType: 'COMEX_BROKER_DATA',
+              payload: { id: 'b-list', ticker: 'LIST.IC1', supply: 321 },
+            },
+          },
+        });
+        expect(cxobStore.getByTicker('LIST.IC1')?.supply).toBe(321);
+
+        // Late ACTION_COMPLETED carrying the timed-out actionId must not overwrite cxobStore.
+        await capturedMiddleware!.onMessage({
+          messageType: 'ACTION_COMPLETED',
+          payload: {
+            actionId: timedOutActionId,
+            status: 0,
+            message: {
+              messageType: 'COMEX_BROKER_DATA',
+              payload: { id: 'b-list', ticker: 'LIST.IC1', supply: 5 },
+            },
+          },
+        });
+        expect(cxobStore.getByTicker('LIST.IC1')?.supply).toBe(321);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('does not mark actionId stale or leave a timer after normal resolution', async () => {
+      vi.useFakeTimers();
+      try {
+        let resolvedActionId = '';
+        sendServerMessageMock.mockImplementation((msg: { payload: { actionId: string } }) => {
+          resolvedActionId = msg.payload.actionId;
+          const broker = { id: 'b-ok', ticker: 'OK.IC1', supply: 111 };
+          queueMicrotask(() => {
+            dispatchForce({ type: 'COMEX_BROKER_DATA', data: broker, actionId: resolvedActionId });
+            dispatch({ type: 'COMEX_BROKER_DATA', data: broker, actionId: resolvedActionId });
+          });
+          return true;
+        });
+
+        const result = await socketGetBrokerData('OK.IC1', 5000);
+        expect(result.ticker).toBe('OK.IC1');
+        expect(vi.getTimerCount()).toBe(0);
+        await vi.advanceTimersByTimeAsync(5000);
+
+        // Same actionId arriving again is not rejected as stale.
+        dispatch({
+          type: 'COMEX_BROKER_DATA',
+          data: { id: 'b-ok', ticker: 'OK.IC1', supply: 222 },
+          actionId: resolvedActionId,
+        });
+        expect(cxobStore.getByTicker('OK.IC1')?.supply).toBe(222);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('clears timer and pending entry without marking stale when sendServerMessage throws', async () => {
+      vi.useFakeTimers();
+      try {
+        let thrownActionId = '';
+        sendServerMessageMock.mockImplementation((msg: { payload: { actionId: string } }) => {
+          thrownActionId = msg.payload.actionId;
+          throw new Error('send boom');
+        });
+
+        await expect(socketGetBrokerData('THROW.IC1', 5000)).rejects.toThrow('send boom');
+        expect(vi.getTimerCount()).toBe(0);
+        await vi.advanceTimersByTimeAsync(5000);
+
+        dispatch({
+          type: 'COMEX_BROKER_DATA',
+          data: { id: 'b-throw', ticker: 'THROW.IC1', supply: 77 },
+          actionId: thrownActionId,
+        });
+        expect(cxobStore.getByTicker('THROW.IC1')?.supply).toBe(77);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
   });
 
   describe('socketPlaceComexOrder', () => {
@@ -234,6 +448,29 @@ describe('comex-socket', () => {
         socketPlaceComexOrder({ ...base, price: 0.009, currencyDecimals: 2 }),
       ).rejects.toThrow('大于 0');
       expect(sendServerMessageMock).not.toHaveBeenCalled();
+    });
+
+    it('clears timer and pending entry when sendServerMessage throws synchronously', async () => {
+      vi.useFakeTimers();
+      try {
+        sendServerMessageMock.mockImplementation(() => {
+          throw new Error('order send boom');
+        });
+        await expect(
+          socketPlaceComexOrder({
+            comExId: 'ex-id-1',
+            materialId: 'mat-id-1',
+            type: 'BUYING',
+            amount: 10,
+            price: 100,
+            currency: 'ICA',
+            storeId: 'store-id-1',
+          }),
+        ).rejects.toThrow('order send boom');
+        expect(vi.getTimerCount()).toBe(0);
+      } finally {
+        vi.useRealTimers();
+      }
     });
   });
 });

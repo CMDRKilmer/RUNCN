@@ -1,4 +1,8 @@
-import { ActionPackageConfig, ActionStep } from '@src/features/XIT/ACT/shared-types';
+import {
+  ActionPackageConfig,
+  ActionStep,
+  OrderBookLookup,
+} from '@src/features/XIT/ACT/shared-types';
 import { Logger } from '@src/features/XIT/ACT/runner/logger';
 import { warehousesStore } from '@src/infrastructure/prun-api/data/warehouses';
 import { exchangesStore } from '@src/infrastructure/prun-api/data/exchanges';
@@ -19,7 +23,11 @@ export class StepGenerator {
     return this.options.log;
   }
 
-  async generateSteps(pkg: UserData.ActionPackageData, config: ActionPackageConfig) {
+  async generateSteps(
+    pkg: UserData.ActionPackageData,
+    config: ActionPackageConfig,
+    getOrderBook?: OrderBookLookup,
+  ) {
     const state = generateState();
     const steps = [] as ActionStep[];
     let fail = false;
@@ -54,6 +62,7 @@ export class StepGenerator {
           },
           emitStep: step => steps.push(step),
           getMaterialGroup: async name => await this.getMaterialGroup(pkg, config, name),
+          getOrderBook,
           state,
         });
       } catch (e) {

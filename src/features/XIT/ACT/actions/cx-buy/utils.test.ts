@@ -221,4 +221,33 @@ describe('XIT/ACT cx-buy deviation sorting', () => {
       cost: 600,
     });
   });
+
+  it('uses getOrderBook lookup in sortPreviewStepsByDeviation before falling back to cxobStore', () => {
+    mockCxob.set('RAT.NC1', {
+      sellingOrders: [{ amount: 100, limit: { amount: 105, currency: 'NCC' } }],
+    } as PrunApi.CXBroker);
+    mockCxob.set('DW.NC1', {
+      sellingOrders: [{ amount: 100, limit: { amount: 130, currency: 'NCC' } }],
+    } as PrunApi.CXBroker);
+
+    const freshBooks = new Map<string, PrunApi.CXBroker>([
+      [
+        'RAT.NC1',
+        {
+          sellingOrders: [{ amount: 100, limit: { amount: 180, currency: 'NCC' } }],
+        } as PrunApi.CXBroker,
+      ],
+    ]);
+
+    const steps: TestBuyStep[] = [
+      { type: 'CXPO_BUY', exchange: 'NC1', ticker: 'DW', amount: 10, priceLimit: Infinity },
+      { type: 'CXPO_BUY', exchange: 'NC1', ticker: 'RAT', amount: 10, priceLimit: Infinity },
+    ];
+
+    // Without lookup: DW (+30%) > RAT (+5%). With lookup: fresh RAT (+80%) > fallback DW (+30%).
+    expect(sortPreviewStepsByDeviation(steps).map(s => s.ticker)).toEqual(['DW', 'RAT']);
+    expect(
+      sortPreviewStepsByDeviation(steps, cxTicker => freshBooks.get(cxTicker)).map(s => s.ticker),
+    ).toEqual(['RAT', 'DW']);
+  });
 });

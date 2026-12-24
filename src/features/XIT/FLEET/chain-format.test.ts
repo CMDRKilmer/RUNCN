@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { OrderBookSnapshot } from '@src/features/advanced/mcp-bridge/fleet-pricing';
-import { estimateMarketBillCost } from './chain-format';
+import { estimateMarketBillCost, purchaseBillOrderBookKeys } from './chain-format';
 
 describe('XIT/FLEET/chain-format estimateMarketBillCost', () => {
   it('prices multi-tier and MM infinite sell orders across materials', () => {
@@ -131,5 +131,59 @@ describe('XIT/FLEET/chain-format estimateMarketBillCost', () => {
       cost: 0,
       marketLimits: {},
     });
+  });
+
+  it('aggregates mixed-case and whitespace duplicate tickers before walking sell tiers', () => {
+    const queried: string[] = [];
+    const books: Record<string, OrderBookSnapshot> = {
+      'RAT.IC1': {
+        sellingOrders: [
+          { amount: 10, limit: { amount: 100 } },
+          { amount: 3, limit: { amount: 150 } },
+        ],
+      },
+    };
+
+    const result = estimateMarketBillCost({ ' rat ': 10, RAT: 5 }, ' ic1 ', (ticker, exchange) => {
+      queried.push(`${ticker}.${exchange}`);
+      return books[`${ticker}.${exchange}`];
+    });
+
+    // Aggregated RAT = 15: 10*100 + 3*150 = 1450 (short 2).
+    // Without aggregation, RAT=10 and RAT=5 would both take the 100 tier (1500, short 0).
+    expect(queried).toEqual(['RAT.IC1']);
+    expect(result).toEqual({
+      cost: 1450,
+      marketLimits: { RAT: 2 },
+    });
+  });
+
+  it('returns 0 cost without querying when only blank tickers have positive amounts', () => {
+    let called = false;
+    const result = estimateMarketBillCost({ '   ': 3, '\t': 2 }, 'IC1', () => {
+      called = true;
+      return { sellingOrders: [] };
+    });
+
+    expect(called).toBe(false);
+    expect(result).toEqual({
+      cost: 0,
+      marketLimits: {},
+    });
+  });
+});
+
+describe('XIT/FLEET/chain-format purchaseBillOrderBookKeys', () => {
+  it('normalizes, filters non-positive amounts, and deduplicates ticker.exchange keys', () => {
+    const keys = purchaseBillOrderBookKeys(
+      { ' rat ': 10, RAT: 5, DW: 0, FE: -2, '   ': 3, SFK: Number.NaN, kom: 1 },
+      ' ic1 ',
+    );
+
+    expect(keys).toEqual(['RAT.IC1', 'KOM.IC1']);
+  });
+
+  it('returns empty list when exchangeCode is blank', () => {
+    expect(purchaseBillOrderBookKeys({ RAT: 10 }, '   ')).toEqual([]);
   });
 });

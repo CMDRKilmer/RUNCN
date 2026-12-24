@@ -42,9 +42,11 @@ const config = ref({
 const log = ref([] as { tag: LogTag; message: string }[]);
 const logScrolling = ref(true);
 const isPreviewing = ref(false);
+const isPreparing = ref(false);
 const isRunning = ref(false);
 const status = ref(undefined as string | undefined);
 const actReady = ref(false);
+let runToken = 0;
 
 watch(config, clearLog, { deep: true });
 
@@ -162,12 +164,21 @@ function onConfigureClick() {
 }
 
 async function onPreviewClick() {
+  if (isRunning.value || isPreviewing.value || isPreparing.value) {
+    return;
+  }
+  const currentToken = ++runToken;
   logScrolling.value = false;
   clearLog();
   isPreviewing.value = true;
-  await runner.preview(pkg, config.value);
-  isPreviewing.value = false;
-  status.value = undefined;
+  try {
+    await runner.preview(pkg, config.value, { forceRefresh: true });
+  } finally {
+    if (currentToken === runToken) {
+      isPreviewing.value = false;
+      status.value = undefined;
+    }
+  }
 }
 
 // 每次开始执行都先清空上一次遗留的目标：生成步骤失败时 runner.execute 直接返回、
@@ -179,15 +190,38 @@ function beginExecution(claim: boolean) {
   }
 }
 
-function onExecuteClick() {
+async function onExecuteClick() {
+  if (isRunning.value || isPreviewing.value || isPreparing.value) {
+    return;
+  }
+  const currentToken = ++runToken;
   logScrolling.value = true;
   clearLog();
   actReady.value = false;
   beginExecution(true);
-  runner.execute(pkg, config.value);
+  isPreparing.value = true;
+  let started = false;
+  try {
+    started = await runner.execute(pkg, config.value);
+  } catch (e) {
+    runner.log.runtimeError(e);
+  } finally {
+    if (currentToken === runToken) {
+      isPreparing.value = false;
+    }
+  }
+  if (!started && currentToken === runToken) {
+    autoAct.value = false;
+    status.value = undefined;
+    returnCommand = undefined;
+  }
 }
 
 function onCancelClick() {
+  if (isPreparing.value) {
+    runToken++;
+    isPreparing.value = false;
+  }
   actReady.value = false;
   autoAct.value = false;
   runner.cancel();
@@ -198,10 +232,10 @@ function onActClick() {
   runner.act();
 }
 
-// 运行中切换自动模式：开启后从当前步骤起自动继续；若正停在手动等待处立即继续
+// 运行中切换自动模式：开启后从当前步骤起自动继续；若正停在手动等待处立即唤醒全部等待步骤
 function onToggleAutoMidRun() {
   autoAct.value = !autoAct.value;
-  if (autoAct.value && actReady.value) {
+  if (autoAct.value && isRunning.value) {
     onActClick();
   }
 }
@@ -213,16 +247,28 @@ function onAutoClick() {
 }
 
 async function runAuto(claim: boolean) {
-  if (isRunning.value) {
+  if (isRunning.value || isPreviewing.value || isPreparing.value) {
     return;
   }
+  const currentToken = ++runToken;
   autoAct.value = true;
   logScrolling.value = false;
   clearLog();
   returnCommand = undefined;
   isPreviewing.value = true;
-  const ok = await runner.preview(pkg, config.value);
-  isPreviewing.value = false;
+  let ok = false;
+  try {
+    ok = await runner.preview(pkg, config.value, { forceRefresh: claim });
+  } catch (e) {
+    runner.log.runtimeError(e);
+  } finally {
+    if (currentToken === runToken) {
+      isPreviewing.value = false;
+    }
+  }
+  if (currentToken !== runToken) {
+    return;
+  }
   if (!ok) {
     autoAct.value = false;
     status.value = undefined;
@@ -233,7 +279,24 @@ async function runAuto(claim: boolean) {
   logScrolling.value = true;
   actReady.value = false;
   beginExecution(claim);
-  runner.execute(pkg, config.value);
+  isPreparing.value = true;
+  let started = false;
+  try {
+    started = await runner.execute(pkg, config.value, { reusePreviewBooks: true });
+  } catch (e) {
+    runner.log.runtimeError(e);
+  } finally {
+    if (currentToken === runToken) {
+      isPreparing.value = false;
+    }
+  }
+  if (!started && currentToken === runToken) {
+    autoAct.value = false;
+    status.value = undefined;
+    returnCommand = undefined;
+    // 执行前步骤生成失败不会走到 onEnd：同样重置自动状态并置位完成信号。
+    getPackageFinished(pkg.global.name).value = true;
+  }
 }
 
 function onSkipClick() {
@@ -272,9 +335,15 @@ function clearLog() {
           应用
         </PrunButton>
       </template>
-      <template v-else-if="isPreviewing">
+      <template v-else-if="isPreviewing || isPreparing">
         <div :class="$style.actionGroup">
-          <PrunButton v-if="needsConfigure" primary @click="onConfigureClick">配置</PrunButton>
+          <PrunButton
+            v-if="needsConfigure"
+            primary
+            :disabled="isPreparing"
+            @click="onConfigureClick">
+            配置
+          </PrunButton>
           <PrunButton disabled>预览</PrunButton>
           <PrunButton disabled>执行</PrunButton>
         </div>

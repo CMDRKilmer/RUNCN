@@ -728,7 +728,7 @@ export function collectChainPlanningSnapshot(
       (input.exchangeCode === undefined
         ? undefined
         : cxobStore.getByTicker(`${ticker}.${input.exchangeCode}`)?.supply);
-    if (supply !== undefined) {
+    if (typeof supply === 'number' && !Number.isNaN(supply)) {
       purchaseStock[ticker] = supply;
     }
   }
