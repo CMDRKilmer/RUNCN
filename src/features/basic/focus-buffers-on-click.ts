@@ -1,5 +1,6 @@
 import { UI_WINDOWS_REQUEST_FOCUS } from '@src/infrastructure/prun-api/client-messages';
 import { dispatchClientPrunMessage } from '@src/infrastructure/prun-api/prun-api-listener';
+import { getLiveTileId, isValidTileId } from '@src/infrastructure/prun-ui/attributes';
 
 async function onTileReady(tile: PrunTile) {
   if (tile.docked) {
@@ -13,7 +14,11 @@ async function onTileReady(tile: PrunTile) {
 
   const tileWindow = tile.frame.closest(`.${C.Window.window}`) as HTMLElement;
   tileWindow?.addEventListener('mousedown', () => {
-    const command = UI_WINDOWS_REQUEST_FOCUS(tile.id);
+    const id = getLiveTileId(tile.frame);
+    if (!isValidTileId(id)) {
+      return;
+    }
+    const command = UI_WINDOWS_REQUEST_FOCUS(id);
     dispatchClientPrunMessage(command);
   });
 }

@@ -3,7 +3,7 @@ import { castArray } from '@src/utils/cast-array';
 import onetime from 'onetime';
 import { onNodeTreeMutation } from '@src/utils/on-node-tree-mutation';
 import removeArrayElement from '@src/utils/remove-array-element';
-import { getPrunId } from '@src/infrastructure/prun-ui/attributes';
+import { getPrunId, isValidTileId } from '@src/infrastructure/prun-ui/attributes';
 import onNodeDisconnected from '@src/utils/on-node-disconnected';
 import { matchBufferSize } from '@src/infrastructure/prun-ui/buffer-sizes';
 import { setBufferSize } from '@src/infrastructure/prun-ui/buffers';
@@ -87,7 +87,7 @@ function activateFrame(frame: HTMLDivElement, anchor: HTMLDivElement) {
   const tileElement = frame.parentElement!;
   const container = tileElement.parentElement!;
   const docked = !container.classList.contains(C.Window.body);
-  const id = getPrunId(tileElement)!;
+  const id = getPrunId(tileElement) ?? '';
   const commandElement = _$(frame, C.TileFrame.cmd);
   const fullCommand = commandElement!.textContent!.trim();
   const indexOfSpace = fullCommand.indexOf(' ');
@@ -107,7 +107,7 @@ function activateFrame(frame: HTMLDivElement, anchor: HTMLDivElement) {
   if (!docked && !pastWindows.has(container)) {
     pastWindows.add(container);
     const size = matchBufferSize(fullCommand);
-    if (size) {
+    if (size && isValidTileId(id)) {
       setBufferSize(id, size[0], size[1]);
     }
   }

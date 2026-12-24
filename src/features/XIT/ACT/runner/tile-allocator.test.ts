@@ -1,7 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('@src/infrastructure/prun-ui/attributes', () => ({
+  getLiveTileId: vi.fn(() => null),
   getPrunId: vi.fn(),
+  isValidTileId: (id: string | null | undefined): id is string =>
+    typeof id === 'string' && /^\d+$/.test(id),
 }));
 
 vi.mock('@src/infrastructure/prun-api/client-messages', () => ({
