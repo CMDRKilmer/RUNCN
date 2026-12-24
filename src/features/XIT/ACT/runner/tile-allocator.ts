@@ -1,4 +1,4 @@
-import { getPrunId, isValidTileId } from '@src/infrastructure/prun-ui/attributes';
+import { getLiveTileId, getPrunId, isValidTileId } from '@src/infrastructure/prun-ui/attributes';
 import { UI_TILES_CHANGE_COMMAND } from '@src/infrastructure/prun-api/client-messages';
 import { dispatchClientPrunMessage } from '@src/infrastructure/prun-api/prun-api-listener';
 import { changeInputValue, clickElement } from '@src/utils/dom';
@@ -189,8 +189,9 @@ async function requestTile(command: string) {
 function splitBuffer(tile: PrunTile) {
   const width = parseInt(tile.container.style.width.replace('px', ''), 10);
   const height = parseInt(tile.container.style.height.replace('px', ''), 10);
-  if (isValidTileId(tile.id) && Number.isFinite(width) && Number.isFinite(height)) {
-    setBufferSize(tile.id, width + 450, height);
+  const id = getLiveTileId(tile.frame);
+  if (isValidTileId(id) && Number.isFinite(width) && Number.isFinite(height)) {
+    setBufferSize(id, width + 450, height);
   }
   const changeButton = _$$(tile.frame, C.TileControls.control).find(x => x.textContent === '|');
   void clickElement(changeButton);

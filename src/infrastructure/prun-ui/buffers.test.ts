@@ -38,7 +38,7 @@ vi.mock('@src/infrastructure/prun-api/prun-api-listener', () => ({
   dispatchClientPrunMessage: mockDispatchClientPrunMessage,
 }));
 
-import { isValidTileId } from './attributes';
+import { getLiveTileId, isValidTileId } from './attributes';
 import { setBufferSize, showBuffer } from './buffers';
 
 describe('isValidTileId', () => {
@@ -118,6 +118,7 @@ describe('showBuffer existing window reuse guard', () => {
     });
     vi.stubGlobal('C', {
       Window: { window: 'window', header: 'window-header' },
+      Tile: { tile: 'tile' },
     });
   });
 
@@ -125,11 +126,16 @@ describe('showBuffer existing window reuse guard', () => {
     vi.unstubAllGlobals();
   });
 
-  it('falls back to clicking window header and skips resize when existing tile id is invalid', async () => {
+  it('falls back to clicking window header and skips resize when live tile id is invalid', async () => {
     const header = { id: 'header' };
     const win = { id: 'win' };
+    const tileEl = { getAttribute: () => null };
     const container = { contains: () => true };
-    const frame = { closest: () => win };
+    const frame = {
+      closest: (selector: string) =>
+        selector === '.window' ? win : selector === '.tile' ? tileEl : null,
+      getAttribute: () => null,
+    };
     vi.stubGlobal('_$', (el: unknown, cls: string) =>
       el === win && cls === 'window-header' ? header : undefined,
     );
@@ -142,5 +148,34 @@ describe('showBuffer existing window reuse guard', () => {
     expect(result).toBe(win);
     expect(mockDispatchClientPrunMessage).not.toHaveBeenCalled();
     expect(mockClickElement).toHaveBeenCalledWith(header);
+  });
+
+  it('reads live data-prun-id when cached tile.id snapshot is empty', async () => {
+    const win = { id: 'win' };
+    const tileEl = { getAttribute: (name: string) => (name === 'data-prun-id' ? '12' : null) };
+    const container = { contains: () => true };
+    const frame = {
+      closest: (selector: string) =>
+        selector === '.window' ? win : selector === '.tile' ? tileEl : null,
+      getAttribute: () => null,
+    };
+    vi.stubGlobal('tiles', {
+      find: () => [{ id: '', docked: false, container, frame }],
+    });
+
+    expect(getLiveTileId(frame as unknown as HTMLElement)).toBe('12');
+
+    const result = await showBuffer('CXPO RAT.IC1', { size: [550, 420] });
+
+    expect(result).toBe(win);
+    expect(mockClickElement).not.toHaveBeenCalled();
+    expect(mockDispatchClientPrunMessage).toHaveBeenNthCalledWith(1, {
+      messageType: 'UI_WINDOWS_REQUEST_FOCUS',
+      payload: { id: '12' },
+    });
+    expect(mockDispatchClientPrunMessage).toHaveBeenNthCalledWith(2, {
+      messageType: 'UI_WINDOWS_UPDATE_SIZE',
+      payload: { id: '12', size: { width: 550, height: 420 } },
+    });
   });
 });

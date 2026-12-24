@@ -2,7 +2,7 @@ import { changeInputValue, clickElement } from '@src/utils/dom';
 import { sleep } from '@src/utils/sleep';
 import css from '@src/utils/css-utils.module.css';
 import onNodeDisconnected from '@src/utils/on-node-disconnected';
-import { getPrunId, isValidTileId } from '@src/infrastructure/prun-ui/attributes';
+import { getLiveTileId, getPrunId, isValidTileId } from '@src/infrastructure/prun-ui/attributes';
 import { watchUntil } from '@src/utils/watch';
 import { isEmpty } from 'ts-extras';
 import { dispatchClientPrunMessage } from '@src/infrastructure/prun-api/prun-api-listener';
@@ -60,15 +60,16 @@ export async function showBuffer(command: string, options?: ShowBufferOptions) {
     const existing = tiles.find(command).find(x => !x.docked && x.container.contains(x.frame));
     const window = existing?.frame.closest<HTMLDivElement>(`.${C.Window.window}`);
     if (existing && window) {
-      const focusDispatched = isValidTileId(existing.id)
-        ? dispatchClientPrunMessage(UI_WINDOWS_REQUEST_FOCUS(existing.id))
+      const existingId = getLiveTileId(existing.frame);
+      const focusDispatched = isValidTileId(existingId)
+        ? dispatchClientPrunMessage(UI_WINDOWS_REQUEST_FOCUS(existingId))
         : false;
       if (!focusDispatched) {
         const header = _$(window, C.Window.header);
         void clickElement(header);
       }
-      if (options?.size && isValidTileId(existing.id)) {
-        setBufferSize(existing.id, options.size[0], options.size[1]);
+      if (options?.size && isValidTileId(existingId)) {
+        setBufferSize(existingId, options.size[0], options.size[1]);
       }
       return window;
     }

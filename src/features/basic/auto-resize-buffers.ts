@@ -1,4 +1,4 @@
-import { isValidTileId } from '@src/infrastructure/prun-ui/attributes';
+import { getLiveTileId, isValidTileId } from '@src/infrastructure/prun-ui/attributes';
 import { matchBufferSize } from '@src/infrastructure/prun-ui/buffer-sizes';
 import { setBufferSize } from '@src/infrastructure/prun-ui/buffers';
 
@@ -22,14 +22,15 @@ async function onTileReady(tile: PrunTile) {
   }
 
   const body = await $(buffer, C.Window.body);
-  if (!isValidTileId(tile.id)) {
+  const id = getLiveTileId(tile.frame);
+  if (!isValidTileId(id)) {
     return;
   }
   const width = parseInt(body.style.width.replace('px', ''), 10);
   const height = parseInt(body.style.height.replace('px', ''), 10);
   const nextWidth = Number.isFinite(width) ? Math.max(size[0], width) : size[0];
   const nextHeight = Number.isFinite(height) ? Math.max(size[1], height) : size[1];
-  setBufferSize(tile.id, nextWidth, nextHeight);
+  setBufferSize(id, nextWidth, nextHeight);
 }
 
 function init() {

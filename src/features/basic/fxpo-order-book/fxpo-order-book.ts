@@ -5,7 +5,7 @@ import { increaseDefaultBufferSize } from '@src/infrastructure/prun-ui/buffer-si
 import { initFxMatrixOpenOrder } from '../fx-matrix-open-order';
 import { UI_TILES_CHANGE_COMMAND } from '@src/infrastructure/prun-api/client-messages';
 import { dispatchClientPrunMessage } from '@src/infrastructure/prun-api/prun-api-listener';
-import { getPrunId, isValidTileId } from '@src/infrastructure/prun-ui/attributes';
+import { getLiveTileId, isValidTileId } from '@src/infrastructure/prun-ui/attributes';
 import type { FragmentApp } from '@src/utils/vue-fragment-app';
 
 type Side = 'buy' | 'sell';
@@ -602,7 +602,7 @@ function onTileReady(tile: PrunTile) {
     // 窗口 ID 从磁贴元素实时读：`tile.id` 是激活时的快照（activateFrame 用 `!`
     // 掩盖了可能为 null 的情况），磁贴激活时若还没挂 id，拿到的就是 null；
     // 把 null 当窗口键发出去会让游戏生成标题异常的底栏按钮。读不到就不发。
-    const id = getPrunId(tile.frame.closest<HTMLElement>(`.${C.Tile.tile}`) ?? tile.frame);
+    const id = getLiveTileId(tile.frame);
     if (!isValidTileId(id)) {
       return;
     }
