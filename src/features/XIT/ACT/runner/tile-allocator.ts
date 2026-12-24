@@ -1,4 +1,4 @@
-import { getPrunId } from '@src/infrastructure/prun-ui/attributes';
+import { getPrunId, isValidTileId } from '@src/infrastructure/prun-ui/attributes';
 import { UI_TILES_CHANGE_COMMAND } from '@src/infrastructure/prun-api/client-messages';
 import { dispatchClientPrunMessage } from '@src/infrastructure/prun-api/prun-api-listener';
 import { changeInputValue, clickElement } from '@src/utils/dom';
@@ -157,16 +157,21 @@ function getCompanionTile(tile: PrunTile) {
 }
 
 async function changeTileCommand(tile: HTMLElement, command: string) {
-  const id = getPrunId(tile)!;
-  let message = UI_TILES_CHANGE_COMMAND(id, null);
-  if (!dispatchClientPrunMessage(message)) {
+  const id = getPrunId(tile);
+  const validId = isValidTileId(id) ? id : undefined;
+  const resetDispatched = validId
+    ? dispatchClientPrunMessage(UI_TILES_CHANGE_COMMAND(validId, null))
+    : false;
+  if (!resetDispatched) {
     const changeButton = _$$(tile, C.TileControls.control).find(x => x.textContent === ':');
     await clickElement(changeButton);
   } else {
     await sleep(0);
   }
-  message = UI_TILES_CHANGE_COMMAND(id, command);
-  if (!dispatchClientPrunMessage(message)) {
+  const changeDispatched = validId
+    ? dispatchClientPrunMessage(UI_TILES_CHANGE_COMMAND(validId, command))
+    : false;
+  if (!changeDispatched) {
     const input = (await $(tile, C.PanelSelector.input)) as HTMLInputElement;
     changeInputValue(input, command);
     input.form!.requestSubmit();
@@ -184,7 +189,9 @@ async function requestTile(command: string) {
 function splitBuffer(tile: PrunTile) {
   const width = parseInt(tile.container.style.width.replace('px', ''), 10);
   const height = parseInt(tile.container.style.height.replace('px', ''), 10);
-  setBufferSize(tile.id, width + 450, height);
+  if (isValidTileId(tile.id) && Number.isFinite(width) && Number.isFinite(height)) {
+    setBufferSize(tile.id, width + 450, height);
+  }
   const changeButton = _$$(tile.frame, C.TileControls.control).find(x => x.textContent === '|');
   void clickElement(changeButton);
 }

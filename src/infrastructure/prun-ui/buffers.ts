@@ -2,7 +2,7 @@ import { changeInputValue, clickElement } from '@src/utils/dom';
 import { sleep } from '@src/utils/sleep';
 import css from '@src/utils/css-utils.module.css';
 import onNodeDisconnected from '@src/utils/on-node-disconnected';
-import { getPrunId } from '@src/infrastructure/prun-ui/attributes';
+import { getPrunId, isValidTileId } from '@src/infrastructure/prun-ui/attributes';
 import { watchUntil } from '@src/utils/watch';
 import { isEmpty } from 'ts-extras';
 import { dispatchClientPrunMessage } from '@src/infrastructure/prun-api/prun-api-listener';
@@ -60,12 +60,14 @@ export async function showBuffer(command: string, options?: ShowBufferOptions) {
     const existing = tiles.find(command).find(x => !x.docked && x.container.contains(x.frame));
     const window = existing?.frame.closest<HTMLDivElement>(`.${C.Window.window}`);
     if (existing && window) {
-      const command = UI_WINDOWS_REQUEST_FOCUS(existing.id);
-      if (!dispatchClientPrunMessage(command)) {
+      const focusDispatched = isValidTileId(existing.id)
+        ? dispatchClientPrunMessage(UI_WINDOWS_REQUEST_FOCUS(existing.id))
+        : false;
+      if (!focusDispatched) {
         const header = _$(window, C.Window.header);
         void clickElement(header);
       }
-      if (options?.size) {
+      if (options?.size && isValidTileId(existing.id)) {
         setBufferSize(existing.id, options.size[0], options.size[1]);
       }
       return window;
@@ -156,12 +158,13 @@ async function processWindow(window: HTMLDivElement, command: string, options?: 
   }
   window.classList.add(css.hidden);
   const tile = _$(window, C.Tile.tile);
-  const id = getPrunId(tile!);
+  const id = tile ? getPrunId(tile) : null;
+  const validId = isValidTileId(id) ? id : undefined;
   // 记住被临时隐藏的底栏标签：提前退出时要把窗口和标签一起恢复，
   // 只恢复窗口会让那个标签一直空着。
   let hiddenDockTab: Element | undefined;
-  if (options?.autoClose) {
-    const dockLabel = id?.padStart(2, '0');
+  if (options?.autoClose && validId) {
+    const dockLabel = validId.padStart(2, '0');
     const dockTab = _$$(document, C.Dock.buffer).find(
       x => _$(x, C.Dock.title)?.textContent === dockLabel,
     );
@@ -176,10 +179,12 @@ async function processWindow(window: HTMLDivElement, command: string, options?: 
     }
     hiddenDockTab?.classList.remove(css.hidden);
   };
-  // 新建窗口的磁贴偶尔还没拿到 id。此时注入 UI_TILES_CHANGE_COMMAND 会让游戏
-  // 用 undefined 作为窗口键，底栏多出一个标题为 NaN 的坏按钮（点开是空白窗口）。
-  // 没有 id 就退回游戏原生的表单提交，不要发这条消息。
-  const applied = id ? dispatchClientPrunMessage(UI_TILES_CHANGE_COMMAND(id, command)) : false;
+  // 新建窗口的磁贴偶尔还没拿到有效的数字 id。此时注入 UI_TILES_CHANGE_COMMAND
+  // 会让游戏用无效值作为窗口键，底栏多出标题为 NaN 的坏按钮（点开是空白窗口）。
+  // 没有有效 id 就退回游戏原生的表单提交，不要发这条消息。
+  const applied = validId
+    ? dispatchClientPrunMessage(UI_TILES_CHANGE_COMMAND(validId, command))
+    : false;
   if (!applied) {
     changeInputValue(input, command);
     await sleep(0);
@@ -215,11 +220,11 @@ async function processWindow(window: HTMLDivElement, command: string, options?: 
     window.classList.remove(css.hidden);
     // 尺寸放在解除隐藏之后：窗口隐藏期间游戏不排版，此时设的尺寸会被
     // 解除隐藏时的那次排版按「新建窗口」默认尺寸覆盖掉。
-    if (options?.size && id) {
+    if (options?.size && validId) {
       await new Promise<void>(resolve => {
         requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
       });
-      setBufferSize(id, options.size[0], options.size[1]);
+      setBufferSize(validId, options.size[0], options.size[1]);
     }
     return;
   }
@@ -255,6 +260,9 @@ export function correctXitArgs(parts: string[]) {
 }
 
 export function setBufferSize(id: string, width: number, height: number) {
+  if (!isValidTileId(id) || !Number.isFinite(width) || !Number.isFinite(height)) {
+    return;
+  }
   dispatchClientPrunMessage(
     UI_WINDOWS_UPDATE_SIZE(
       id,
