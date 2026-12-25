@@ -8,6 +8,7 @@ import './BURN/BURN_GEN';
 import './CALC';
 import './CART/CART';
 import './CART/BuyTable';
+import './CHAIN/CHAIN';
 import './CHAT';
 import './CINV/CINV';
 import './CMDL/CMDL';

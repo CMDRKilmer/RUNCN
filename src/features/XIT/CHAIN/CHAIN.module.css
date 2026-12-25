@@ -1,0 +1,303 @@
+.root {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 6px;
+}
+
+.toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  padding: 8px;
+  border: 1px solid var(--rp-cc-border-default, rgba(255, 255, 255, 0.14));
+  background: var(--rp-cc-surface, rgba(255, 255, 255, 0.03));
+}
+
+.field {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.fieldLabel {
+  color: var(--rp-cc-text-secondary, #b8b8b8);
+  white-space: nowrap;
+}
+
+.tickerInput {
+  width: 92px;
+  text-transform: uppercase;
+}
+
+.compactNumber input {
+  width: 68px;
+}
+
+.wideNumber input {
+  width: 92px;
+}
+
+.advancedPanel {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+  padding: 8px;
+  border: 1px dashed var(--rp-cc-border-default, rgba(255, 255, 255, 0.16));
+  background: var(--rp-cc-surface-alt, rgba(0, 0, 0, 0.14));
+}
+
+.checkboxLabel {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.kpiGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(145px, 1fr));
+  gap: 6px;
+}
+
+.kpiCard {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px 8px;
+  border: 1px solid var(--rp-cc-border-default, rgba(255, 255, 255, 0.12));
+  background: var(--rp-cc-surface, rgba(255, 255, 255, 0.03));
+}
+
+.kpiTitle {
+  font-size: 10px;
+  color: var(--rp-cc-text-muted, #9a9a9a);
+}
+
+.kpiValue {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.kpiSub {
+  font-size: 10px;
+  color: var(--rp-cc-text-secondary, #b0b0b0);
+}
+
+.bannerWarn {
+  padding: 6px 8px;
+  border: 1px solid var(--rp-cc-status-warning-border, #d97706);
+  background: var(--rp-cc-status-warning-bg, rgba(217, 119, 6, 0.14));
+  color: var(--rp-cc-status-warning-text, #f59e0b);
+}
+
+.bannerDanger {
+  padding: 6px 8px;
+  border: 1px solid var(--rp-cc-status-danger-border, #dc2626);
+  background: var(--rp-cc-status-danger-bg, rgba(220, 38, 38, 0.14));
+  color: var(--rp-cc-status-danger-text, #ef4444);
+}
+
+.bannerSuccess {
+  padding: 6px 8px;
+  border: 1px solid var(--rp-cc-status-success-border, #16a34a);
+  background: var(--rp-cc-status-success-bg, rgba(22, 163, 74, 0.14));
+  color: var(--rp-cc-status-success-text, #4ade80);
+}
+
+.routeBar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.routeChip {
+  padding: 4px 8px;
+  border: 1px solid var(--rp-cc-border-default, rgba(255, 255, 255, 0.16));
+  background: var(--rp-cc-surface, rgba(255, 255, 255, 0.03));
+  color: var(--rp-cc-text-primary, inherit);
+  cursor: pointer;
+  font-size: 11px;
+}
+
+.routeChipActive {
+  border-color: var(--rp-cc-accent-line, #f7a600);
+  background: var(--rp-cc-table-row-selected, rgba(247, 166, 0, 0.15));
+}
+
+.tabBar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  border-bottom: 1px solid var(--rp-cc-border-default, rgba(255, 255, 255, 0.14));
+  padding-bottom: 4px;
+}
+
+.tabButtons {
+  display: flex;
+  gap: 4px;
+}
+
+.tabActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+
+.baseList {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.baseCard {
+  border: 1px solid var(--rp-cc-border-default, rgba(255, 255, 255, 0.16));
+  background: var(--rp-cc-surface, rgba(255, 255, 255, 0.025));
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.baseHeader {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  border-bottom: 1px solid var(--rp-cc-border-default, rgba(255, 255, 255, 0.1));
+  padding-bottom: 6px;
+}
+
+.baseTitleGroup {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.baseTitle {
+  font-weight: 600;
+  font-size: 13px;
+}
+
+.tag {
+  display: inline-block;
+  padding: 1px 6px;
+  font-size: 10px;
+  border: 1px solid var(--rp-cc-border-default, rgba(255, 255, 255, 0.18));
+  background: var(--rp-cc-surface-alt, rgba(255, 255, 255, 0.05));
+}
+
+.tagGood {
+  border-color: var(--rp-cc-status-success-border, #16a34a);
+  background: var(--rp-cc-status-success-bg, rgba(22, 163, 74, 0.14));
+  color: var(--rp-cc-status-success-text, #4ade80);
+}
+
+.tagWarn {
+  border-color: var(--rp-cc-status-warning-border, #d97706);
+  background: var(--rp-cc-status-warning-bg, rgba(217, 119, 6, 0.14));
+  color: var(--rp-cc-status-warning-text, #f59e0b);
+}
+
+.tagDanger {
+  border-color: var(--rp-cc-status-danger-border, #dc2626);
+  background: var(--rp-cc-status-danger-bg, rgba(220, 38, 38, 0.14));
+  color: var(--rp-cc-status-danger-text, #ef4444);
+}
+
+.baseBodyGrid {
+  display: grid;
+  grid-template-columns: minmax(280px, 1.4fr) minmax(240px, 1fr);
+  gap: 10px;
+}
+
+.subBox {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.metricRow {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  font-size: 11px;
+}
+
+.planetBox {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 6px 8px;
+  border: 1px solid var(--rp-cc-border-default, rgba(255, 255, 255, 0.12));
+  background: var(--rp-cc-surface-alt, rgba(0, 0, 0, 0.14));
+}
+
+.planetRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+}
+
+.stoControls {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.dataTable {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.dataTable th,
+.dataTable td {
+  padding: 4px 6px;
+  text-align: left;
+  border-bottom: 1px solid var(--rp-cc-border-default, rgba(255, 255, 255, 0.08));
+}
+
+.numCell {
+  text-align: right !important;
+  font-variant-numeric: tabular-nums;
+}
+
+.inlineMat {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.nativeSelect {
+  max-width: 260px;
+  padding: 2px 4px;
+  background: var(--rp-cc-control-bg, #222);
+  color: var(--rp-cc-control-text, inherit);
+  border: 1px solid var(--rp-cc-control-border, rgba(255, 255, 255, 0.2));
+}
+
+.muted {
+  color: var(--rp-cc-text-muted, #9a9a9a);
+}
+
+.emptyState {
+  padding: 16px;
+  text-align: center;
+  color: var(--rp-cc-text-secondary, #b0b0b0);
+}
+
+@media (max-width: 760px) {
+  .baseBodyGrid {
+    grid-template-columns: 1fr;
+  }
+}
