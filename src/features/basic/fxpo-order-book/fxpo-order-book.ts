@@ -1,5 +1,6 @@
 import FxOrderBook from './FxOrderBook.vue';
 import FxPairButtons from './FxPairButtons.vue';
+import { shallowRef, watch } from 'vue';
 import { changeInputValue } from '@src/utils/dom';
 import { increaseDefaultBufferSize } from '@src/infrastructure/prun-ui/buffer-sizes';
 import { initFxMatrixOpenOrder } from '../fx-matrix-open-order';
@@ -8,6 +9,7 @@ import { dispatchClientPrunMessage } from '@src/infrastructure/prun-api/prun-api
 import { getLiveTileId, isValidTileId } from '@src/infrastructure/prun-ui/attributes';
 import { fxobStore } from '@src/infrastructure/prun-api/data/fxob';
 import type { FragmentApp } from '@src/utils/vue-fragment-app';
+import onNodeDisconnected from '@src/utils/on-node-disconnected';
 import { splitPair } from './pairs';
 
 type Side = 'buy' | 'sell';
@@ -28,6 +30,7 @@ const LIMIT_INPUT: Readonly<Record<Side, string>> = {
 };
 const TAB_PREFIX: Readonly<Record<Side, string>> = { buy: '买入', sell: '卖出' };
 const TRADE_BUTTON_ATTR = 'data-rp-fxpo-trade';
+const tradeWatchers = new WeakMap<HTMLElement, () => void>();
 
 // 切换方向会让 React 重建整个表单，写字段与点提交必须串行：否则填充会落到已被丢弃的
 // 输入节点上（值看着写进去了，重渲染后又是空）。同一窗口的连续点击排队执行。
@@ -676,6 +679,7 @@ function onTileReady(tile: PrunTile) {
   }
   const anchor = tile.anchor;
   let scheduled = false;
+  const currentTicker = shallowRef<string | undefined>();
 
   // 从 DOM 实时读命令：tile.parameter 是激活时的快照，切命令后游戏可能复用 frame 而不重建
   // tile，此时 parameter 不会更新。命令文本在标题栏 cmd 节点上，始终是最新的。
@@ -722,6 +726,7 @@ function onTileReady(tile: PrunTile) {
     if (!ticker) {
       return;
     }
+    currentTicker.value = ticker;
 
     // 按钮挂在 form 与盘口那一行的外层容器（Tabs__content）里，独占一行、不被 flex 拉伸。
     // ticker 变化、或节点被 React 重建时（切方向会重建表单与命令行），
@@ -787,6 +792,29 @@ function onTileReady(tile: PrunTile) {
   // 切换方向时 React 会重建表单与命令行，把盘口/按钮补回来。
   const observer = new MutationObserver(scheduleEnsure);
   observer.observe(anchor, { childList: true, subtree: true, characterData: true });
+
+  // 盘口数量会按手数取整，底层数量变化时 DOM 文本可能不变；直接订阅当前货币对的
+  // 盘口数据，保证按钮上的成交形态不会停留在旧值。
+  tradeWatchers.get(tile.frame)?.();
+  const stopTradeWatch = watch(
+    () => {
+      const ticker = currentTicker.value;
+      return ticker === undefined ? undefined : fxobStore.getByTicker(ticker);
+    },
+    () => {
+      const form = anchor.querySelector<HTMLElement>(`.${C.ForExPlaceOrderForm.form}`);
+      if (form) {
+        refreshTradeButtons(anchor, form, readTicker);
+      }
+    },
+  );
+  tradeWatchers.set(tile.frame, stopTradeWatch);
+  onNodeDisconnected(tile.frame, () => {
+    stopTradeWatch();
+    if (tradeWatchers.get(tile.frame) === stopTradeWatch) {
+      tradeWatchers.delete(tile.frame);
+    }
+  });
 }
 
 const STYLE_ID = 'rp-fxpo-amounts';
