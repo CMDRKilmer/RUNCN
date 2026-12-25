@@ -1,12 +1,16 @@
 import FxOrderBook from './FxOrderBook.vue';
 import FxPairButtons from './FxPairButtons.vue';
+import { shallowRef, watch } from 'vue';
 import { changeInputValue } from '@src/utils/dom';
 import { increaseDefaultBufferSize } from '@src/infrastructure/prun-ui/buffer-sizes';
 import { initFxMatrixOpenOrder } from '../fx-matrix-open-order';
 import { UI_TILES_CHANGE_COMMAND } from '@src/infrastructure/prun-api/client-messages';
 import { dispatchClientPrunMessage } from '@src/infrastructure/prun-api/prun-api-listener';
 import { getLiveTileId, isValidTileId } from '@src/infrastructure/prun-ui/attributes';
+import { fxobStore } from '@src/infrastructure/prun-api/data/fxob';
 import type { FragmentApp } from '@src/utils/vue-fragment-app';
+import onNodeDisconnected from '@src/utils/on-node-disconnected';
+import { splitPair } from './pairs';
 
 type Side = 'buy' | 'sell';
 
@@ -26,6 +30,7 @@ const LIMIT_INPUT: Readonly<Record<Side, string>> = {
 };
 const TAB_PREFIX: Readonly<Record<Side, string>> = { buy: '买入', sell: '卖出' };
 const TRADE_BUTTON_ATTR = 'data-rp-fxpo-trade';
+const tradeWatchers = new WeakMap<HTMLElement, () => void>();
 
 // 切换方向会让 React 重建整个表单，写字段与点提交必须串行：否则填充会落到已被丢弃的
 // 输入节点上（值看着写进去了，重渲染后又是空）。同一窗口的连续点击排队执行。
@@ -427,6 +432,18 @@ function mountAmountInput(form: Element) {
 
 const CURRENCY_ROWS = new Set(['基准货币', '报价货币']);
 const CURRENCY_CODE = /[（(]\s*([A-Z]{3})\s*[）)]/;
+const FILL_OUTCOME_LABEL: Readonly<Record<FillOutcome, string>> = {
+  immediate: '立即成交',
+  partial: '部分成交',
+  resting: '挂单',
+};
+const FILL_OUTCOME_TIP: Readonly<Record<FillOutcome, string>> = {
+  immediate: '按当前盘口可全部立即成交',
+  partial: '按当前盘口只能立即成交一部分，余量转为挂单',
+  resting: '当前限价未穿过对手盘，提交后挂单',
+};
+
+type FillOutcome = 'immediate' | 'partial' | 'resting';
 
 /** 货币行只留三字代码（「NCE Coupons（NCC）」→ NCC）。
  *  不改 React 管的文本节点：把代码写进 data 属性，由 CSS 将原文字号压成 0、
@@ -498,6 +515,82 @@ function tidyForm(anchor: Element, form: Element) {
   mountAmountInput(form);
 }
 
+/** 表单当前方向的价格输入框（买入是价格上限、卖出是价格下限）。 */
+function currentLimitPrice(anchor: Element): number | undefined {
+  const input = findInput(anchor, LIMIT_INPUT[currentSide(anchor)]);
+  const value = Number((input?.value.trim() ?? '').replace(/,/g, ''));
+  return Number.isFinite(value) && value > 0 ? value : undefined;
+}
+
+/** 当前要提交的整手数量；未填金额时返回 undefined。 */
+function currentLots(anchor: Element): number | undefined {
+  const value = Number(findInput(anchor, LOTS_INPUT)?.value.trim() ?? '');
+  return Number.isFinite(value) && value > 0 ? value : undefined;
+}
+
+/**
+ * 按当前对手盘估算提交后的成交形态。FX 的「价格上限/下限」都是限价：
+ * 限价越过对手盘会先撮合，剩余数量挂单。这里只看可交叉的挂单总量，
+ * 实际撮合顺序与成交量仍以游戏服务器为准。
+ */
+function estimateFillOutcome(anchor: Element, side: Side, ticker: string): FillOutcome | undefined {
+  const price = currentLimitPrice(anchor);
+  const lots = currentLots(anchor);
+  const book = fxobStore.getByTicker(ticker);
+  if (price === undefined || lots === undefined || !book) {
+    return undefined;
+  }
+  const lotSize = book.lotSize.amount;
+  if (!Number.isFinite(lotSize) || lotSize <= 0) {
+    return undefined;
+  }
+  const orders = side === 'buy' ? book.sellingOrders : book.buyingOrders;
+  const available = orders.reduce((sum, order) => {
+    const crosses = side === 'buy' ? order.limit.rate <= price : order.limit.rate >= price;
+    return crosses ? sum + (order.amount.amount ?? 0) : sum;
+  }, 0);
+  if (available <= 0) {
+    return 'resting';
+  }
+  return available + 1e-9 >= lots * lotSize ? 'immediate' : 'partial';
+}
+
+function refreshTradeButtons(anchor: Element, form: Element, readTicker: () => string | undefined) {
+  const ticker = readTicker();
+  if (ticker === undefined) {
+    return;
+  }
+  const { base, quote } = splitPair(ticker);
+  const buttons = form.querySelectorAll<HTMLButtonElement>(`[${TRADE_BUTTON_ATTR}]`);
+  for (const button of buttons) {
+    const side = button.getAttribute(TRADE_BUTTON_ATTR) as Side | null;
+    if (side === null) {
+      continue;
+    }
+    const action = side === 'buy' ? '买入' : '卖出';
+    const outcome = estimateFillOutcome(anchor, side, ticker);
+    const outcomeLabel = outcome === undefined ? '' : ` · ${FILL_OUTCOME_LABEL[outcome]}`;
+    const label = base ? `${action} ${base}` : action;
+    const text = `${label}${outcomeLabel}`;
+    if (button.textContent !== text) {
+      button.textContent = text;
+    }
+    const direction = base
+      ? side === 'buy'
+        ? `买入基准货币 ${base}（付出 ${quote}，到手 ${base}）`
+        : `卖出基准货币 ${base}（付出 ${base}，到手 ${quote}）`
+      : action;
+    const execution =
+      outcome === undefined
+        ? '填入金额与价格后按当前盘口显示预计成交方式'
+        : `${FILL_OUTCOME_TIP[outcome]}；实际成交以游戏撮合为准`;
+    const title = `${direction} · ${execution}`;
+    if (button.title !== title) {
+      button.title = title;
+    }
+  }
+}
+
 /**
  * 「当前价格」右侧的「设置」按钮由原生实现，实测会把当前价按 2 位小数四舍五入写进限价框
  * （1.0003 → 1.00），等于把价格改错了。这里接管这次点击：直接读「当前价格」显示的完整数字
@@ -544,34 +637,39 @@ function mountTradeButtons(anchor: Element, form: Element, readTicker: () => str
   }
   // 原生按钮文案随页签变（买入/卖出），这里一律藏起来，避免出现第三个方向按钮。
   native.style.display = 'none';
-  if (command.querySelector(`[${TRADE_BUTTON_ATTR}]`) !== null) {
-    return;
+  if (command.querySelector(`[${TRADE_BUTTON_ATTR}]`) === null) {
+    for (const side of ['buy', 'sell'] as const) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.setAttribute(TRADE_BUTTON_ATTR, side);
+      // 和 CXPO 的买入/卖出完全同一套外观：CXPO 底部就是两颗原生按钮，
+      // 买入用 Button.success（浅绿）、卖出用 Button.danger（浅红），外加 Button.btn 基础样式。
+      // 不要复用 FXPO 原生那颗提交按钮的 primary 类——那是石板蓝，和 CXPO 不一致。
+      button.className = [C.Button.btn, side === 'buy' ? C.Button.success : C.Button.danger].join(
+        ' ',
+      );
+      // 「发布订单」行是 flex 容器，按钮直接放进去会被拉满整行高度（实测 40×32）；
+      // 这里压回原生按钮的高度，并让两颗按钮均分宽度，和 CXPO 的两颗按钮（约 75×19）一致。
+      button.style.height = '19px';
+      button.style.padding = '0 8px';
+      button.style.flex = '1 1 0';
+      button.style.alignSelf = 'center';
+      button.style.marginLeft = '4px';
+      button.addEventListener('click', () => {
+        // 点击这一刻就把货币对定下来：队列可能正忙，任务启动时玩家可能已经切到别的对。
+        const clickedTicker = readTicker();
+        void enqueue(() => submitOrder(anchor, side, readTicker, clickedTicker));
+      });
+      command.appendChild(button);
+    }
   }
-  for (const side of ['buy', 'sell'] as const) {
-    const button = document.createElement('button');
-    button.type = 'button';
-    button.textContent = side === 'buy' ? '买入' : '卖出';
-    button.setAttribute(TRADE_BUTTON_ATTR, side);
-    // 和 CXPO 的买入/卖出完全同一套外观：CXPO 底部就是两颗原生按钮，
-    // 买入用 Button.success（浅绿）、卖出用 Button.danger（浅红），外加 Button.btn 基础样式。
-    // 不要复用 FXPO 原生那颗提交按钮的 primary 类——那是石板蓝，和 CXPO 不一致。
-    button.className = [C.Button.btn, side === 'buy' ? C.Button.success : C.Button.danger].join(
-      ' ',
-    );
-    // 「发布订单」行是 flex 容器，按钮直接放进去会被拉满整行高度（实测 40×32）；
-    // 这里压回原生按钮的高度，并让两颗按钮均分宽度，和 CXPO 的两颗按钮（约 75×19）一致。
-    button.style.height = '19px';
-    button.style.padding = '0 8px';
-    button.style.flex = '1 1 0';
-    button.style.alignSelf = 'center';
-    button.style.marginLeft = '4px';
-    button.addEventListener('click', () => {
-      // 点击这一刻就把货币对定下来：队列可能正忙，任务启动时玩家可能已经切到别的对。
-      const clickedTicker = readTicker();
-      void enqueue(() => submitOrder(anchor, side, readTicker, clickedTicker));
-    });
-    command.appendChild(button);
+  if (!form.hasAttribute('data-rp-fxpo-trade-refresh')) {
+    form.setAttribute('data-rp-fxpo-trade-refresh', '');
+    const refresh = () => refreshTradeButtons(anchor, form, readTicker);
+    form.addEventListener('input', refresh);
+    form.addEventListener('change', refresh);
   }
+  refreshTradeButtons(anchor, form, readTicker);
 }
 
 function onTileReady(tile: PrunTile) {
@@ -581,6 +679,7 @@ function onTileReady(tile: PrunTile) {
   }
   const anchor = tile.anchor;
   let scheduled = false;
+  const currentTicker = shallowRef<string | undefined>();
 
   // 从 DOM 实时读命令：tile.parameter 是激活时的快照，切命令后游戏可能复用 frame 而不重建
   // tile，此时 parameter 不会更新。命令文本在标题栏 cmd 节点上，始终是最新的。
@@ -627,6 +726,7 @@ function onTileReady(tile: PrunTile) {
     if (!ticker) {
       return;
     }
+    currentTicker.value = ticker;
 
     // 按钮挂在 form 与盘口那一行的外层容器（Tabs__content）里，独占一行、不被 flex 拉伸。
     // ticker 变化、或节点被 React 重建时（切方向会重建表单与命令行），
@@ -691,7 +791,30 @@ function onTileReady(tile: PrunTile) {
   subscribe($$(anchor, C.ForExPlaceOrderForm.form), () => scheduleEnsure());
   // 切换方向时 React 会重建表单与命令行，把盘口/按钮补回来。
   const observer = new MutationObserver(scheduleEnsure);
-  observer.observe(anchor, { childList: true, subtree: true });
+  observer.observe(anchor, { childList: true, subtree: true, characterData: true });
+
+  // 盘口数量会按手数取整，底层数量变化时 DOM 文本可能不变；直接订阅当前货币对的
+  // 盘口数据，保证按钮上的成交形态不会停留在旧值。
+  tradeWatchers.get(tile.frame)?.();
+  const stopTradeWatch = watch(
+    () => {
+      const ticker = currentTicker.value;
+      return ticker === undefined ? undefined : fxobStore.getByTicker(ticker);
+    },
+    () => {
+      const form = anchor.querySelector<HTMLElement>(`.${C.ForExPlaceOrderForm.form}`);
+      if (form) {
+        refreshTradeButtons(anchor, form, readTicker);
+      }
+    },
+  );
+  tradeWatchers.set(tile.frame, stopTradeWatch);
+  onNodeDisconnected(tile.frame, () => {
+    stopTradeWatch();
+    if (tradeWatchers.get(tile.frame) === stopTradeWatch) {
+      tradeWatchers.delete(tile.frame);
+    }
+  });
 }
 
 const STYLE_ID = 'rp-fxpo-amounts';
