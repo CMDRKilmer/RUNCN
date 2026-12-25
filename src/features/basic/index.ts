@@ -110,6 +110,7 @@ import './prodq-queue-load';
 import './sysi-blue-negative-value';
 import './prun-bugs';
 import './rprun-version-label';
+import './rte-auto-size';
 import './rte-columns-layout';
 import './rte-header-compact';
 import './rt-show-waypoint-actions';
