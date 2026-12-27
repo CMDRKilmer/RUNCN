@@ -21,14 +21,24 @@ import {
 import { exchangesStore } from '@src/infrastructure/prun-api/data/exchanges';
 import { materialCategoriesStore } from '@src/infrastructure/prun-api/data/material-categories';
 import { materialsStore } from '@src/infrastructure/prun-api/data/materials';
+import { getEntityNaturalIdFromAddress } from '@src/infrastructure/prun-api/data/addresses';
+import { sitesStore } from '@src/infrastructure/prun-api/data/sites';
 import { showBuffer } from '@src/infrastructure/prun-ui/buffers';
 import { userData } from '@src/store/user-data';
 import { fixed0, fixed02, fixed1, fixed2, percent0, percent1, percent2 } from '@src/utils/format';
-import { fioBuildingsStore, loadFioBuildings } from '@src/features/XIT/PLAN/fio-buildings';
+import {
+  fioBuildingsStore,
+  loadFioBuildings,
+  type FioBuilding,
+} from '@src/features/XIT/PLAN/fio-buildings';
 import { openBasePlan } from '@src/features/XIT/PLAN/open-plan';
 import { loadPlanetEnvironment, type PlanetEnvironment } from '@src/features/XIT/PLAN/plan-planet';
 import { usePlanCompanyHq } from '@src/features/XIT/PLAN/use-plan-hq';
-import { loadWorkforceNeeds, workforceNeedsStore } from '@src/features/XIT/PLAN/workforce-needs';
+import {
+  loadWorkforceNeeds,
+  workforceNeedsStore,
+  type WorkforceNeed,
+} from '@src/features/XIT/PLAN/workforce-needs';
 import {
   isFresh,
   readCache,
@@ -66,10 +76,8 @@ let dead = false;
 const hydrated = ref(false);
 const planets = shallowRef<SearchPlanet[]>([]);
 const details = shallowRef<Record<string, PlanetDetail>>({});
-const planDetails = shallowRef<Record<string, PlanetDetail>>({});
 const popr = shallowRef<Record<string, Workforce>>({});
 const envs = shallowRef<Record<string, PlanetEnvironment>>({});
-const planEnvs = shallowRef<Record<string, PlanetEnvironment>>({});
 const ver = reactive({ idx: 0, det: 0, popr: 0, env: 0 });
 const busy = reactive({ idx: false, detCnt: 0, popr: false, exp: false });
 const idxErr = ref<string | undefined>();
@@ -126,7 +134,7 @@ onMounted(() => {
     }
     const cd = readDetails();
     if (cd) {
-      details.value = planDetails.value = cd.byPlanet;
+      details.value = cd.byPlanet;
       ver.det++;
     }
     const cp = readPopr();
@@ -254,6 +262,8 @@ const ui = reactive({
   minSingle: T.DEFAULT_MIN_SINGLE_BASE_PROFIT,
   mktShare: String(T.DEFAULT_MAX_SURPLUS_MARKET_SHARE),
   minDays: T.DEFAULT_MIN_STORAGE_DAYS,
+  minSelfShare: Math.round(T.DEFAULT_MIN_SELF_PRODUCE_FULL_BASE_SHARE * 100),
+  buildingCondition: 100,
   fillSto: true,
   mergeMine: true,
   useHq: true,
@@ -306,7 +316,7 @@ watch(
     numT = setTimeout(flushDeb, 150);
   },
 );
-const commitAll = () => {
+const commitInputs = () => {
   flushDeb();
   for (const r of termRows.value) {
     commitRow(r);
@@ -336,21 +346,53 @@ const notice = reactive({
   ok: undefined as string | undefined,
   err: undefined as string | undefined,
 });
+const clearObj = (o: Record<string, unknown>) => {
+  for (const k of Object.keys(o)) {
+    delete o[k];
+  }
+};
+const clearMicroEdits = () => {
+  for (const m of [nodeOv, stoOv, manPlanets, baseEdits, draftEdits, editing, addPick]) {
+    clearObj(m);
+  }
+};
 
-const hasActiveEdits = () =>
-  plan.value
-    ? plan.value.bases.some(b => baseEdits[b.key] !== undefined)
-    : Object.keys(baseEdits).length > 0;
+interface PlanRequest {
+  id: number;
+  targets: T.ChainTerminalTarget[];
+  cfg: T.ChainConfig;
+  economics: T.ChainEconomics;
+  planetOptions: T.PlanetRecommendationOptions;
+  planets: SearchPlanet[];
+  pool: ReturnType<typeof buildIndexedPlanetPool> | undefined;
+  extractable: T.ExtractableResourceMap;
+  catalog: readonly FioBuilding[];
+  workforceNeeds: readonly WorkforceNeed[];
+  details: Record<string, PlanetDetail>;
+  planetEnvs: Record<string, PlanetEnvironment>;
+  popr: Record<string, Workforce>;
+  manualSelections: Record<string, string>;
+  selectedRouteId?: string;
+  exchange: string;
+  priceMode: T.ChainPriceMode;
+  priceAge: number;
+  useHq: boolean;
+  companyHq: T.ChainConfig['companyHq'];
+  inputSig: string;
+  refinePasses: number;
+}
+const planRequest = shallowRef<PlanRequest | undefined>();
+let planReqSeq = 0;
+
 watch(
   () => targets.value.map(t => t.ticker).join(','),
-  key => {
+  () => {
     notice.ok = notice.err = undefined;
-    if (!key) {
-      resetAll();
-    } else if (!hasActiveEdits()) {
-      selRoute.value = undefined;
-    }
+    selRoute.value = undefined;
+    planRequest.value = undefined;
+    clearMicroEdits();
   },
+  { flush: 'sync' },
 );
 watch(
   () => [
@@ -372,9 +414,7 @@ watch(
     ui.reqUnemp,
   ],
   () => {
-    if (!hasActiveEdits()) {
-      selRoute.value = undefined;
-    }
+    selRoute.value = undefined;
   },
 );
 
@@ -421,6 +461,19 @@ const economics = computed(() =>
     massMap.value,
   ),
 );
+const ownedPlanetIds = computed(() => {
+  const sites = sitesStore.all.value;
+  if (!sites) {
+    return [];
+  }
+  return [
+    ...new Set(
+      sites
+        .map(s => getEntityNaturalIdFromAddress(s.address)?.toUpperCase())
+        .filter((id): id is string => Boolean(id)),
+    ),
+  ].sort();
+});
 const planetOpts = computed(() => {
   const code = ui.exchange.toUpperCase();
   return {
@@ -430,6 +483,7 @@ const planetOpts = computed(() => {
     allowGasPlanets: ui.allowGas,
     requireUnemployedWorkforce: ui.reqUnemp,
     includeRealFertility: true,
+    ownedPlanetIds: ownedPlanetIds.value,
   };
 });
 const mktShareNum = computed(() => H.nonNeg(Number(ui.mktShare)));
@@ -474,11 +528,13 @@ const cfg = computed<T.ChainConfig>(() => ({
   minAvgBaseProfit: deb.minAvg,
   minSingleBaseProfit: deb.minSingle,
   maxSurplusMarketShare: mktShareNum.value > 0 ? mktShareNum.value : undefined,
+  minSelfProduceFullBaseShare: H.clampInt(ui.minSelfShare, 0, 100, 20) / 100,
   baseStorageWeight: T.DEFAULT_BASE_STORAGE.weight,
   baseStorageVolume: T.DEFAULT_BASE_STORAGE.volume,
   minStorageDays: deb.minDays,
   fillLeftoverWithSto: ui.fillSto,
   extractionFactor: T.DEFAULT_EXTRACTION_FACTOR,
+  buildingCondition: H.clampInt(ui.buildingCondition, 1, 100, 100) / 100,
   companyHq: ui.useHq ? companyHq.value : undefined,
   corporateHqPlanetId: corpHqPlanetId.value,
   defaultExperts: T.DEFAULT_EXPERTS,
@@ -488,15 +544,46 @@ const cfg = computed<T.ChainConfig>(() => ({
   stoOverrides: { ...stoOv },
   baseEdits: Object.keys(baseEdits).length > 0 ? { ...baseEdits } : undefined,
 }));
-const pool = computed(() =>
-  planets.value.length > 0 ? buildIndexedPlanetPool(planets.value, planetOpts.value) : undefined,
+const cloneConfigSnapshot = (c: T.ChainConfig): T.ChainConfig => ({
+  ...c,
+  targets: c.targets?.map(t => ({ ...t })),
+  companyHq: c.companyHq ? { ...c.companyHq } : undefined,
+  overrides: Object.fromEntries(Object.entries(c.overrides).map(([k, v]) => [k, { ...v }])),
+  stoOverrides: { ...c.stoOverrides },
+  baseEdits: c.baseEdits
+    ? Object.fromEntries(
+        Object.entries(c.baseEdits).map(([k, v]) => [k, H.cloneBaseEdit(v)] as const),
+      )
+    : undefined,
+});
+
+const activeCfg = computed(() => planRequest.value?.cfg ?? cfg.value);
+const activeEconomics = computed(() => planRequest.value?.economics ?? economics.value);
+const activeTargets = computed(() => planRequest.value?.targets ?? targets.value);
+const activeExchange = computed(() => planRequest.value?.exchange ?? ui.exchange);
+const activePriceMode = computed(() => planRequest.value?.priceMode ?? ui.priceMode);
+const priceStale = computed(
+  () => Boolean(planRequest.value) && planRequest.value!.priceAge !== cxStore.age,
 );
+const finPricingMismatch = computed(() => {
+  const pricing = userData.settings.pricing;
+  const finMode = (pricing.method as T.ChainPriceMode | undefined) ?? 'DEFAULT';
+  return activeExchange.value !== pricing.exchange || activePriceMode.value !== finMode;
+});
+const activeUseHq = computed(() => planRequest.value?.useHq ?? ui.useHq);
+const activeCompanyHq = computed(
+  () => planRequest.value?.companyHq ?? (ui.useHq ? companyHq.value : undefined),
+);
+const planExportTag = computed(() => {
+  const u = [...new Set(activeTargets.value.map(t => t.ticker))];
+  return u.length === 0
+    ? '链'
+    : u.length <= 3
+      ? u.join('+')
+      : `${u.slice(0, 2).join('+')}等${u.length}产`;
+});
 
-let cSig = '';
-let cAlts: T.ChainRouteSummary[] = [];
-let cRoute: string | undefined;
-
-const structSig = computed(() => {
+const draftSig = computed(() => {
   const c = cfg.value;
   return JSON.stringify([
     c.targets,
@@ -506,95 +593,165 @@ const structSig = computed(() => {
     c.minAvgBaseProfit,
     c.minSingleBaseProfit,
     c.maxSurplusMarketShare,
+    c.minSelfProduceFullBaseShare,
     c.minStorageDays,
+    c.buildingCondition,
     c.fillLeftoverWithSto,
     c.allowMiningMerge,
     c.companyHq,
     c.corporateHqPlanetId,
+    ui.useHq,
+    ui.useCorpHq,
     planetOpts.value,
     Object.entries(c.overrides).sort(([a], [b]) => a.localeCompare(b)),
-    planets.value.length,
+    Object.entries(c.stoOverrides).sort(([a], [b]) => a.localeCompare(b)),
+    c.baseEdits ? Object.entries(c.baseEdits).sort(([a], [b]) => a.localeCompare(b)) : null,
+    Object.entries(manPlanets).sort(([a], [b]) => a.localeCompare(b)),
+    [...ignoredMats.value].sort(),
+    [...mmMats.value].sort(),
     ver.idx,
     ver.popr,
-    ver.det,
-    ver.env,
-    massMap.value.size,
-    ignoredMats.value.size,
-    mmMats.value.size,
     cxStore.age,
   ]);
 });
+const dirty = computed(
+  () => Boolean(planRequest.value) && draftSig.value !== planRequest.value?.inputSig,
+);
 
 const bundle = computed(() => {
-  if (!ready.value || targets.value.length === 0) {
+  const req = planRequest.value;
+  if (!req) {
     return undefined;
   }
-  const sig = structSig.value;
-  const same = sig === cSig && Boolean(cRoute);
-  const res = planChainWithPlanets({
-    catalog: toRaw(fioBuildingsStore.buildings!),
-    workforceNeeds: toRaw(workforceNeedsStore.needs!),
-    extractableResources: extractable.value,
-    economics: economics.value,
-    config: cfg.value,
-    planets: planets.value,
-    pool: pool.value,
-    details: planDetails.value,
-    planetEnvs: planEnvs.value,
-    popr: popr.value,
-    planetOptions: planetOpts.value,
-    manualSelections: { ...manPlanets },
-    selectedRouteId: selRoute.value,
-    onlyRouteId: same ? (selRoute.value ?? cRoute) : undefined,
+  return planChainWithPlanets({
+    catalog: req.catalog,
+    workforceNeeds: req.workforceNeeds,
+    extractableResources: req.extractable,
+    economics: req.economics,
+    config: req.cfg,
+    planets: req.planets,
+    pool: req.pool,
+    details: req.details,
+    planetEnvs: req.planetEnvs,
+    popr: req.popr,
+    planetOptions: req.planetOptions,
+    manualSelections: req.manualSelections,
+    selectedRouteId: req.selectedRouteId,
     topN: 5,
   });
-  if (!same) {
-    cSig = sig;
-    cAlts = res.plan.alternatives;
-    cRoute = res.plan.selectedRouteId;
-    return res;
-  }
-  if (cAlts.length > 0 && res.plan.alternatives.length <= 1) {
-    if (res.plan.alternatives.length > 0) {
-      const f = res.plan.alternatives[0];
-      cAlts = cAlts.map(a => (a.id === res.plan.selectedRouteId ? f : a));
-    }
-    return { plan: { ...res.plan, alternatives: cAlts }, recommendation: res.recommendation };
-  }
-  return res;
 });
 const plan = computed(() => bundle.value?.plan);
 const rec = computed(() => bundle.value?.recommendation);
 
-function scheduleSync(ids: readonly string[]) {
-  if (dead || !plan.value || !rec.value || ids.length === 0) {
+let cachedPoolKey = '';
+let cachedPool: ReturnType<typeof buildIndexedPlanetPool> | undefined;
+function startPlanning() {
+  commitInputs();
+  if (!ready.value) {
+    return;
+  }
+  const t = targets.value;
+  if (t.length === 0) {
+    planRequest.value = undefined;
+    return;
+  }
+  const inputSig = draftSig.value;
+  if (
+    planRequest.value &&
+    planRequest.value.inputSig === inputSig &&
+    planRequest.value.selectedRouteId === selRoute.value
+  ) {
+    // 配置与行情都未变化时，重复点击「规划」直接复用上次结果。
+    return;
+  }
+  const opts: T.PlanetRecommendationOptions = { ...planetOpts.value };
+  const p = planets.value;
+  const poolKey = `${ver.idx}|${p.length}|${JSON.stringify(opts)}`;
+  if (poolKey !== cachedPoolKey) {
+    cachedPoolKey = poolKey;
+    cachedPool = p.length > 0 ? buildIndexedPlanetPool(p, opts) : undefined;
+  }
+  const pool = cachedPool;
+  const econ = H.createChainEconomics(
+    toRaw(cxStore.prices),
+    ui.exchange,
+    ui.priceMode,
+    new Set(ignoredMats.value),
+    new Set(mmMats.value),
+    new Map(massMap.value),
+  );
+  const snapshotCfg = cloneConfigSnapshot(cfg.value);
+  planRequest.value = {
+    id: ++planReqSeq,
+    targets: snapshotCfg.targets?.map(x => ({ ...x })) ?? t.map(x => ({ ...x })),
+    cfg: snapshotCfg,
+    economics: econ,
+    planetOptions: opts,
+    planets: p,
+    pool,
+    extractable: new Map(extractable.value),
+    catalog: toRaw(fioBuildingsStore.buildings!),
+    workforceNeeds: toRaw(workforceNeedsStore.needs!),
+    details: { ...details.value },
+    planetEnvs: { ...envs.value },
+    popr: { ...popr.value },
+    manualSelections: { ...manPlanets },
+    selectedRouteId: selRoute.value,
+    exchange: ui.exchange,
+    priceMode: ui.priceMode,
+    priceAge: cxStore.age,
+    useHq: ui.useHq,
+    companyHq: snapshotCfg.companyHq,
+    inputSig,
+    refinePasses: 0,
+  };
+}
+const commitAll = () => startPlanning();
+
+function scheduleRefine(ids: readonly string[]) {
+  if (dead || !planRequest.value || !plan.value || !rec.value || ids.length === 0) {
+    return;
+  }
+  const req = planRequest.value;
+  if (req.refinePasses >= 1) {
     return;
   }
   const set = new Set(ids);
-  if (
-    !plan.value.bases.some(b => {
-      const p = rec.value?.selectedByBase.get(b.key);
-      return (
-        (b.extractsResources.length > 0 ||
-          b.hasFarming ||
-          b.isHybridMining ||
-          b.industries.length > 1) &&
-        p !== undefined &&
-        set.has(p.planet.id)
-      );
-    })
-  ) {
+  // 只有矿藏丰度/肥力才真正依赖星球详情与环境；纯加工基地的
+  // 细节在卡片落地评估里实时计算即可，无需为它重跑整条产业链。
+  const relevant = plan.value.bases.some(b => {
+    const p = rec.value?.selectedByBase.get(b.key);
+    return (
+      p !== undefined && set.has(p.planet.id) && (b.extractsResources.length > 0 || b.hasFarming)
+    );
+  });
+  if (!relevant) {
     return;
   }
   clearTimeout(bgT);
   bgT = setTimeout(() => {
     bgT = undefined;
-    if (!dead) {
-      planDetails.value = details.value;
-      planEnvs.value = envs.value;
-      ver.det++;
-      ver.env++;
+    if (dead) {
+      return;
     }
+    const cur = planRequest.value;
+    if (!cur || cur.id !== req.id) {
+      return;
+    }
+    const nextDetails = { ...cur.details, ...details.value };
+    const nextEnvs = { ...cur.planetEnvs, ...envs.value };
+    if (
+      Object.keys(nextDetails).length === Object.keys(cur.details).length &&
+      Object.keys(nextEnvs).length === Object.keys(cur.planetEnvs).length
+    ) {
+      return;
+    }
+    planRequest.value = {
+      ...cur,
+      details: nextDetails,
+      planetEnvs: nextEnvs,
+      refinePasses: cur.refinePasses + 1,
+    };
   }, 120);
 }
 
@@ -625,7 +782,7 @@ watch(
                 reqDet.delete(id);
               }
             }
-            scheduleSync(uDet);
+            scheduleRefine(uDet);
           }
         })
         .catch(() => {
@@ -673,7 +830,7 @@ watch(
         }
         if (Object.keys(add).length > 0) {
           envs.value = { ...envs.value, ...add };
-          scheduleSync(Object.keys(add));
+          scheduleRefine(Object.keys(add));
         }
       });
     }
@@ -681,22 +838,69 @@ watch(
   { immediate: true },
 );
 
+function poprTargetIds() {
+  const ids = new Set<string>();
+  const r = rec.value;
+  if (r) {
+    for (const list of r.candidatesByBase.values()) {
+      for (const c of list) {
+        ids.add(c.planet.id);
+      }
+    }
+  }
+  const pool =
+    planRequest.value?.pool ??
+    (planets.value.length > 0
+      ? buildIndexedPlanetPool(planets.value, planetOpts.value)
+      : undefined);
+  if (pool) {
+    for (const b of plan.value?.bases ?? []) {
+      if (b.hasFarming) {
+        for (const p of pool.fertile) {
+          ids.add(p.id);
+        }
+      }
+      for (const res of b.extractsResources) {
+        const rt = b.extractResourceTypes?.[res];
+        const list = rt ? pool.byTypedResource.get(`${res}:${rt}`) : pool.byResource.get(res);
+        if (list) {
+          for (const p of list) {
+            ids.add(p.id);
+          }
+        }
+      }
+    }
+    // 要求失业人口充足时，过滤后候选可能暂时为空；此时必须覆盖全部可建星球，
+    // 否则 loadPopr 会因拿不到候选 ID 而无法打破“无数据 -> 无候选 -> 不拉取”的死循环。
+    if (ids.size === 0 || ui.reqUnemp) {
+      for (const p of pool.allBuildable) {
+        ids.add(p.id);
+      }
+    }
+  }
+  return [...ids].filter(id => popr.value[id] === undefined);
+}
+
 async function loadPopr() {
-  if (!rec.value || busy.popr) {
+  if (busy.popr) {
     return;
   }
-  const ids = [
-    ...new Set([...rec.value.candidatesByBase.values()].flatMap(l => l.map(c => c.planet.id))),
-  ];
+  const ids = poprTargetIds();
   if (ids.length === 0) {
     return;
   }
   busy.popr = true;
+  notice.err = undefined;
   try {
     const cache = await refreshPopr(ids);
     if (!dead) {
       popr.value = { ...popr.value, ...cache.byPlanet };
       ver.popr++;
+      notice.ok = '失业人口数据已更新，请点击「规划」重新计算';
+    }
+  } catch (err) {
+    if (!dead) {
+      notice.err = err instanceof Error ? err.message : '失业人口数据拉取失败';
     }
   } finally {
     if (!dead) {
@@ -705,7 +909,7 @@ async function loadPopr() {
   }
 }
 
-const exCur = computed(() => exchangesStore.getByCode(ui.exchange)?.currency.code);
+const exCur = computed(() => exchangesStore.getByCode(activeExchange.value)?.currency.code);
 const evalOn = (base: T.ChainPlannedBase, planet: SearchPlanet) =>
   evaluateBaseOnPlanet({
     base,
@@ -713,17 +917,20 @@ const evalOn = (base: T.ChainPlannedBase, planet: SearchPlanet) =>
     detail: details.value[planet.id],
     planetEnv: envs.value[planet.id],
     marketCurrency: exCur.value,
-    allowAnyFeeCurrency: ui.exchange === 'UNIVERSE',
+    allowAnyFeeCurrency: activeExchange.value === 'UNIVERSE',
     buildingByTicker: bldMap.value,
-    economics: economics.value,
-    config: cfg.value,
+    economics: activeEconomics.value,
+    config: activeCfg.value,
     includeRealFertility: true,
   });
 
 const realEvals = computed(() => {
   const m = new Map<string, T.ChainBaseRealEvaluation>();
   for (const b of plan.value?.bases ?? []) {
-    const p = rec.value?.selectedByBase.get(b.key);
+    const cands = rec.value?.candidatesByBase.get(b.key);
+    const pendingId = manPlanets[b.key];
+    const pendingCand = pendingId ? cands?.find(c => c.planet.id === pendingId) : undefined;
+    const p = pendingCand ?? rec.value?.selectedByBase.get(b.key);
     if (p) {
       m.set(b.key, evalOn(b, p.planet));
     }
@@ -738,7 +945,10 @@ const bldgOpts = computed(() =>
     .sort((a, b) => a.ticker.localeCompare(b.ticker)),
 );
 const nonExtRec = computed(() =>
-  H.buildNonExtRecipes(fioBuildingsStore.buildings ?? [], economics.value),
+  H.buildNonExtRecipes(
+    planRequest.value?.catalog ?? fioBuildingsStore.buildings ?? [],
+    activeEconomics.value,
+  ),
 );
 const recFor = (ticker: string, planet?: SearchPlanet) =>
   ticker in H.BUILDING_TO_EXT_TYPE
@@ -752,17 +962,18 @@ const recFor = (ticker: string, planet?: SearchPlanet) =>
     : (nonExtRec.value.get(ticker) ?? []);
 
 const draftCtx = computed(() => {
-  if (!ready.value) {
+  const req = planRequest.value;
+  if (!req) {
     return undefined;
   }
-  const constraints = pool.value
+  const constraints = req.pool
     ? createPlanetConstraints({
-        planets: planets.value,
-        pool: pool.value,
+        planets: req.planets,
+        pool: req.pool,
         details: details.value,
         planetEnvs: envs.value,
         popr: popr.value,
-        options: planetOpts.value,
+        options: req.planetOptions,
         manualSelections: {
           ...Object.fromEntries(
             [...(rec.value?.selectedByBase ?? [])].flatMap(([k, c]) =>
@@ -771,14 +982,14 @@ const draftCtx = computed(() => {
           ),
           ...manPlanets,
         },
-        corporateHqPlanetId: cfg.value.corporateHqPlanetId,
+        corporateHqPlanetId: req.cfg.corporateHqPlanetId,
       })
     : undefined;
   return createPackerContext(
-    toRaw(fioBuildingsStore.buildings!),
-    toRaw(workforceNeedsStore.needs!),
-    economics.value,
-    cfg.value,
+    req.catalog,
+    req.workforceNeeds,
+    req.economics,
+    { ...req.cfg, stoOverrides: { ...req.cfg.stoOverrides, ...stoOv } },
     constraints,
   );
 });
@@ -786,7 +997,10 @@ const draftCtx = computed(() => {
 const cards = computed(() =>
   (plan.value?.bases ?? []).map(orig => {
     const manEdit = baseEdits[orig.key];
-    const picked = rec.value?.selectedByBase.get(orig.key);
+    const cands = rec.value?.candidatesByBase.get(orig.key) ?? [];
+    const pendingId = manPlanets[orig.key];
+    const pendingCand = pendingId ? cands.find(c => c.planet.id === pendingId) : undefined;
+    const picked = pendingCand ?? rec.value?.selectedByBase.get(orig.key);
     const isEd = editing[orig.key] === true;
     const draft = isEd ? draftEdits[orig.key] : undefined;
     const hasMan =
@@ -797,12 +1011,12 @@ const cards = computed(() =>
     let base = orig;
     let realEval = realEvals.value.get(orig.key);
     let planetShift = false;
-    if (
-      isEd &&
-      draftCtx.value &&
-      (hasManualBaseEdit(draft) || draft?.housingCounts !== undefined || manEdit !== undefined)
-    ) {
-      base = applyManualBaseEdit(draftCtx.value, orig, draft ?? {});
+    const previewEdit = isEd ? draft : manEdit;
+    const wantsPreview = isEd
+      ? hasManualBaseEdit(draft) || draft?.housingCounts !== undefined || manEdit !== undefined
+      : hasManualBaseEdit(manEdit) || manEdit?.housingCounts !== undefined;
+    if (wantsPreview && draftCtx.value) {
+      base = applyManualBaseEdit(draftCtx.value, orig, previewEdit ?? {});
       if (picked) {
         if (
           base.extractsResources.some(r => (picked.resourceFactors[r] ?? 0) <= 0) ||
@@ -817,14 +1031,15 @@ const cards = computed(() =>
     }
     const pv = H.buildProfitView(base, realEval);
     const st = realEval?.storage ?? base.storage;
-    const stoCnt = isEd ? (draft?.stoCount ?? base.stoCount) : base.stoCount;
+    const previewSto = isEd ? draft?.stoCount : stoOv[orig.key];
+    const stoCnt = previewSto ?? base.stoCount;
     const capW =
-      isEd && draft?.stoCount !== undefined
-        ? T.DEFAULT_BASE_STORAGE.weight + draft.stoCount * T.STO_STORAGE_CAPACITY.weight
+      previewSto !== undefined
+        ? T.DEFAULT_BASE_STORAGE.weight + previewSto * T.STO_STORAGE_CAPACITY.weight
         : base.storage.capacityWeight;
     const capV =
-      isEd && draft?.stoCount !== undefined
-        ? T.DEFAULT_BASE_STORAGE.volume + draft.stoCount * T.STO_STORAGE_CAPACITY.volume
+      previewSto !== undefined
+        ? T.DEFAULT_BASE_STORAGE.volume + previewSto * T.STO_STORAGE_CAPACITY.volume
         : base.storage.capacityVolume;
     return {
       base,
@@ -838,12 +1053,12 @@ const cards = computed(() =>
       hasStoOv: isEd
         ? draft?.stoCount !== undefined
         : stoOv[base.key] !== undefined || manEdit?.stoCount !== undefined,
-      headPills: H.buildHeaderPills(base, hasMan, pv, st, cfg.value),
+      headPills: H.buildHeaderPills(base, hasMan, pv, st, activeCfg.value),
       bonusPills: H.buildBonusPills(
         base,
-        cfg.value,
-        ui.useHq,
-        companyHq.value,
+        activeCfg.value,
+        activeUseHq.value,
+        activeCompanyHq.value,
         planetShift ? undefined : picked,
         realEval,
       ),
@@ -858,12 +1073,16 @@ const cards = computed(() =>
         `建造 ${fixed0(pv.buildCost)}（回本 ${H.fmtDays(pv.paybackDays)}）`,
       ],
       logItems: [
-        `运入 ${fixed1(base.storage.importWeight)}t / ${fixed1(base.storage.importVolume)}m³`,
-        `运出 ${fixed1(base.storage.exportWeight)}t / ${fixed1(base.storage.exportVolume)}m³`,
-        `满仓 ${H.fmtDays(base.storage.fillDays)}`,
+        `运入 ${fixed1(st.importWeight)}t / ${fixed1(st.importVolume)}m³`,
+        `运出 ${fixed1(st.exportWeight)}t / ${fixed1(st.exportVolume)}m³`,
+        `满仓 ${H.fmtDays(st.fillDays)}`,
+        `行情 ${activeExchange.value} · ${activePriceMode.value}`,
       ],
-      rows: H.buildProdRows(base, isEd, isEd ? draft : manEdit),
-      cands: rec.value?.candidatesByBase.get(orig.key) ?? [],
+      rows: H.buildProdRows(base, isEd, isEd ? draft : manEdit).map(row => {
+        const landed = realEval?.lineOutputs?.[row.optionId];
+        return landed !== undefined ? { ...row, dailyNetOutput: landed } : row;
+      }),
+      cands,
       picked,
       realEval,
     };
@@ -872,15 +1091,15 @@ const cards = computed(() =>
 
 const landed = computed(() =>
   plan.value
-    ? H.computeLandedTotals(plan.value, realEvals.value, economics.value, cfg.value)
+    ? H.computeLandedTotals(plan.value, realEvals.value, activeEconomics.value, activeCfg.value)
     : undefined,
 );
 const profitOk = computed(() =>
   !plan.value
     ? true
     : landed.value
-      ? landed.value.avgBaseProfit >= cfg.value.minAvgBaseProfit - 1e-2 &&
-        landed.value.minBaseProfit >= (cfg.value.minSingleBaseProfit ?? 0) - 1e-2
+      ? landed.value.avgBaseProfit >= activeCfg.value.minAvgBaseProfit - 1e-2 &&
+        landed.value.minBaseProfit >= (activeCfg.value.minSingleBaseProfit ?? 0) - 1e-2
       : plan.value.meetsProfitThreshold,
 );
 const banners = computed(() => {
@@ -890,11 +1109,29 @@ const banners = computed(() => {
   }
   const l = landed.value;
   return [
+    ...(finPricingMismatch.value
+      ? [
+          {
+            tone: 'warn' as H.Tone,
+            text: `当前 CHAIN 行情口径（${activeExchange.value} · ${activePriceMode.value}）与 FIN 设置（${userData.settings.pricing.exchange} · ${(userData.settings.pricing.method as T.ChainPriceMode | undefined) ?? 'DEFAULT'}）不同，日利润不可直接比较。`,
+          },
+        ]
+      : []),
+    ...(dirty.value
+      ? [
+          {
+            tone: 'warn' as H.Tone,
+            text: priceStale.value
+              ? '行情数据已更新，当前方案仍按上次计算时的价格；点击上方「规划」按最新价格重新计算以对齐 FIN。'
+              : '参数或微调已修改，尚未重新计算；点击上方「规划」应用最新配置。',
+          },
+        ]
+      : []),
     ...(!profitOk.value
       ? [
           {
             tone: 'danger' as H.Tone,
-            text: `警告：未满足利润门槛（均利 ${H.fmtProfit(l ? l.avgBaseProfit : p.avgBaseProfit)} / 门槛 ${fixed0(cfg.value.minAvgBaseProfit)}；最低单基 ${H.fmtProfit(l ? l.minBaseProfit : p.minBaseProfit)} / 门槛 ${fixed0(cfg.value.minSingleBaseProfit ?? 0)}），以下展示参考方案。`,
+            text: `警告：未满足利润门槛（均利 ${H.fmtProfit(l ? l.avgBaseProfit : p.avgBaseProfit)} / 门槛 ${fixed0(activeCfg.value.minAvgBaseProfit)}；最低单基 ${H.fmtProfit(l ? l.minBaseProfit : p.minBaseProfit)} / 门槛 ${fixed0(activeCfg.value.minSingleBaseProfit ?? 0)}），以下展示参考方案。`,
           },
         ]
       : []),
@@ -910,7 +1147,7 @@ const banners = computed(() => {
       ? [
           {
             tone: 'warn' as H.Tone,
-            text: `市场消化提醒（${ui.exchange}）：${p.marketWarnings.map(H.fmtMktWarn).join('；')}`,
+            text: `市场消化提醒（${activeExchange.value}）：${p.marketWarnings.map(H.fmtMktWarn).join('；')}`,
           },
         ]
       : []),
@@ -918,7 +1155,7 @@ const banners = computed(() => {
       ? [
           {
             tone: 'warn' as H.Tone,
-            text: `缺价提醒（${ui.exchange}）：${p.unpricedTickers.join('、')}`,
+            text: `缺价提醒（${activeExchange.value}）：${p.unpricedTickers.join('、')}`,
           },
         ]
       : []),
@@ -926,13 +1163,14 @@ const banners = computed(() => {
     ...(notice.ok ? [{ tone: 'good' as H.Tone, text: notice.ok }] : []),
   ];
 });
+const cogcCounts = computed(() => H.buildCogcCounts(plan.value?.bases ?? []));
 const kpis = computed(() =>
   plan.value
     ? H.buildKpiCards(
         plan.value,
         landed.value,
-        targets.value,
-        cfg.value,
+        activeTargets.value,
+        activeCfg.value,
         profitOk.value,
         rec.value,
         busy.detCnt > 0,
@@ -948,15 +1186,10 @@ const pinRoute = () => {
     selRoute.value = plan.value.selectedRouteId;
   }
 };
-const clearObj = (o: Record<string, unknown>) => {
-  for (const k of Object.keys(o)) {
-    delete o[k];
-  }
-};
 const selRouteId = (id: string) => {
-  clearObj(draftEdits);
-  clearObj(editing);
+  clearMicroEdits();
   selRoute.value = id;
+  startPlanning();
 };
 const mutEdit = (key: string, fn: (d: T.ChainBaseManualEdit) => T.ChainBaseManualEdit) => {
   if (editing[key]) {
@@ -1153,12 +1386,9 @@ const setNodeOv = (t: string, e: Event) => {
   }
 };
 function resetAll() {
-  selRoute.value = cRoute = undefined;
-  cSig = '';
-  cAlts = [];
-  for (const m of [nodeOv, stoOv, manPlanets, baseEdits, draftEdits, editing, addPick]) {
-    clearObj(m);
-  }
+  selRoute.value = undefined;
+  planRequest.value = undefined;
+  clearMicroEdits();
 }
 const hasAnyOv = computed(() =>
   [nodeOv, stoOv, manPlanets, baseEdits].some(o => Object.keys(o).length > 0),
@@ -1172,6 +1402,12 @@ async function exportPlans(bases: readonly T.ChainPlannedBase[], target: 'bplan'
   notice.err = undefined;
   try {
     const selMap = new Map(rec.value?.selectedByBase);
+    for (const [k, id] of Object.entries(manPlanets)) {
+      const cand = rec.value?.candidatesByBase.get(k)?.find(c => c.planet.id === id);
+      if (cand) {
+        selMap.set(k, cand);
+      }
+    }
     const plans = await Promise.all(
       bases.map(async base => {
         const pid = selMap.get(base.key)?.planet.id ?? '';
@@ -1187,11 +1423,11 @@ async function exportPlans(bases: readonly T.ChainPlannedBase[], target: 'bplan'
         }
         return buildBasePlanForExport({
           base,
-          planName: `[${exportTag.value}链] ${base.label}${target === 'jh' && pid ? ` · ${pid}` : ''}`,
-          exchange: ui.exchange,
+          planName: `[${planExportTag.value}链] ${base.label}${target === 'jh' && pid ? ` · ${pid}` : ''}`,
+          exchange: activeExchange.value,
           planetId: pid,
           planetEnv: env,
-          corporateHq: isCorporateHqPlanet(pid, cfg.value.corporateHqPlanetId),
+          corporateHq: isCorporateHqPlanet(pid, activeCfg.value.corporateHqPlanetId),
         });
       }),
     );
@@ -1230,7 +1466,7 @@ function sendCbuy(days: number) {
     .map(([ticker, a]) => ({ ticker, name: ticker, amount: Math.max(1, Math.ceil(a)) }))
     .filter(x => x.amount > 0);
   if (items.length > 0) {
-    recipeQuoteRef.value = { ticker: `${exportTag.value}×${days}d`, items };
+    recipeQuoteRef.value = { ticker: `${planExportTag.value}×${days}d`, items };
     void showBuffer(`XIT CBUY ${RECIPE_QUOTE_PARAM}`);
   }
 }
@@ -1336,7 +1572,7 @@ const flowSummary = computed(() => {
           ><SelectInput v-model="ui.mktShare" :options="H.MARKET_SHARE_OPTIONS" :width="138"
         /></label>
         <span :class="s.row">
-          <PrunButton primary @click="commitAll">规划</PrunButton>
+          <PrunButton primary :disabled="!ready" @click="commitAll">规划</PrunButton>
           <PrunButton dark @click="ui.showAdv = !ui.showAdv">{{
             ui.showAdv ? '收起参数' : '高级参数'
           }}</PrunButton>
@@ -1469,6 +1705,18 @@ const flowSummary = computed(() => {
         <label :class="[s.field, s.numSm]"
           ><span :class="s.lbl">目标库存周期(天)</span><NumberInput v-model="ui.minDays" :min="0"
         /></label>
+        <label
+          :class="[s.field, s.numSm]"
+          title="FIN 的产线效率包含建筑状况；新建基地默认 100%，对照现有 FIN 基地时填入其平均状况（如 93%）">
+          <span :class="s.lbl">建筑平均状况(%)</span>
+          <NumberInput v-model="ui.buildingCondition" integer :min="1" :max="100"
+        /></label>
+        <label
+          :class="[s.field, s.numSm]"
+          title="非终端开采物料需求量低于满编基地日产量的该比例时直接外购，不再自建低负荷基地">
+          <span :class="s.lbl">小需求外购阈值(%)</span>
+          <NumberInput v-model="ui.minSelfShare" integer :min="0" :max="100"
+        /></label>
         <label :class="[s.field, s.numSm]"
           ><span :class="s.lbl">最大距CX跳数</span
           ><NumberInput v-model="ui.maxJumps" integer optional :min="0" placeholder="不限"
@@ -1500,12 +1748,18 @@ const flowSummary = computed(() => {
     <div v-else-if="targets.length === 0" :class="s.empty"
       >请在上方「终端产物基地」中添加至少 1 个终端产物（例如
       <code>HCB</code
-      >、<code>RAT</code>、<code>FE</code>、<code>SF</code>），系统将自动统一规划上游供应链并剪枝低利润基地。</div
+      >、<code>RAT</code>、<code>FE</code>、<code>SF</code>），点击「规划」后将统一规划上游供应链并剪枝低利润基地。</div
+    >
+    <div v-else-if="!planRequest" :class="s.empty"
+      >参数已就绪。点击上方「<strong>规划</strong>」按钮开始计算产业链方案（修改配置或微调后也需再次点击「规划」才会重新计算）。</div
     >
     <div v-else-if="!plan || plan.bases.length === 0" :class="[s.banner, s.tWarn]"
       >未找到
       <strong>{{ exportTag }}</strong>
-      的可生产方案（可能是无配方、代码有误，或当前星球筛选条件下缺少对应矿藏/可耕星）。</div
+      的可生产方案（可能是无配方、代码有误，或当前星球筛选条件下缺少对应矿藏/可耕星）。
+      <PrunButton v-if="ui.reqUnemp" dark :disabled="busy.popr" @click="loadPopr">{{
+        busy.popr ? '查失业人口…' : '拉取候选星失业人口'
+      }}</PrunButton></div
     >
 
     <template v-else>
@@ -1516,6 +1770,16 @@ const flowSummary = computed(() => {
           <span :class="[s.kpiVal, k.cls]">{{ k.val }}</span>
           <span :class="s.kpiSub">{{ k.sub }}</span>
         </div>
+      </div>
+
+      <div v-if="cogcCounts.length > 0" :class="[s.strip, s.row]">
+        <strong :class="s.lbl">各基地 CoGC 统计：</strong>
+        <span
+          v-for="c in cogcCounts"
+          :key="c.code"
+          :class="[s.pill, c.code === 'NONE' ? s.tWarn : s.tGood]">
+          {{ c.label }} ×{{ c.count }}
+        </span>
       </div>
 
       <div v-if="plan.alternatives.length > 1" :class="s.row">
@@ -1608,7 +1872,7 @@ const flowSummary = computed(() => {
           </div>
 
           <div v-if="c.isEd" :class="[s.strip, s.editDrawer, s.row]">
-            <span :class="s.muted">编辑中（实时预览单基，完成编辑后同步全链）</span>
+            <span :class="s.muted">编辑中（实时预览单基，完成编辑后点击「规划」同步全链）</span>
             <span v-if="c.planetShift" :class="[s.pill, s.tWarn]">完成编辑后将重选星球</span>
             <label :class="s.field">
               <span :class="s.lbl"
@@ -1882,7 +2146,7 @@ const flowSummary = computed(() => {
                 <template v-if="c.cands.length > 0">
                   <select
                     :class="s.sel"
-                    :value="c.picked?.planet.id ?? ''"
+                    :value="manPlanets[c.base.key] ?? c.picked?.planet.id ?? ''"
                     @change="manPlanets[c.base.key] = evVal($event)">
                     <option v-for="cand in c.cands" :key="cand.planet.id" :value="cand.planet.id">{{
                       H.fmtPlanetOpt(cand)
@@ -2000,7 +2264,7 @@ const flowSummary = computed(() => {
                     :class="[s.pill, tone(H.mktTone(n.surplusMarketStatus))]"
                     :title="
                       n.dailyMarketVolume !== undefined
-                        ? `${ui.exchange} 日均成交 ${fixed1(n.dailyMarketVolume)}`
+                        ? `${activeExchange} 日均成交 ${fixed1(n.dailyMarketVolume)}`
                         : ''
                     ">
                     {{

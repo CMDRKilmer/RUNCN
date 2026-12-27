@@ -12,12 +12,14 @@ import {
   packAndFillSingleBase,
   packGroupIntoBases,
   resolveSiteCorporateHq,
+  stripCoveredTerminalTargets,
   type PackerContext,
   type PackingTask,
 } from './chain-packer';
 import { buildChainRecipeIndex, expandReachableMaterials } from './chain-recipes';
-import type {
-  ChainBaseManualEdit,
+import {
+  DEFAULT_MIN_SELF_PRODUCE_FULL_BASE_SHARE,
+  type ChainBaseManualEdit,
   ChainConfig,
   ChainEconomics,
   ChainFlowEntry,
@@ -37,9 +39,13 @@ import type {
 const EPS = 1e-6;
 const MAX_ROUTES = 10;
 const MAX_FIXED_POINT_PASSES = 2;
-const ROUTE_SEARCH_BUDGET_MS = 80;
-const PRIMARY_ROUTE_BUDGET_MS = 160;
 const MAX_PRUNE_CANDS = 6;
+const MAX_PRUNE_EVALS = 120;
+const LARGE_GRAPH_ROUTE_NODES = 12;
+const MAX_LARGE_GRAPH_ROUTES = 1;
+const MAX_LARGE_GRAPH_MULTI_ROUTES = 2;
+const MAX_LARGE_GRAPH_PRUNE_EVALS = 6;
+const MAX_LARGE_GRAPH_THRESHOLD_EVALS = 24;
 
 interface NormTarget {
   ticker: string;
@@ -1092,7 +1098,33 @@ function evaluateChainAssignment(
       for (const t of covered) {
         packed.add(t);
       }
+      // 手动编辑的终端基地已经满足目标需求时，自动基地不再保留/补建终端配方，
+      // 只保留其上游客供基地。
+      const manualTargetOut = new Map<string, number>();
       for (const base of groupBases) {
+        if (!base.isManuallyEdited) {
+          continue;
+        }
+        for (const g of base.production) {
+          for (const l of g.lines) {
+            if (targetSet.has(l.option.outputTicker) && l.dailyNetOutput > EPS) {
+              addMap(manualTargetOut, l.option.outputTicker, l.dailyNetOutput);
+            }
+          }
+        }
+      }
+      const manualCovered = new Set<string>();
+      for (const t of targetSet) {
+        const need = initDemands.get(t) ?? 0;
+        if (need > EPS && (manualTargetOut.get(t) ?? 0) >= need - EPS) {
+          manualCovered.add(t);
+        }
+      }
+      const basesToCommit =
+        manualCovered.size > 0
+          ? stripCoveredTerminalTargets(ctx, groupBases, manualCovered)
+          : groupBases;
+      for (const base of basesToCommit) {
         bases.push(base);
         const iIn = new Map<string, number>();
         const iOut = new Map<string, number>();
@@ -1193,7 +1225,11 @@ function evaluateChainAssignment(
         }
       }
 
-      const splitProc = packGroupIntoBases(ctx, procTasks, {
+      const splitTasks =
+        attachedMines.length === 0
+          ? bundleVerticalComponents(procTasks, `ind:${industry}`)
+          : procTasks;
+      const splitProc = packGroupIntoBases(ctx, splitTasks, {
         groupKey: `ind:${industry}`,
         labelPrefix: indLabel(industry),
         industry,
@@ -1490,6 +1526,126 @@ function evaluateChainAssignment(
   };
 }
 
+/**
+ * 将同一行业组内由投入产出关系连通的配方任务合并成“垂直产线束”：
+ * 每座基地按相同比例生产整条链的上下游产品，从而最大化基地内部自给、减少跨基地运输次数。
+ * 无法按比例合并的任务保持原样（仍由 packer 正常拆分）。
+ */
+function bundleVerticalComponents(tasks: readonly PackingTask[], groupKey: string): PackingTask[] {
+  if (tasks.length < 2) {
+    return [...tasks];
+  }
+  const merged = new Map<string, PackingTask>();
+  for (const t of tasks) {
+    const prev = merged.get(t.option.id);
+    if (prev) {
+      prev.minDailyOutput += t.minDailyOutput;
+      prev.isTarget = prev.isTarget || t.isTarget;
+    } else {
+      merged.set(t.option.id, { ...t });
+    }
+  }
+  const list = [...merged.values()];
+  if (list.length < 2) {
+    return list;
+  }
+  const byOutput = new Map<string, number[]>();
+  for (let i = 0; i < list.length; i++) {
+    pushList(byOutput, list[i].option.outputTicker, i);
+  }
+  const parent = list.map((_, i) => i);
+  const find = (x: number): number => {
+    let cur = x;
+    while (parent[cur] !== cur) {
+      parent[cur] = parent[parent[cur]];
+      cur = parent[cur];
+    }
+    return cur;
+  };
+  const union = (a: number, b: number) => {
+    const ra = find(a);
+    const rb = find(b);
+    if (ra !== rb) {
+      parent[rb] = ra;
+    }
+  };
+  for (let i = 0; i < list.length; i++) {
+    const opt = list[i].option;
+    for (const inp of opt.recipe.Inputs) {
+      if (!inp.CommodityTicker || inp.Amount <= 0) {
+        continue;
+      }
+      for (const j of byOutput.get(inp.CommodityTicker) ?? []) {
+        if (j !== i) {
+          union(i, j);
+        }
+      }
+    }
+  }
+  const comps = new Map<number, number[]>();
+  for (let i = 0; i < list.length; i++) {
+    const r = find(i);
+    const arr = comps.get(r);
+    if (arr) {
+      arr.push(i);
+    } else {
+      comps.set(r, [i]);
+    }
+  }
+  const out = [...list];
+  for (const ids of comps.values()) {
+    if (ids.length < 2) {
+      continue;
+    }
+    const members = ids.map(i => list[i]);
+    if (
+      members.some(
+        t =>
+          !Number.isFinite(t.minDailyOutput) ||
+          t.minDailyOutput <= EPS ||
+          !Number.isFinite(t.option.netOutput) ||
+          t.option.netOutput <= EPS,
+      )
+    ) {
+      continue;
+    }
+    // 若整个连通分量已经由同一个终端垂直产线束覆盖，保留现有束及配比，
+    // 只合并跨终端/跨束的任务（多终端共享中间品的场景）。
+    const firstBundle = members[0].verticalBundleId;
+    if (firstBundle && members.every(t => t.verticalBundleId === firstBundle)) {
+      continue;
+    }
+    const anchor = members.find(t => t.isTarget) ?? members[0];
+    const anchorOut = anchor.minDailyOutput;
+    if (anchorOut <= EPS) {
+      continue;
+    }
+    const bundleId = `vcomp:${groupKey}:${hashSig(members.map(t => t.option.id).join('|'))}`;
+    const weights = new Map<number, number>();
+    let valid = true;
+    for (const i of ids) {
+      const t = list[i];
+      const w = t.minDailyOutput / anchorOut / t.option.netOutput;
+      if (!Number.isFinite(w) || w <= 0) {
+        valid = false;
+        break;
+      }
+      weights.set(i, w);
+    }
+    if (!valid) {
+      continue;
+    }
+    for (const i of ids) {
+      out[i] = {
+        ...list[i],
+        verticalBundleId: bundleId,
+        verticalBatchPerUnit: weights.get(i)!,
+      };
+    }
+  }
+  return out;
+}
+
 function removeWithCascade(
   targetTickers: readonly string[],
   targetSet: ReadonlySet<string>,
@@ -1535,7 +1691,6 @@ function pruneRouteToThreshold(
   topoOrder: readonly string[],
   benchmarksById: ReadonlyMap<string, ChainRecipeBenchmark>,
   unavailableTickers: ReadonlySet<string>,
-  deadlineMs: number,
 ): { plan: EvaluatedChain; pruneReasons: Map<string, ChainNodeStatus> } {
   const pruneReasons = new Map<string, ChainNodeStatus>();
   const manualSeeds = collectEditSeedTickers(ctx.config.baseEdits);
@@ -1621,6 +1776,13 @@ function pruneRouteToThreshold(
       prot,
     );
   const evalCache = new Map<string, EvaluatedChain>();
+  const maxEvals =
+    topoOrder.length >= LARGE_GRAPH_ROUTE_NODES
+      ? minSingle <= 0
+        ? MAX_LARGE_GRAPH_PRUNE_EVALS
+        : MAX_LARGE_GRAPH_THRESHOLD_EVALS
+      : MAX_PRUNE_EVALS;
+  let evalCount = 0;
   const evalSet = (set: Set<string>) => {
     const sig = setSig(set);
     let hit = evalCache.get(sig);
@@ -1635,6 +1797,7 @@ function pruneRouteToThreshold(
         set,
       );
       evalCache.set(sig, hit);
+      evalCount++;
     }
     return hit;
   };
@@ -1677,6 +1840,8 @@ function pruneRouteToThreshold(
           if (onlyNonTerm === Boolean(bad.isTerminal)) {
             continue;
           }
+          // 单基最低利剪枝是硬约束，不能用启发式评估预算截断；
+          // 否则大图/单终端时会留下低于 minSingleBaseProfit 的基地。
           const rem = bad.producedTickers.filter(t =>
             isRemovable(t, targetSet, ctx.config.overrides, prot),
           );
@@ -1731,6 +1896,59 @@ function pruneRouteToThreshold(
     }
   };
 
+  const pruneLowDemand = () => {
+    const minShare =
+      ctx.config.minSelfProduceFullBaseShare ?? DEFAULT_MIN_SELF_PRODUCE_FULL_BASE_SHARE;
+    if (minShare <= 0) {
+      return false;
+    }
+    const prot = collectProtectedTickers(cur.bases);
+    for (const b of cur.bases) {
+      if (b.isManuallyEdited) {
+        continue;
+      }
+      // 混合开采/垂直基地里的开采与加工是配套产线，不按小需求拆掉。
+      const mixedWithProcessing =
+        b.isHybridMining ||
+        b.production.some(g => g.lines.some(l => !l.option.isExtraction && l.dailyBatches > EPS));
+      if (mixedWithProcessing) {
+        continue;
+      }
+      for (const t of b.producedTickers) {
+        if (!isRemovable(t, targetSet, ctx.config.overrides, prot)) {
+          continue;
+        }
+        const opt = activeRecipes.get(t);
+        if (!opt?.isExtraction) {
+          continue;
+        }
+        const bench = benchmarksById.get(opt.id);
+        const fullOut = bench?.fullBaseDailyOutput ?? 0;
+        if (fullOut <= EPS) {
+          continue;
+        }
+        const demand = cur.demands.get(t) ?? 0;
+        if (demand >= fullOut * minShare - EPS) {
+          continue;
+        }
+        const nextSet = cascade(curSet, [t], prot);
+        if (setSig(nextSet) === setSig(curSet)) {
+          continue;
+        }
+        const nextPlan = evalSet(nextSet);
+        if (nextPlan.bases.length === 0) {
+          continue;
+        }
+        applyMove(nextSet, nextPlan, 'bought_small_demand');
+        return true;
+      }
+    }
+    return false;
+  };
+  for (let i = 0; i < topoOrder.length + 4 && pruneLowDemand(); i++) {
+    // 小需求量上游逐个改为 CX 外购
+  }
+
   const buildCandidates = (
     plan: EvaluatedChain,
     phase: 'negative' | 'threshold',
@@ -1783,10 +2001,10 @@ function pruneRouteToThreshold(
     return sets;
   };
 
-  for (let step = 0; step < 12 && Date.now() <= deadlineMs; step++) {
+  for (let step = 0; step < 12 && evalCount < maxEvals; step++) {
     let best: { set: Set<string>; plan: EvaluatedChain; gain: number } | undefined;
     for (const nextSet of buildCandidates(cur, 'negative')) {
-      if (Date.now() > deadlineMs) {
+      if (evalCount >= maxEvals) {
         break;
       }
       const nextPlan = evalSet(nextSet);
@@ -1822,12 +2040,12 @@ function pruneRouteToThreshold(
             : a.totalDailyProfit > b.totalDailyProfit + EPS;
   };
 
-  for (let step = 0; step < 15 && !cur.meetsProfitThreshold && Date.now() <= deadlineMs; step++) {
+  for (let step = 0; step < 15 && !cur.meetsProfitThreshold && evalCount < maxEvals; step++) {
     const curViol = deficit(cur).viol;
     let bestMeet: { set: Set<string>; plan: EvaluatedChain } | undefined;
     let bestImp: { set: Set<string>; plan: EvaluatedChain } | undefined;
     for (const nextSet of buildCandidates(cur, 'threshold')) {
-      if (Date.now() > deadlineMs) {
+      if (evalCount >= maxEvals) {
         break;
       }
       const nextPlan = evalSet(nextSet);
@@ -2036,7 +2254,6 @@ export function planIndustrialChain(params: {
   );
   const hitOnly = onlyRouteId !== undefined ? allRoutes.find(r => r.id === onlyRouteId) : undefined;
   const routesToEval = hitOnly ? [hitOnly] : allRoutes;
-  const startedAt = Date.now();
   const evalRoutes: {
     route: CandidateRoute;
     plan: EvaluatedChain;
@@ -2044,19 +2261,18 @@ export function planIndustrialChain(params: {
     summary: ChainRouteSummary;
   }[] = [];
 
-  for (let idx = 0; idx < routesToEval.length; idx++) {
-    const route = routesToEval[idx];
-    if (
-      route.id !== selectedRouteId &&
-      idx >= 3 &&
-      Date.now() - startedAt > ROUTE_SEARCH_BUDGET_MS
-    ) {
+  const maxEvalRoutes =
+    (routesToEval[0]?.topoOrder.length ?? 0) >= LARGE_GRAPH_ROUTE_NODES
+      ? targetTickers.length <= 1
+        ? MAX_LARGE_GRAPH_ROUTES
+        : MAX_LARGE_GRAPH_MULTI_ROUTES
+      : routesToEval.length;
+  let evaluatedRoutes = 0;
+  for (const route of routesToEval) {
+    if (evaluatedRoutes >= maxEvalRoutes && route.id !== selectedRouteId) {
       continue;
     }
-    const deadline =
-      idx < 3 || route.id === selectedRouteId
-        ? Math.max(Date.now() + 40, startedAt + PRIMARY_ROUTE_BUDGET_MS)
-        : startedAt + ROUTE_SEARCH_BUDGET_MS + 60;
+    evaluatedRoutes++;
     const pruned = pruneRouteToThreshold(
       ctx,
       terminals,
@@ -2066,7 +2282,6 @@ export function planIndustrialChain(params: {
       route.topoOrder,
       benchesById,
       unavailableTickers,
-      deadline,
     );
     evalRoutes.push({
       route,

@@ -26,6 +26,7 @@ import {
   MAX_FREE_STO_CYCLE_DAYS,
   type ChainBaseManualEdit,
   type ChainBaseProductionGroup,
+  type ChainManualProductionGroup,
   type ChainBaseRecipeLine,
   type ChainBaseSiteSpec,
   type ChainConfig,
@@ -592,7 +593,12 @@ export function calcChainEfficiencyBreakdown(
   agricultureFertility?: number,
   companyHq?: PlanCompanyHq,
   corporateHq?: boolean,
+  buildingCondition = 1,
 ): PlanEfficiencyBreakdown {
+  const condition =
+    Number.isFinite(buildingCondition) && buildingCondition >= 0
+      ? Math.min(1, buildingCondition)
+      : 1;
   const isWf = isWorkforceCogc(cogcIndustry);
   const bd = planEfficiencyBreakdown(
     expertise === 'GENERAL' ? null : expertise,
@@ -607,10 +613,14 @@ export function calcChainEfficiencyBreakdown(
     },
   );
   if (!isWf) {
-    return bd;
+    return { ...bd, total: bd.total * condition };
   }
   const cogc = calcBuildingCogcFactor(building, cogcIndustry);
-  return { ...bd, cogc, total: bd.fertility * bd.companyHq * bd.corporateHq * bd.experts * cogc };
+  return {
+    ...bd,
+    cogc,
+    total: bd.fertility * bd.companyHq * bd.corporateHq * bd.experts * cogc * condition,
+  };
 }
 
 export const isCorporateHqPlanet = (
@@ -650,12 +660,21 @@ const effOf = (
         ? 'infertile'
         : String(fert)
     : '';
+  const condition = ctx.config.buildingCondition ?? 1;
   return getOr(
     ctx.c.eff,
-    `${exp}|${cogc}|${experts[exp] ?? 0}|${fKey}|${isWorkforceCogc(cogc) ? b.Ticker : ''}|${hasCorpHq ? 1 : 0}`,
+    `${exp}|${cogc}|${experts[exp] ?? 0}|${fKey}|${isWorkforceCogc(cogc) ? b.Ticker : ''}|${hasCorpHq ? 1 : 0}|${condition}`,
     () =>
-      calcChainEfficiencyBreakdown(exp, cogc, experts, b, fert, ctx.config.companyHq, hasCorpHq)
-        .total,
+      calcChainEfficiencyBreakdown(
+        exp,
+        cogc,
+        experts,
+        b,
+        fert,
+        ctx.config.companyHq,
+        hasCorpHq,
+        condition,
+      ).total,
   );
 };
 const applySiteToTasks = (tasks: readonly PackingTask[], site?: ChainBaseSiteSpec) =>
@@ -1170,7 +1189,14 @@ export function evaluateBaseLayout(
       let bestCap = Infinity;
       for (let i = 0; i < p.metrics.length; i++) {
         const m = p.metrics[i];
-        if (m.task.isTarget || m.bpb <= EPS || m.marginPb <= 0) {
+        // 通用垂直产线束（跨建筑按需求配平）的剩余产能必须整体等比放大，
+        // 不能单独给高利润配方补产，否则上下游会失衡（某些中间品大量过剩）。
+        if (
+          m.task.isTarget ||
+          m.bpb <= EPS ||
+          m.marginPb <= 0 ||
+          m.task.verticalBundleId?.startsWith('vcomp:')
+        ) {
           continue;
         }
         const cap = getMarketSellCap(
@@ -1311,7 +1337,9 @@ function quantizeGroupBatches(
     }
     evalCand(counts);
   }
-  const chosen = (bestFeasible ?? bestAny)?.counts;
+  // 若在队列槽位上限内找不到同时满足全部任务最低产出的整数配比，
+  // 宁可退回原始批次（允许非整数批比）也不能产出低于需求的任务行。
+  const chosen = bestFeasible?.counts;
   if (!chosen) {
     return [...rawBatches];
   }
@@ -1366,8 +1394,13 @@ function fillBaseWithFixedSto(
   const fert = meta.fertilityOverride ?? ctx.config.agricultureFertility;
   const hasCorpHq = meta.hasCorporateHq ?? resolveSiteCorporateHq(ctx.config);
   const specs = minBuildingSpecs(ctx, tasks, meta.cogcIndustry, meta.experts, fert, hasCorpHq);
-  const evalVec = (vec: readonly number[]) =>
-    evaluateBaseLayout(
+  const layoutCache = new Map<string, ChainPlannedBase | undefined>();
+  const evalVec = (vec: readonly number[]) => {
+    const key = vec.join(',');
+    if (layoutCache.has(key)) {
+      return layoutCache.get(key);
+    }
+    const res = evaluateBaseLayout(
       ctx,
       specs.map((s, i) => ({ ...s, count: vec[i] })),
       meta,
@@ -1375,6 +1408,9 @@ function fillBaseWithFixedSto(
       mode,
       true,
     );
+    layoutCache.set(key, res);
+    return res;
+  };
   let current = evalVec(specs.map(s => s.count));
   if (!current) {
     return undefined;
@@ -1395,11 +1431,15 @@ function fillBaseWithFixedSto(
 
   if (specs.length === 1) {
     const sp = specs[0];
-    const maxR = bisectMax(
-      sp.count,
-      Math.max(sp.count, Math.floor(availArea / Math.max(1, sp.building.AreaCost))),
-      n => evalVec([n]),
-    );
+    // 非终端、非垂直束的单配方基地（典型如上游开采）只按需求配置建筑，
+    // 不为了吃满 500 面积而盲目扩产造成大量过剩。
+    const demandSized =
+      sp.tasks.length > 0 &&
+      sp.tasks.every(t => t.option.isExtraction && !t.isTarget && !t.verticalBundleId);
+    const maxBld = demandSized
+      ? sp.count
+      : Math.max(sp.count, Math.floor(availArea / Math.max(1, sp.building.AreaCost)));
+    const maxR = bisectMax(sp.count, maxBld, n => evalVec([n]));
     const maxFit = maxR.val ? maxR.n : sp.count;
     const maxBase = maxR.val ?? current;
     if (mode === 'output') {
@@ -1502,7 +1542,9 @@ function fillBaseWithFixedSto(
       let lo = minSc;
       let hi = Math.max(minSc, upper);
       let maxSc = minSc;
-      if (fitsVec(vecOf(lo))) {
+      // 有明确最低产出需求时按需求规模配平建筑，不用把剩余面积盲目铺满；
+      // 无需求（探针/满基基准）时才扩展到面积上限。
+      if (minSc <= EPS && fitsVec(vecOf(lo))) {
         for (let i = 0; i < 12; i++) {
           const mid = (lo + hi) * 0.5;
           if (fitsVec(vecOf(mid))) {
@@ -1515,11 +1557,13 @@ function fillBaseWithFixedSto(
       }
       const vecMax = vecOf(maxSc);
       const scales = [minSc, maxSc].filter(s => s > EPS);
-      for (let j = 0; j < specs.length; j++) {
-        for (let d = -1; d <= 1; d++) {
-          const sc = vecMax[j] + d >= specs[j].count ? (vecMax[j] + d) / loads[j] : -1;
-          if (sc >= minSc - EPS && sc <= upper + EPS) {
-            scales.push(sc);
+      if (minSc <= EPS) {
+        for (let j = 0; j < specs.length; j++) {
+          for (let d = -1; d <= 1; d++) {
+            const sc = vecMax[j] + d >= specs[j].count ? (vecMax[j] + d) / loads[j] : -1;
+            if (sc >= minSc - EPS && sc <= upper + EPS) {
+              scales.push(sc);
+            }
           }
         }
       }
@@ -2259,6 +2303,69 @@ const cloneBase = (b: ChainPlannedBase, index: number): ChainPlannedBase => ({
   production: b.production.map(g => ({ ...g, lines: g.lines.map(l => ({ ...l })) })),
 });
 
+export function stripCoveredTerminalTargets(
+  ctx: PackerContext,
+  bases: readonly ChainPlannedBase[],
+  coveredTickers: ReadonlySet<string>,
+): ChainPlannedBase[] {
+  if (coveredTickers.size === 0) {
+    return [...bases];
+  }
+  const out: ChainPlannedBase[] = [];
+  for (const b of bases) {
+    if (b.isManuallyEdited || !b.producedTickers.some(t => coveredTickers.has(t))) {
+      out.push(b);
+      continue;
+    }
+    const groups: ChainManualProductionGroup[] = [];
+    for (const g of b.production) {
+      if (g.count <= 0) {
+        continue;
+      }
+      const ratios = computeGroupRecipeRatios(g.lines, ctx.config.queueSlots);
+      const kept = g.lines
+        .map((l, i) => ({ l, r: Math.max(1, ratios[i] ?? 1) }))
+        .filter(
+          ({ l }) =>
+            !(
+              coveredTickers.has(l.option.outputTicker) &&
+              l.option.recipe.Outputs.every(
+                o => !o.CommodityTicker || coveredTickers.has(o.CommodityTicker),
+              )
+            ),
+        );
+      if (kept.length === 0) {
+        continue;
+      }
+      groups.push({
+        buildingTicker: g.building.Ticker,
+        count: g.count,
+        lines: kept.map(({ l, r }) => ({ optionId: l.option.id, ratio: r })),
+      });
+    }
+    if (groups.length === 0) {
+      continue;
+    }
+    const keptInds = new Set(
+      groups.flatMap(g => ctx.buildingByTicker.get(g.buildingTicker)?.Expertise ?? []),
+    );
+    const experts = Object.fromEntries(
+      Object.entries(b.experts).filter(([ind]) => keptInds.has(ind)),
+    );
+    const upstream = applyManualBaseEdit(ctx, b, {
+      productionGroups: groups,
+      experts,
+      cogcIndustry: b.cogcIndustry,
+    });
+    upstream.isManuallyEdited = false;
+    upstream.editWarnings = undefined;
+    if (upstream.producedTickers.length > 0) {
+      out.push(upstream);
+    }
+  }
+  return out;
+}
+
 export function packGroupIntoBases(
   ctx: PackerContext,
   tasks: readonly PackingTask[],
@@ -2559,7 +2666,11 @@ export function packGroupIntoBases(
       templates.push({ tasks: adapted, count: fullCount, base: probe, site: rs.site, mode: pMode });
     }
     const rem = Math.max(0, reqOut - fullCount * maxOut);
-    if (rem > maxOut * 1e-4 && rem > EPS) {
+    // 终端垂直产线剩余需求极小（不足满基 1%）时直接接受整数建筑带来的微小缺口，
+    // 不再为此额外建一座完整/残余终端基地。
+    const negligibleTerminalRem =
+      u.vertical && adapted.some(t => t.isTarget) && rem <= maxOut * 0.01;
+    if (!negligibleTerminalRem && rem > maxOut * 1e-4 && rem > EPS) {
       const clamped = Math.min(maxOut, rem);
       const ratio = reqOut > EPS ? clamped / reqOut : 0;
       residuals.push(
@@ -2579,13 +2690,22 @@ export function packGroupIntoBases(
     }
   }
 
-  residuals.sort(
-    (a, b) =>
+  // 先满足垂直产线束，再把其余任务的剩余产能填入垂直基地的多余面积。
+  residuals.sort((a, b) => {
+    if (a.vertical !== b.vertical) {
+      return a.vertical ? -1 : 1;
+    }
+    return (
       b.tasks.reduce((s, t) => s + t.option.building.AreaCost * t.minDailyOutput, 0) -
-      a.tasks.reduce((s, t) => s + t.option.building.AreaCost * t.minDailyOutput, 0),
-  );
+      a.tasks.reduce((s, t) => s + t.option.building.AreaCost * t.minDailyOutput, 0)
+    );
+  });
+  const coveredTargetOptions = new Set<string>();
   const residualBins: PackingTask[][] = [];
   for (const u of residuals) {
+    if (u.vertical && u.tasks.some(t => t.isTarget && coveredTargetOptions.has(t.option.id))) {
+      continue;
+    }
     let placed = false;
     for (const bin of residualBins) {
       const comb = [...bin, ...u.tasks];
@@ -2602,10 +2722,18 @@ export function packGroupIntoBases(
         ? (rs.site?.fertility ?? ctx.config.agricultureFertility)
         : ctx.config.agricultureFertility;
       const hasCorpHq = resolveSiteCorporateHq(ctx.config, rs.site);
+      const trialSpecs = minBuildingSpecs(ctx, adapted, cogc, options.experts, fert, hasCorpHq);
+      let quickArea = ctx.coreArea;
+      for (const sp of trialSpecs) {
+        quickArea += sp.count * sp.building.AreaCost;
+      }
+      if (quickArea > MAX_BASE_AREA) {
+        continue;
+      }
       if (
         evaluateBaseLayout(
           ctx,
-          minBuildingSpecs(ctx, adapted, cogc, options.experts, fert, hasCorpHq),
+          trialSpecs,
           {
             key: `trial:${options.groupKey}`,
             index: 0,
@@ -2689,10 +2817,19 @@ export function packGroupIntoBases(
         tSet.add(t.option.outputTicker);
       }
     }
+    const targetOptionIds = tpl.tasks.filter(t => t.isTarget).map(t => t.option.id);
     for (let k = 0; k < tpl.count; k++) {
+      // 手动编辑过的终端基地已能覆盖目标需求时，不再额外补建终端基地。
+      if (
+        k > 0 &&
+        targetOptionIds.length > 0 &&
+        targetOptionIds.every(id => (rem.get(id) ?? 0) <= EPS)
+      ) {
+        break;
+      }
       const key = `${pfx}${++seq}`;
       const rs = resolveSite(key, tpl.tasks);
-      const custom =
+      let custom =
         ctx.config.stoOverrides[key] !== undefined ||
         rs.site?.planetId !== tpl.site?.planetId ||
         resolveSiteCorporateHq(ctx.config, rs.site) !== resolveSiteCorporateHq(ctx.config, tpl.site)
@@ -2706,18 +2843,62 @@ export function packGroupIntoBases(
             ).base
           : undefined;
       const prof = binProf(tpl.tasks, rs.site);
-      bases.push(
-        assignDemand(
-          custom ?? {
-            ...tpl.base,
+      let raw = custom ?? {
+        ...tpl.base,
+        key,
+        index: options.startIndex + seq - 1,
+        label: totalCnt === 1 ? prof.labelPrefix : `${prof.labelPrefix} #${seq}`,
+      };
+      // 最后一座终端垂直基地如果只剩部分需求，按剩余需求量缩容，不再复制整座满编基地。
+      if (!custom && targetOptionIds.length > 0) {
+        const anchorId = targetOptionIds[0];
+        const anchorTask = tpl.tasks.find(t => t.option.id === anchorId);
+        const fullTargetOut =
+          tpl.base.production.flatMap(g => g.lines).find(l => l.option.id === anchorId)
+            ?.dailyNetOutput ?? 0;
+        const remTarget = rem.get(anchorId) ?? 0;
+        const isVerticalBundle =
+          tpl.tasks.length > 0 &&
+          tpl.tasks.every(
+            t => t.verticalBundleId && t.verticalBundleId === tpl.tasks[0].verticalBundleId,
+          );
+        if (
+          isVerticalBundle &&
+          anchorTask &&
+          fullTargetOut > EPS &&
+          remTarget > EPS &&
+          remTarget < fullTargetOut * (1 - 1e-4) &&
+          anchorTask.minDailyOutput > EPS
+        ) {
+          const ratio = remTarget / anchorTask.minDailyOutput;
+          const partialTasks = tpl.tasks.map(t => ({
+            ...t,
+            minDailyOutput: t.minDailyOutput * ratio,
+          }));
+          const partial = packBin(
             key,
-            index: options.startIndex + seq - 1,
-            label: totalCnt === 1 ? prof.labelPrefix : `${prof.labelPrefix} #${seq}`,
-          },
-          rem,
-          tSet,
-        ),
-      );
+            options.startIndex + seq - 1,
+            partialTasks,
+            rs.site,
+            tpl.mode,
+            totalCnt === 1 ? 0 : seq,
+          ).base;
+          if (partial) {
+            custom = partial;
+            raw = partial;
+          }
+        }
+      }
+      // 先应用手动编辑再按实际产出扣减需求，避免手动改动后的终端基地仍按原计划扩产/补建。
+      if (hasManualBaseEdit(ctx.config.baseEdits?.[key])) {
+        raw = applyEdit(raw);
+      }
+      bases.push(assignDemand(raw, rem, tSet));
+    }
+    if (targetOptionIds.length > 0 && targetOptionIds.every(id => (rem.get(id) ?? 0) <= EPS)) {
+      for (const id of targetOptionIds) {
+        coveredTargetOptions.add(id);
+      }
     }
   }
 

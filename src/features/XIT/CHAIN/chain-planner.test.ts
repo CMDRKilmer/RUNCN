@@ -29,6 +29,7 @@ import {
   type ChainConfig,
   type ChainEconomics,
   type ChainMarketLiquidity,
+  type ChainPlannedBase,
   type ExtractableResourceType,
 } from './chain-types';
 
@@ -1140,6 +1141,9 @@ describe('XIT CHAIN planner core', () => {
       6,
     );
     expect(ev.dailyProfit).toBeLessThan(elecBase.dailyProfit);
+    const elecLine = elecBase.production[0].lines[0];
+    expect(ev.lineOutputs?.[elecLine.option.id]).toBeDefined();
+    expect(ev.lineOutputs![elecLine.option.id]).toBeLessThan(elecLine.dailyNetOutput);
     // 同为三正常岩质星，不应重复累加 MCG 建造成本
     expect(ev.buildCostDelta).toBeCloseTo(0, 5);
   });
@@ -1632,7 +1636,11 @@ describe('XIT CHAIN planner core', () => {
       workforceNeeds: TEST_WORKFORCE_NEEDS,
       extractableResources: multiResources,
       economics: econ,
-      config: makeConfig({ targetTicker: 'USE_O', minAvgBaseProfit: 0 }),
+      config: makeConfig({
+        targetTicker: 'USE_O',
+        minAvgBaseProfit: 0,
+        minSelfProduceFullBaseShare: 0,
+      }),
     });
     const bypONode = useOPlan.nodes.find(n => n.ticker === 'BYP_O');
     expect(bypONode?.selectedBuilding).toBe('COL');
@@ -4216,5 +4224,492 @@ describe('XIT CHAIN planner core', () => {
     });
     expect(exportedCorp.corporateHq).toBe(true);
     expect(exportedOther.corporateHq).toBe(false);
+  });
+
+  it('prunes every low-profit upstream in long single-target chains despite large-graph route budget', () => {
+    const prices: Record<string, number> = { BSE: 500, RAT: 80 };
+    prices.RAW = 100;
+    const buildings: FioBuilding[] = [
+      ...TEST_CATALOG.filter(b => ['CM', 'HB1', 'HB2', 'STO'].includes(b.Ticker)),
+    ];
+    const N = 13;
+    for (let i = 0; i < N; i++) {
+      const inTicker = i === 0 ? 'RAW' : `CH_${i - 1}`;
+      const outTicker = `CH_${i}`;
+      const margin = i === N - 1 ? 50_000 : 50;
+      prices[outTicker] = prices[inTicker] + margin;
+      buildings.push(
+        makeBuilding({
+          Ticker: `BLD_${i}`,
+          AreaCost: 25,
+          Expertise: `IND_${i}`,
+          Pioneers: 10,
+          BuildingCosts: [{ CommodityTicker: 'BSE', Amount: 1 }],
+          Recipes: [
+            {
+              RecipeName: `1x${inTicker}=>1x${outTicker}`,
+              DurationMs: 6 * HOUR_MS,
+              Inputs: [{ CommodityTicker: inTicker, Amount: 1 }],
+              Outputs: [{ CommodityTicker: outTicker, Amount: 1 }],
+            },
+          ],
+        }),
+      );
+    }
+    const plan = planIndustrialChain({
+      catalog: buildings,
+      workforceNeeds: TEST_WORKFORCE_NEEDS,
+      extractableResources: new Map(),
+      economics: makeEconomics(prices),
+      config: makeConfig({
+        targetTicker: `CH_${N - 1}`,
+        targets: [{ ticker: `CH_${N - 1}`, baseCount: 1 }],
+        minAvgBaseProfit: 0,
+        minSingleBaseProfit: 60_000,
+      }),
+    });
+    expect(plan.bases.length).toBeGreaterThan(0);
+    expect(plan.bases.every(b => b.isTerminal || b.dailyProfit >= 60_000 - 1e-2)).toBe(true);
+    expect(plan.bases.filter(b => !b.isTerminal)).toEqual([]);
+    expect(plan.bases.some(b => b.isTerminal)).toBe(true);
+  });
+
+  it('prefers planets close to the terminal base and CX for upstream bases', () => {
+    const planet = (id: string): SearchPlanet => ({
+      id,
+      name: id,
+      surface: true,
+      gravity: 'NORMAL',
+      pressure: 'NORMAL',
+      temperature: 'NORMAL',
+      fertility: -1,
+      cogcStatus: null,
+      cogcPrograms: [],
+      hasLocalMarket: false,
+      hasCogc: false,
+      hasWarehouse: false,
+      hasAdm: false,
+      hasShipyard: false,
+      plotsTotal: 500,
+      plotsUsed: 10,
+      ghostSites: 0,
+      resources: [],
+    });
+    const zeroWf = { Pioneers: 0, Settlers: 0, Technicians: 0, Engineers: 0, Scientists: 0 };
+    const optionWithInput = (ticker: string) => ({
+      recipe: { Inputs: [{ CommodityTicker: ticker, Amount: 1 }], Outputs: [] },
+    });
+    const terminal = {
+      key: 'terminal',
+      isTerminal: true,
+      producedTickers: ['OUT'],
+      production: [{ building: { Ticker: 'X' }, lines: [{ option: optionWithInput('UP') }] }],
+      extractsResources: [],
+      hasFarming: false,
+      cogcIndustry: '',
+      requiredWorkforce: zeroWf,
+    } as unknown as ChainPlannedBase;
+    const upstream = {
+      key: 'upstream',
+      isTerminal: false,
+      producedTickers: ['UP'],
+      production: [
+        { building: { Ticker: 'Y' }, lines: [{ option: { recipe: { Inputs: [], Outputs: [] } } }] },
+      ],
+      extractsResources: [],
+      hasFarming: false,
+      cogcIndustry: '',
+      requiredWorkforce: zeroWf,
+    } as unknown as ChainPlannedBase;
+    const rec = recommendChainPlanets({
+      bases: [upstream, terminal],
+      planets: [planet('VH-331a'), planet('VH-331b'), planet('AA-001a'), planet('BB-002a')],
+      details: {},
+      popr: {},
+      options: {
+        anchorExchange: 'IC1',
+        normalEnvOnly: false,
+        allowGasPlanets: false,
+        requireUnemployedWorkforce: false,
+        includeRealFertility: true,
+      },
+    });
+    expect(rec.selectedByBase.get('terminal')?.planet.id).toBe('VH-331a');
+    expect(rec.selectedByBase.get('upstream')?.planet.id).toBe('VH-331b');
+  });
+
+  it('keeps owned planets without free plots in recommendation candidates', () => {
+    const planet = (id: string, plotsUsed: number, cogcPrograms: string[] = []): SearchPlanet => ({
+      id,
+      name: id,
+      surface: true,
+      gravity: 'NORMAL',
+      pressure: 'NORMAL',
+      temperature: 'NORMAL',
+      fertility: -1,
+      cogcStatus: cogcPrograms.length > 0 ? 'ACTIVE' : null,
+      cogcPrograms,
+      hasLocalMarket: false,
+      hasCogc: false,
+      hasWarehouse: false,
+      hasAdm: false,
+      hasShipyard: false,
+      plotsTotal: 10,
+      plotsUsed,
+      ghostSites: 0,
+      resources: [],
+    });
+    const base = {
+      key: 'k',
+      isTerminal: true,
+      producedTickers: ['OUT'],
+      production: [],
+      extractsResources: [],
+      hasFarming: false,
+      cogcIndustry: 'MANUFACTURING',
+      requiredWorkforce: { Pioneers: 0, Settlers: 0, Technicians: 0, Engineers: 0, Scientists: 0 },
+    } as unknown as ChainPlannedBase;
+    const rec = recommendChainPlanets({
+      bases: [base],
+      planets: [planet('VH-331a', 10), planet('AA-001a', 0, ['ADVERTISING_MANUFACTURING'])],
+      details: {},
+      popr: {},
+      options: {
+        anchorExchange: 'IC1',
+        normalEnvOnly: false,
+        allowGasPlanets: false,
+        requireUnemployedWorkforce: false,
+        includeRealFertility: true,
+        ownedPlanetIds: ['VH-331a'],
+      },
+    });
+    const cands = rec.candidatesByBase.get('k') ?? [];
+    expect(cands.map(c => c.planet.id)).toContain('VH-331a');
+    const owned = cands.find(c => c.planet.id === 'VH-331a')!;
+    expect(owned.freePlots).toBe(0);
+    expect(owned.warnings).toContain('无空位（已有基地）');
+    expect(rec.selectedByBase.get('k')?.planet.id).toBe('AA-001a');
+  });
+
+  it('buys small-demand extraction material from CX instead of building a partial mine base', () => {
+    const catalog: FioBuilding[] = [
+      ...TEST_CATALOG,
+      makeBuilding({
+        Ticker: 'LAB',
+        AreaCost: 25,
+        Expertise: 'MANUFACTURING',
+        Recipes: [
+          {
+            RecipeName: '1xFEO=>1xTEST_OUT',
+            DurationMs: 24 * HOUR_MS,
+            Inputs: [{ CommodityTicker: 'FEO', Amount: 1 }],
+            Outputs: [{ CommodityTicker: 'TEST_OUT', Amount: 1 }],
+          },
+        ],
+      }),
+    ];
+    const plan = planIndustrialChain({
+      catalog,
+      workforceNeeds: TEST_WORKFORCE_NEEDS,
+      extractableResources: TEST_RESOURCES,
+      economics: makeEconomics({ BSE: 500, RAT: 80, FEO: 200, TEST_OUT: 1500 }),
+      config: makeConfig({
+        targetTicker: 'TEST_OUT',
+        targets: [{ ticker: 'TEST_OUT', baseCount: 1 }],
+        minAvgBaseProfit: 0,
+        minSingleBaseProfit: 0,
+        allowMiningMerge: false,
+      }),
+    });
+    // 需求远小于满编开采基地产量，直接按 CX 采购剪枝。
+    expect(plan.bases.some(b => b.extractsResources.includes('FEO'))).toBe(false);
+    expect(plan.nodes.find(n => n.ticker === 'FEO')?.status).toBe('bought_small_demand');
+    const planSelf = planIndustrialChain({
+      catalog,
+      workforceNeeds: TEST_WORKFORCE_NEEDS,
+      extractableResources: TEST_RESOURCES,
+      economics: makeEconomics({ BSE: 500, RAT: 80, FEO: 200, TEST_OUT: 1500 }),
+      config: makeConfig({
+        targetTicker: 'TEST_OUT',
+        targets: [{ ticker: 'TEST_OUT', baseCount: 1 }],
+        minAvgBaseProfit: 0,
+        minSingleBaseProfit: 0,
+        allowMiningMerge: false,
+        minSelfProduceFullBaseShare: 0,
+      }),
+    });
+    const extBase = planSelf.bases.find(b => b.extractsResources.includes('FEO'));
+    expect(extBase).toBeDefined();
+    // 关闭小需求外购后，按需求配置少量开采建筑，不铺满整个 500 面积。
+    expect(extBase!.area).toBeLessThan(MAX_BASE_AREA);
+    expect(extBase!.production.every(g => g.count <= 3)).toBe(true);
+  });
+
+  it('does not add extra terminal bases when a manually edited terminal base covers the target output', () => {
+    const catalog: FioBuilding[] = [
+      ...TEST_CATALOG.filter(b => ['CM', 'HB1', 'HB2', 'STO'].includes(b.Ticker)),
+      makeBuilding({
+        Ticker: 'UP_MAT',
+        AreaCost: 20,
+        Expertise: 'MANUFACTURING',
+        Recipes: [
+          {
+            RecipeName: '=>1xMAT_T',
+            DurationMs: 24 * HOUR_MS,
+            Inputs: [],
+            Outputs: [{ CommodityTicker: 'MAT_T', Amount: 1 }],
+          },
+        ],
+      }),
+      makeBuilding({
+        Ticker: 'TERM_AIR',
+        AreaCost: 20,
+        Expertise: 'MANUFACTURING',
+        Recipes: [
+          {
+            RecipeName: '1xMAT_T=>2xAIR_T',
+            DurationMs: 12 * HOUR_MS,
+            Inputs: [{ CommodityTicker: 'MAT_T', Amount: 1 }],
+            Outputs: [{ CommodityTicker: 'AIR_T', Amount: 2 }],
+          },
+        ],
+      }),
+    ];
+    const econ = makeEconomics({ BSE: 500, MAT_T: 100, AIR_T: 1000 });
+    const baseConfig = makeConfig({
+      targetTicker: 'AIR_T',
+      targets: [{ ticker: 'AIR_T', dailyOutput: 50 }],
+      defaultExperts: 0,
+      minAvgBaseProfit: 0,
+      minSingleBaseProfit: 0,
+    });
+    const auto = planIndustrialChain({
+      catalog,
+      workforceNeeds: [],
+      extractableResources: new Map(),
+      economics: econ,
+      config: baseConfig,
+    });
+    expect(auto.bases.some(b => b.isTerminal)).toBe(true);
+    const edited = planIndustrialChain({
+      catalog,
+      workforceNeeds: [],
+      extractableResources: new Map(),
+      economics: econ,
+      config: {
+        ...baseConfig,
+        baseEdits: {
+          'ind:MANUFACTURING#1': {
+            productionGroups: [
+              {
+                buildingTicker: 'TERM_AIR',
+                count: 20,
+                lines: [{ optionId: 'TERM_AIR#0:AIR_T', ratio: 1 }],
+              },
+            ],
+          },
+        },
+      },
+      selectedRouteId: auto.selectedRouteId,
+      onlyRouteId: auto.selectedRouteId,
+    });
+    const terminals = edited.bases.filter(b => b.isTerminal);
+    expect(terminals).toHaveLength(1);
+    expect(terminals[0].isManuallyEdited).toBe(true);
+  });
+
+  it('applies building condition factor to chain efficiency breakdown', () => {
+    const building = TEST_CATALOG.find(b => b.Ticker === 'SME');
+    expect(building).toBeDefined();
+    const fresh = calcChainEfficiencyBreakdown(
+      'METALLURGY',
+      'METALLURGY',
+      { METALLURGY: 5 },
+      building,
+      undefined,
+      undefined,
+      false,
+      1,
+    );
+    const worn = calcChainEfficiencyBreakdown(
+      'METALLURGY',
+      'METALLURGY',
+      { METALLURGY: 5 },
+      building,
+      undefined,
+      undefined,
+      false,
+      0.93,
+    );
+    expect(worn.total).toBeCloseTo(fresh.total * 0.93, 6);
+    expect(worn.cogc).toBe(fresh.cogc);
+  });
+
+  it('deducts workforce consumption from landed unabsorbable surplus value', () => {
+    const prices: Record<string, number> = {
+      BSE: 500,
+      RAT: 100,
+      H2O: 50,
+      GRN: 400,
+    };
+    const econ = makeEconomics(prices);
+    const plan = planIndustrialChain({
+      catalog: TEST_CATALOG,
+      workforceNeeds: TEST_WORKFORCE_NEEDS,
+      extractableResources: TEST_RESOURCES,
+      economics: econ,
+      config: makeConfig({
+        targetTicker: 'GRN',
+        targets: [{ ticker: 'GRN', baseCount: 1 }],
+        minAvgBaseProfit: 0,
+        minSingleBaseProfit: 0,
+        maxSurplusMarketShare: undefined,
+      }),
+    });
+    const base = plan.bases.find(b => b.producedTickers.includes('GRN'));
+    expect(base).toBeDefined();
+    const planet: SearchPlanet = {
+      id: 'AA-001a',
+      name: 'Farm World',
+      surface: true,
+      gravity: 'NORMAL',
+      pressure: 'NORMAL',
+      temperature: 'NORMAL',
+      fertility: 0.6,
+      cogcStatus: 'ACTIVE',
+      cogcPrograms: ['ADVERTISING_AGRICULTURE'],
+      hasLocalMarket: false,
+      hasCogc: true,
+      hasWarehouse: false,
+      hasAdm: false,
+      hasShipyard: false,
+      plotsTotal: 100,
+      plotsUsed: 10,
+      ghostSites: 0,
+      resources: [],
+    };
+    const buildingMap = new Map(TEST_CATALOG.map(b => [b.Ticker, b]));
+    const marketEcon: ChainEconomics = {
+      ...econ,
+      getMarketLiquidity: ticker =>
+        ticker === 'GRN'
+          ? { dailyMarketVolume: 20, orderBookDemand: 10, orderBookSupply: 10, hasMmBuy: false }
+          : undefined,
+    };
+    const config = makeConfig({
+      targetTicker: 'FIN',
+      targets: [{ ticker: 'FIN', baseCount: 1 }],
+      minAvgBaseProfit: 0,
+      minSingleBaseProfit: 0,
+      maxSurplusMarketShare: 0.5,
+    });
+    const noWf = evaluateBaseOnPlanet({
+      base: base!,
+      planet,
+      buildingByTicker: buildingMap,
+      economics: marketEcon,
+      config,
+      includeRealFertility: true,
+    });
+    const withWf = evaluateBaseOnPlanet({
+      base: { ...base!, workforceConsumption: { ...base!.workforceConsumption, GRN: 50 } },
+      planet,
+      buildingByTicker: buildingMap,
+      economics: marketEcon,
+      config,
+      includeRealFertility: true,
+    });
+    expect(noWf.unabsorbableSurplusValue ?? 0).toBeGreaterThan(0);
+    expect(
+      (noWf.unabsorbableSurplusValue ?? 0) - (withWf.unabsorbableSurplusValue ?? 0),
+    ).toBeCloseTo(50 * prices.GRN, 2);
+  });
+
+  it('bundle-verticalizes connected recipes across multiple bases to reduce inter-base transfers', () => {
+    const catalog: FioBuilding[] = [
+      ...TEST_CATALOG.filter(b => ['CM', 'HB1', 'HB2', 'STO'].includes(b.Ticker)),
+      makeBuilding({
+        Ticker: 'SW_DEV',
+        AreaCost: 20,
+        Expertise: 'ELECTRONICS',
+        Recipes: [
+          {
+            RecipeName: '=>1xBAI',
+            DurationMs: 50 * HOUR_MS,
+            Inputs: [],
+            Outputs: [{ CommodityTicker: 'BAI', Amount: 1 }],
+          },
+          {
+            RecipeName: '=>1xMLI',
+            DurationMs: 50 * HOUR_MS,
+            Inputs: [],
+            Outputs: [{ CommodityTicker: 'MLI', Amount: 1 }],
+          },
+        ],
+      }),
+      makeBuilding({
+        Ticker: 'SW_ENG',
+        AreaCost: 20,
+        Expertise: 'ELECTRONICS',
+        Recipes: [
+          {
+            RecipeName: '1xBAI 1xMLI=>1xNN',
+            DurationMs: 25 * HOUR_MS,
+            Inputs: [
+              { CommodityTicker: 'BAI', Amount: 1 },
+              { CommodityTicker: 'MLI', Amount: 1 },
+            ],
+            Outputs: [{ CommodityTicker: 'NN', Amount: 1 }],
+          },
+        ],
+      }),
+      makeBuilding({
+        Ticker: 'SW_LAB',
+        AreaCost: 20,
+        Expertise: 'ELECTRONICS',
+        Recipes: [
+          {
+            RecipeName: '1xNN=>1xWAI',
+            DurationMs: 25 * HOUR_MS,
+            Inputs: [{ CommodityTicker: 'NN', Amount: 1 }],
+            Outputs: [{ CommodityTicker: 'WAI', Amount: 1 }],
+          },
+        ],
+      }),
+    ];
+    const prices: Record<string, number> = {
+      BSE: 500,
+      BAI: 10_000,
+      MLI: 10_000,
+      NN: 30_000,
+      WAI: 60_000,
+    };
+    const plan = planIndustrialChain({
+      catalog,
+      workforceNeeds: [],
+      extractableResources: new Map(),
+      economics: makeEconomics(prices),
+      config: makeConfig({
+        targetTicker: 'WAI',
+        targets: [
+          { ticker: 'NN', baseCount: 2 },
+          { ticker: 'WAI', baseCount: 2 },
+        ],
+        defaultExperts: 5,
+        minAvgBaseProfit: 0,
+        minSingleBaseProfit: 0,
+      }),
+    });
+    expect(plan.bases.length).toBeGreaterThan(1);
+    for (const b of plan.bases) {
+      expect(b.isVerticalLine).toBe(true);
+      for (const g of b.production) {
+        for (const l of g.lines) {
+          if (l.requiredDailyOutput > 1e-3) {
+            expect(l.dailyNetOutput).toBeGreaterThanOrEqual(l.requiredDailyOutput - 1e-2);
+          }
+        }
+      }
+    }
   });
 });

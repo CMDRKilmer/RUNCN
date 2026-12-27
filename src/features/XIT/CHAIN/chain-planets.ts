@@ -101,6 +101,7 @@ interface Scored {
   score: number;
   cxJumps: number | undefined;
   chainAvgJumps: number | undefined;
+  terminalJumps?: number;
   cogcMatched: boolean;
   cogcActive: boolean;
 }
@@ -116,6 +117,7 @@ export interface CachedPlanetMeta {
   resourceFactorByTyped: Map<string, number>;
 }
 export interface IndexedPlanetPool {
+  ownedIds: ReadonlySet<string>;
   allBuildable: SearchPlanet[];
   planetById: Map<string, SearchPlanet>;
   metaById: Map<string, CachedPlanetMeta>;
@@ -294,6 +296,7 @@ export function buildIndexedPlanetPool(
   planets: readonly SearchPlanet[],
   options: PlanetRecommendationOptions,
 ): IndexedPlanetPool {
+  const ownedIds = new Set((options.ownedPlanetIds ?? []).map(id => id.toUpperCase()));
   const allBuildable: SearchPlanet[] = [];
   const planetById = new Map<string, SearchPlanet>();
   const metaById = new Map<string, CachedPlanetMeta>();
@@ -309,11 +312,16 @@ export function buildIndexedPlanetPool(
       continue;
     }
     planetById.set(p.id, p);
+    const upperId = p.id.toUpperCase();
+    if (!planetById.has(upperId)) {
+      planetById.set(upperId, p);
+    }
     const plots = freePlots(p);
     const isNormalEnv = isNormalPlanetEnv(p);
     const cxJumps = jumpsFor(p.id);
+    const owned = ownedIds.has(p.id.toUpperCase());
     if (
-      plots < 1 ||
+      (plots < 1 && !owned) ||
       (!options.allowGasPlanets && !p.surface) ||
       (options.normalEnvOnly && !isNormalEnv) ||
       (hasMax && (!cxJumps || !cxs.some(cx => cxJumps[cx] <= options.maxCxJumps!)))
@@ -360,7 +368,16 @@ export function buildIndexedPlanetPool(
       }
     }
   }
-  return { allBuildable, planetById, metaById, byProgram, byResource, byTypedResource, fertile };
+  return {
+    ownedIds,
+    allBuildable,
+    planetById,
+    metaById,
+    byProgram,
+    byResource,
+    byTypedResource,
+    fertile,
+  };
 }
 
 function collectHardLists(
@@ -397,6 +414,31 @@ function selectSubset(
     return [];
   }
   const reqProg = cogcCodeToProgramType(req.cogcIndustry);
+  const addOwned = (list: SearchPlanet[]) => {
+    if (pool.ownedIds.size === 0) {
+      return list;
+    }
+    const seen = new Set(list.map(p => p.id));
+    const extra: SearchPlanet[] = [];
+    for (const id of pool.ownedIds) {
+      if (seen.has(id) || usedIds?.has(id)) {
+        continue;
+      }
+      const planet = pool.planetById.get(id) ?? pool.planetById.get(id.toUpperCase());
+      if (
+        planet &&
+        matchesReq(planet, req, ctx) &&
+        (!ctx.options.requireUnemployedWorkforce ||
+          (() => {
+            const wf = ctx.popr[planet.id];
+            return wf !== undefined && (!req.wf || hasWf(req.wf, wf));
+          })())
+      ) {
+        extra.push(planet);
+      }
+    }
+    return extra.length > 0 ? [...list, ...extra] : list;
+  };
   const progList = reqProg !== undefined ? pool.byProgram.get(reqProg) : undefined;
   if (reqProg !== undefined && progList && progList.length > 0) {
     const narrow = hard.length > 0 && hard[0].length < progList.length ? hard[0] : progList;
@@ -417,10 +459,10 @@ function selectSubset(
       );
     });
     if (exact.length > 0) {
-      return exact;
+      return addOwned(exact);
     }
   }
-  return hard.length > 0 ? hard[0] : pool.allBuildable;
+  return addOwned(hard.length > 0 ? hard[0] : pool.allBuildable);
 }
 
 function scoreTop(
@@ -432,11 +474,12 @@ function scoreTop(
     limit?: number;
     used?: ReadonlySet<string>;
     neighbors?: readonly ReadonlyMap<string, number>[];
+    terminalDistanceMap?: ReadonlyMap<string, number>;
     preferCogc?: boolean;
   } = {},
 ): Scored[] {
   const { pool, details, planetEnvs, popr, options } = ctx;
-  const { limit = 1, used, neighbors = [], preferCogc = true } = opts;
+  const { limit = 1, used, neighbors = [], terminalDistanceMap, preferCogc = true } = opts;
   const reqProg = cogcCodeToProgramType(req.cogcIndustry);
   const hasMax = options.maxCxJumps !== undefined && Number.isFinite(options.maxCxJumps);
   const extLen = req.extracts.length;
@@ -445,6 +488,10 @@ function scoreTop(
     (req.extractTypes !== undefined && req.extracts.some(r => req.extractTypes![r] === 'GASEOUS'));
   const cap = Math.max(1, limit);
   const topK: Scored[] = [];
+  const mustKeep: Scored[] = [];
+  const ownedFallback = pool
+    ? undefined
+    : new Set((options.ownedPlanetIds ?? []).map(id => id.toUpperCase()));
   let onlyCogc = false;
 
   for (const planet of planets) {
@@ -454,13 +501,16 @@ function scoreTop(
     }
     const meta = pool?.metaById.get(pid);
     const plots = meta ? meta.plots : freePlots(planet);
+    const owned = pool
+      ? pool.ownedIds.has(pid.toUpperCase())
+      : ownedFallback!.has(pid.toUpperCase());
     const env = planetEnvs?.[pid];
     const wf = popr[pid];
     const cxJumps = minCxJump(meta ? meta.cxJumps : jumpsFor(pid), cxs);
     const cogcMatched = isCogcMatched(planet, reqProg, env);
     if (
-      (onlyCogc && !cogcMatched) ||
-      plots < 1 ||
+      (onlyCogc && !cogcMatched && !owned) ||
+      (plots < 1 && !owned) ||
       (!options.allowGasPlanets && !planet.surface) ||
       (options.normalEnvOnly && !(meta ? meta.isNormalEnv : isNormalPlanetEnv(planet))) ||
       (req.hasFarming && !isFertilePlanet(planet, env)) ||
@@ -491,10 +541,14 @@ function scoreTop(
       topK.length = 0;
     }
     let chainAvgJumps: number | undefined;
+    let terminalJumps: number | undefined;
+    const sys = meta ? meta.system : systemOfPlanet(pid);
     if (neighbors.length > 0) {
-      const sys = meta ? meta.system : systemOfPlanet(pid);
       const ds = neighbors.map(dm => dm.get(sys)).filter((d): d is number => d !== undefined);
       chainAvgJumps = ds.length > 0 ? ds.reduce((a, b) => a + b, 0) / ds.length : undefined;
+    }
+    if (terminalDistanceMap !== undefined) {
+      terminalJumps = terminalDistanceMap.get(sys);
     }
     const cogcActive =
       cogcMatched && (env?.cogcPrograms !== undefined || planet.cogcStatus === 'ACTIVE');
@@ -513,24 +567,55 @@ function scoreTop(
       (req.hasFarming && isFertilePlanet(planet, env)
         ? (env?.fertility ?? planet.fertility) * 50
         : 0) -
-      (cxJumps !== undefined ? cxJumps * 6.5 : 50) -
+      (cxJumps !== undefined ? cxJumps * 8.5 : 80) -
       (chainAvgJumps !== undefined ? chainAvgJumps * 5 - (chainAvgJumps === 0 ? 12 : 0) : 0) -
+      (terminalDistanceMap !== undefined
+        ? terminalJumps !== undefined
+          ? terminalJumps * 9 - (terminalJumps === 0 ? 18 : 0)
+          : 60
+        : 0) -
       (meta ? (hasGas ? meta.envPenaltyGas : meta.envPenaltyRocky) : envPenalty(planet, hasGas)) +
       ((det?.facilities.hasLocalMarket ?? planet.hasLocalMarket) ? 6 : 0) +
       ((det?.facilities.hasWarehouse ?? planet.hasWarehouse) ? 4 : 0) +
       (isCorporateHqPlanet(pid, ctx.corporateHqPlanetId) ? 15 : 0) +
-      Math.min(10, plots * 0.5) +
+      Math.min(10, plots * 0.5) -
+      (plots < 1 ? 30 : 0) +
       (wf && req.wf ? (hasWf(req.wf, wf) ? 8 : -10) : 0);
 
+    const item: Scored = {
+      planet,
+      score,
+      cxJumps,
+      chainAvgJumps,
+      terminalJumps,
+      cogcMatched,
+      cogcActive,
+    };
     if (topK.length < cap || score > topK[topK.length - 1].score) {
-      topK.push({ planet, score, cxJumps, chainAvgJumps, cogcMatched, cogcActive });
+      topK.push(item);
       topK.sort((a, b) => b.score - a.score);
       if (topK.length > cap) {
         topK.pop();
       }
     }
+    if (owned) {
+      mustKeep.push(item);
+    }
   }
-  return topK;
+  const combined = new Map<string, Scored>();
+  for (const item of mustKeep) {
+    combined.set(item.planet.id, item);
+  }
+  for (const item of topK) {
+    combined.set(item.planet.id, item);
+  }
+  const preferMatched = preferCogc && onlyCogc;
+  return [...combined.values()].sort((a, b) => {
+    if (preferMatched && a.cogcMatched !== b.cogcMatched) {
+      return a.cogcMatched ? -1 : 1;
+    }
+    return b.score - a.score;
+  });
 }
 
 function toCandidate(
@@ -539,7 +624,7 @@ function toCandidate(
   ctx: EvalCtx,
   anchorCx: ExchangeCode,
 ): ChainPlanetCandidate {
-  const { planet, score, cxJumps, chainAvgJumps, cogcMatched, cogcActive } = item;
+  const { planet, score, cxJumps, chainAvgJumps, terminalJumps, cogcMatched, cogcActive } = item;
   const meta = ctx.pool?.metaById.get(planet.id);
   const detail = ctx.details[planet.id];
   const env = ctx.planetEnvs?.[planet.id];
@@ -554,13 +639,15 @@ function toCandidate(
     }
   }
   const wf = ctx.popr[planet.id];
+  const plots = meta ? meta.plots : freePlots(planet);
   return {
     planet,
     detail,
     cxCode: anchorCx,
     cxJumps,
     chainAvgJumps,
-    freePlots: meta ? meta.plots : freePlots(planet),
+    terminalJumps,
+    freePlots: plots,
     cogcMatched,
     cogcActive,
     envTags: meta ? meta.envTags : getPlanetEnvTags(planet),
@@ -571,6 +658,7 @@ function toCandidate(
     resourceFactors,
     missingResources,
     warnings: [
+      plots < 1 ? '无空位（已有基地）' : '',
       !cogcMatched ? '无匹配 CoGC' : planet.cogcStatus === 'ON_STRIKE' ? 'CoGC 罢工' : '',
       missingResources.length > 0 ? `缺少矿藏：${missingResources.join('/')}` : '',
       wf && req.wf && !hasWf(req.wf, wf) ? '失业人口不足' : '',
@@ -598,7 +686,10 @@ export function pickRecommendedAgriculturePlanet(params: {
     const top = scoreTop(req, [found], ctx, [cx]);
     return top.length > 0 ? toCandidate(top[0], req, ctx, cx) : undefined;
   }
-  const fertile = planets.filter(p => freePlots(p) >= 1 && isFertilePlanet(p));
+  const ownedIds = new Set((options.ownedPlanetIds ?? []).map(id => id.toUpperCase()));
+  const fertile = planets.filter(
+    p => (freePlots(p) >= 1 || ownedIds.has(p.id.toUpperCase())) && isFertilePlanet(p),
+  );
   const ctx: EvalCtx = { details, popr, options };
   let best: { item: Scored; cx: ExchangeCode } | undefined;
   for (const cx of cxListFor(options.anchorExchange)) {
@@ -686,9 +777,7 @@ export function createPlanetConstraints(
         cogcIndustry,
         inferGas: true,
       };
-      const top = scoreTop(req, selectSubset(pool, req, ctx, undefined, cxs), ctx, cxs, {
-        preferCogc: false,
-      });
+      const top = scoreTop(req, selectSubset(pool, req, ctx, undefined, cxs), ctx, cxs);
       const spec =
         top.length > 0
           ? buildSiteSpec(
@@ -734,6 +823,7 @@ export function recommendChainPlanets(
   const ctx: EvalCtx = { pool, details, planetEnvs, popr, options, corporateHqPlanetId };
   const producers = new Map<string, string[]>();
   const links = new Map(bases.map(b => [b.key, new Set<string>()]));
+  const suppliers = new Map(bases.map(b => [b.key, new Set<string>()]));
   for (const b of bases) {
     for (const t of b.producedTickers) {
       pushMap(producers, t, b.key);
@@ -749,9 +839,39 @@ export function recommendChainPlanets(
             if (sup !== b.key) {
               links.get(b.key)!.add(sup);
               links.get(sup)!.add(b.key);
+              suppliers.get(b.key)!.add(sup);
             }
           }
         }
+      }
+    }
+  }
+  const terminalKeys = new Set(bases.filter(b => b.isTerminal).map(b => b.key));
+  if (terminalKeys.size === 0) {
+    const consumed = new Set<string>();
+    for (const set of suppliers.values()) {
+      for (const sup of set) {
+        consumed.add(sup);
+      }
+    }
+    for (const b of bases) {
+      if (!consumed.has(b.key)) {
+        terminalKeys.add(b.key);
+      }
+    }
+  }
+  const levelByBase = new Map<string, number>();
+  const levelQueue = [...terminalKeys];
+  for (const k of terminalKeys) {
+    levelByBase.set(k, 0);
+  }
+  for (let head = 0; head < levelQueue.length; head++) {
+    const cur = levelQueue[head];
+    const level = levelByBase.get(cur)!;
+    for (const sup of suppliers.get(cur) ?? []) {
+      if (!levelByBase.has(sup)) {
+        levelByBase.set(sup, level + 1);
+        levelQueue.push(sup);
       }
     }
   }
@@ -789,6 +909,22 @@ export function recommendChainPlanets(
     const assigned = new Map<string, string>();
     const candidatesByBase = new Map<string, ChainPlanetCandidate[]>();
     const selectedByBase = new Map<string, ChainPlanetCandidate | undefined>();
+    // 所有已确定终端星球到各星系的最近跳数合并成一张表，
+    // 避免每个候选星球重复遍历所有终端距离图（多终端时可快一个量级）。
+    let terminalDistanceMap: Map<string, number> | undefined;
+    const addTerminalDistance = (pid: string) => {
+      const dm = getSystemDistanceMap(systemOfPlanet(pid));
+      if (!dm) {
+        return;
+      }
+      terminalDistanceMap ??= new Map<string, number>();
+      for (const [sys, d] of dm) {
+        const prev = terminalDistanceMap.get(sys);
+        if (prev === undefined || d < prev) {
+          terminalDistanceMap.set(sys, d);
+        }
+      }
+    };
     let totalScore = 0;
     for (const [k, pid] of Object.entries(manual)) {
       const m = pid && !used.has(pid) ? metaByBase.get(k) : undefined;
@@ -796,18 +932,25 @@ export function recommendChainPlanets(
       if (m && p && matchesReq(p, m.req, ctx)) {
         assigned.set(k, pid);
         used.add(pid);
+        if (terminalKeys.has(k)) {
+          addTerminalDistance(pid);
+        }
       }
     }
     const rem = [...bases];
     while (rem.length > 0) {
       let bestI = 0;
+      let bestPriority = Number.MAX_SAFE_INTEGER;
       let bestR = Number.MAX_SAFE_INTEGER;
       for (let i = 0; i < rem.length; i++) {
         const k = rem[i].key;
         const m = metaByBase.get(k)!;
+        // 先落终端，再按供应链层级从下游到上游选星；同层再按候选受限程度排序。
+        const priority = assigned.has(k) ? -1 : (levelByBase.get(k) ?? Number.MAX_SAFE_INTEGER);
         const exact = assigned.has(k) ? -1 : m.exactIds.filter(id => !used.has(id)).length;
         const rank = exact < 0 ? -1 : exact > 0 ? exact : 1_000_000 + m.hardCount;
-        if (rank < bestR) {
+        if (priority < bestPriority || (priority === bestPriority && rank < bestR)) {
+          bestPriority = priority;
           bestR = rank;
           bestI = i;
         }
@@ -823,7 +966,6 @@ export function recommendChainPlanets(
         .map(nKey => assigned.get(nKey))
         .map(pid => (pid ? getSystemDistanceMap(systemOfPlanet(pid)) : undefined))
         .filter((dm): dm is ReadonlyMap<string, number> => dm !== undefined);
-
       const list = scoreTop(
         req,
         selectSubset(pool, req, ctx, blocked, [anchorCx]),
@@ -833,6 +975,7 @@ export function recommendChainPlanets(
           limit: topN,
           used: blocked,
           neighbors,
+          terminalDistanceMap,
         },
       ).map(item => toCandidate(item, req, ctx, anchorCx));
       let picked = manPid ? list.find(x => x.planet.id === manPid) : undefined;
@@ -840,7 +983,7 @@ export function recommendChainPlanets(
         const mp = pool.planetById.get(manPid);
         if (mp && matchesReq(mp, req, ctx)) {
           const rCtx: EvalCtx = { ...ctx, pool: undefined, options: { ...options, ...RELAXED } };
-          const s = scoreTop(req, [mp], rCtx, [anchorCx], { neighbors });
+          const s = scoreTop(req, [mp], rCtx, [anchorCx], { neighbors, terminalDistanceMap });
           if (s.length > 0) {
             picked = toCandidate(s[0], req, rCtx, anchorCx);
             list.unshift(picked);
@@ -857,7 +1000,7 @@ export function recommendChainPlanets(
           pool.planetById.get(corpHqPid) ?? planets.find(p => p.id.toUpperCase() === corpHqPid);
         if (cp && matchesReq(cp, req, ctx)) {
           const rCtx: EvalCtx = { ...ctx, pool: undefined, options: { ...options, ...RELAXED } };
-          const s = scoreTop(req, [cp], rCtx, [anchorCx], { neighbors });
+          const s = scoreTop(req, [cp], rCtx, [anchorCx], { neighbors, terminalDistanceMap });
           if (s.length > 0) {
             list.push(toCandidate(s[0], req, rCtx, anchorCx));
           }
@@ -869,6 +1012,9 @@ export function recommendChainPlanets(
       if (picked) {
         assigned.set(base.key, picked.planet.id);
         used.add(picked.planet.id);
+        if (terminalKeys.has(base.key)) {
+          addTerminalDistance(picked.planet.id);
+        }
         totalScore += picked.score;
       } else {
         totalScore -= 500;
@@ -1095,6 +1241,7 @@ export function evaluateBaseOnPlanet(params: {
   const outs = new Map<string, number>();
   const ins = new Map<string, number>();
   const internalDemand = new Map<string, number>();
+  const lineOutputs: Record<string, number> = {};
   for (const [t, amt] of Object.entries(base.workforceConsumption)) {
     if (amt > 0) {
       addNum(realNet, t, -amt);
@@ -1128,6 +1275,7 @@ export function evaluateBaseOnPlanet(params: {
           ((DAY_MS * g.efficiency * cogcScale * corpHqScale) / realRecipe.DurationMs) *
           g.count *
           line.orderShare;
+        lineOutputs[line.option.id] = batches * realRecipe.Outputs[0].Amount;
         addRecipeFlows(realRecipe, batches, outs, ins, realNet);
         feeLines.push({ building: g.building, recipe: realRecipe, batches });
       } else {
@@ -1142,6 +1290,7 @@ export function evaluateBaseOnPlanet(params: {
               (targetFert / (isFarm && g.fertilityFactor > 0 ? g.fertilityFactor : 1)) *
               cogcScale *
               corpHqScale;
+        lineOutputs[line.option.id] = batches * line.option.netOutput;
         addRecipeFlows(line.option.recipe, batches, outs, ins, realNet);
         feeLines.push({ building: g.building, recipe: line.option.recipe, batches });
       }
@@ -1175,6 +1324,7 @@ export function evaluateBaseOnPlanet(params: {
     targets,
     economics,
     config.maxSurplusMarketShare,
+    base.workforceConsumption,
   );
   const dailyProfit = revenue - materialCost - workforceCost - realDailyRepairs;
 
@@ -1211,6 +1361,7 @@ export function evaluateBaseOnPlanet(params: {
     fertilityFactor: realFertility,
     cogcMatched,
     corporateHqActive,
+    lineOutputs,
   };
 }
 

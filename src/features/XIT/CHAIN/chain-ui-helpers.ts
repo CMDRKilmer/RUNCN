@@ -107,6 +107,7 @@ export const BUILDING_TO_EXT_TYPE: Readonly<Record<string, ExtractableResourceTy
 export const NODE_STATUS_META: Readonly<Record<ChainNodeStatus, { text: string; tone: Tone }>> = {
   produced: { text: '自产', tone: 'good' },
   bought_low_profit: { text: '外购（低于最低利润已剪枝）', tone: 'warn' },
+  bought_small_demand: { text: '外购（需求量小）', tone: 'warn' },
   bought_negative: { text: '外购（自产亏损）', tone: 'danger' },
   bought_no_recipe: { text: '外购（无配方）', tone: 'neutral' },
   bought_no_planet: { text: '外购（当前筛选无含矿/可耕星）', tone: 'warn' },
@@ -155,7 +156,8 @@ const pickPrice = (i: TickerPriceInfo | undefined, mode: ChainPriceMode, side: '
   if (!i) {
     return undefined;
   }
-  const p = (v: number | null | undefined) => numOr(v, true);
+  // 与 FIN 的 getPrice 保持同口径：DEFAULT 走 nullish 回退链，0 是有效报价不再跳过。
+  const p = (v: number | null | undefined, pos = false) => numOr(v, pos);
   if (mode === 'DEFAULT') {
     return p(i.VWAP7D) ?? p(i.VWAP30D) ?? p(i.PriceAverage) ?? p(i.Ask) ?? p(i.Bid);
   }
@@ -545,6 +547,7 @@ export function buildBonusPills(
       s.farm ? base.plannedFertility : undefined,
       config.companyHq,
       corpHqActive,
+      config.buildingCondition ?? 1,
     );
     return {
       s,
@@ -575,7 +578,11 @@ export function buildBonusPills(
       ? `教育：${COGC_PROGRAM_LABELS[base.cogcIndustry] ?? base.cogcIndustry}`
       : expName(base.cogcIndustry);
     pills.push({
-      text: `CoGC ${nm}${!applies ? '（对本基无加成）' : ` ${wf ? '+10%' : '+25%'}${mis ? '（落星无此CoGC）' : ''}`}`,
+      text: !applies
+        ? `CoGC ${nm}（对本基无加成）`
+        : mis
+          ? `CoGC ${nm}（落星无此CoGC，未生效）`
+          : `CoGC ${nm} ${wf ? '+10%' : '+25%'}`,
       tone: mis || !applies ? 'warn' : 'good',
     });
   }
@@ -607,6 +614,13 @@ export function buildBonusPills(
     pills.push({
       text: `农业肥力 ${percent1(realEval?.fertilityFactor ?? fg?.fertilityFactor ?? 1)}`,
       tone: 'good',
+    });
+  }
+  const condition = config.buildingCondition ?? 1;
+  if (Math.abs(condition - 1) > 1e-6) {
+    pills.push({
+      text: `建筑状况 ${percent1(condition)}`,
+      tone: condition < 0.5 ? 'danger' : 'warn',
     });
   }
   for (const t of base.extractsResources) {
@@ -671,12 +685,13 @@ export const buildHeaderPills = (
   {
     text: `日净利 ${fmtProfit(pv.dailyProfit)}`,
     tone:
-      pv.dailyProfit < (cfg.minSingleBaseProfit ?? 0)
+      pv.effectiveDailyProfit < (cfg.minSingleBaseProfit ?? 0)
         ? 'danger'
-        : pv.dailyProfit >= cfg.minAvgBaseProfit
+        : pv.effectiveDailyProfit >= cfg.minAvgBaseProfit
           ? 'good'
           : 'warn',
-    title: 'FIN 统一口径：日收入 - 原料 - 人口 - 生产建筑日折旧（含星球环境建材，不含本地生产费）',
+    title:
+      'FIN 统一口径：日收入 - 原料 - 人口 - 生产建筑日折旧（含星球环境建材，不含本地生产费）；门槛颜色按有效利润（扣不可消化余量）判定',
   },
   ...(pv.unabsorbableSurplusValue > 1
     ? [
@@ -696,6 +711,7 @@ export const buildPlanetPills = (p?: ChainPlanetCandidate): PillItem[] =>
         { text: `环境 ${p.envTags.join(' / ')}`, tone: p.isNormalEnv ? 'good' : 'warn' },
         { text: `空地 ${p.freePlots}` },
         { text: `距 ${p.cxCode} ${p.cxJumps ?? '?'} 跳` },
+        ...(p.terminalJumps !== undefined ? [{ text: `距终端 ${p.terminalJumps} 跳` }] : []),
         ...(p.chainAvgJumps !== undefined
           ? [{ text: `邻链均距 ${fixed1(p.chainAvgJumps)} 跳` }]
           : []),
@@ -727,7 +743,8 @@ export function computeLandedTotals(
     }
     repairs += ev?.dailyRepairs ?? b.dailyRepairs;
     buildCost += ev?.buildCost ?? b.buildCost;
-    minBaseProfit = Math.min(minBaseProfit, ev?.dailyProfit ?? b.finDailyProfit ?? b.dailyProfit);
+    // 门槛判定使用有效利润口径（扣不可消化余量），与规划器剪枝口径一致。
+    minBaseProfit = Math.min(minBaseProfit, ev?.effectiveDailyProfit ?? b.dailyProfit);
     minStorageCycleDays = Math.min(
       minStorageCycleDays,
       ev?.storage.cycleDays ?? b.storage.cycleDays,
@@ -747,7 +764,7 @@ export function computeLandedTotals(
   return {
     dailyProfit,
     effectiveDailyProfit,
-    avgBaseProfit: n > 0 ? dailyProfit / n : 0,
+    avgBaseProfit: n > 0 ? effectiveDailyProfit / n : 0,
     minBaseProfit: Number.isFinite(minBaseProfit) ? minBaseProfit : 0,
     minStorageCycleDays,
     buildCost,
@@ -815,7 +832,7 @@ export function buildKpiCards(
       cls: totP >= 0 ? pos : neg,
     },
     {
-      title: '全局平均单基地日利润',
+      title: '全局平均单基地有效日利润',
       val: `${fmtProfit(avgP)} / 基`,
       sub: `均利 ≥ ${fixed0(cfg.minAvgBaseProfit)} · 最低单基 ${fmtProfit(minP)}（门槛 ≥ ${fixed0(cfg.minSingleBaseProfit ?? 0)}）`,
       accent: false,
@@ -870,6 +887,34 @@ export const fmtMktBadge = (i: {
       : !Number.isFinite(i.marketShare)
         ? '近期 0 成交 · 吃不下'
         : `占日成交 ${percent0(i.marketShare)} · ${i.marketStatus === 'overload' ? '吃不下' : i.marketStatus === 'tight' ? '偏高' : '可吃下'}`;
+export interface CogcCount {
+  code: string;
+  label: string;
+  count: number;
+}
+
+/** 统计规划结果中每类 CoGC 需要的基地数量。 */
+export function buildCogcCounts(bases: readonly ChainPlannedBase[]): CogcCount[] {
+  const counts = new Map<string, number>();
+  for (const b of bases) {
+    const raw = (b.cogcIndustry ?? '').trim();
+    const code = raw && raw !== 'GENERAL' ? raw : '';
+    counts.set(code, (counts.get(code) ?? 0) + 1);
+  }
+  return [...counts]
+    .map(([code, count]) => ({
+      code: code || 'NONE',
+      label:
+        code === ''
+          ? '无 CoGC'
+          : isWorkforceCogc(code)
+            ? `教育 CoGC · ${COGC_PROGRAM_LABELS[code] ?? code}`
+            : `CoGC ${expName(code)}`,
+      count,
+    }))
+    .sort((a, b) => (b.count !== a.count ? b.count - a.count : a.label.localeCompare(b.label)));
+}
+
 export const fmtMktWarn = (i: ChainFlowEntry) => {
   const share =
     i.marketShare !== undefined && Number.isFinite(i.marketShare)

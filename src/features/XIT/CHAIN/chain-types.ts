@@ -15,6 +15,7 @@ export const DEFAULT_MIN_STORAGE_DAYS = 7;
 export const DEFAULT_EXTRACTION_FACTOR = 0.5;
 export const DEFAULT_EXPERTS = 5;
 export const DEFAULT_MAX_SURPLUS_MARKET_SHARE = 0.5;
+export const DEFAULT_MIN_SELF_PRODUCE_FULL_BASE_SHARE = 0.2;
 export const MAX_FREE_STO_CYCLE_DAYS = 30;
 export const DEFAULT_CHAIN_QUEUE_SLOTS = 20;
 
@@ -31,6 +32,7 @@ export type ChainMarketStatus = 'ok' | 'tight' | 'overload' | 'unknown';
 export type ChainNodeStatus =
   | 'produced'
   | 'bought_low_profit'
+  | 'bought_small_demand'
   | 'bought_negative'
   | 'bought_no_recipe'
   | 'bought_no_planet'
@@ -93,11 +95,15 @@ export interface ChainConfig {
   minAvgBaseProfit: number;
   minSingleBaseProfit?: number;
   maxSurplusMarketShare?: number;
+  /** 非终端物料需求量低于满编基地日产量的该比例时，直接外购而不建基地 */
+  minSelfProduceFullBaseShare?: number;
   baseStorageWeight: number;
   baseStorageVolume: number;
   minStorageDays: number;
   fillLeftoverWithSto: boolean;
   extractionFactor: number;
+  /** 建筑平均状况系数（0–1，默认 1）：FIN 的产线效率包含建筑状况，规划新基地默认 100%。 */
+  buildingCondition?: number;
   agricultureFertility?: number;
   companyHq?: PlanCompanyHq;
   corporateHq?: boolean;
@@ -306,6 +312,8 @@ export interface PlanetRecommendationOptions {
   allowGasPlanets: boolean;
   requireUnemployedWorkforce: boolean;
   includeRealFertility: boolean;
+  /** 玩家已有基地的星球 ID：即使没有空余地块，也要保留在推荐候选里供选择。 */
+  ownedPlanetIds?: readonly string[];
 }
 export interface ChainPlanetCandidate {
   planet: SearchPlanet;
@@ -313,6 +321,8 @@ export interface ChainPlanetCandidate {
   cxCode: ExchangeCode;
   cxJumps: number | undefined;
   chainAvgJumps: number | undefined;
+  /** 距最近终端基地所在星系的跳数；终端基地本身尚未有已选终端时为 undefined。 */
+  terminalJumps?: number;
   freePlots: number;
   cogcMatched: boolean;
   cogcActive: boolean;
@@ -352,4 +362,6 @@ export interface ChainBaseRealEvaluation {
   fertilityFactor: number;
   cogcMatched: boolean;
   corporateHqActive?: boolean;
+  /** 落星后按真实 CoGC/星球条件折算的各产线日净产（key: 配方 option id）。 */
+  lineOutputs?: Record<string, number>;
 }
