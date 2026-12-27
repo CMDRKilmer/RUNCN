@@ -1,14 +1,14 @@
+import { EXPERTISE_LABELS } from '@src/core/experts';
 import {
   BUILDING_DEGRADATION_DAYS,
   calcFertilityFactor,
-  getPlanWorkforceCounts,
   planEfficiencyBreakdown,
-  planWorkforceConsumption,
   type PlanCompanyHq,
+  type PlanEfficiencyBreakdown,
 } from '@src/features/XIT/PLAN/plan-production';
 import { envMaterials, type PlanetEnv } from '@src/features/XIT/PLAN/plan-materials';
 import { HABITATION_FALLBACK, wfTiers, type WfTier } from '@src/features/XIT/PLAN/plan-housing';
-import type { FioBuilding } from '@src/features/XIT/PLAN/fio-buildings';
+import type { FioBuilding, FioRecipe } from '@src/features/XIT/PLAN/fio-buildings';
 import type { WorkforceNeed } from '@src/features/XIT/PLAN/workforce-needs';
 import {
   BASE_EXPERT_LIMIT,
@@ -16,63 +16,117 @@ import {
 } from '@src/features/XIT/IND/industry-efficiency';
 import { computeBaseStorage, getStoArea } from './chain-storage';
 import {
+  buildProductionRecipeOptions,
+  createExtractionRecipeOption,
+  withExtractionFactor,
+} from './chain-recipes';
+import {
   CORE_MODULE_AREA_FALLBACK,
   MAX_BASE_AREA,
   MAX_FREE_STO_CYCLE_DAYS,
-  STO_STORAGE_CAPACITY,
+  type ChainBaseManualEdit,
   type ChainBaseProductionGroup,
   type ChainBaseRecipeLine,
+  type ChainBaseSiteSpec,
   type ChainConfig,
   type ChainEconomics,
+  type ChainPlanetConstraints,
   type ChainPlannedBase,
   type ChainRecipeBenchmark,
   type ChainRecipeOption,
+  type ChainStorageSummary,
+  type ExtractableResourceType,
 } from './chain-types';
 
 const DAY_MS = 86_400_000;
 const EPS = 1e-8;
 const MAX_AUTO_STO = 8;
-
-export interface HousingOption {
-  ticker: string;
-  area: number;
-  caps: Record<WfTier, number>;
-}
+const SINGLE_HAB = ['HB1', 'HB2', 'HB3', 'HB4', 'HB5'] as const;
+const DUAL_HAB = ['HBB', 'HBC', 'HBM', 'HBL'] as const;
+const BLD_TO_RES: Readonly<Record<string, ExtractableResourceType>> = {
+  EXT: 'MINERAL',
+  RIG: 'LIQUID',
+  COL: 'GASEOUS',
+};
+const ZERO_WF: Record<WfTier, number> = {
+  Pioneers: 0,
+  Settlers: 0,
+  Technicians: 0,
+  Engineers: 0,
+  Scientists: 0,
+};
+const EMPTY_STORAGE: ChainStorageSummary = {
+  capacityWeight: 0,
+  capacityVolume: 0,
+  importWeight: 0,
+  importVolume: 0,
+  exportWeight: 0,
+  exportVolume: 0,
+  cycleDays: Infinity,
+  fillDays: Infinity,
+  cycleLimiting: 't',
+  fillLimiting: 't',
+  stoCount: 0,
+  meetsTargetCycle: true,
+};
+export const STANDARD_ROCKY_ENV: PlanetEnv = {
+  surface: true,
+  gravity: 1,
+  pressure: 1,
+  temperature: 20,
+};
+export const WORKFORCE_COGC_CODES = [
+  'WORKFORCE_PIONEERS',
+  'WORKFORCE_SETTLERS',
+  'WORKFORCE_TECHNICIANS',
+  'WORKFORCE_ENGINEERS',
+  'WORKFORCE_SCIENTISTS',
+] as const;
 
 export interface PackingTask {
   option: ChainRecipeOption;
   minDailyOutput: number;
   isTarget: boolean;
+  verticalBundleId?: string;
+  verticalBatchPerUnit?: number;
 }
-
-interface CachedHousingSolution {
+type HabOpt = { ticker: string; area: number; caps: Record<WfTier, number> };
+type HousingSol = {
   housing: { ticker: string; count: number; area: number }[];
   totalArea: number;
   providedWorkforce: Record<WfTier, number>;
   buildCost: number;
-}
-
-interface CachedBuildCost {
-  cost: number;
-  unpriced: string[];
-}
-
-interface CachedBatchMargin {
-  revenue: number;
-  materialCost: number;
-  margin: number;
-  unpriced: string[];
-}
-
-interface CachedWorkforceCost {
-  cost: number;
-  consumption: Record<string, number>;
-}
-
+};
+type BuildingSpec = { building: FioBuilding; count: number; tasks: PackingTask[] };
+type BaseEvalMeta = {
+  key: string;
+  index: number;
+  label: string;
+  industry: string;
+  isHybridMining: boolean;
+  cogcIndustry: string;
+  experts: Record<string, number>;
+  fertilityOverride?: number;
+  plannedResourceFactors?: Readonly<Record<string, number>>;
+  hasCorporateHq?: boolean;
+};
+type BuiltGroupInput = {
+  building: FioBuilding;
+  count: number;
+  efficiency: number;
+  fertilityFactor: number;
+  lines: { option: ChainRecipeOption; batches: number; req: number; share: number }[];
+};
+type SingleFit = {
+  maxBuildings: number;
+  area: number;
+  dailyRepairs: number;
+  wfConsumption: Record<string, number>;
+};
 export interface PackerContext {
   catalog: readonly FioBuilding[];
   buildingByTicker: ReadonlyMap<string, FioBuilding>;
-  housingOptions: readonly HousingOption[];
+  housingOptionByTicker: ReadonlyMap<string, HabOpt>;
   coreArea: number;
   coreBuildCost: number;
   stoArea: number;
@@ -80,304 +134,366 @@ export interface PackerContext {
   workforceNeeds: readonly WorkforceNeed[];
   economics: ChainEconomics;
   config: ChainConfig;
-  buildCostCache: Map<string, CachedBuildCost>;
-  recipeMarginCache: Map<string, CachedBatchMargin>;
-  housingCache: Map<string, CachedHousingSolution | null>;
-  workforceCostCache: Map<string, CachedWorkforceCost>;
-  singleProbeCache: Map<string, ChainPlannedBase | null>;
+  planetConstraints?: ChainPlanetConstraints;
+  verticalProbeCache: Map<string, number | null>;
+  c: {
+    bc: Map<string, { cost: number; unpriced: string[] }>;
+    rm: Map<string, { revenue: number; materialCost: number; margin: number; unpriced: string[] }>;
+    hab: Map<string, HousingSol | null>;
+    wf: Map<string, { cost: number; consumption: Record<string, number> }>;
+    fit: Map<string, SingleFit | null>;
+    probe: Map<string, ChainPlannedBase | null>;
+    grp: Map<string, ChainPlannedBase[]>;
+    eff: Map<string, number>;
+  };
 }
 
-const SINGLE_HAB_BY_TIER: readonly string[] = ['HB1', 'HB2', 'HB3', 'HB4', 'HB5'];
-const DUAL_HAB_BY_PAIR: readonly string[] = ['HBB', 'HBC', 'HBM', 'HBL'];
-
-export const STANDARD_ROCKY_ENV: PlanetEnv = {
-  surface: true,
-  gravity: 1.0,
-  pressure: 1.0,
-  temperature: 20,
+const emptyWf = () => ({ ...ZERO_WF });
+const wfCounts = (n: Record<WfTier, number>): Record<string, number> => ({
+  PIONEER: n.Pioneers,
+  SETTLER: n.Settlers,
+  TECHNICIAN: n.Technicians,
+  ENGINEER: n.Engineers,
+  SCIENTIST: n.Scientists,
+});
+const isFarm = (t: string) => t === 'FRM' || t === 'ORC';
+const safeInt = (v: number) => (Number.isFinite(v) ? Math.max(0, Math.floor(v)) : 0);
+const hasPos = (v: number | undefined): v is number =>
+  v !== undefined && Number.isFinite(v) && v > 0;
+const addMap = (m: Map<string, number>, k: string, v: number) => {
+  if (k && Math.abs(v) >= EPS) {
+    m.set(k, (m.get(k) ?? 0) + v);
+  }
+};
+const memo = <T>(fn: (k: string) => T) => {
+  const m = new Map<string, T>();
+  return (k: string) => (m.has(k) ? m.get(k)! : (m.set(k, fn(k)), m.get(k)!));
+};
+const getOr = <T>(m: Map<string, T>, k: string, make: () => T): T => {
+  let v = m.get(k);
+  if (v === undefined) {
+    v = make();
+    m.set(k, v);
+  }
+  return v;
+};
+const bisectMax = <T>(lo: number, hi: number, probe: (n: number) => T | undefined) => {
+  let n = lo - 1;
+  let val: T | undefined;
+  for (let l = lo, r = hi; l <= r;) {
+    const mid = (l + r) >> 1;
+    const v = probe(mid);
+    if (v !== undefined) {
+      n = mid;
+      val = v;
+      l = mid + 1;
+    } else {
+      r = mid - 1;
+    }
+  }
+  return { n, val };
+};
+const calcStorage = (ctx: PackerContext, net: ReadonlyMap<string, number>, sto: number) =>
+  computeBaseStorage(
+    net,
+    sto,
+    { weight: ctx.config.baseStorageWeight, volume: ctx.config.baseStorageVolume },
+    ctx.economics.getMaterialMass,
+    ctx.config.minStorageDays,
+  );
+const configTargets = (c: ChainConfig) =>
+  new Set(
+    c.targets && c.targets.length > 0
+      ? c.targets.map(t => t.ticker.trim().toUpperCase())
+      : [c.targetTicker.trim().toUpperCase()],
+  );
+const fitsQueueSlots = (tasks: readonly PackingTask[], limit: number) => {
+  const byB = new Map<string, Set<string>>();
+  for (const t of tasks) {
+    const s = getOr(byB, t.option.building.Ticker, () => new Set());
+    if (s.add(t.option.id).size > limit) {
+      return false;
+    }
+  }
+  return true;
+};
+const sumPriced = (
+  items: readonly { CommodityTicker: string; Amount: number }[],
+  getP: (t: string) => number | undefined,
+  unpriced: string[],
+) => {
+  let tot = 0;
+  for (const it of items) {
+    if (it.CommodityTicker && it.Amount > 0) {
+      const p = getP(it.CommodityTicker);
+      if (p === undefined) {
+        unpriced.push(it.CommodityTicker);
+      } else {
+        tot += p * it.Amount;
+      }
+    }
+  }
+  return tot;
+};
+export function addRecipeFlows(
+  recipe: FioRecipe,
+  batches: number,
+  outs: Map<string, number>,
+  ins: Map<string, number>,
+  net?: Map<string, number>,
+) {
+  for (const o of recipe.Outputs) {
+    if (o.CommodityTicker && o.Amount > 0) {
+      addMap(outs, o.CommodityTicker, o.Amount * batches);
+      if (net) {
+        addMap(net, o.CommodityTicker, o.Amount * batches);
+      }
+    }
+  }
+  for (const i of recipe.Inputs) {
+    if (i.CommodityTicker && i.Amount > 0) {
+      addMap(ins, i.CommodityTicker, i.Amount * batches);
+      if (net) {
+        addMap(net, i.CommodityTicker, -i.Amount * batches);
+      }
+    }
+  }
+}
+const subtractIntra = (req: Map<string, number>, ins: ReadonlyMap<string, number>) => {
+  for (const [t, amt] of req) {
+    const rem = amt - (ins.get(t) ?? 0);
+    if (rem > EPS) {
+      req.set(t, rem);
+    } else {
+      req.delete(t);
+    }
+  }
 };
 
 export function calcBuildingBuildCost(
   building: FioBuilding,
   economics: ChainEconomics,
   env: PlanetEnv = STANDARD_ROCKY_ENV,
-): CachedBuildCost {
-  let cost = 0;
+) {
   const unpriced: string[] = [];
-  for (const item of building.BuildingCosts) {
-    if (!item.CommodityTicker || item.Amount <= 0) {
-      continue;
-    }
-    const price = economics.getBuyPrice(item.CommodityTicker);
-    if (price === undefined) {
-      unpriced.push(item.CommodityTicker);
-    } else {
-      cost += price * item.Amount;
-    }
-  }
-  // 计入标准岩质星地表基础建材（MCG = 4 × AreaCost），与 XIT BPLAN 口径对齐
-  const envMats = envMaterials(building.AreaCost, env);
-  for (const [ticker, amount] of Object.entries(envMats)) {
-    const price = economics.getBuyPrice(ticker);
-    if (price !== undefined) {
-      cost += price * amount;
-    }
+  let cost = sumPriced(building.BuildingCosts, t => economics.getBuyPrice(t), unpriced);
+  for (const [t, a] of Object.entries(envMaterials(building.AreaCost, env))) {
+    cost += (economics.getBuyPrice(t) ?? 0) * a;
   }
   return { cost, unpriced };
 }
-
-export function calcRecipeBatchMargin(
-  option: ChainRecipeOption,
-  economics: ChainEconomics,
-): CachedBatchMargin {
-  let revenue = 0;
-  let materialCost = 0;
+export function calcRecipeBatchMargin(option: ChainRecipeOption, economics: ChainEconomics) {
   const unpriced: string[] = [];
-
-  for (const out of option.recipe.Outputs) {
-    if (!out.CommodityTicker || out.Amount <= 0) {
-      continue;
-    }
-    const price = economics.getSellPrice(out.CommodityTicker);
-    if (price === undefined) {
-      unpriced.push(out.CommodityTicker);
-    } else {
-      revenue += price * out.Amount;
-    }
-  }
-  for (const inp of option.recipe.Inputs) {
-    if (!inp.CommodityTicker || inp.Amount <= 0) {
-      continue;
-    }
-    const price = economics.getBuyPrice(inp.CommodityTicker);
-    if (price === undefined) {
-      unpriced.push(inp.CommodityTicker);
-    } else {
-      materialCost += price * inp.Amount;
-    }
-  }
+  const revenue = sumPriced(option.recipe.Outputs, t => economics.getSellPrice(t), unpriced);
+  const materialCost = sumPriced(option.recipe.Inputs, t => economics.getBuyPrice(t), unpriced);
   return { revenue, materialCost, margin: revenue - materialCost, unpriced };
 }
-
-function getCachedBuildCost(ctx: PackerContext, building: FioBuilding): CachedBuildCost {
-  let cached = ctx.buildCostCache.get(building.Ticker);
-  if (cached === undefined) {
-    cached = calcBuildingBuildCost(building, ctx.economics);
-    ctx.buildCostCache.set(building.Ticker, cached);
-  }
-  return cached;
-}
-
-function getCachedRecipeMargin(ctx: PackerContext, option: ChainRecipeOption): CachedBatchMargin {
-  let cached = ctx.recipeMarginCache.get(option.id);
-  if (cached === undefined) {
-    cached = calcRecipeBatchMargin(option, ctx.economics);
-    ctx.recipeMarginCache.set(option.id, cached);
-  }
-  return cached;
-}
-
-function getCachedWorkforceCost(
-  ctx: PackerContext,
-  billedWorkforce: Record<string, number>,
-): CachedWorkforceCost {
-  const key = `${billedWorkforce.PIONEER ?? 0},${billedWorkforce.SETTLER ?? 0},${billedWorkforce.TECHNICIAN ?? 0},${billedWorkforce.ENGINEER ?? 0},${billedWorkforce.SCIENTIST ?? 0}`;
-  let cached = ctx.workforceCostCache.get(key);
-  if (cached !== undefined) {
-    return cached;
-  }
-  const consumption = planWorkforceConsumption([...ctx.workforceNeeds], billedWorkforce);
-  let cost = 0;
-  for (const [ticker, amount] of Object.entries(consumption)) {
-    if (amount > 0) {
-      cost += (ctx.economics.getBuyPrice(ticker) ?? 0) * amount;
-    }
-  }
-  cached = { cost, consumption };
-  ctx.workforceCostCache.set(key, cached);
-  return cached;
-}
-
-/**
- * 极速精确最小面积住房求解（链式 DP + 缓存）：
- * 5 阶人口中，双阶住房（HBB/HBC/HBM/HBL）仅连接相邻两阶，沿 0..4 阶做精确 DP，
- * 单次仅需 ~30 次整数运算（相比通用 DFS 快数千倍），杜绝 5 阶人口组合导致的页面卡死。
- */
-function solveMinAreaHousing(
-  ctx: PackerContext,
-  req: Record<WfTier, number>,
-): CachedHousingSolution | null {
-  const d0 = Math.max(0, Math.ceil(req.Pioneers));
-  const d1 = Math.max(0, Math.ceil(req.Settlers));
-  const d2 = Math.max(0, Math.ceil(req.Technicians));
-  const d3 = Math.max(0, Math.ceil(req.Engineers));
-  const d4 = Math.max(0, Math.ceil(req.Scientists));
-  if (d0 === 0 && d1 === 0 && d2 === 0 && d3 === 0 && d4 === 0) {
-    return {
-      housing: [],
-      totalArea: 0,
-      providedWorkforce: { Pioneers: 0, Settlers: 0, Technicians: 0, Engineers: 0, Scientists: 0 },
-      buildCost: 0,
-    };
-  }
-
-  const cacheKey = `${d0},${d1},${d2},${d3},${d4}`;
-  const cached = ctx.housingCache.get(cacheKey);
-  if (cached !== undefined) {
-    return cached;
-  }
-
-  const optByTicker = new Map<string, HousingOption>();
-  for (const opt of ctx.housingOptions) {
-    optByTicker.set(opt.ticker, opt);
-  }
-
-  const deficits = [d0, d1, d2, d3, d4];
-  const singles = SINGLE_HAB_BY_TIER.map((ticker, i) => {
-    const opt = optByTicker.get(ticker);
-    return opt !== undefined ? { ticker, area: opt.area, cap: opt.caps[wfTiers[i]] } : undefined;
-  });
-  const duals = DUAL_HAB_BY_PAIR.map((ticker, i) => {
-    const opt = optByTicker.get(ticker);
-    return opt !== undefined
-      ? {
-          ticker,
-          area: opt.area,
-          capA: opt.caps[wfTiers[i]],
-          capB: opt.caps[wfTiers[i + 1]],
-        }
-      : undefined;
-  });
-
-  // 链式 DP：dp[t] 为 Map<上一级双阶住房覆盖后的本阶剩余人数, { area, pop, singles[], duals[] }>
-  interface DpState {
-    area: number;
-    pop: number;
-    singleCounts: number[];
-    dualCounts: number[];
-  }
-
-  let states = new Map<number, DpState>([
-    [d0, { area: 0, pop: 0, singleCounts: [], dualCounts: [] }],
-  ]);
-
-  for (let t = 0; t < 5; t++) {
-    const single = singles[t];
-    const dual = t < 4 ? duals[t] : undefined;
-    const nextDeficitBase = t < 4 ? deficits[t + 1] : 0;
-    const nextStates = new Map<number, DpState>();
-
-    for (const [remT, state] of states) {
-      if (state.area > MAX_BASE_AREA) {
-        continue;
-      }
-      const maxDual =
-        dual !== undefined && dual.area > 0 && (remT > 0 || nextDeficitBase > 0)
-          ? Math.min(
-              Math.floor((MAX_BASE_AREA - state.area) / dual.area),
-              Math.max(
-                dual.capA > 0 ? Math.ceil(remT / dual.capA) : 0,
-                dual.capB > 0 ? Math.ceil(nextDeficitBase / dual.capB) : 0,
-              ),
-            )
-          : 0;
-
-      for (let dc = 0; dc <= maxDual; dc++) {
-        const afterDual = Math.max(0, remT - (dual !== undefined ? dc * dual.capA : 0));
-        let sc = 0;
-        let singleArea = 0;
-        let singlePop = 0;
-        if (afterDual > 0) {
-          if (single === undefined || single.cap <= 0) {
-            continue;
+const cachedBuildCost = (ctx: PackerContext, b: FioBuilding) =>
+  getOr(ctx.c.bc, b.Ticker, () => calcBuildingBuildCost(b, ctx.economics));
+const cachedRecipeMargin = (ctx: PackerContext, opt: ChainRecipeOption) =>
+  getOr(
+    ctx.c.rm,
+    opt.isExtraction ? `${opt.id}|${opt.recipe.DurationMs}|${opt.netOutput}` : opt.id,
+    () => calcRecipeBatchMargin(opt, ctx.economics),
+  );
+const cachedWfCost = (ctx: PackerContext, billed: Record<string, number>) =>
+  getOr(
+    ctx.c.wf,
+    `${billed.PIONEER ?? 0},${billed.SETTLER ?? 0},${billed.TECHNICIAN ?? 0},${billed.ENGINEER ?? 0},${billed.SCIENTIST ?? 0}`,
+    () => {
+      const consumption: Record<string, number> = {};
+      for (const e of ctx.workforceNeeds) {
+        const c = billed[e.WorkforceType] ?? 0;
+        if (c > 0) {
+          for (const n of e.Needs) {
+            if (n.Amount > 0) {
+              consumption[n.MaterialTicker] =
+                (consumption[n.MaterialTicker] ?? 0) + (n.Amount * c) / 100;
+            }
           }
-          sc = Math.ceil(afterDual / single.cap);
-          singleArea = sc * single.area;
-          singlePop = sc * single.cap;
-        }
-
-        const dualArea = dual !== undefined ? dc * dual.area : 0;
-        const dualPop = dual !== undefined ? dc * (dual.capA + dual.capB) : 0;
-        const nextArea = state.area + dualArea + singleArea;
-        if (nextArea > MAX_BASE_AREA) {
-          continue;
-        }
-        const nextPop = state.pop + dualPop + singlePop;
-        const nextRem =
-          t < 4 ? Math.max(0, nextDeficitBase - (dual !== undefined ? dc * dual.capB : 0)) : 0;
-
-        const prev = nextStates.get(nextRem);
-        if (
-          prev === undefined ||
-          nextArea < prev.area ||
-          (nextArea === prev.area && nextPop < prev.pop)
-        ) {
-          nextStates.set(nextRem, {
-            area: nextArea,
-            pop: nextPop,
-            singleCounts: [...state.singleCounts, sc],
-            dualCounts: t < 4 ? [...state.dualCounts, dc] : state.dualCounts,
-          });
         }
       }
-    }
+      return {
+        cost: Object.entries(consumption).reduce(
+          (s, [t, a]) => s + (ctx.economics.getBuyPrice(t) ?? 0) * a,
+          0,
+        ),
+        consumption,
+      };
+    },
+  );
 
-    states = nextStates;
-    if (states.size === 0) {
-      ctx.housingCache.set(cacheKey, null);
-      return null;
+export function getMarketSellCap(
+  ticker: string,
+  economics: ChainEconomics,
+  maxShare: number | undefined,
+): number | undefined {
+  const liq = hasPos(maxShare) ? economics.getMarketLiquidity?.(ticker) : undefined;
+  return !liq ||
+    liq.hasMmBuy === true ||
+    liq.dailyMarketVolume === undefined ||
+    !Number.isFinite(liq.dailyMarketVolume)
+    ? undefined
+    : Math.max(0, liq.dailyMarketVolume * maxShare!);
+}
+export function calcUnabsorbableSurplusValue(
+  outs: ReadonlyMap<string, number>,
+  ins: ReadonlyMap<string, number>,
+  extDemand: ReadonlyMap<string, number>,
+  targets: ReadonlySet<string>,
+  econ: ChainEconomics,
+  maxShare: number | undefined,
+  wfCons?: Readonly<Record<string, number>>,
+): number {
+  if (!hasPos(maxShare)) {
+    return 0;
+  }
+  let total = 0;
+  for (const [t, outAmt] of outs) {
+    if (targets.has(t)) {
+      continue;
+    }
+    const surplus =
+      outAmt - (ins.get(t) ?? 0) - (wfCons?.[t] ?? 0) - Math.max(0, extDemand.get(t) ?? 0);
+    const cap = surplus > EPS ? getMarketSellCap(t, econ, maxShare) : undefined;
+    if (cap !== undefined && surplus > cap + EPS) {
+      total += (surplus - cap) * Math.max(0, econ.getSellPrice(t) ?? 0);
     }
   }
-
-  const best = states.get(0);
-  if (best === undefined) {
-    ctx.housingCache.set(cacheKey, null);
-    return null;
+  return total;
+}
+export function calcProductionCashflow(
+  outs: ReadonlyMap<string, number>,
+  ins: ReadonlyMap<string, number>,
+  wfCons: Readonly<Record<string, number>>,
+  econ: ChainEconomics,
+) {
+  let revenue = 0;
+  let materialCost = 0;
+  let workforceCost = 0;
+  for (const [t, outAmt] of outs) {
+    if (outAmt > EPS) {
+      const sp = econ.getSellPrice(t) ?? 0;
+      const selfIn = Math.min(outAmt, Math.max(0, ins.get(t) ?? 0));
+      revenue += outAmt * sp;
+      materialCost += selfIn * sp;
+      workforceCost += Math.min(outAmt - selfIn, Math.max(0, wfCons[t] ?? 0)) * sp;
+    }
   }
+  for (const [t, inAmt] of ins) {
+    const net = inAmt - Math.min(inAmt, Math.max(0, outs.get(t) ?? 0));
+    if (net > EPS) {
+      materialCost += net * (econ.getBuyPrice(t) ?? 0);
+    }
+  }
+  for (const [t, wfAmt] of Object.entries(wfCons)) {
+    const remOut = Math.max(0, Math.max(0, outs.get(t) ?? 0) - Math.max(0, ins.get(t) ?? 0));
+    const net = wfAmt - Math.min(remOut, wfAmt);
+    if (net > EPS) {
+      workforceCost += net * (econ.getBuyPrice(t) ?? 0);
+    }
+  }
+  return { revenue, materialCost, workforceCost };
+}
 
+function buildHousingSol(
+  ctx: PackerContext,
+  entries: Iterable<readonly [string, number]>,
+): HousingSol {
   const housing: { ticker: string; count: number; area: number }[] = [];
-  const providedWorkforce: Record<WfTier, number> = {
-    Pioneers: 0,
-    Settlers: 0,
-    Technicians: 0,
-    Engineers: 0,
-    Scientists: 0,
-  };
+  const providedWorkforce = emptyWf();
+  let totalArea = 0;
   let buildCost = 0;
-
-  const pushHab = (ticker: string, count: number) => {
-    if (count <= 0) {
-      return;
-    }
-    const opt = optByTicker.get(ticker);
-    if (opt === undefined) {
-      return;
+  for (const [ticker, raw] of entries) {
+    const count = safeInt(raw);
+    const opt = count > 0 ? ctx.housingOptionByTicker.get(ticker) : undefined;
+    if (!opt) {
+      continue;
     }
     housing.push({ ticker, count, area: opt.area * count });
+    totalArea += opt.area * count;
     for (const tier of wfTiers) {
       providedWorkforce[tier] += (opt.caps[tier] ?? 0) * count;
     }
     const fb = ctx.buildingByTicker.get(ticker);
-    if (fb !== undefined) {
-      buildCost += getCachedBuildCost(ctx, fb).cost * count;
+    if (fb) {
+      buildCost += cachedBuildCost(ctx, fb).cost * count;
     }
-  };
-
+  }
+  return { housing, totalArea, providedWorkforce, buildCost };
+}
+function solveMinAreaHousing(ctx: PackerContext, req: Record<WfTier, number>): HousingSol | null {
+  const def = wfTiers.map(t => Math.max(0, Math.ceil(req[t])));
+  const nz = def.reduce<number[]>((a, d, i) => (d > 0 ? [...a, i] : a), []);
+  if (nz.length === 0) {
+    return { housing: [], totalArea: 0, providedWorkforce: emptyWf(), buildCost: 0 };
+  }
+  const key = def.join(',');
+  const hit = ctx.c.hab.get(key);
+  if (hit !== undefined) {
+    return hit;
+  }
+  if (nz.length === 1) {
+    const s = ctx.housingOptionByTicker.get(SINGLE_HAB[nz[0]]);
+    const cap = s?.caps[wfTiers[nz[0]]] ?? 0;
+    if (s && cap > 0) {
+      const sc = Math.ceil(def[nz[0]] / cap);
+      const sol = sc * s.area <= MAX_BASE_AREA ? buildHousingSol(ctx, [[s.ticker, sc]]) : null;
+      ctx.c.hab.set(key, sol);
+      return sol;
+    }
+  }
+  type Dp = { area: number; pop: number; sc: number[]; dc: number[] };
+  let states = new Map<number, Dp>([[def[0], { area: 0, pop: 0, sc: [], dc: [] }]]);
   for (let t = 0; t < 5; t++) {
-    pushHab(SINGLE_HAB_BY_TIER[t], best.singleCounts[t] ?? 0);
+    const sOpt = ctx.housingOptionByTicker.get(SINGLE_HAB[t]);
+    const sCap = sOpt?.caps[wfTiers[t]] ?? 0;
+    const dOpt = t < 4 ? ctx.housingOptionByTicker.get(DUAL_HAB[t]) : undefined;
+    const dA = dOpt?.caps[wfTiers[t]] ?? 0;
+    const dB = dOpt && t < 4 ? (dOpt.caps[wfTiers[t + 1]] ?? 0) : 0;
+    const nextDef = t < 4 ? def[t + 1] : 0;
+    const next = new Map<number, Dp>();
+    for (const [remT, st] of states) {
+      const maxD =
+        dOpt && dOpt.area > 0 && (remT > 0 || nextDef > 0)
+          ? Math.min(
+              Math.floor((MAX_BASE_AREA - st.area) / dOpt.area),
+              Math.max(dA > 0 ? Math.ceil(remT / dA) : 0, dB > 0 ? Math.ceil(nextDef / dB) : 0),
+            )
+          : 0;
+      for (let dc = 0; dc <= maxD; dc++) {
+        const after = Math.max(0, remT - dc * dA);
+        if (after > 0 && (!sOpt || sCap <= 0)) {
+          continue;
+        }
+        const sc = after > 0 && sOpt ? Math.ceil(after / sCap) : 0;
+        const area = st.area + (dOpt ? dc * dOpt.area : 0) + (sOpt ? sc * sOpt.area : 0);
+        if (area > MAX_BASE_AREA) {
+          continue;
+        }
+        const pop = st.pop + dc * (dA + dB) + sc * sCap;
+        const rem = t < 4 ? Math.max(0, nextDef - dc * dB) : 0;
+        const prev = next.get(rem);
+        if (!prev || area < prev.area || (area === prev.area && pop < prev.pop)) {
+          next.set(rem, { area, pop, sc: [...st.sc, sc], dc: t < 4 ? [...st.dc, dc] : st.dc });
+        }
+      }
+    }
+    states = next;
+    if (states.size === 0) {
+      ctx.c.hab.set(key, null);
+      return null;
+    }
   }
-  for (let t = 0; t < 4; t++) {
-    pushHab(DUAL_HAB_BY_PAIR[t], best.dualCounts[t] ?? 0);
-  }
-
-  const solution: CachedHousingSolution = {
-    housing,
-    totalArea: best.area,
-    providedWorkforce,
-    buildCost,
-  };
-  ctx.housingCache.set(cacheKey, solution);
-  return solution;
+  const best = states.get(0);
+  const sol = best
+    ? buildHousingSol(ctx, [
+        ...SINGLE_HAB.map((t, i) => [t, best.sc[i] ?? 0] as const),
+        ...DUAL_HAB.map((t, i) => [t, best.dc[i] ?? 0] as const),
+      ])
+    : null;
+  ctx.c.hab.set(key, sol);
+  return sol;
 }
 
 export function createPackerContext(
@@ -385,821 +501,1764 @@ export function createPackerContext(
   workforceNeeds: readonly WorkforceNeed[],
   economics: ChainEconomics,
   config: ChainConfig,
+  planetConstraints?: ChainPlanetConstraints,
 ): PackerContext {
-  const buildingByTicker = new Map<string, FioBuilding>();
-  for (const b of catalog) {
-    buildingByTicker.set(b.Ticker, b);
-  }
-  const housingOptions: HousingOption[] = [];
-  for (const b of catalog) {
-    const fallback = HABITATION_FALLBACK[b.Ticker];
-    if (fallback === undefined) {
-      continue;
-    }
-    const caps = Object.fromEntries(wfTiers.map(t => [t, fallback[t] ?? 0])) as Record<
-      WfTier,
-      number
-    >;
-    housingOptions.push({
-      ticker: b.Ticker,
-      area: b.AreaCost,
-      caps,
-    });
-  }
-  const coreBuilding = buildingByTicker.get('CM');
-  const stoBuilding = buildingByTicker.get('STO');
-  const coreArea = coreBuilding?.AreaCost ?? CORE_MODULE_AREA_FALLBACK;
-  const stoArea = getStoArea(catalog);
-  const coreBuildCost =
-    coreBuilding !== undefined ? calcBuildingBuildCost(coreBuilding, economics).cost : 0;
-  const stoBuildCost =
-    stoBuilding !== undefined ? calcBuildingBuildCost(stoBuilding, economics).cost : 0;
-
+  const buildingByTicker = new Map(catalog.map(b => [b.Ticker, b]));
+  const habMap = new Map<string, HabOpt>(
+    catalog
+      .filter(b => HABITATION_FALLBACK[b.Ticker] !== undefined)
+      .map(b => [
+        b.Ticker,
+        {
+          ticker: b.Ticker,
+          area: b.AreaCost,
+          caps: Object.fromEntries(
+            wfTiers.map(t => [t, HABITATION_FALLBACK[b.Ticker][t] ?? 0]),
+          ) as Record<WfTier, number>,
+        },
+      ]),
+  );
+  const cachedEcon: ChainEconomics = {
+    getBuyPrice: memo(t => economics.getBuyPrice(t)),
+    getSellPrice: memo(t => economics.getSellPrice(t)),
+    getMaterialMass: memo(t => economics.getMaterialMass(t)),
+    getMarketLiquidity: economics.getMarketLiquidity
+      ? memo(t => economics.getMarketLiquidity!(t))
+      : undefined,
+  };
+  const cm = buildingByTicker.get('CM');
+  const sto = buildingByTicker.get('STO');
   return {
     catalog,
     buildingByTicker,
-    housingOptions,
-    coreArea,
-    coreBuildCost,
-    stoArea,
-    stoBuildCost,
+    housingOptionByTicker: habMap,
+    coreArea: cm?.AreaCost ?? CORE_MODULE_AREA_FALLBACK,
+    coreBuildCost: cm ? calcBuildingBuildCost(cm, cachedEcon).cost : 0,
+    stoArea: getStoArea(catalog),
+    stoBuildCost: sto ? calcBuildingBuildCost(sto, cachedEcon).cost : 0,
     workforceNeeds,
-    economics,
+    economics: cachedEcon,
     config,
-    buildCostCache: new Map(),
-    recipeMarginCache: new Map(),
-    housingCache: new Map(),
-    workforceCostCache: new Map(),
-    singleProbeCache: new Map(),
+    planetConstraints,
+    verticalProbeCache: new Map(),
+    c: {
+      bc: new Map(),
+      rm: new Map(),
+      hab: new Map(),
+      wf: new Map(),
+      fit: new Map(),
+      probe: new Map(),
+      grp: new Map(),
+      eff: new Map(),
+    },
   };
 }
 
-/**
- * 计算单建筑综合效率：直接复用 XIT BPLAN 的 planEfficiencyBreakdown，
- * 完整对齐 CoGC、专家、农业肥力、公司总部阵营加成与集团总部加成。
- */
-export function calcChainEfficiency(
+export const isWorkforceCogc = (code: string) => code.startsWith('WORKFORCE_');
+export const cogcCodeToProgramType = (code?: string) =>
+  !code || code === 'GENERAL'
+    ? undefined
+    : code.startsWith('WORKFORCE_') || code.startsWith('ADVERTISING_')
+      ? code
+      : `ADVERTISING_${code}`;
+export const cogcProgramTypeToCode = (p?: string) =>
+  !p
+    ? undefined
+    : p.startsWith('ADVERTISING_')
+      ? p.slice(12) || undefined
+      : p.startsWith('WORKFORCE_')
+        ? p
+        : undefined;
+export const calcBuildingCogcFactor = (b: FioBuilding | undefined, cogc: string) =>
+  !cogc || cogc === 'GENERAL' || !b
+    ? 1
+    : isWorkforceCogc(cogc)
+      ? wfTiers.some(t => b[t] > 0 && cogc === `WORKFORCE_${t.toUpperCase()}`)
+        ? 1.1
+        : 1
+      : b.Expertise === cogc
+        ? 1.25
+        : 1;
+export const collectBuildingWorkforceCogcs = (buildings: readonly FioBuilding[]) =>
+  new Set(
+    buildings.flatMap(b => wfTiers.filter(t => b[t] > 0).map(t => `WORKFORCE_${t.toUpperCase()}`)),
+  );
+
+export function calcChainEfficiencyBreakdown(
   expertise: string,
   cogcIndustry: string,
   experts: Readonly<Record<string, number>>,
-  buildingTicker?: string,
+  building?: FioBuilding,
   agricultureFertility?: number,
   companyHq?: PlanCompanyHq,
   corporateHq?: boolean,
-): number {
-  return planEfficiencyBreakdown(
+): PlanEfficiencyBreakdown {
+  const isWf = isWorkforceCogc(cogcIndustry);
+  const bd = planEfficiencyBreakdown(
     expertise === 'GENERAL' ? null : expertise,
     experts as Record<string, number>,
-    cogcIndustry,
+    isWf ? '' : cogcIndustry,
     {
-      buildingTicker,
+      buildingTicker: building?.Ticker,
       fertility: agricultureFertility,
       companyHq,
       addedPermits: 1,
       corporateHq,
     },
-  ).total;
+  );
+  if (!isWf) {
+    return bd;
+  }
+  const cogc = calcBuildingCogcFactor(building, cogcIndustry);
+  return { ...bd, cogc, total: bd.fertility * bd.companyHq * bd.corporateHq * bd.experts * cogc };
 }
 
-interface BuildingSpec {
-  building: FioBuilding;
-  count: number;
-  tasks: PackingTask[];
-}
+export const isCorporateHqPlanet = (
+  planetId: string | undefined,
+  corporateHqPlanetId: string | undefined,
+): boolean => {
+  const hq = corporateHqPlanetId?.trim().toUpperCase();
+  return Boolean(hq && planetId && planetId.trim().toUpperCase() === hq);
+};
+export const resolveSiteCorporateHq = (
+  config: Pick<ChainConfig, 'corporateHq' | 'corporateHqPlanetId'>,
+  site?: Pick<ChainBaseSiteSpec, 'planetId' | 'hasCorporateHq'>,
+): boolean => {
+  const hq = config.corporateHqPlanetId?.trim().toUpperCase();
+  if (hq) {
+    return (
+      site?.hasCorporateHq === true ||
+      (site?.planetId !== undefined && site.planetId.trim().toUpperCase() === hq)
+    );
+  }
+  return site?.hasCorporateHq ?? config.corporateHq === true;
+};
 
-/**
- * 给定整数建筑数量、CoGC、专家与 STO 数量，精确求解一座 1 许可基地的住房、产量、利润与仓储周期。
- * 若超出 500 面积返回 undefined。
- */
-export function evaluateBaseLayout(
+const effOf = (
   ctx: PackerContext,
-  specs: readonly BuildingSpec[],
-  meta: {
-    key: string;
-    index: number;
-    label: string;
-    industry: string;
-    isHybridMining: boolean;
-    cogcIndustry: string;
-    experts: Record<string, number>;
-  },
-  stoCount: number,
-  expandMode: 'profit' | 'output',
-): ChainPlannedBase | undefined {
-  const activeSpecs = specs.filter(x => x.count > 0);
-  if (activeSpecs.length === 0) {
-    return undefined;
+  b: FioBuilding,
+  cogc: string,
+  experts: Readonly<Record<string, number>>,
+  fert: number | undefined,
+  exp = b.Expertise ?? 'GENERAL',
+  hasCorpHq = resolveSiteCorporateHq(ctx.config),
+) => {
+  const fKey = isFarm(b.Ticker)
+    ? fert === undefined
+      ? 'u'
+      : fert <= -1
+        ? 'infertile'
+        : String(fert)
+    : '';
+  return getOr(
+    ctx.c.eff,
+    `${exp}|${cogc}|${experts[exp] ?? 0}|${fKey}|${isWorkforceCogc(cogc) ? b.Ticker : ''}|${hasCorpHq ? 1 : 0}`,
+    () =>
+      calcChainEfficiencyBreakdown(exp, cogc, experts, b, fert, ctx.config.companyHq, hasCorpHq)
+        .total,
+  );
+};
+const applySiteToTasks = (tasks: readonly PackingTask[], site?: ChainBaseSiteSpec) =>
+  !site
+    ? [...tasks]
+    : tasks.map(t => {
+        const f = t.option.isExtraction ? site.resourceFactors[t.option.outputTicker] : undefined;
+        return hasPos(f) ? { ...t, option: withExtractionFactor(t.option, f) } : t;
+      });
+
+export function resolveDualIndustryPlanetCogc(
+  requestedCogc: string,
+  site?: ChainBaseSiteSpec,
+  baseInds?: ReadonlySet<string>,
+  baseWfCogcs?: ReadonlySet<string>,
+): string {
+  const list = site?.cogcIndustries;
+  if (!list || (requestedCogc && list.includes(requestedCogc))) {
+    return requestedCogc;
   }
+  return (
+    (baseInds && list.find(c => baseInds.has(c))) ??
+    (baseWfCogcs && list.find(c => baseWfCogcs.has(c))) ??
+    list[0] ??
+    ''
+  );
+}
 
-  let productionArea = 0;
-  const requiredWorkforce: Record<WfTier, number> = {
-    Pioneers: 0,
-    Settlers: 0,
-    Technicians: 0,
-    Engineers: 0,
-    Scientists: 0,
-  };
-  for (const spec of activeSpecs) {
-    productionArea += spec.building.AreaCost * spec.count;
-    for (const tier of wfTiers) {
-      requiredWorkforce[tier] += spec.building[tier] * spec.count;
-    }
-  }
-
-  const safeSto = Math.max(0, Math.floor(stoCount));
-  const stoArea = safeSto * ctx.stoArea;
-  const remainingForHousing = MAX_BASE_AREA - ctx.coreArea - productionArea - stoArea;
-  if (remainingForHousing < 0) {
-    return undefined;
-  }
-
-  const housingSol = solveMinAreaHousing(ctx, requiredWorkforce);
-  if (housingSol === null || housingSol.totalArea > remainingForHousing) {
-    return undefined;
-  }
-
-  const totalArea = ctx.coreArea + productionArea + stoArea + housingSol.totalArea;
-  if (totalArea > MAX_BASE_AREA) {
-    return undefined;
-  }
-
-  const production: ChainBaseProductionGroup[] = [];
-  const netFlows = new Map<string, number>();
-  const addFlow = (ticker: string, amount: number) => {
-    if (!ticker || Math.abs(amount) < EPS) {
-      return;
-    }
-    netFlows.set(ticker, (netFlows.get(ticker) ?? 0) + amount);
-  };
-
-  let revenue = 0;
-  let materialCost = 0;
-  let dailyRepairs = 0;
-  let buildCost = ctx.coreBuildCost + ctx.stoBuildCost * safeSto + housingSol.buildCost;
-  const extractsSet = new Set<string>();
-  const producedSet = new Set<string>();
-  const industriesSet = new Set<string>();
+function summarizeSiteReq(tasks: readonly PackingTask[]) {
+  const res = new Set<string>();
+  const resourceTypes: Record<string, ExtractableResourceType> = {};
   let hasFarming = false;
-
-  for (const spec of activeSpecs) {
-    const expertise = spec.building.Expertise ?? 'GENERAL';
-    industriesSet.add(expertise);
-    if (spec.building.Ticker === 'FRM' || spec.building.Ticker === 'ORC') {
-      hasFarming = true;
-    }
-    const fertilityFactor = calcFertilityFactor(
-      spec.building.Ticker,
-      ctx.config.agricultureFertility,
-    );
-    const efficiency = calcChainEfficiency(
-      expertise,
-      meta.cogcIndustry,
-      meta.experts,
-      spec.building.Ticker,
-      ctx.config.agricultureFertility,
-      ctx.config.companyHq,
-      ctx.config.corporateHq,
-    );
-    const unitBuildCost = getCachedBuildCost(ctx, spec.building).cost;
-    buildCost += unitBuildCost * spec.count;
-    dailyRepairs += (unitBuildCost * spec.count) / BUILDING_DEGRADATION_DAYS;
-
-    const taskMetrics = spec.tasks.map(task => {
-      const batchesPerBuilding = (DAY_MS * efficiency) / task.option.recipe.DurationMs;
-      const minBatches = task.minDailyOutput > 0 ? task.minDailyOutput / task.option.netOutput : 0;
-      const minBuildings = batchesPerBuilding > 0 ? minBatches / batchesPerBuilding : Infinity;
-      const batchEcon = getCachedRecipeMargin(ctx, task.option);
-      const dailyMarginPerBuilding = batchEcon.margin * batchesPerBuilding;
-      return {
-        task,
-        batchesPerBuilding,
-        minBatches,
-        minBuildings,
-        batchEcon,
-        dailyMarginPerBuilding,
-      };
-    });
-
-    const totalMinBuildings = taskMetrics.reduce((s, x) => s + x.minBuildings, 0);
-    if (totalMinBuildings > spec.count + 1e-6) {
-      return undefined;
-    }
-
-    const spareBuildings = Math.max(0, spec.count - totalMinBuildings);
-    let spareWinnerIdx = -1;
-    if (spareBuildings > EPS) {
-      if (expandMode === 'output') {
-        const targetIdx = taskMetrics.findIndex(x => x.task.isTarget);
-        if (targetIdx >= 0) {
-          spareWinnerIdx = targetIdx;
-        }
-      }
-      if (spareWinnerIdx < 0) {
-        let bestMargin = 0;
-        for (let i = 0; i < taskMetrics.length; i++) {
-          if (taskMetrics[i].dailyMarginPerBuilding > bestMargin) {
-            bestMargin = taskMetrics[i].dailyMarginPerBuilding;
-            spareWinnerIdx = i;
-          }
-        }
+  for (const t of tasks) {
+    if (t.option.isExtraction) {
+      res.add(t.option.outputTicker);
+      if (t.option.extractionResourceType) {
+        resourceTypes[t.option.outputTicker] = t.option.extractionResourceType;
       }
     }
+    hasFarming = hasFarming || isFarm(t.option.building.Ticker);
+  }
+  return { extractsResources: [...res], resourceTypes, hasFarming };
+}
 
+function calcFinancials(
+  ctx: PackerContext,
+  outs: ReadonlyMap<string, number>,
+  ins: ReadonlyMap<string, number>,
+  wfCons: Readonly<Record<string, number>>,
+  extDemand: ReadonlyMap<string, number>,
+  targets: ReadonlySet<string>,
+  repairs: number,
+  buildCost: number,
+) {
+  const {
+    revenue: grossRevenue,
+    materialCost,
+    workforceCost,
+  } = calcProductionCashflow(outs, ins, wfCons, ctx.economics);
+  const unabs = calcUnabsorbableSurplusValue(
+    outs,
+    ins,
+    extDemand,
+    targets,
+    ctx.economics,
+    ctx.config.maxSurplusMarketShare,
+    wfCons,
+  );
+  const revenue = Math.max(0, grossRevenue - unabs);
+  const finDailyProfit = grossRevenue - materialCost - workforceCost - repairs;
+  const dailyProfit = revenue - materialCost - workforceCost - repairs;
+  return {
+    revenue,
+    grossRevenue,
+    materialCost,
+    workforceCost,
+    dailyProfit,
+    finDailyProfit,
+    paybackDays: dailyProfit > 0 && buildCost > 0 ? buildCost / dailyProfit : undefined,
+    unabsorbableSurplusValue: unabs > EPS ? unabs : undefined,
+  };
+}
+
+/** 统一核心：由产线批次汇总面积、人口、物流、折旧、收支与仓储（evaluateBaseLayout & applyManualBaseEdit 共用） */
+function buildPlannedBase(
+  ctx: PackerContext,
+  shell: Pick<ChainPlannedBase, 'key' | 'index' | 'label' | 'industry' | 'cogcIndustry'> &
+    Partial<ChainPlannedBase>,
+  groups: readonly BuiltGroupInput[],
+  opts: {
+    experts: Record<string, number>;
+    isHybridMining: boolean;
+    targets: ReadonlySet<string>;
+    extDemandInit?: Map<string, number>;
+    habOverride?: HousingSol;
+    stoOverride?: number;
+    autoSto?: boolean;
+    factors?: Readonly<Record<string, number>>;
+    fert?: number;
+    hasCorporateHq?: boolean;
+    skipStorage?: boolean;
+    manual?: boolean;
+  },
+): ChainPlannedBase {
+  const reqWf = emptyWf();
+  let prodArea = 0;
+  let dailyRepairs = 0;
+  let prodBuildCost = 0;
+  let hasFarming = false;
+  const indSet = new Set<string>();
+  const outs = new Map<string, number>();
+  const ins = new Map<string, number>();
+  const netFlows = new Map<string, number>();
+  const extracts = new Set<string>();
+  const extTypes: Record<string, ExtractableResourceType> = {};
+  const produced = new Set<string>();
+  const production: ChainBaseProductionGroup[] = [];
+
+  for (const g of groups) {
+    const exp = g.building.Expertise ?? 'GENERAL';
+    if (g.count > 0) {
+      indSet.add(exp);
+      hasFarming = hasFarming || isFarm(g.building.Ticker);
+      prodArea += g.building.AreaCost * g.count;
+      for (const tier of wfTiers) {
+        reqWf[tier] += g.building[tier] * g.count;
+      }
+      const uc = cachedBuildCost(ctx, g.building).cost * g.count;
+      prodBuildCost += uc;
+      dailyRepairs += uc / BUILDING_DEGRADATION_DAYS;
+    }
     const lines: ChainBaseRecipeLine[] = [];
-    for (let i = 0; i < taskMetrics.length; i++) {
-      const m = taskMetrics[i];
-      const extraBatches = i === spareWinnerIdx ? spareBuildings * m.batchesPerBuilding : 0;
-      const dailyBatches = m.minBatches + extraBatches;
-      if (dailyBatches <= EPS) {
+    const idxByOpt = new Map<string, number>();
+    for (const l of g.lines) {
+      if (!opts.manual && l.batches <= EPS) {
         continue;
       }
-      const dailyNetOutput = dailyBatches * m.task.option.netOutput;
-      const buildingUsed = dailyBatches / m.batchesPerBuilding;
-
-      if (m.task.option.isExtraction) {
-        extractsSet.add(m.task.option.outputTicker);
-      }
-      producedSet.add(m.task.option.outputTicker);
-
-      revenue += m.batchEcon.revenue * dailyBatches;
-      materialCost += m.batchEcon.materialCost * dailyBatches;
-      for (const out of m.task.option.recipe.Outputs) {
-        if (out.CommodityTicker && out.Amount > 0) {
-          addFlow(out.CommodityTicker, out.Amount * dailyBatches);
+      const netOut = l.batches * l.option.netOutput;
+      if (l.batches > EPS) {
+        if (l.option.isExtraction) {
+          extracts.add(l.option.outputTicker);
+          if (l.option.extractionResourceType) {
+            extTypes[l.option.outputTicker] = l.option.extractionResourceType;
+          }
         }
+        produced.add(l.option.outputTicker);
+        addRecipeFlows(
+          l.option.recipe,
+          l.batches,
+          outs,
+          ins,
+          opts.skipStorage ? undefined : netFlows,
+        );
       }
-      for (const inp of m.task.option.recipe.Inputs) {
-        if (inp.CommodityTicker && inp.Amount > 0) {
-          addFlow(inp.CommodityTicker, -inp.Amount * dailyBatches);
-        }
+      const prev = !opts.manual ? idxByOpt.get(l.option.id) : undefined;
+      if (prev !== undefined) {
+        lines[prev].dailyBatches += l.batches;
+        lines[prev].dailyNetOutput += netOut;
+        lines[prev].requiredDailyOutput += l.req;
+        lines[prev].orderShare += l.share;
+      } else {
+        idxByOpt.set(l.option.id, lines.length);
+        lines.push({
+          option: l.option,
+          dailyBatches: l.batches,
+          dailyNetOutput: netOut,
+          requiredDailyOutput: l.req,
+          orderShare: l.share,
+        });
       }
-
-      lines.push({
-        option: m.task.option,
-        dailyBatches,
-        dailyNetOutput,
-        requiredDailyOutput: m.task.minDailyOutput,
-        orderShare: spec.count > 0 ? buildingUsed / spec.count : 0,
-      });
     }
-
     production.push({
-      building: spec.building,
-      count: spec.count,
-      efficiency,
-      fertilityFactor,
+      building: g.building,
+      count: g.count,
+      efficiency: g.efficiency,
+      fertilityFactor: g.fertilityFactor,
       lines,
     });
   }
 
-  const billedWorkforce = getPlanWorkforceCounts(requiredWorkforce, housingSol.providedWorkforce);
-  const wf = getCachedWorkforceCost(ctx, billedWorkforce);
-  for (const [ticker, amount] of Object.entries(wf.consumption)) {
-    if (amount > 0) {
-      addFlow(ticker, -amount);
+  const extDemand = opts.extDemandInit ?? new Map<string, number>();
+  if (opts.manual) {
+    for (const g of production) {
+      for (const l of g.lines) {
+        if (l.requiredDailyOutput > EPS) {
+          addMap(extDemand, l.option.outputTicker, l.requiredDailyOutput);
+        }
+        const intra = ins.get(l.option.outputTicker) ?? 0;
+        if (intra > EPS) {
+          l.requiredDailyOutput = Math.max(l.requiredDailyOutput, intra);
+        }
+      }
+    }
+  }
+  const hab =
+    opts.habOverride ??
+    solveMinAreaHousing(ctx, reqWf) ??
+    buildHousingSol(
+      ctx,
+      SINGLE_HAB.flatMap((t, i) => {
+        const d = Math.max(0, Math.ceil(reqWf[wfTiers[i]]));
+        const s = ctx.housingOptionByTicker.get(t);
+        const cap = s?.caps[wfTiers[i]] ?? 0;
+        return d > 0 && s && cap > 0 ? [[t, Math.ceil(d / cap)] as const] : [];
+      }),
+    );
+  const billedWorkforce = wfCounts(reqWf);
+  const wf = cachedWfCost(ctx, billedWorkforce);
+  if (!opts.skipStorage) {
+    for (const [t, a] of Object.entries(wf.consumption)) {
+      if (a > 0) {
+        addMap(netFlows, t, -a);
+      }
     }
   }
 
-  const dailyProfit = revenue - materialCost - wf.cost - dailyRepairs;
-  const storage = computeBaseStorage(
-    netFlows,
-    safeSto,
-    { weight: ctx.config.baseStorageWeight, volume: ctx.config.baseStorageVolume },
-    ctx.economics.getMaterialMass,
-    ctx.config.minStorageDays,
-  );
+  const areaNoSto = ctx.coreArea + prodArea + hab.totalArea;
+  let stoCount = opts.stoOverride !== undefined ? safeInt(opts.stoOverride) : 0;
+  if (
+    opts.autoSto &&
+    opts.stoOverride === undefined &&
+    ctx.stoArea > 0 &&
+    MAX_BASE_AREA - areaNoSto >= ctx.stoArea
+  ) {
+    const maxSto = Math.floor((MAX_BASE_AREA - areaNoSto) / ctx.stoArea);
+    let st = calcStorage(ctx, netFlows, 0);
+    for (let s = 1; !st.meetsTargetCycle && s <= Math.min(MAX_AUTO_STO, maxSto); s++) {
+      st = calcStorage(ctx, netFlows, (stoCount = s));
+    }
+    while (
+      ctx.config.fillLeftoverWithSto &&
+      stoCount < Math.min(MAX_AUTO_STO + 4, maxSto) &&
+      st.cycleDays < MAX_FREE_STO_CYCLE_DAYS
+    ) {
+      st = calcStorage(ctx, netFlows, ++stoCount);
+    }
+  }
 
+  const totalArea = areaNoSto + stoCount * ctx.stoArea;
+  const buildCost = ctx.coreBuildCost + ctx.stoBuildCost * stoCount + hab.buildCost + prodBuildCost;
+  subtractIntra(extDemand, ins);
+  const fin = calcFinancials(
+    ctx,
+    outs,
+    ins,
+    wf.consumption,
+    extDemand,
+    opts.targets,
+    dailyRepairs,
+    buildCost,
+  );
+  const industries = indSet.size > 0 ? [...indSet] : (shell.industries ?? [shell.industry]);
+  const experts = opts.manual
+    ? opts.experts
+    : Object.fromEntries(Object.entries(opts.experts).filter(([i, c]) => c > 0 && indSet.has(i)));
+  const totExp = Object.values(experts).reduce((s, c) => s + c, 0);
+  const warnings = opts.manual
+    ? [
+        totalArea > MAX_BASE_AREA ? `面积超限 (${totalArea}/${MAX_BASE_AREA})` : '',
+        wfTiers.some(t => hab.providedWorkforce[t] < reqWf[t]) ? '住房容量不足' : '',
+        totExp > BASE_EXPERT_LIMIT ? `专家总数超过单基地上限 (${totExp}/${BASE_EXPERT_LIMIT})` : '',
+      ].filter(Boolean)
+    : undefined;
   return {
-    key: meta.key,
-    index: meta.index,
-    label: meta.label,
-    industry: meta.industry,
-    industries: [...industriesSet],
-    isHybridMining: meta.isHybridMining,
-    cogcIndustry: meta.cogcIndustry,
-    experts: { ...meta.experts },
+    ...shell,
+    industry:
+      opts.manual && indSet.size > 0 && !indSet.has(shell.industry)
+        ? industries[0]
+        : shell.industry,
+    industries,
+    isHybridMining: (opts.manual || opts.isHybridMining) && extracts.size > 0 && indSet.size > 1,
+    experts,
     area: totalArea,
     maxArea: MAX_BASE_AREA,
     production,
-    housing: housingSol.housing,
-    stoCount: safeSto,
-    stoArea,
-    requiredWorkforce,
-    providedWorkforce: housingSol.providedWorkforce,
+    housing: hab.housing,
+    stoCount,
+    stoArea: stoCount * ctx.stoArea,
+    requiredWorkforce: reqWf,
+    providedWorkforce: hab.providedWorkforce,
     billedWorkforce,
-    revenue,
-    materialCost,
-    workforceCost: wf.cost,
+    workforceConsumption: { ...wf.consumption },
+    ...fin,
     dailyRepairs,
-    dailyProfit,
     buildCost,
-    paybackDays: dailyProfit > 0 && buildCost > 0 ? buildCost / dailyProfit : undefined,
     netFlows,
-    storage,
-    extractsResources: [...extractsSet],
+    storage: opts.skipStorage ? EMPTY_STORAGE : calcStorage(ctx, netFlows, stoCount),
+    extractsResources: [...extracts],
+    extractResourceTypes: Object.keys(extTypes).length > 0 ? extTypes : undefined,
+    plannedResourceFactors: Object.fromEntries(
+      [...extracts].flatMap(r => (hasPos(opts.factors?.[r]) ? [[r, opts.factors![r]]] : [])),
+    ),
     hasFarming,
-    producedTickers: [...producedSet],
+    plannedFertility: hasFarming ? opts.fert : undefined,
+    hasCorporateHq: opts.hasCorporateHq === true,
+    isVerticalLine: opts.manual ? isBaseVerticalLineProduction(production) : shell.isVerticalLine,
+    isManuallyEdited: opts.manual ? true : shell.isManuallyEdited,
+    editWarnings: warnings && warnings.length > 0 ? warnings : undefined,
+    producedTickers: [...produced],
   };
 }
 
-function computeMinBuildingCounts(
-  tasks: readonly PackingTask[],
-  cogcIndustry: string,
-  experts: Readonly<Record<string, number>>,
-  agricultureFertility?: number,
-  companyHq?: PlanCompanyHq,
-  corporateHq?: boolean,
-): BuildingSpec[] {
-  const byBuilding = new Map<
-    string,
-    { building: FioBuilding; tasks: PackingTask[]; load: number }
-  >();
-  for (const task of tasks) {
-    const ticker = task.option.building.Ticker;
-    const eff = calcChainEfficiency(
-      task.option.expertise,
-      cogcIndustry,
-      experts,
-      ticker,
-      agricultureFertility,
-      companyHq,
-      corporateHq,
-    );
-    const batchesPerBuilding = (DAY_MS * eff) / task.option.recipe.DurationMs;
-    const minBatches = task.minDailyOutput > 0 ? task.minDailyOutput / task.option.netOutput : 0;
-    const load = batchesPerBuilding > 0 ? minBatches / batchesPerBuilding : 1;
-    const group = byBuilding.get(ticker) ?? {
-      building: task.option.building,
-      tasks: [],
-      load: 0,
-    };
-    group.tasks.push(task);
-    group.load += load;
-    byBuilding.set(ticker, group);
+function finalizeStorage(ctx: PackerContext, base: ChainPlannedBase): ChainPlannedBase {
+  if (base.storage !== EMPTY_STORAGE) {
+    return base;
   }
-  const specs: BuildingSpec[] = [];
-  for (const group of byBuilding.values()) {
-    specs.push({
-      building: group.building,
-      count: Math.max(1, Math.ceil(group.load - EPS)),
-      tasks: group.tasks,
-    });
+  const net = new Map<string, number>();
+  const o = new Map<string, number>();
+  const i = new Map<string, number>();
+  for (const g of base.production) {
+    for (const l of g.lines) {
+      if (l.dailyBatches > EPS) {
+        addRecipeFlows(l.option.recipe, l.dailyBatches, o, i, net);
+      }
+    }
   }
-  return specs;
+  for (const [t, a] of Object.entries(base.workforceConsumption)) {
+    if (a > 0) {
+      addMap(net, t, -a);
+    }
+  }
+  base.netFlows = net;
+  base.storage = calcStorage(ctx, net, base.stoCount);
+  return base;
 }
 
-/**
- * 在固定 STO 数量下，先满足刚性需求，再尽可能填满 500 面积（追求最大利润或目标最大产量）。
- * 对单建筑基地采用二分直达满编，多建筑基地仅在触发住房跳变时才探测大步长，速度极快。
- */
-function fillBaseWithFixedSto(
+const sumTargetOut = (base: ChainPlannedBase, targets: ReadonlySet<string>) =>
+  base.production.reduce(
+    (s, g) =>
+      s +
+      g.lines.reduce(
+        (ls, l) => ls + (targets.has(l.option.outputTicker) ? l.dailyNetOutput : 0),
+        0,
+      ),
+    0,
+  );
+
+export function evaluateBaseLayout(
   ctx: PackerContext,
-  tasks: readonly PackingTask[],
-  meta: {
-    key: string;
-    index: number;
-    label: string;
-    industry: string;
-    isHybridMining: boolean;
-    cogcIndustry: string;
-    experts: Record<string, number>;
-  },
+  specs: readonly BuildingSpec[],
+  meta: BaseEvalMeta,
   stoCount: number,
   expandMode: 'profit' | 'output',
+  skipStorage = false,
 ): ChainPlannedBase | undefined {
-  const specs = computeMinBuildingCounts(
-    tasks,
-    meta.cogcIndustry,
-    meta.experts,
-    ctx.config.agricultureFertility,
-    ctx.config.companyHq,
-    ctx.config.corporateHq,
-  );
-  let current = evaluateBaseLayout(ctx, specs, meta, stoCount, expandMode);
-  if (current === undefined) {
+  const active = specs.filter(x => x.count > 0);
+  if (active.length === 0) {
+    return undefined;
+  }
+  let prodArea = 0;
+  const reqWf = emptyWf();
+  for (const s of active) {
+    prodArea += s.building.AreaCost * s.count;
+    for (const tier of wfTiers) {
+      reqWf[tier] += s.building[tier] * s.count;
+    }
+  }
+  const safeSto = safeInt(stoCount);
+  const remForHab = MAX_BASE_AREA - ctx.coreArea - prodArea - safeSto * ctx.stoArea;
+  const hab = remForHab >= 0 ? solveMinAreaHousing(ctx, reqWf) : null;
+  if (!hab || hab.totalArea > remForHab) {
     return undefined;
   }
 
-  // 快速路径：单类生产建筑基地直接二分求最大可容纳数量（4~5 次求值代替数十次迭代）
-  if (specs.length === 1) {
-    const spec = specs[0];
-    const minC = spec.count;
-    const maxPossible = Math.max(
-      minC,
-      Math.floor(
-        (MAX_BASE_AREA - ctx.coreArea - stoCount * ctx.stoArea) /
-          Math.max(1, spec.building.AreaCost),
-      ),
+  const fert = meta.fertilityOverride ?? ctx.config.agricultureFertility;
+  const hasCorpHq = meta.hasCorporateHq ?? resolveSiteCorporateHq(ctx.config);
+  const preps: {
+    spec: BuildingSpec;
+    eff: number;
+    metrics: { task: PackingTask; bpb: number; minB: number; marginPb: number }[];
+    spare: number;
+    extra: number[];
+    bundleExtra: number[];
+  }[] = [];
+  for (const spec of active) {
+    const eff = effOf(
+      ctx,
+      spec.building,
+      meta.cogcIndustry,
+      meta.experts,
+      fert,
+      undefined,
+      hasCorpHq,
     );
-    let lo = minC;
-    let hi = maxPossible;
-    let maxFit = minC;
-    let maxFitBase = current;
-    while (lo <= hi) {
-      const mid = (lo + hi) >> 1;
-      const probe = evaluateBaseLayout(ctx, [{ ...spec, count: mid }], meta, stoCount, expandMode);
-      if (probe !== undefined) {
-        maxFit = mid;
-        maxFitBase = probe;
-        lo = mid + 1;
-      } else {
-        hi = mid - 1;
-      }
+    let minTotal = 0;
+    const metrics = spec.tasks.map(task => {
+      const bpb = (DAY_MS * eff) / task.option.recipe.DurationMs;
+      const minB = task.minDailyOutput > 0 ? task.minDailyOutput / task.option.netOutput : 0;
+      minTotal += bpb > 0 ? minB / bpb : Infinity;
+      return { task, bpb, minB, marginPb: cachedRecipeMargin(ctx, task.option).margin * bpb };
+    });
+    if (minTotal > spec.count + 1e-6) {
+      return undefined;
     }
-    if (expandMode === 'output') {
-      return maxFitBase;
-    }
-    // 利润模式：在满编与向下 1~2 格间检查是否因最后一栋触发新住房而掉利润
-    let best = current;
-    if (maxFitBase.dailyProfit > best.dailyProfit + 1e-4) {
-      best = maxFitBase;
-    }
-    for (let c = maxFit - 1; c >= Math.max(minC, maxFit - 2); c--) {
-      const probe = evaluateBaseLayout(ctx, [{ ...spec, count: c }], meta, stoCount, expandMode);
-      if (probe !== undefined && probe.dailyProfit > best.dailyProfit + 1e-4) {
-        best = probe;
-      }
-    }
-    return best;
+    preps.push({
+      spec,
+      eff,
+      metrics,
+      spare: Math.max(0, spec.count - minTotal),
+      extra: metrics.map(() => 0),
+      bundleExtra: metrics.map(() => 0),
+    });
   }
 
-  // 多类建筑基地：贪心扩张 + 仅在触发住房台阶时跨步探测
-  const counts = specs.map(s => s.count);
-  const hasTarget = specs.some(s => s.tasks.some(t => t.isTarget));
-  const targetSpecIdx = specs.findIndex(s => s.tasks.some(t => t.isTarget));
-
-  const outputToSpecIdx = new Map<string, number>();
-  for (let i = 0; i < specs.length; i++) {
-    for (const t of specs[i].tasks) {
-      outputToSpecIdx.set(t.option.outputTicker, i);
+  // 耦合垂直产线束同步扩张 + 空余产能扩张
+  const bMap = new Map<string, { s: number; t: number; w: number }[]>();
+  for (let s = 0; s < preps.length; s++) {
+    for (let t = 0; t < preps[s].metrics.length; t++) {
+      const { verticalBundleId: id, verticalBatchPerUnit: w } = preps[s].metrics[t].task;
+      if (id && hasPos(w)) {
+        getOr(bMap, id, () => []).push({ s, t, w });
+      }
     }
   }
-
-  for (let iter = 0; iter < 40; iter++) {
-    let bestNext: ChainPlannedBase | undefined;
-    let bestCounts: number[] | undefined;
-    let bestScore = -Infinity;
-    const remaining = MAX_BASE_AREA - current.area;
-
-    const tryCandidate = (nextCounts: number[]): ChainPlannedBase | undefined => {
-      const nextSpecs = specs.map((s, i) => ({ ...s, count: nextCounts[i] }));
-      const next = evaluateBaseLayout(ctx, nextSpecs, meta, stoCount, expandMode);
-      if (next === undefined) {
-        return undefined;
+  const bundled = new Set<string>();
+  const multiSpecs = new Set<number>();
+  const bundles: {
+    entries: { s: number; t: number; w: number }[];
+    loads: Map<number, number>;
+    marginPb: number;
+    hasTarget: boolean;
+    idleTarget: boolean;
+  }[] = [];
+  for (const entries of bMap.values()) {
+    if (entries.length < 2) {
+      continue;
+    }
+    const loads = new Map<number, number>();
+    const netUnit = new Map<string, number>();
+    let hasTarget = false;
+    let idleTarget = false;
+    let ok = true;
+    for (const e of entries) {
+      const m = preps[e.s].metrics[e.t];
+      if (m.bpb <= EPS) {
+        ok = false;
+        break;
       }
-
-      const dProfit = next.dailyProfit - current!.dailyProfit;
-      const dArea = Math.max(1, next.area - current!.area);
-
-      if (expandMode === 'output' && hasTarget && targetSpecIdx >= 0) {
-        const curTargetOut =
-          current!.production
-            .flatMap(p => p.lines)
-            .find(l => l.option.outputTicker === ctx.config.targetTicker)?.dailyNetOutput ?? 0;
-        const nextTargetOut =
-          next.production
-            .flatMap(p => p.lines)
-            .find(l => l.option.outputTicker === ctx.config.targetTicker)?.dailyNetOutput ?? 0;
-        const dOut = nextTargetOut - curTargetOut;
-        if (dOut > EPS) {
-          const score = 1e12 + (dOut / dArea) * 1e6 + dProfit;
-          if (score > bestScore) {
-            bestScore = score;
-            bestNext = next;
-            bestCounts = nextCounts;
-          }
-          return next;
+      loads.set(e.s, (loads.get(e.s) ?? 0) + e.w / m.bpb);
+      if (m.task.isTarget) {
+        hasTarget = true;
+        idleTarget = idleTarget || m.minB <= EPS;
+      }
+      addRecipeFlows(m.task.option.recipe, e.w, new Map(), new Map(), netUnit);
+    }
+    const totLoad = [...loads.values()].reduce((a, b) => a + b, 0);
+    if (!ok || totLoad <= EPS) {
+      continue;
+    }
+    for (const e of entries) {
+      bundled.add(`${e.s}:${e.t}`);
+      if (loads.size > 1) {
+        multiSpecs.add(e.s);
+      }
+    }
+    const netM = [...netUnit].reduce(
+      (s, [t, n]) =>
+        s + n * ((n > 0 ? ctx.economics.getSellPrice(t) : ctx.economics.getBuyPrice(t)) ?? 0),
+      0,
+    );
+    bundles.push({ entries, loads, marginPb: netM / totLoad, hasTarget, idleTarget });
+  }
+  bundles.sort((a, b) =>
+    expandMode === 'output' && a.hasTarget !== b.hasTarget
+      ? a.hasTarget
+        ? -1
+        : 1
+      : b.marginPb - a.marginPb,
+  );
+  for (const b of bundles) {
+    if (!((expandMode === 'output' && b.hasTarget) || b.marginPb > 0 || b.idleTarget)) {
+      continue;
+    }
+    let avail = Infinity;
+    for (const [s, l] of b.loads) {
+      if (l > EPS) {
+        avail = Math.min(avail, preps[s].spare / l);
+      }
+    }
+    if (Number.isFinite(avail) && avail > EPS) {
+      for (const e of b.entries) {
+        preps[e.s].extra[e.t] += avail * e.w;
+        preps[e.s].bundleExtra[e.t] += avail * e.w;
+      }
+      for (const [s, l] of b.loads) {
+        preps[s].spare = Math.max(0, preps[s].spare - avail * l);
+      }
+    }
+  }
+  for (let sIdx = 0; sIdx < preps.length; sIdx++) {
+    const p = preps[sIdx];
+    if (p.spare <= EPS) {
+      continue;
+    }
+    const free = p.metrics
+      .map((m, idx) => ({ idx, ...m }))
+      .filter(c => !bundled.has(`${sIdx}:${c.idx}`) && c.bpb > EPS);
+    let win = expandMode === 'output' ? free.find(c => c.task.isTarget) : undefined;
+    if (!win) {
+      for (const c of free) {
+        if (c.marginPb > (win?.marginPb ?? 0)) {
+          win = c;
         }
       }
-
-      if (dProfit <= 1e-4) {
-        return next;
+    }
+    win ??= free.find(c => c.task.isTarget && c.minB <= EPS);
+    if (win) {
+      p.extra[win.idx] += p.spare * win.bpb;
+    } else if (multiSpecs.has(sIdx)) {
+      let bestI = -1;
+      let bestM = 0;
+      let bestCap = Infinity;
+      for (let i = 0; i < p.metrics.length; i++) {
+        const m = p.metrics[i];
+        if (m.task.isTarget || m.bpb <= EPS || m.marginPb <= 0) {
+          continue;
+        }
+        const cap = getMarketSellCap(
+          m.task.option.outputTicker,
+          ctx.economics,
+          ctx.config.maxSurplusMarketShare,
+        );
+        const capB =
+          cap !== undefined && m.task.option.netOutput > EPS
+            ? cap / m.task.option.netOutput
+            : Infinity;
+        if (capB > EPS && m.marginPb > bestM) {
+          bestM = m.marginPb;
+          bestI = i;
+          bestCap = capB;
+        }
       }
-      const score = dProfit / dArea;
-      if (score > bestScore) {
-        bestScore = score;
+      if (bestI >= 0) {
+        p.extra[bestI] += Math.min(p.spare * p.metrics[bestI].bpb, bestCap);
+      }
+    }
+  }
+
+  const extDemand = new Map<string, number>();
+  const targets = new Set<string>();
+  const built: BuiltGroupInput[] = preps.map(p => {
+    const rawBatches = p.metrics.map((m, i) => m.minB + p.extra[i]);
+    const floors = p.metrics.map((m, i) => m.minB + p.bundleExtra[i]);
+    const finalBatches = quantizeGroupBatches(
+      p.metrics,
+      rawBatches,
+      floors,
+      p.spec.count,
+      p.eff,
+      p.spare,
+      ctx.config.queueSlots,
+    );
+    return {
+      building: p.spec.building,
+      count: p.spec.count,
+      efficiency: p.eff,
+      fertilityFactor: calcFertilityFactor(p.spec.building.Ticker, fert),
+      lines: p.metrics.map((m, i) => {
+        const batches = finalBatches[i];
+        if (m.task.isTarget) {
+          targets.add(m.task.option.outputTicker);
+        }
+        if (m.task.minDailyOutput > EPS) {
+          addMap(extDemand, m.task.option.outputTicker, m.task.minDailyOutput);
+        }
+        return {
+          option: m.task.option,
+          batches,
+          req: m.task.minDailyOutput,
+          share: p.spec.count > 0 ? batches / m.bpb / p.spec.count : 0,
+        };
+      }),
+    };
+  });
+  return buildPlannedBase(ctx, meta, built, {
+    experts: meta.experts,
+    isHybridMining: meta.isHybridMining,
+    targets,
+    extDemandInit: extDemand,
+    habOverride: hab,
+    stoOverride: safeSto,
+    factors: meta.plannedResourceFactors,
+    fert,
+    hasCorporateHq: hasCorpHq,
+    skipStorage,
+  });
+}
+
+function quantizeGroupBatches(
+  metrics: readonly { task: PackingTask; bpb: number }[],
+  rawBatches: readonly number[],
+  floors: readonly number[],
+  count: number,
+  eff: number,
+  spare: number,
+  maxSlots: number,
+): number[] {
+  const activeIdx = rawBatches.reduce<number[]>((acc, b, i) => (b > EPS ? [...acc, i] : acc), []);
+  if (activeIdx.length < 2 || count <= 0 || eff <= EPS) {
+    return [...rawBatches];
+  }
+  const usedLoad = activeIdx.reduce((s, i) => s + rawBatches[i] / metrics[i].bpb, 0);
+  if (usedLoad <= EPS) {
+    return [...rawBatches];
+  }
+  const runScale = spare <= 1e-4 ? count : Math.min(count, usedLoad);
+  const weights = activeIdx.map(i => rawBatches[i]);
+  const totalW = weights.reduce((s, w) => s + w, 0);
+  const shares = weights.map(w => w / totalW);
+  const safeMax = Math.max(activeIdx.length, safeInt(maxSlots));
+
+  let bestFeasible: { counts: number[]; err: number; sum: number } | undefined;
+  let bestAny: { counts: number[]; err: number; sum: number } | undefined;
+  const evalCand = (counts: number[]) => {
+    const sum = counts.reduce((a, b) => a + b, 0);
+    if (sum <= 0 || sum > safeMax) {
+      return;
+    }
+    const err = counts.reduce((m, c, j) => Math.max(m, Math.abs(c / sum - shares[j])), 0);
+    const totalTime = counts.reduce(
+      (s, c, j) => s + (metrics[activeIdx[j]].task.option.recipe.DurationMs * c) / eff,
+      0,
+    );
+    const runs = totalTime > EPS ? (DAY_MS * runScale) / totalTime : 0;
+    const meetsFloor = counts.every((c, j) => c * runs >= floors[activeIdx[j]] - 1e-5);
+    const better = (prev: { err: number; sum: number } | undefined) =>
+      !prev || err < prev.err - 1e-6 || (Math.abs(err - prev.err) <= 1e-6 && sum < prev.sum);
+    if (better(bestAny)) {
+      bestAny = { counts, err, sum };
+    }
+    if (meetsFloor && better(bestFeasible)) {
+      bestFeasible = { counts, err, sum };
+    }
+  };
+
+  for (let total = activeIdx.length; total <= safeMax; total++) {
+    const counts = shares.map(s => Math.max(1, Math.round(s * total)));
+    let sum = counts.reduce((a, b) => a + b, 0);
+    while (sum > safeMax) {
+      let drop = -1;
+      let maxEx = -Infinity;
+      for (let j = 0; j < counts.length; j++) {
+        if (counts[j] > 1 && counts[j] / sum - shares[j] > maxEx) {
+          maxEx = counts[j] / sum - shares[j];
+          drop = j;
+        }
+      }
+      if (drop < 0) {
+        break;
+      }
+      counts[drop]--;
+      sum--;
+    }
+    evalCand(counts);
+  }
+  const chosen = (bestFeasible ?? bestAny)?.counts;
+  if (!chosen) {
+    return [...rawBatches];
+  }
+  const totalTime = chosen.reduce(
+    (s, c, j) => s + (metrics[activeIdx[j]].task.option.recipe.DurationMs * c) / eff,
+    0,
+  );
+  const runs = totalTime > EPS ? (DAY_MS * runScale) / totalTime : 0;
+  const out = rawBatches.map(() => 0);
+  for (let j = 0; j < activeIdx.length; j++) {
+    out[activeIdx[j]] = chosen[j] * runs;
+  }
+  return out;
+}
+
+function minBuildingSpecs(
+  ctx: PackerContext,
+  tasks: readonly PackingTask[],
+  cogc: string,
+  experts: Readonly<Record<string, number>>,
+  fert?: number,
+  hasCorpHq = resolveSiteCorporateHq(ctx.config),
+): BuildingSpec[] {
+  const byB = new Map<string, { building: FioBuilding; tasks: PackingTask[]; load: number }>();
+  for (const t of tasks) {
+    const bpb =
+      (DAY_MS * effOf(ctx, t.option.building, cogc, experts, fert, t.option.expertise, hasCorpHq)) /
+      t.option.recipe.DurationMs;
+    const g = getOr(byB, t.option.building.Ticker, () => ({
+      building: t.option.building,
+      tasks: [],
+      load: 0,
+    }));
+    g.tasks.push(t);
+    g.load +=
+      bpb > 0 ? (t.minDailyOutput > 0 ? t.minDailyOutput / t.option.netOutput : 0) / bpb : 1;
+  }
+  return [...byB.values()].map(g => ({
+    building: g.building,
+    count: Math.max(1, Math.ceil(g.load - EPS)),
+    tasks: g.tasks,
+  }));
+}
+
+function fillBaseWithFixedSto(
+  ctx: PackerContext,
+  tasks: readonly PackingTask[],
+  meta: BaseEvalMeta,
+  sto: number,
+  mode: 'profit' | 'output',
+): ChainPlannedBase | undefined {
+  const fert = meta.fertilityOverride ?? ctx.config.agricultureFertility;
+  const hasCorpHq = meta.hasCorporateHq ?? resolveSiteCorporateHq(ctx.config);
+  const specs = minBuildingSpecs(ctx, tasks, meta.cogcIndustry, meta.experts, fert, hasCorpHq);
+  const evalVec = (vec: readonly number[]) =>
+    evaluateBaseLayout(
+      ctx,
+      specs.map((s, i) => ({ ...s, count: vec[i] })),
+      meta,
+      sto,
+      mode,
+      true,
+    );
+  let current = evalVec(specs.map(s => s.count));
+  if (!current) {
+    return undefined;
+  }
+  const availArea = MAX_BASE_AREA - ctx.coreArea - sto * ctx.stoArea;
+  const fitsVec = (vec: readonly number[]) => {
+    let area = 0;
+    const wf = emptyWf();
+    for (let i = 0; i < specs.length; i++) {
+      area += vec[i] * specs[i].building.AreaCost;
+      for (const tier of wfTiers) {
+        wf[tier] += specs[i].building[tier] * vec[i];
+      }
+    }
+    const hab = area <= availArea ? solveMinAreaHousing(ctx, wf) : null;
+    return hab !== null && area + hab.totalArea <= availArea;
+  };
+
+  if (specs.length === 1) {
+    const sp = specs[0];
+    const maxR = bisectMax(
+      sp.count,
+      Math.max(sp.count, Math.floor(availArea / Math.max(1, sp.building.AreaCost))),
+      n => evalVec([n]),
+    );
+    const maxFit = maxR.val ? maxR.n : sp.count;
+    const maxBase = maxR.val ?? current;
+    if (mode === 'output') {
+      return finalizeStorage(ctx, maxBase);
+    }
+    let best = maxBase.dailyProfit > current.dailyProfit + 1e-4 ? maxBase : current;
+    const cands = new Set<number>();
+    for (let c = maxFit - 1; c >= Math.max(sp.count, maxFit - 4); c--) {
+      cands.add(c);
+    }
+    if (hasPos(ctx.config.maxSurplusMarketShare) && sp.tasks.every(t => !t.isTarget)) {
+      const eff = effOf(
+        ctx,
+        sp.building,
+        meta.cogcIndustry,
+        meta.experts,
+        fert,
+        undefined,
+        hasCorpHq,
+      );
+      let useful = 0;
+      let hasCap = false;
+      for (const t of sp.tasks) {
+        const cap = getMarketSellCap(
+          t.option.outputTicker,
+          ctx.economics,
+          ctx.config.maxSurplusMarketShare,
+        );
+        const opb = ((DAY_MS * eff) / t.option.recipe.DurationMs) * t.option.netOutput;
+        if (opb > EPS) {
+          hasCap = hasCap || cap !== undefined;
+          useful += (t.minDailyOutput + (cap ?? 0)) / opb;
+        }
+      }
+      if (hasCap) {
+        const ctr = Math.max(sp.count, Math.min(maxFit, Math.floor(useful)));
+        for (let d = -1; d <= 2; d++) {
+          if (ctr + d >= sp.count && ctr + d <= maxFit) {
+            cands.add(ctr + d);
+          }
+        }
+      }
+    }
+    for (const c of cands) {
+      const p = evalVec([c]);
+      if (p && p.dailyProfit > best.dailyProfit + 1e-4) {
+        best = p;
+      }
+    }
+    return finalizeStorage(ctx, best);
+  }
+
+  const targetSet = new Set(
+    specs
+      .flatMap(s => s.tasks)
+      .filter(t => t.isTarget)
+      .map(t => t.option.outputTicker),
+  );
+  const bId = tasks[0]?.verticalBundleId;
+  if (bId && tasks.every(t => t.verticalBundleId === bId && hasPos(t.verticalBatchPerUnit))) {
+    const loads: number[] = [];
+    let minSc = 0;
+    let valid = true;
+    for (const s of specs) {
+      const eff = effOf(
+        ctx,
+        s.building,
+        meta.cogcIndustry,
+        meta.experts,
+        fert,
+        undefined,
+        hasCorpHq,
+      );
+      let l = 0;
+      for (const t of s.tasks) {
+        const bpb = (DAY_MS * eff) / t.option.recipe.DurationMs;
+        if (bpb <= EPS) {
+          valid = false;
+          break;
+        }
+        l += t.verticalBatchPerUnit! / bpb;
+        if (t.minDailyOutput > EPS && t.option.netOutput > EPS) {
+          minSc = Math.max(minSc, t.minDailyOutput / t.option.netOutput / t.verticalBatchPerUnit!);
+        }
+      }
+      if (!valid || l <= EPS) {
+        valid = false;
+        break;
+      }
+      loads.push(l);
+    }
+    if (valid) {
+      if (MAX_BASE_AREA - current.area < Math.min(...specs.map(s => s.building.AreaCost))) {
+        return finalizeStorage(ctx, current);
+      }
+      const apu = specs.reduce((s, sp, i) => s + loads[i] * sp.building.AreaCost, 0);
+      const upper = apu > EPS ? availArea / apu : 0;
+      const vecOf = (sc: number) =>
+        specs.map((s, i) => Math.max(s.count, Math.ceil(sc * loads[i] - 1e-5)));
+      let lo = minSc;
+      let hi = Math.max(minSc, upper);
+      let maxSc = minSc;
+      if (fitsVec(vecOf(lo))) {
+        for (let i = 0; i < 12; i++) {
+          const mid = (lo + hi) * 0.5;
+          if (fitsVec(vecOf(mid))) {
+            maxSc = mid;
+            lo = mid;
+          } else {
+            hi = mid;
+          }
+        }
+      }
+      const vecMax = vecOf(maxSc);
+      const scales = [minSc, maxSc].filter(s => s > EPS);
+      for (let j = 0; j < specs.length; j++) {
+        for (let d = -1; d <= 1; d++) {
+          const sc = vecMax[j] + d >= specs[j].count ? (vecMax[j] + d) / loads[j] : -1;
+          if (sc >= minSc - EPS && sc <= upper + EPS) {
+            scales.push(sc);
+          }
+        }
+      }
+      const seen = new Set<string>();
+      const evs: { base: ChainPlannedBase; out: number }[] = [];
+      for (const vec of [specs.map(s => s.count), ...scales.map(vecOf)]) {
+        const sig = vec.join(',');
+        if (!seen.has(sig) && fitsVec(vec)) {
+          seen.add(sig);
+          const p = evalVec(vec);
+          if (p) {
+            evs.push({ base: p, out: sumTargetOut(p, targetSet) });
+          }
+        }
+      }
+      if (evs.length > 0) {
+        const byP = mode === 'profit' && evs.some(e => e.base.dailyProfit > EPS);
+        evs.sort((a, b) => {
+          const pd = b.base.dailyProfit - a.base.dailyProfit;
+          const od = b.out - a.out;
+          const f = byP ? pd : od;
+          const s = byP ? od : pd;
+          return Math.abs(f) > 1e-3 ? f : Math.abs(s) > 1e-4 ? s : b.base.area - a.base.area;
+        });
+        return finalizeStorage(ctx, evs[0].base);
+      }
+      return finalizeStorage(ctx, current);
+    }
+  }
+
+  const counts = specs.map(s => s.count);
+  const outIdx = new Map(
+    specs.flatMap((s, i) => s.tasks.map(t => [t.option.outputTicker, i] as const)),
+  );
+  const minArea = Math.min(...specs.map(s => s.building.AreaCost));
+  for (let iter = 0; iter < (specs.length >= 4 ? 25 : 40); iter++) {
+    const rem = MAX_BASE_AREA - current.area;
+    if (rem < minArea) {
+      break;
+    }
+    let bestNext: ChainPlannedBase | undefined;
+    let bestCounts: number[] | undefined;
+    let bestKey: [number, number, number] = [-1, -Infinity, -Infinity];
+    const curOut = mode === 'output' && targetSet.size > 0 ? sumTargetOut(current, targetSet) : 0;
+    const tryStep = (nc: number[]) => {
+      const next = evalVec(nc);
+      if (!next) {
+        return undefined;
+      }
+      const dP = next.dailyProfit - current!.dailyProfit;
+      const dA = Math.max(1, next.area - current!.area);
+      const dO =
+        mode === 'output' && targetSet.size > 0 ? sumTargetOut(next, targetSet) - curOut : 0;
+      const k: [number, number, number] | undefined =
+        dO > EPS ? [1, dO / dA, dP] : dP > 1e-4 ? [0, dP / dA, dP] : undefined;
+      if (
+        k &&
+        (k[0] !== bestKey[0]
+          ? k[0] > bestKey[0]
+          : Math.abs(k[1] - bestKey[1]) > EPS
+            ? k[1] > bestKey[1]
+            : k[2] > bestKey[2])
+      ) {
+        bestKey = k;
         bestNext = next;
-        bestCounts = nextCounts;
+        bestCounts = nc;
       }
       return next;
     };
-
     for (let i = 0; i < specs.length; i++) {
-      const unitArea = specs[i].building.AreaCost;
-      if (unitArea > remaining) {
+      const uArea = specs[i].building.AreaCost;
+      if (uArea > rem) {
         continue;
       }
-      const step1 = [...counts];
-      step1[i] += 1;
-      const eval1 = tryCandidate(step1);
-
-      // 若 +1 触发了新住房导致边际转负，探测 +2 跨过住房台阶
+      const e1 = tryStep(counts.map((c, idx) => (idx === i ? c + 1 : c)));
       if (
-        eval1 !== undefined &&
-        eval1.dailyProfit <= current.dailyProfit + 1e-4 &&
-        unitArea * 2 <= remaining
+        specs.length <= 3 &&
+        e1 &&
+        e1.dailyProfit <= current.dailyProfit + 1e-4 &&
+        uArea * 2 <= rem
       ) {
-        const step2 = [...counts];
-        step2[i] += 2;
-        tryCandidate(step2);
+        tryStep(counts.map((c, idx) => (idx === i ? c + 2 : c)));
       }
-
-      // 混合基地上下游配对扩张
-      const supplierIndices = new Set<number>();
-      for (const t of specs[i].tasks) {
-        for (const inp of t.option.recipe.Inputs) {
-          const sIdx = outputToSpecIdx.get(inp.CommodityTicker);
-          if (sIdx !== undefined && sIdx !== i) {
-            supplierIndices.add(sIdx);
-          }
-        }
-      }
-      for (const sIdx of supplierIndices) {
-        if (unitArea + specs[sIdx].building.AreaCost <= remaining) {
-          const pair = [...counts];
-          pair[i] += 1;
-          pair[sIdx] += 1;
-          tryCandidate(pair);
+      for (const si of new Set(
+        specs[i].tasks.flatMap(t =>
+          t.option.recipe.Inputs.map(inp => outIdx.get(inp.CommodityTicker)).filter(
+            (x): x is number => x !== undefined && x !== i,
+          ),
+        ),
+      )) {
+        if (uArea + specs[si].building.AreaCost <= rem) {
+          tryStep(counts.map((c, idx) => (idx === i || idx === si ? c + 1 : c)));
         }
       }
     }
-
-    if (bestNext === undefined || bestCounts === undefined) {
+    if (!bestNext || !bestCounts) {
       break;
     }
     current = bestNext;
-    for (let i = 0; i < counts.length; i++) {
-      counts[i] = bestCounts[i];
-    }
+    counts.splice(0, counts.length, ...bestCounts);
   }
-
-  return current;
+  return finalizeStorage(ctx, current);
 }
 
-/**
- * 打包并填满单座 1 许可基地，自动配置满足目标库存周期的最少 STO 仓库（并可选利用边角空地零成本补 STO）。
- */
 export function packAndFillSingleBase(
   ctx: PackerContext,
   tasks: readonly PackingTask[],
-  meta: {
-    key: string;
-    index: number;
-    label: string;
-    industry: string;
-    isHybridMining: boolean;
-    cogcIndustry: string;
-    experts: Record<string, number>;
-  },
+  meta: BaseEvalMeta,
   expandMode: 'profit' | 'output',
 ): ChainPlannedBase | undefined {
   const manualSto = ctx.config.stoOverrides[meta.key];
   if (manualSto !== undefined && Number.isFinite(manualSto) && manualSto >= 0) {
-    return fillBaseWithFixedSto(ctx, tasks, meta, Math.floor(manualSto), expandMode);
-  }
-
-  // 先跑 sto = 0；绝大多数基地自带 2500 t/m³ 即可达标，直接省掉后续试算
-  const base0 = fillBaseWithFixedSto(ctx, tasks, meta, 0, expandMode);
-  if (base0 === undefined) {
+    for (let sto = Math.floor(manualSto); sto >= 0; sto--) {
+      const fitted = fillBaseWithFixedSto(ctx, tasks, meta, sto, expandMode);
+      if (fitted) {
+        return fitted;
+      }
+    }
     return undefined;
   }
-
+  const base0 = fillBaseWithFixedSto(ctx, tasks, meta, 0, expandMode);
+  if (!base0) {
+    return undefined;
+  }
   let chosen: ChainPlannedBase | undefined = base0.storage.meetsTargetCycle ? base0 : undefined;
-  const evaluated: ChainPlannedBase[] = [base0];
-
-  if (chosen === undefined) {
-    // 直接估算所需最少 STO 数以加速收敛，同时兼容加仓缩产后的联动变化
-    const peakW = Math.max(base0.storage.importWeight, base0.storage.exportWeight);
-    const peakV = Math.max(base0.storage.importVolume, base0.storage.exportVolume);
-    const needW = Math.max(0, peakW * ctx.config.minStorageDays - ctx.config.baseStorageWeight);
-    const needV = Math.max(0, peakV * ctx.config.minStorageDays - ctx.config.baseStorageVolume);
-    const estSto = Math.max(
-      1,
-      Math.min(
-        MAX_AUTO_STO,
-        Math.ceil(
-          Math.max(needW / STO_STORAGE_CAPACITY.weight, needV / STO_STORAGE_CAPACITY.volume),
-        ),
-      ),
-    );
-
-    // 因为加 STO 会略微减少生产建筑、降低日流量，实际需要值通常 <= estSto，从 max(1, estSto - 1) 起探测
-    const probeStart = Math.max(1, estSto - 1);
-    let stoFound = false;
-    for (let sto = 1; sto <= MAX_AUTO_STO; sto++) {
-      if (sto < probeStart && estSto >= 3) {
-        continue;
-      }
-      const candidate = fillBaseWithFixedSto(ctx, tasks, meta, sto, expandMode);
-      if (candidate === undefined) {
-        break;
-      }
-      evaluated.push(candidate);
-      if (candidate.storage.meetsTargetCycle) {
-        // 如果直接跳过了更小的 sto，回看一格确认是否更少 STO 就能达标
-        if (sto === probeStart && sto > 1) {
-          const prev = fillBaseWithFixedSto(ctx, tasks, meta, sto - 1, expandMode);
-          if (prev !== undefined && prev.storage.meetsTargetCycle) {
-            chosen = prev;
-            stoFound = true;
-            break;
+  const evals = [base0];
+  if (!chosen) {
+    const c1 = fillBaseWithFixedSto(ctx, tasks, meta, 1, expandMode);
+    if (c1) {
+      evals.push(c1);
+      if (c1.storage.meetsTargetCycle) {
+        chosen = c1;
+      } else {
+        for (let lo = 2, hi = MAX_AUTO_STO; lo <= hi;) {
+          const mid = (lo + hi) >> 1;
+          const cand = fillBaseWithFixedSto(ctx, tasks, meta, mid, expandMode);
+          if (!cand) {
+            hi = mid - 1;
+            continue;
+          }
+          evals.push(cand);
+          if (cand.storage.meetsTargetCycle) {
+            chosen = cand;
+            hi = mid - 1;
+          } else {
+            lo = mid + 1;
           }
         }
-        chosen = candidate;
-        stoFound = true;
-        break;
       }
     }
-    if (!stoFound && chosen === undefined) {
-      chosen = evaluated.reduce((best, item) => {
-        if (item.storage.cycleDays > best.storage.cycleDays + 0.1) {
-          return item;
-        }
-        if (
-          Math.abs(item.storage.cycleDays - best.storage.cycleDays) <= 0.1 &&
-          item.dailyProfit > best.dailyProfit
-        ) {
-          return item;
-        }
-        return best;
-      });
-    }
+    chosen ??= evals.reduce((b, x) =>
+      x.storage.cycleDays > b.storage.cycleDays + 0.1 ||
+      (Math.abs(x.storage.cycleDays - b.storage.cycleDays) <= 0.1 && x.dailyProfit > b.dailyProfit)
+        ? x
+        : b,
+    );
   }
-
-  // 边角空地零成本补 STO（不减少任何生产建筑与利润）
   if (
-    chosen !== undefined &&
-    ctx.config.fillLeftoverWithSto &&
-    chosen.storage.cycleDays < MAX_FREE_STO_CYCLE_DAYS &&
-    MAX_BASE_AREA - chosen.area >= ctx.stoArea
+    !ctx.config.fillLeftoverWithSto ||
+    chosen.storage.cycleDays >= MAX_FREE_STO_CYCLE_DAYS ||
+    ctx.stoArea <= 0
   ) {
-    const prodSpecs: BuildingSpec[] = chosen.production.map(p => ({
-      building: p.building,
-      count: p.count,
-      tasks: tasks.filter(t => t.option.building.Ticker === p.building.Ticker),
-    }));
-    let extraSto = chosen.stoCount;
-    while (
-      MAX_BASE_AREA - chosen.area >= ctx.stoArea &&
-      chosen.storage.cycleDays < MAX_FREE_STO_CYCLE_DAYS &&
-      extraSto < MAX_AUTO_STO + 4
-    ) {
-      const next = evaluateBaseLayout(ctx, prodSpecs, meta, extraSto + 1, expandMode);
-      if (next === undefined || next.dailyProfit < chosen.dailyProfit - 1e-4) {
-        break;
-      }
-      chosen = next;
-      extraSto += 1;
-    }
+    return chosen;
   }
-
-  return chosen;
-}
-
-/**
- * 单基地满编基准评估：用于配方遍历与候选排序。
- */
-export function benchmarkSingleRecipe(
-  ctx: PackerContext,
-  option: ChainRecipeOption,
-): ChainRecipeBenchmark {
-  const experts: Record<string, number> = {};
-  if (option.expertise && ctx.config.defaultExperts > 0) {
-    experts[option.expertise] = Math.min(INDUSTRY_EXPERT_LIMIT, ctx.config.defaultExperts);
-  }
-  const eff = calcChainEfficiency(
-    option.expertise,
-    option.expertise,
-    experts,
-    option.building.Ticker,
-    ctx.config.agricultureFertility,
-    ctx.config.companyHq,
-    ctx.config.corporateHq,
+  const maxAdd = Math.min(
+    Math.floor((MAX_BASE_AREA - chosen.area) / ctx.stoArea),
+    MAX_AUTO_STO + 4 - chosen.stoCount,
   );
-  const dailyOutputPerBuilding = ((DAY_MS * eff) / option.recipe.DurationMs) * option.netOutput;
-  const batchEcon = getCachedRecipeMargin(ctx, option);
-  const buildEcon = getCachedBuildCost(ctx, option.building);
-  const unpriced = [...new Set([...batchEcon.unpriced, ...buildEcon.unpriced])];
-
-  // 若配方的原料或产出缺价，禁止按 0 元原料白嫖出虚高利润
-  if (batchEcon.unpriced.length > 0) {
-    return {
-      option,
-      dailyOutputPerBuilding,
-      fullBaseBuildings: 0,
-      fullBaseDailyOutput: 0,
-      fullBaseDailyProfit: -Infinity,
-      fullBaseArea: 0,
-      fullBaseStoCount: 0,
-      profitPerArea: -Infinity,
-      outputPerArea: 0,
-      unpricedTickers: unpriced,
-    };
+  let add = 0;
+  let storage = chosen.storage;
+  while (add < maxAdd && storage.cycleDays < MAX_FREE_STO_CYCLE_DAYS) {
+    storage = calcStorage(ctx, chosen.netFlows, chosen.stoCount + ++add);
   }
-
-  const base = packAndFillSingleBase(
-    ctx,
-    [{ option, minDailyOutput: 0, isTarget: true }],
-    {
-      key: `bench:${option.id}`,
-      index: 0,
-      label: option.outputTicker,
-      industry: option.expertise,
-      isHybridMining: false,
-      cogcIndustry: option.expertise,
-      experts,
-    },
-    'output',
-  );
-
-  if (base === undefined) {
-    return {
-      option,
-      dailyOutputPerBuilding,
-      fullBaseBuildings: 0,
-      fullBaseDailyOutput: 0,
-      fullBaseDailyProfit: -Infinity,
-      fullBaseArea: 0,
-      fullBaseStoCount: 0,
-      profitPerArea: -Infinity,
-      outputPerArea: 0,
-      unpricedTickers: unpriced,
-    };
+  if (add <= 0) {
+    return chosen;
   }
-
-  const line = base.production.flatMap(p => p.lines).find(l => l.option.id === option.id);
-  const fullBaseBuildings = base.production[0]?.count ?? 0;
-  const fullBaseDailyOutput = line?.dailyNetOutput ?? 0;
-  const fullBaseDailyProfit = base.dailyProfit;
+  const buildCost = chosen.buildCost + ctx.stoBuildCost * add;
   return {
-    option,
-    dailyOutputPerBuilding,
-    fullBaseBuildings,
-    fullBaseDailyOutput,
-    fullBaseDailyProfit,
-    fullBaseArea: base.area,
-    fullBaseStoCount: base.stoCount,
-    profitPerArea: base.area > 0 ? fullBaseDailyProfit / base.area : 0,
-    outputPerArea: base.area > 0 ? fullBaseDailyOutput / base.area : 0,
-    unpricedTickers: unpriced,
+    ...chosen,
+    stoCount: chosen.stoCount + add,
+    stoArea: chosen.stoArea + ctx.stoArea * add,
+    area: chosen.area + ctx.stoArea * add,
+    buildCost,
+    paybackDays:
+      chosen.dailyProfit > 0 && buildCost > 0 ? buildCost / chosen.dailyProfit : undefined,
+    storage,
   };
 }
 
-/**
- * 枚举混合基地（2 个行业）的关键代表专家配比（避免全枚举带来多余计算）。
- */
-export function enumerateExpertSplits(
-  primaryIndustry: string,
-  secondaryIndustry: string,
-  defaultExperts: number,
-): Record<string, number>[] {
-  const safeDefault = Math.min(INDUSTRY_EXPERT_LIMIT, Math.max(0, Math.floor(defaultExperts)));
-  if (safeDefault === 0) {
-    return [{}];
-  }
-  if (primaryIndustry === secondaryIndustry) {
-    return [{ [primaryIndustry]: safeDefault }];
-  }
-  const totalBudget =
-    safeDefault >= INDUSTRY_EXPERT_LIMIT
-      ? BASE_EXPERT_LIMIT
-      : Math.min(BASE_EXPERT_LIMIT, safeDefault);
-
-  // 取 3 个最具代表性的极值/均衡配比（全给主业、均衡、全给副业）
-  const rawPairs: [number, number][] = [
-    [
-      Math.min(INDUSTRY_EXPERT_LIMIT, totalBudget),
-      Math.max(0, totalBudget - INDUSTRY_EXPERT_LIMIT),
-    ],
-    [Math.ceil(totalBudget / 2), Math.floor(totalBudget / 2)],
-    [
-      Math.max(0, totalBudget - INDUSTRY_EXPERT_LIMIT),
-      Math.min(INDUSTRY_EXPERT_LIMIT, totalBudget),
-    ],
+export function benchmarkSingleRecipe(
+  ctx: PackerContext,
+  option: ChainRecipeOption,
+  baseKey?: string,
+  exact = baseKey !== undefined,
+): ChainRecipeBenchmark {
+  const farm = isFarm(option.building.Ticker);
+  const site =
+    ctx.planetConstraints &&
+    (option.isExtraction ||
+      farm ||
+      (baseKey !== undefined && Boolean(ctx.config.corporateHqPlanetId)))
+      ? ctx.planetConstraints.resolveSite({
+          extractsResources: option.isExtraction ? [option.outputTicker] : [],
+          resourceTypes:
+            option.isExtraction && option.extractionResourceType
+              ? { [option.outputTicker]: option.extractionResourceType }
+              : undefined,
+          hasFarming: farm,
+          cogcIndustry: option.expertise,
+          baseKey,
+        })
+      : undefined;
+  const opt =
+    option.isExtraction && site?.resourceFactors[option.outputTicker] !== undefined
+      ? withExtractionFactor(option, site.resourceFactors[option.outputTicker])
+      : option;
+  const fert = farm
+    ? (site?.fertility ?? ctx.config.agricultureFertility)
+    : ctx.config.agricultureFertility;
+  const hasCorpHq = resolveSiteCorporateHq(ctx.config, site);
+  const expC = Math.min(INDUSTRY_EXPERT_LIMIT, safeInt(ctx.config.defaultExperts));
+  const experts: Record<string, number> =
+    opt.expertise && expC > 0 ? { [opt.expertise]: expC } : {};
+  const eff = effOf(ctx, opt.building, opt.expertise, experts, fert, opt.expertise, hasCorpHq);
+  const opb = ((DAY_MS * eff) / opt.recipe.DurationMs) * opt.netOutput;
+  const batchEcon = cachedRecipeMargin(ctx, opt);
+  const unpriced = [
+    ...new Set([...batchEcon.unpriced, ...cachedBuildCost(ctx, opt.building).unpriced]),
   ];
-  const seen = new Set<string>();
-  const splits: Record<string, number>[] = [];
-  for (const [e1, e2] of rawPairs) {
-    const key = `${e1},${e2}`;
-    if (seen.has(key)) {
-      continue;
-    }
-    seen.add(key);
-    const map: Record<string, number> = {};
-    if (e1 > 0) {
-      map[primaryIndustry] = e1;
-    }
-    if (e2 > 0) {
-      map[secondaryIndustry] = e2;
-    }
-    splits.push(map);
+  const mk = (
+    cnt: number,
+    out: number,
+    profit: number,
+    area: number,
+    sto: number,
+  ): ChainRecipeBenchmark => {
+    const attr =
+      opt.isMultiOutput && opt.outputTicker !== opt.primaryOutputTicker && profit > 0
+        ? profit * opt.outputValueShare
+        : profit;
+    return {
+      option: opt,
+      dailyOutputPerBuilding: opb,
+      fullBaseBuildings: cnt,
+      fullBaseDailyOutput: out,
+      fullBaseDailyProfit: profit,
+      attributedDailyProfit: attr,
+      fullBaseArea: area,
+      fullBaseStoCount: sto,
+      profitPerArea: area > 0 ? attr / area : -Infinity,
+      outputPerArea: area > 0 ? out / area : 0,
+      unpricedTickers: unpriced,
+    };
+  };
+  if (
+    batchEcon.unpriced.length > 0 ||
+    (ctx.planetConstraints && (option.isExtraction || farm) && !site)
+  ) {
+    return mk(0, 0, -Infinity, 0, 0);
   }
-  return splits;
+  if (!exact) {
+    const fit = getOr(ctx.c.fit, opt.building.Ticker, () => {
+      const b = opt.building;
+      const avail = MAX_BASE_AREA - ctx.coreArea;
+      const wfFor = (n: number) =>
+        Object.fromEntries(wfTiers.map(t => [t, b[t] * n])) as Record<WfTier, number>;
+      const r = bisectMax(1, Math.floor(avail / Math.max(1, b.AreaCost)), n => {
+        const h = solveMinAreaHousing(ctx, wfFor(n));
+        return h && n * b.AreaCost + h.totalArea <= avail ? h : undefined;
+      });
+      return r.val
+        ? {
+            maxBuildings: r.n,
+            area: ctx.coreArea + r.n * b.AreaCost + r.val.totalArea,
+            dailyRepairs: (cachedBuildCost(ctx, b).cost * r.n) / BUILDING_DEGRADATION_DAYS,
+            wfConsumption: cachedWfCost(ctx, wfCounts(wfFor(r.n))).consumption,
+          }
+        : null;
+    });
+    if (!fit) {
+      return mk(0, 0, -Infinity, 0, 0);
+    }
+    const batches = fit.maxBuildings * ((DAY_MS * eff) / opt.recipe.DurationMs);
+    const outs = new Map<string, number>();
+    const ins = new Map<string, number>();
+    addRecipeFlows(opt.recipe, batches, outs, ins);
+    const cash = calcProductionCashflow(outs, ins, fit.wfConsumption, ctx.economics);
+    return mk(
+      fit.maxBuildings,
+      batches * opt.netOutput,
+      cash.revenue - cash.materialCost - cash.workforceCost - fit.dailyRepairs,
+      fit.area,
+      0,
+    );
+  }
+  const base = packAndFillSingleBase(
+    ctx,
+    [{ option: opt, minDailyOutput: 0, isTarget: true }],
+    {
+      key: baseKey ?? `bench:${opt.id}`,
+      index: 0,
+      label: opt.outputTicker,
+      industry: opt.expertise,
+      isHybridMining: false,
+      cogcIndustry: opt.expertise,
+      experts,
+      fertilityOverride: farm ? site?.fertility : undefined,
+      plannedResourceFactors: site?.resourceFactors,
+      hasCorporateHq: hasCorpHq,
+    },
+    'output',
+  );
+  if (!base) {
+    return mk(0, 0, -Infinity, 0, 0);
+  }
+  const line = base.production.flatMap(p => p.lines).find(l => l.option.id === opt.id);
+  return mk(
+    base.production[0]?.count ?? 0,
+    line?.dailyNetOutput ?? 0,
+    base.dailyProfit,
+    base.area,
+    base.stoCount,
+  );
 }
 
-/**
- * 将同商会（或开采+原矿处理混合）任务组打包拆分成若干座 ≤ 500 面积的 1 许可基地，并把每座基地尽可能填满。
- */
+const gcdInt = (a: number, b: number) => {
+  let x = Math.abs(Math.trunc(a));
+  let y = Math.abs(Math.trunc(b));
+  while (y !== 0) {
+    [x, y] = [y, x % y];
+  }
+  return x > 0 ? x : 1;
+};
+export function computeGroupRecipeRatios(
+  lines: readonly ChainBaseRecipeLine[],
+  maxSlots = 20,
+): number[] {
+  if (lines.length <= 1) {
+    return lines.map(() => 1);
+  }
+  const weights = lines.map(l =>
+    Number.isFinite(l.dailyBatches) ? Math.max(0, l.dailyBatches) : 0,
+  );
+  const activeIdx = weights.reduce<number[]>((acc, w, i) => (w > EPS ? [...acc, i] : acc), []);
+  if (activeIdx.length === 0) {
+    return lines.map(() => 1);
+  }
+  if (activeIdx.length === 1) {
+    return lines.map((_, i) => (i === activeIdx[0] ? 1 : 0));
+  }
+  const safeMax = Math.max(activeIdx.length, safeInt(maxSlots));
+  const actWeights = activeIdx.map(i => weights[i]);
+  const totalW = actWeights.reduce((s, w) => s + w, 0);
+  const shares = actWeights.map(w => w / totalW);
+  let best = activeIdx.map(() => 1);
+  let bestErr = Infinity;
+  let bestSum = Infinity;
+  for (let total = activeIdx.length; total <= safeMax; total++) {
+    const counts = shares.map(s => Math.max(1, Math.round(s * total)));
+    let sum = counts.reduce((a, b) => a + b, 0);
+    while (sum > safeMax) {
+      let drop = -1;
+      let maxEx = -Infinity;
+      for (let i = 0; i < counts.length; i++) {
+        if (counts[i] > 1 && counts[i] / sum - shares[i] > maxEx) {
+          maxEx = counts[i] / sum - shares[i];
+          drop = i;
+        }
+      }
+      if (drop < 0) {
+        break;
+      }
+      counts[drop]--;
+      sum--;
+    }
+    const maxErr = counts.reduce((m, c, i) => Math.max(m, Math.abs(c / sum - shares[i])), 0);
+    if (maxErr < bestErr - 1e-6 || (Math.abs(maxErr - bestErr) <= 1e-6 && sum < bestSum)) {
+      bestErr = maxErr;
+      bestSum = sum;
+      best = counts;
+    }
+  }
+  const g = best.reduce(gcdInt);
+  const reduced = g > 1 ? best.map(c => c / g) : best;
+  const out = lines.map(() => 0);
+  for (let j = 0; j < activeIdx.length; j++) {
+    out[activeIdx[j]] = reduced[j];
+  }
+  return out;
+}
+
+export function enumerateExpertSplits(
+  primary: string,
+  secondary: string,
+  defaultExperts: number,
+): Record<string, number>[] {
+  const def = Math.min(INDUSTRY_EXPERT_LIMIT, safeInt(defaultExperts));
+  if (def === 0) {
+    return [{}];
+  }
+  if (primary === secondary) {
+    return [{ [primary]: def }];
+  }
+  const budget =
+    def >= INDUSTRY_EXPERT_LIMIT ? BASE_EXPERT_LIMIT : Math.min(BASE_EXPERT_LIMIT, def);
+  const seen = new Set<string>();
+  return [
+    [Math.min(INDUSTRY_EXPERT_LIMIT, budget), Math.max(0, budget - INDUSTRY_EXPERT_LIMIT)],
+    [Math.ceil(budget / 2), Math.floor(budget / 2)],
+    [Math.max(0, budget - INDUSTRY_EXPERT_LIMIT), Math.min(INDUSTRY_EXPERT_LIMIT, budget)],
+  ].flatMap(([e1, e2]) => {
+    const k = `${e1},${e2}`;
+    if (seen.has(k)) {
+      return [];
+    }
+    seen.add(k);
+    return [{ ...(e1 > 0 ? { [primary]: e1 } : {}), ...(e2 > 0 ? { [secondary]: e2 } : {}) }];
+  });
+}
+
+export const hasManualBaseEdit = (e: ChainBaseManualEdit | undefined): boolean =>
+  e !== undefined &&
+  (e.productionGroups !== undefined ||
+    (e.buildingCounts !== undefined && Object.keys(e.buildingCounts).length > 0) ||
+    (e.recipeRatios !== undefined && Object.keys(e.recipeRatios).length > 0) ||
+    (e.housingCounts !== undefined && Object.keys(e.housingCounts).length > 0) ||
+    e.stoCount !== undefined ||
+    e.cogcIndustry !== undefined ||
+    e.experts !== undefined);
+
+function resolveManualOption(
+  ctx: PackerContext,
+  bTicker: string,
+  optionId: string,
+  base: ChainPlannedBase,
+  factors: Record<string, number>,
+): ChainRecipeOption | undefined {
+  for (const g of base.production) {
+    const hit =
+      g.building.Ticker === bTicker
+        ? g.lines.find(l => l.option.id === optionId)?.option
+        : undefined;
+    if (hit) {
+      return hit.isExtraction && hasPos(factors[hit.outputTicker])
+        ? withExtractionFactor(hit, factors[hit.outputTicker])
+        : hit;
+    }
+  }
+  const b = ctx.buildingByTicker.get(bTicker);
+  if (!b) {
+    return undefined;
+  }
+  const extPfx = `${bTicker}#EXT:`;
+  if (optionId.startsWith(extPfx)) {
+    const res = optionId.slice(extPfx.length);
+    const rt = BLD_TO_RES[bTicker];
+    return res && rt
+      ? createExtractionRecipeOption(
+          b,
+          res,
+          rt,
+          factors[res] ?? base.plannedResourceFactors[res] ?? ctx.config.extractionFactor,
+          optionId,
+        )
+      : undefined;
+  }
+  const hi = optionId.indexOf('#');
+  const ci = optionId.indexOf(':', hi + 1);
+  const idx = hi >= 0 && ci > hi ? Number.parseInt(optionId.slice(hi + 1, ci), 10) : -1;
+  if (!Number.isInteger(idx) || idx < 0 || idx >= b.Recipes.length) {
+    return undefined;
+  }
+  const opts = buildProductionRecipeOptions(b, b.Recipes[idx], idx, ctx.economics);
+  return opts.find(x => x.outputTicker === optionId.slice(ci + 1)) ?? opts[0];
+}
+
+export function isBaseVerticalLineProduction(
+  production: readonly ChainBaseProductionGroup[],
+): boolean {
+  const produced = new Set<string>();
+  const lines: { out: string; inputs: readonly { CommodityTicker: string; Amount: number }[] }[] =
+    [];
+  for (const g of production) {
+    if (g.count > 0) {
+      for (const l of g.lines) {
+        if (l.dailyBatches > EPS) {
+          lines.push({ out: l.option.outputTicker, inputs: l.option.recipe.Inputs });
+          for (const o of l.option.recipe.Outputs) {
+            if (o.CommodityTicker && o.Amount > 0) {
+              produced.add(o.CommodityTicker);
+            }
+          }
+        }
+      }
+    }
+  }
+  return (
+    lines.length >= 2 &&
+    lines.some(l =>
+      l.inputs.some(
+        i =>
+          i.CommodityTicker &&
+          i.Amount > 0 &&
+          i.CommodityTicker !== l.out &&
+          produced.has(i.CommodityTicker),
+      ),
+    )
+  );
+}
+
+export function applyManualBaseEdit(
+  ctx: PackerContext,
+  base: ChainPlannedBase,
+  edit: ChainBaseManualEdit,
+): ChainPlannedBase {
+  const experts = Object.fromEntries(
+    Object.entries(edit.experts ?? base.experts)
+      .map(([k, v]) => [k, Math.min(INDUSTRY_EXPERT_LIMIT, safeInt(v))] as const)
+      .filter(([, s]) => s > 0),
+  );
+  const normGroups =
+    edit.productionGroups ??
+    base.production.map(g => {
+      const hasOv =
+        edit.recipeRatios !== undefined &&
+        g.lines.some(l => edit.recipeRatios![l.option.id] !== undefined);
+      const defR =
+        g.lines.length <= 1 ? [1] : computeGroupRecipeRatios(g.lines, ctx.config.queueSlots);
+      const anyAct = g.lines.some(l => l.dailyBatches > EPS);
+      return {
+        buildingTicker: g.building.Ticker,
+        count:
+          edit.buildingCounts?.[g.building.Ticker] !== undefined
+            ? safeInt(edit.buildingCounts[g.building.Ticker])
+            : g.count,
+        lines: g.lines.map((l, i) => ({
+          optionId: l.option.id,
+          ratio: hasOv
+            ? safeInt(edit.recipeRatios![l.option.id] ?? defR[i] ?? 1)
+            : g.lines.length <= 1
+              ? 1
+              : anyAct
+                ? l.dailyBatches > EPS
+                  ? (defR[i] ?? 1)
+                  : 0
+                : (defR[i] ?? 1),
+        })),
+      };
+    });
+
+  const reqExts: string[] = [];
+  const reqTypes: Record<string, ExtractableResourceType> = {};
+  const editedInds = new Set<string>();
+  const editedBlds: FioBuilding[] = [];
+  let reqFarm = false;
+  for (const mg of normGroups) {
+    if (safeInt(mg.count) <= 0) {
+      continue;
+    }
+    const b = ctx.buildingByTicker.get(mg.buildingTicker);
+    if (b) {
+      editedBlds.push(b);
+    }
+    if (b?.Expertise && b.Expertise !== 'GENERAL') {
+      editedInds.add(b.Expertise);
+    }
+    reqFarm = reqFarm || isFarm(mg.buildingTicker);
+    const pfx = `${mg.buildingTicker}#EXT:`;
+    for (const ml of mg.lines) {
+      if (ml.ratio > 0 && ml.optionId.startsWith(pfx)) {
+        const res = ml.optionId.slice(pfx.length);
+        if (res && !reqExts.includes(res)) {
+          reqExts.push(res);
+        }
+        if (res && BLD_TO_RES[mg.buildingTicker]) {
+          reqTypes[res] = BLD_TO_RES[mg.buildingTicker];
+        }
+      }
+    }
+  }
+
+  let cogcIndustry = edit.cogcIndustry ?? base.cogcIndustry;
+  const factors: Record<string, number> = { ...base.plannedResourceFactors };
+  let fert = base.plannedFertility ?? ctx.config.agricultureFertility;
+  const isDual = base.isHybridMining || editedInds.size > 1;
+  let resolvedSite: ChainBaseSiteSpec | undefined;
+  if (
+    ctx.planetConstraints &&
+    (reqExts.length > 0 || reqFarm || isDual || Boolean(ctx.config.corporateHqPlanetId))
+  ) {
+    const resS = (
+      exts: string[],
+      types: Record<string, ExtractableResourceType> | undefined,
+      farm: boolean,
+      cogc: string,
+    ) =>
+      ctx.planetConstraints!.resolveSite({
+        extractsResources: exts,
+        resourceTypes: types && Object.keys(types).length > 0 ? types : undefined,
+        hasFarming: farm,
+        cogcIndustry: cogc,
+        baseKey: base.key,
+      });
+    const site = resS(reqExts, reqTypes, reqFarm, cogcIndustry);
+    resolvedSite = site;
+    if (site) {
+      if (isDual) {
+        cogcIndustry = resolveDualIndustryPlanetCogc(
+          cogcIndustry,
+          site,
+          editedInds,
+          collectBuildingWorkforceCogcs(editedBlds),
+        );
+      }
+      for (const [r, f] of Object.entries(site.resourceFactors)) {
+        if (f > 0) {
+          factors[r] = f;
+        }
+      }
+      if (reqFarm && site.fertility !== undefined) {
+        fert = site.fertility;
+      }
+    } else {
+      for (const r of reqExts) {
+        const f =
+          factors[r] === undefined
+            ? resS([r], reqTypes[r] ? { [r]: reqTypes[r] } : undefined, false, cogcIndustry)
+                ?.resourceFactors[r]
+            : undefined;
+        if (hasPos(f)) {
+          factors[r] = f;
+        }
+      }
+      if (reqFarm && fert === undefined) {
+        fert = resS([], undefined, true, 'AGRICULTURE')?.fertility;
+      }
+    }
+  }
+
+  const origReq = new Map(
+    base.production.flatMap(g => g.lines.map(l => [l.option.id, l.requiredDailyOutput] as const)),
+  );
+  const byT = new Map<
+    string,
+    {
+      building: FioBuilding;
+      count: number;
+      entries: { option: ChainRecipeOption; weight: number; req: number }[];
+    }
+  >();
+  for (const mg of normGroups) {
+    const building = ctx.buildingByTicker.get(mg.buildingTicker);
+    if (!building) {
+      continue;
+    }
+    const gs = getOr(byT, mg.buildingTicker, () => ({ building, count: 0, entries: [] }));
+    gs.count += safeInt(mg.count);
+    for (const ml of mg.lines) {
+      const option = resolveManualOption(ctx, mg.buildingTicker, ml.optionId, base, factors);
+      if (!option) {
+        continue;
+      }
+      const w = edit.productionGroups ? safeInt(ml.ratio) : Math.max(0, ml.ratio);
+      const ex = gs.entries.find(e => e.option.id === option.id);
+      if (ex) {
+        ex.weight += w;
+      } else {
+        gs.entries.push({ option, weight: w, req: origReq.get(option.id) ?? 0 });
+      }
+    }
+  }
+
+  const hasCorpHq = resolveSiteCorporateHq(ctx.config, resolvedSite);
+  const built: BuiltGroupInput[] = [...byT.values()].map(({ building, count, entries }) => {
+    const eff = effOf(ctx, building, cogcIndustry, experts, fert, undefined, hasCorpHq);
+    const totalTime =
+      eff > EPS
+        ? entries.reduce(
+            (s, e) => s + (e.weight > 0 ? (e.option.recipe.DurationMs * e.weight) / eff : 0),
+            0,
+          )
+        : 0;
+    const runs = count > 0 && totalTime > EPS ? (DAY_MS * count) / totalTime : 0;
+    return {
+      building,
+      count,
+      efficiency: eff,
+      fertilityFactor: calcFertilityFactor(building.Ticker, fert),
+      lines: entries.map(e => {
+        const batches = e.weight * runs;
+        return {
+          option: e.option,
+          batches,
+          req: e.req,
+          share:
+            count > 0 && eff > EPS
+              ? (batches * e.option.recipe.DurationMs) / (DAY_MS * eff) / count
+              : 0,
+        };
+      }),
+    };
+  });
+  return buildPlannedBase(ctx, { ...base, cogcIndustry }, built, {
+    experts,
+    isHybridMining: false,
+    targets: configTargets(ctx.config),
+    habOverride:
+      edit.housingCounts && Object.keys(edit.housingCounts).length > 0
+        ? buildHousingSol(ctx, Object.entries(edit.housingCounts))
+        : undefined,
+    stoOverride: edit.stoCount ?? ctx.config.stoOverrides[base.key],
+    autoSto: true,
+    factors,
+    fert,
+    hasCorporateHq: hasCorpHq,
+    manual: true,
+  });
+}
+
+const cloneBase = (b: ChainPlannedBase, index: number): ChainPlannedBase => ({
+  ...b,
+  index,
+  industries: [...b.industries],
+  experts: { ...b.experts },
+  housing: b.housing.map(h => ({ ...h })),
+  requiredWorkforce: { ...b.requiredWorkforce },
+  providedWorkforce: { ...b.providedWorkforce },
+  billedWorkforce: { ...b.billedWorkforce },
+  workforceConsumption: { ...b.workforceConsumption },
+  netFlows: new Map(b.netFlows),
+  storage: { ...b.storage },
+  extractsResources: [...b.extractsResources],
+  extractResourceTypes: b.extractResourceTypes ? { ...b.extractResourceTypes } : undefined,
+  plannedResourceFactors: { ...b.plannedResourceFactors },
+  editWarnings: b.editWarnings ? [...b.editWarnings] : undefined,
+  producedTickers: [...b.producedTickers],
+  production: b.production.map(g => ({ ...g, lines: g.lines.map(l => ({ ...l })) })),
+});
+
 export function packGroupIntoBases(
   ctx: PackerContext,
   tasks: readonly PackingTask[],
@@ -1212,195 +2271,522 @@ export function packGroupIntoBases(
     experts: Record<string, number>;
     expandMode: 'profit' | 'output';
     startIndex: number;
+    siteSpec?: ChainBaseSiteSpec;
   },
 ): ChainPlannedBase[] {
   if (tasks.length === 0) {
     return [];
   }
-
-  const recipesPerBuilding = new Map<string, number>();
-  for (const t of tasks) {
-    const b = t.option.building.Ticker;
-    recipesPerBuilding.set(b, (recipesPerBuilding.get(b) ?? 0) + 1);
-  }
-  const fitsQueue = [...recipesPerBuilding.values()].every(c => c <= ctx.config.queueSlots);
-
-  if (fitsQueue) {
-    const single = packAndFillSingleBase(
-      ctx,
-      tasks,
-      {
-        key: `${options.groupKey}#1`,
-        index: options.startIndex,
-        label: `${options.labelPrefix} #1`,
-        industry: options.industry,
-        isHybridMining: options.isHybridMining,
-        cogcIndustry: options.cogcIndustry,
-        experts: options.experts,
-      },
-      options.expandMode,
-    );
-    if (single !== undefined) {
-      return [single];
-    }
-  }
-
-  // 超出单许可：先按整座满编大块拆出，再对其余任务做 First-Fit-Decreasing 装箱
-  const fullBaseTemplate: { task: PackingTask; count: number; base: ChainPlannedBase }[] = [];
-  const residuals: PackingTask[] = [];
-
-  const expertsKey = Object.entries(options.experts)
-    .sort(([a], [b]) => a.localeCompare(b))
-    .map(([k, v]) => `${k}:${v}`)
-    .join(',');
-
-  for (const task of tasks) {
-    const eff = calcChainEfficiency(
-      task.option.expertise,
+  const pfx = `${options.groupKey}#`;
+  const hasManual =
+    options.siteSpec !== undefined ||
+    Boolean(ctx.config.corporateHqPlanetId) ||
+    Object.entries(ctx.config.baseEdits ?? {}).some(
+      ([k, v]) => k.startsWith(pfx) && hasManualBaseEdit(v),
+    ) ||
+    Object.keys(ctx.config.stoOverrides).some(k => k.startsWith(pfx));
+  let cacheKey: string | undefined;
+  if (!hasManual) {
+    cacheKey = JSON.stringify([
+      options.groupKey,
+      options.labelPrefix,
+      options.industry,
       options.cogcIndustry,
-      options.experts,
-      task.option.building.Ticker,
-      ctx.config.agricultureFertility,
-      ctx.config.companyHq,
-      ctx.config.corporateHq,
-    );
-    const probeKey = `${task.option.id}|${options.cogcIndustry}|${expertsKey}`;
-    let singleProbe: ChainPlannedBase | undefined;
-    if (ctx.singleProbeCache.has(probeKey)) {
-      singleProbe = ctx.singleProbeCache.get(probeKey) ?? undefined;
-    } else {
-      singleProbe = packAndFillSingleBase(
-        ctx,
-        [{ ...task, minDailyOutput: 0 }],
-        {
-          key: `probe:${task.option.id}`,
-          index: 0,
-          label: task.option.outputTicker,
-          industry: options.industry,
-          isHybridMining: options.isHybridMining,
-          cogcIndustry: options.cogcIndustry,
-          experts: options.experts,
-        },
-        'output',
-      );
-      ctx.singleProbeCache.set(probeKey, singleProbe ?? null);
+      options.expandMode,
+      options.isHybridMining,
+      Object.entries(options.experts)
+        .filter(([, v]) => v > 0)
+        .sort(([a], [b]) => a.localeCompare(b)),
+      tasks.map(t => [
+        t.option.id,
+        t.option.isExtraction ? [t.option.recipe.DurationMs, t.option.netOutput] : 0,
+        t.minDailyOutput.toPrecision(8),
+        t.isTarget ? 1 : 0,
+        t.verticalBundleId ?? '',
+        t.verticalBatchPerUnit?.toPrecision(6) ?? '',
+      ]),
+    ]);
+    const hit = ctx.c.grp.get(cacheKey);
+    if (hit) {
+      return hit.map((b, i) => cloneBase(b, options.startIndex + i));
     }
-    const maxSingleBaseOut =
-      singleProbe?.production.flatMap(p => p.lines).find(l => l.option.id === task.option.id)
-        ?.dailyNetOutput ??
-      ((DAY_MS * eff) / task.option.recipe.DurationMs) * task.option.netOutput;
+  }
+  const save = (res: ChainPlannedBase[]) =>
+    !cacheKey
+      ? res
+      : (ctx.c.grp.set(cacheKey, res), res.map((b, i) => cloneBase(b, options.startIndex + i)));
+  const applyEdit = (b: ChainPlannedBase) => {
+    const e = ctx.config.baseEdits?.[b.key];
+    return hasManualBaseEdit(e) ? applyManualBaseEdit(ctx, b, e!) : b;
+  };
+  const resolveSite = (key: string, bin: readonly PackingTask[]) => {
+    const req = summarizeSiteReq(bin);
+    if (!ctx.planetConstraints) {
+      return { req, site: options.siteSpec, missing: false };
+    }
+    const s = ctx.planetConstraints.resolveSite({
+      extractsResources: req.extractsResources,
+      resourceTypes: Object.keys(req.resourceTypes).length > 0 ? req.resourceTypes : undefined,
+      hasFarming: req.hasFarming,
+      cogcIndustry: options.cogcIndustry,
+      baseKey: key || undefined,
+    });
+    const needs = req.extractsResources.length > 0 || req.hasFarming;
+    const site = s ?? (needs ? undefined : options.siteSpec);
+    return { req, site, missing: needs && !site };
+  };
+  const binProf = (bin: readonly PackingTask[], site?: ChainBaseSiteSpec) => {
+    const inds = new Set(bin.map(t => t.option.expertise).filter(e => e !== '' && e !== 'GENERAL'));
+    const hybrid =
+      options.isHybridMining &&
+      bin.some(t => t.option.isExtraction) &&
+      bin.some(t => !t.option.isExtraction) &&
+      inds.size > 1;
+    if (options.isHybridMining && !hybrid && inds.size === 1) {
+      const only = [...inds][0];
+      const exp = Math.min(INDUSTRY_EXPERT_LIMIT, safeInt(ctx.config.defaultExperts));
+      return {
+        industry: only,
+        isHybridMining: false,
+        cogcIndustry: only,
+        experts: exp > 0 ? { [only]: exp } : {},
+        labelPrefix: EXPERTISE_LABELS[only] ?? options.labelPrefix,
+      };
+    }
+    const cogcIndustry =
+      !options.isHybridMining && inds.size <= 1
+        ? options.cogcIndustry
+        : resolveDualIndustryPlanetCogc(
+            options.cogcIndustry,
+            site,
+            inds,
+            collectBuildingWorkforceCogcs(bin.map(t => t.option.building)),
+          );
+    return {
+      industry: options.industry,
+      isHybridMining: hybrid,
+      cogcIndustry,
+      experts: options.experts,
+      labelPrefix: options.labelPrefix,
+    };
+  };
+  const packBin = (
+    key: string,
+    idx: number,
+    bin: readonly PackingTask[],
+    site: ChainBaseSiteSpec | undefined,
+    mode: 'profit' | 'output',
+    label: string | number,
+  ) => {
+    const req = summarizeSiteReq(bin);
+    const adapted = applySiteToTasks(bin, site);
+    const prof = binProf(adapted, site);
+    const base = packAndFillSingleBase(
+      ctx,
+      adapted,
+      {
+        key,
+        index: idx,
+        label:
+          typeof label === 'string'
+            ? label
+            : label === 0
+              ? prof.labelPrefix
+              : `${prof.labelPrefix} #${label}`,
+        industry: prof.industry,
+        isHybridMining: prof.isHybridMining,
+        cogcIndustry: prof.cogcIndustry,
+        experts: prof.experts,
+        fertilityOverride: req.hasFarming ? site?.fertility : undefined,
+        plannedResourceFactors: site?.resourceFactors,
+        hasCorporateHq: resolveSiteCorporateHq(ctx.config, site),
+      },
+      mode,
+    );
+    return { adapted, base };
+  };
 
-    if (
-      singleProbe === undefined ||
-      maxSingleBaseOut <= EPS ||
-      task.minDailyOutput <= maxSingleBaseOut
-    ) {
-      residuals.push(task);
+  // 单基地快速路径
+  const singleKey = `${pfx}1`;
+  const singleEdit = ctx.config.baseEdits?.[singleKey];
+  if (fitsQueueSlots(tasks, ctx.config.queueSlots)) {
+    const rs = resolveSite(singleKey, tasks);
+    if (!rs.missing) {
+      const { adapted, base: single } = packBin(
+        singleKey,
+        options.startIndex,
+        tasks,
+        rs.site,
+        options.expandMode,
+        1,
+      );
+      if (single) {
+        if (
+          hasManualBaseEdit(singleEdit) &&
+          (singleEdit?.productionGroups || singleEdit?.buildingCounts || singleEdit?.recipeRatios)
+        ) {
+          const byT = new Map(single.production.map(g => [g.building.Ticker, g]));
+          for (const o of adapted) {
+            const g = getOr(byT, o.option.building.Ticker, () => {
+              const ng: ChainBaseProductionGroup = {
+                building: o.option.building,
+                count: 1,
+                efficiency: 1,
+                fertilityFactor: 1,
+                lines: [],
+              };
+              single.production.push(ng);
+              return ng;
+            });
+            const ex = g.lines.find(l => l.option.id === o.option.id);
+            if (ex) {
+              ex.requiredDailyOutput = o.minDailyOutput;
+            } else {
+              g.lines.push({
+                option: o.option,
+                dailyBatches: 0,
+                dailyNetOutput: 0,
+                requiredDailyOutput: o.minDailyOutput,
+                orderShare: 0,
+              });
+            }
+          }
+        }
+        return save([applyEdit(single)]);
+      }
+    }
+  }
+
+  type Unit = { tasks: PackingTask[]; vertical: boolean; id?: string };
+  const units: Unit[] = [];
+  const byBundle = new Map<string, number>();
+  for (const t of tasks) {
+    if (t.verticalBundleId) {
+      const idx = byBundle.get(t.verticalBundleId);
+      if (idx !== undefined) {
+        units[idx].tasks.push(t);
+      } else {
+        byBundle.set(t.verticalBundleId, units.length);
+        units.push({ tasks: [t], vertical: true, id: t.verticalBundleId });
+      }
+    } else {
+      units.push({ tasks: [t], vertical: false });
+    }
+  }
+  for (const u of units) {
+    if (u.vertical && u.tasks.length < 2) {
+      u.vertical = false;
+    }
+  }
+
+  const templates: {
+    tasks: PackingTask[];
+    count: number;
+    base: ChainPlannedBase;
+    site?: ChainBaseSiteSpec;
+    mode: 'profit' | 'output';
+  }[] = [];
+  const residuals: Unit[] = [];
+  for (const u of units) {
+    const anchor = u.tasks.find(t => t.isTarget) ?? u.tasks[0];
+    const pLabel = u.id ?? anchor.option.id;
+    let rs = resolveSite(`probe:${pLabel}`, u.tasks);
+    if (rs.missing) {
+      rs = resolveSite(singleKey, u.tasks);
+    }
+    if (rs.missing) {
       continue;
     }
-
-    // 限制单种物料最多拆 64 座同构满编基地（防止用户输入极端天文目标产量导致循环卡死）
-    const fullCount = Math.min(64, Math.floor((task.minDailyOutput - EPS) / maxSingleBaseOut));
-    if (fullCount > 0) {
-      fullBaseTemplate.push({ task, count: fullCount, base: singleProbe });
+    const adapted = applySiteToTasks(u.tasks, rs.site);
+    const aAnchor = adapted.find(t => t.isTarget) ?? adapted[0];
+    const prof = binProf(adapted, rs.site);
+    const pMode: 'profit' | 'output' =
+      u.vertical && ctx.config.mode !== 'output' ? 'profit' : 'output';
+    const pKey = JSON.stringify([
+      adapted.map(t => [
+        t.option.id,
+        t.isTarget ? 1 : 0,
+        (t.verticalBatchPerUnit ?? 0).toPrecision(5),
+        t.option.isExtraction
+          ? (rs.site?.resourceFactors[t.option.outputTicker] ?? ctx.config.extractionFactor)
+          : 0,
+      ]),
+      pMode,
+      prof.industry,
+      prof.isHybridMining,
+      prof.cogcIndustry,
+      prof.experts,
+      rs.req.hasFarming ? (rs.site?.fertility ?? ctx.config.agricultureFertility ?? '') : '',
+      resolveSiteCorporateHq(ctx.config, rs.site) ? 1 : 0,
+    ]);
+    const probe = getOr(
+      ctx.c.probe,
+      pKey,
+      () =>
+        packBin(
+          `probe:${pLabel}`,
+          0,
+          adapted.map(t => ({
+            ...t,
+            minDailyOutput: 0,
+            isTarget: t.isTarget || (!u.vertical && t === aAnchor),
+          })),
+          rs.site,
+          pMode,
+          aAnchor.option.outputTicker,
+        ).base ?? null,
+    );
+    const maxOut =
+      probe?.production.flatMap(p => p.lines).find(l => l.option.id === aAnchor.option.id)
+        ?.dailyNetOutput ?? 0;
+    const reqOut = aAnchor.minDailyOutput;
+    if (
+      !probe ||
+      maxOut <= EPS ||
+      (!u.vertical && reqOut <= maxOut) ||
+      (u.vertical && reqOut < maxOut * (1 - 1e-4))
+    ) {
+      residuals.push({ tasks: adapted, vertical: u.vertical, id: u.id });
+      continue;
     }
-    const rem = Math.min(maxSingleBaseOut, task.minDailyOutput - fullCount * maxSingleBaseOut);
-    if (rem > EPS) {
-      residuals.push({ ...task, minDailyOutput: rem });
+    const fullCount = Math.min(
+      64,
+      u.vertical
+        ? Math.floor((reqOut + maxOut * 1e-4) / maxOut)
+        : Math.floor((reqOut - EPS) / maxOut),
+    );
+    if (fullCount > 0) {
+      templates.push({ tasks: adapted, count: fullCount, base: probe, site: rs.site, mode: pMode });
+    }
+    const rem = Math.max(0, reqOut - fullCount * maxOut);
+    if (rem > maxOut * 1e-4 && rem > EPS) {
+      const clamped = Math.min(maxOut, rem);
+      const ratio = reqOut > EPS ? clamped / reqOut : 0;
+      residuals.push(
+        u.vertical
+          ? {
+              tasks: adapted.map(t => ({
+                ...t,
+                minDailyOutput: hasPos(t.verticalBatchPerUnit)
+                  ? clamped * t.verticalBatchPerUnit * t.option.netOutput
+                  : t.minDailyOutput * ratio,
+              })),
+              vertical: true,
+              id: u.id,
+            }
+          : { tasks: [{ ...aAnchor, minDailyOutput: clamped }], vertical: false },
+      );
     }
   }
 
-  const sortedResiduals = [...residuals].sort((a, b) => {
-    const areaA = a.option.building.AreaCost * a.minDailyOutput;
-    const areaB = b.option.building.AreaCost * b.minDailyOutput;
-    return areaB - areaA;
-  });
-
-  // FFD 装箱可行性探测只做 1 次最小面积校验（不重复跑 40 轮填满与 STO 循环）
+  residuals.sort(
+    (a, b) =>
+      b.tasks.reduce((s, t) => s + t.option.building.AreaCost * t.minDailyOutput, 0) -
+      a.tasks.reduce((s, t) => s + t.option.building.AreaCost * t.minDailyOutput, 0),
+  );
   const residualBins: PackingTask[][] = [];
-  for (const task of sortedResiduals) {
+  for (const u of residuals) {
     let placed = false;
     for (const bin of residualBins) {
-      const sameBuildingCount = bin.filter(
-        x => x.option.building.Ticker === task.option.building.Ticker,
-      ).length;
-      if (sameBuildingCount + 1 > ctx.config.queueSlots) {
+      const comb = [...bin, ...u.tasks];
+      if (!fitsQueueSlots(comb, ctx.config.queueSlots)) {
         continue;
       }
-      const combined = [...bin, task];
-      const minSpecs = computeMinBuildingCounts(
-        combined,
-        options.cogcIndustry,
-        options.experts,
-        ctx.config.agricultureFertility,
-        ctx.config.companyHq,
-        ctx.config.corporateHq,
-      );
-      const fits =
+      const rs = resolveSite('', comb);
+      if (rs.missing) {
+        continue;
+      }
+      const adapted = applySiteToTasks(comb, rs.site);
+      const cogc = binProf(adapted, rs.site).cogcIndustry;
+      const fert = rs.req.hasFarming
+        ? (rs.site?.fertility ?? ctx.config.agricultureFertility)
+        : ctx.config.agricultureFertility;
+      const hasCorpHq = resolveSiteCorporateHq(ctx.config, rs.site);
+      if (
         evaluateBaseLayout(
           ctx,
-          minSpecs,
+          minBuildingSpecs(ctx, adapted, cogc, options.experts, fert, hasCorpHq),
           {
             key: `trial:${options.groupKey}`,
             index: 0,
             label: options.labelPrefix,
             industry: options.industry,
             isHybridMining: options.isHybridMining,
-            cogcIndustry: options.cogcIndustry,
+            cogcIndustry: cogc,
             experts: options.experts,
+            fertilityOverride: rs.req.hasFarming ? rs.site?.fertility : undefined,
+            plannedResourceFactors: rs.site?.resourceFactors,
+            hasCorporateHq: hasCorpHq,
           },
           0,
           options.expandMode,
-        ) !== undefined;
-      if (fits) {
-        bin.push(task);
+          true,
+        )
+      ) {
+        bin.push(...u.tasks);
         placed = true;
         break;
       }
     }
     if (!placed) {
-      residualBins.push([task]);
+      residualBins.push([...u.tasks]);
     }
   }
 
   const bases: ChainPlannedBase[] = [];
-  const totalBaseCount = fullBaseTemplate.reduce((s, x) => s + x.count, 0) + residualBins.length;
+  const totalCnt = templates.reduce((s, x) => s + x.count, 0) + residualBins.length;
   let seq = 0;
+  const cfgTargets = configTargets(ctx.config);
+  const assignDemand = (
+    b: ChainPlannedBase,
+    rem: Map<string, number>,
+    tSet: ReadonlySet<string>,
+  ) => {
+    const c = cloneBase(b, b.index);
+    const ext = new Map<string, number>();
+    const outs = new Map<string, number>();
+    const ins = new Map<string, number>();
+    for (const g of c.production) {
+      for (const l of g.lines) {
+        const alloc = Math.min(rem.get(l.option.id) ?? 0, l.dailyNetOutput);
+        rem.set(l.option.id, Math.max(0, (rem.get(l.option.id) ?? 0) - alloc));
+        if (alloc > EPS) {
+          l.requiredDailyOutput = alloc;
+        }
+        if (l.requiredDailyOutput > EPS) {
+          addMap(ext, l.option.outputTicker, l.requiredDailyOutput);
+        }
+        if (l.dailyBatches > EPS) {
+          addRecipeFlows(l.option.recipe, l.dailyBatches, outs, ins);
+        }
+      }
+    }
+    if (hasPos(ctx.config.maxSurplusMarketShare)) {
+      subtractIntra(ext, ins);
+      Object.assign(
+        c,
+        calcFinancials(
+          ctx,
+          outs,
+          ins,
+          c.workforceConsumption,
+          ext,
+          tSet,
+          c.dailyRepairs,
+          c.buildCost,
+        ),
+      );
+    }
+    return c;
+  };
 
-  // 同构满编大块直接克隆模板，零重复求解！
-  for (const tpl of fullBaseTemplate) {
+  for (const tpl of templates) {
+    const rem = new Map<string, number>();
+    const tSet = new Set(cfgTargets);
+    for (const t of tpl.tasks) {
+      addMap(rem, t.option.id, t.minDailyOutput);
+      if (t.isTarget) {
+        tSet.add(t.option.outputTicker);
+      }
+    }
     for (let k = 0; k < tpl.count; k++) {
-      seq++;
-      bases.push({
-        ...tpl.base,
-        key: `${options.groupKey}#${seq}`,
-        index: options.startIndex + seq - 1,
-        label: totalBaseCount === 1 ? options.labelPrefix : `${options.labelPrefix} #${seq}`,
-        netFlows: new Map(tpl.base.netFlows),
-      });
+      const key = `${pfx}${++seq}`;
+      const rs = resolveSite(key, tpl.tasks);
+      const custom =
+        ctx.config.stoOverrides[key] !== undefined ||
+        rs.site?.planetId !== tpl.site?.planetId ||
+        resolveSiteCorporateHq(ctx.config, rs.site) !== resolveSiteCorporateHq(ctx.config, tpl.site)
+          ? packBin(
+              key,
+              options.startIndex + seq - 1,
+              tpl.tasks.map(t => ({ ...t, minDailyOutput: 0 })),
+              rs.site,
+              tpl.mode,
+              totalCnt === 1 ? 0 : seq,
+            ).base
+          : undefined;
+      const prof = binProf(tpl.tasks, rs.site);
+      bases.push(
+        assignDemand(
+          custom ?? {
+            ...tpl.base,
+            key,
+            index: options.startIndex + seq - 1,
+            label: totalCnt === 1 ? prof.labelPrefix : `${prof.labelPrefix} #${seq}`,
+          },
+          rem,
+          tSet,
+        ),
+      );
     }
   }
 
   for (const bin of residualBins) {
-    seq++;
-    const base = packAndFillSingleBase(
-      ctx,
+    const nSeq = seq + 1;
+    const key = `${pfx}${nSeq}`;
+    const rs = resolveSite(key, bin);
+    if (rs.missing) {
+      continue;
+    }
+    const packed = packBin(
+      key,
+      options.startIndex + nSeq - 1,
       bin,
-      {
-        key: `${options.groupKey}#${seq}`,
-        index: options.startIndex + seq - 1,
-        label: totalBaseCount === 1 ? options.labelPrefix : `${options.labelPrefix} #${seq}`,
-        industry: options.industry,
-        isHybridMining: options.isHybridMining,
-        cogcIndustry: options.cogcIndustry,
-        experts: options.experts,
-      },
+      rs.site,
       options.expandMode,
-    );
-    if (base !== undefined) {
-      bases.push(base);
+      totalCnt === 1 && seq === 0 ? 0 : nSeq,
+    ).base;
+    if (packed) {
+      seq = nSeq;
+      bases.push(packed);
+      continue;
+    }
+    for (const task of bin) {
+      let rem = task.minDailyOutput;
+      for (let g = 0; g < 16 && rem > EPS; g++) {
+        const oSeq = seq + 1;
+        const oKey = `${pfx}${oSeq}`;
+        const cur = { ...task, minDailyOutput: rem };
+        const ors = resolveSite(oKey, [cur]);
+        if (ors.missing) {
+          break;
+        }
+        const direct = packBin(
+          oKey,
+          options.startIndex + oSeq - 1,
+          [cur],
+          ors.site,
+          options.expandMode,
+          oSeq,
+        ).base;
+        if (direct) {
+          seq = oSeq;
+          bases.push(direct);
+          break;
+        }
+        const full = packBin(
+          oKey,
+          options.startIndex + oSeq - 1,
+          [{ ...cur, minDailyOutput: 0, isTarget: true }],
+          ors.site,
+          'output',
+          oSeq,
+        ).base;
+        const prod =
+          full?.production.flatMap(p => p.lines).find(l => l.option.id === cur.option.id)
+            ?.dailyNetOutput ?? 0;
+        if (!full || prod <= EPS) {
+          break;
+        }
+        seq = oSeq;
+        const tSet = new Set(cfgTargets);
+        if (task.isTarget) {
+          tSet.add(task.option.outputTicker);
+        }
+        bases.push(assignDemand(full, new Map([[cur.option.id, rem]]), tSet));
+        rem -= prod;
+      }
     }
   }
-
-  return bases;
+  return save(bases.map(applyEdit));
 }

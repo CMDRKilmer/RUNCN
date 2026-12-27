@@ -93,6 +93,27 @@ export function getActiveCogcProgram(env: PlanetEnvironment, timestamp: number) 
     ?.ProgramType;
 }
 
+/** 将星球的 CoGC 项目类型（ADVERTISING_* / WORKFORCE_*）转为 BPLAN 下拉代码。 */
+export function cogcProgramToPlanCode(programType?: string | null): string {
+  if (!programType) {
+    return '';
+  }
+  if (programType.startsWith('ADVERTISING_')) {
+    return programType.slice('ADVERTISING_'.length);
+  }
+  if (programType.startsWith('WORKFORCE_')) {
+    return programType;
+  }
+  return '';
+}
+
+export function getActiveCogcCode(env: PlanetEnvironment | undefined, timestamp = Date.now()) {
+  if (env === undefined) {
+    return '';
+  }
+  return cogcProgramToPlanCode(getActiveCogcProgram(env, timestamp));
+}
+
 // 开采产量计算常量（来源：PRUNplanner）。
 const TOTAL_MS_DAY = 86400000;
 const BASE_DAILY: Record<string, number> = { MINERAL: 70, LIQUID: 70, GASEOUS: 60 };
@@ -125,7 +146,7 @@ export function getPlanetRecipes(fb: FioBuilding, env: PlanetEnvironment | undef
     const timeMs =
       amount > 0 ? Math.round(amount * (TOTAL_MS_DAY / dailyExtraction)) : TOTAL_MS_DAY;
     return {
-      RecipeName: `=>${amount}x${r.ticker} (${(r.factor * 100).toFixed(1)}%)`,
+      RecipeName: `=>${amount}x${r.ticker} (${Math.round(dailyExtraction)}/天 · ${(r.factor * 100).toFixed(1)}%)`,
       DurationMs: timeMs,
       Inputs: [],
       Outputs: [{ CommodityTicker: r.ticker, Amount: amount }],

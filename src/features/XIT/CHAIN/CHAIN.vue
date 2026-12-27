@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { toRaw, useId } from 'vue';
 import LoadingSpinner from '@src/components/LoadingSpinner.vue';
 import MaterialIcon from '@src/components/MaterialIcon.vue';
 import PrunButton from '@src/components/PrunButton.vue';
@@ -7,16 +8,22 @@ import SectionHeader from '@src/components/SectionHeader.vue';
 import NumberInput from '@src/components/forms/NumberInput.vue';
 import SelectInput from '@src/components/forms/SelectInput.vue';
 import { withOptionalRareExchanges } from '@src/core/exchange-options';
-import { EXPERTISE_LABELS } from '@src/core/experts';
+import { EXPERT_BONUSES } from '@src/core/experts';
 import { useXitParameters } from '@src/hooks/use-xit-parameters';
-import { cxStore, type TickerPriceInfo } from '@src/infrastructure/fio/cx';
+import { cxStore } from '@src/infrastructure/fio/cx';
+import {
+  corporationHqPlanetId,
+  corporationHqPlanetName,
+  corporationProjectsStore,
+  corporationStore,
+  requestCorporationData,
+} from '@src/infrastructure/prun-api/data/corporation';
 import { exchangesStore } from '@src/infrastructure/prun-api/data/exchanges';
 import { materialCategoriesStore } from '@src/infrastructure/prun-api/data/material-categories';
 import { materialsStore } from '@src/infrastructure/prun-api/data/materials';
 import { showBuffer } from '@src/infrastructure/prun-ui/buffers';
 import { userData } from '@src/store/user-data';
-import { fixed0, fixed1, fixed2, percent0 } from '@src/utils/format';
-import { BUILDING_NAMES_ZH } from '@src/features/XIT/PLAN/building-names-zh';
+import { fixed0, fixed02, fixed1, fixed2, percent0, percent1, percent2 } from '@src/utils/format';
 import { fioBuildingsStore, loadFioBuildings } from '@src/features/XIT/PLAN/fio-buildings';
 import { openBasePlan } from '@src/features/XIT/PLAN/open-plan';
 import { loadPlanetEnvironment, type PlanetEnvironment } from '@src/features/XIT/PLAN/plan-planet';
@@ -37,1523 +44,2062 @@ import {
 import { CX_SYSTEMS, type ExchangeCode } from '@src/features/XIT/PSEARCH/psearch-jumps';
 import { RECIPE_QUOTE_PARAM, recipeQuoteRef } from '@src/features/XIT/RECIPE/recipe-quote';
 import {
-  buildBasePlanForExport,
-  evaluateBaseOnPlanet,
-  pickRecommendedAgriculturePlanet,
-  recommendChainPlanets,
-} from './chain-planets';
-import { planIndustrialChain } from './chain-planner';
-import { inferExtractableResources } from './chain-recipes';
+  applyManualBaseEdit,
+  createPackerContext,
+  hasManualBaseEdit,
+  isCorporateHqPlanet,
+} from './chain-packer';
 import {
-  DEFAULT_BASE_STORAGE,
-  DEFAULT_CHAIN_QUEUE_SLOTS,
-  DEFAULT_EXPERTS,
-  DEFAULT_EXTRACTION_FACTOR,
-  DEFAULT_MIN_AVG_BASE_PROFIT,
-  DEFAULT_MIN_STORAGE_DAYS,
-  type ChainBaseRealEvaluation,
-  type ChainConfig,
-  type ChainEconomics,
-  type ChainNodeOverride,
-  type ChainNodeStatus,
-  type ChainOptimizeMode,
-  type ChainPlannedBase,
-  type ChainPriceMode,
-} from './chain-types';
-import $style from './CHAIN.module.css';
+  buildBasePlanForExport,
+  buildIndexedPlanetPool,
+  createPlanetConstraints,
+  evaluateBaseOnPlanet,
+  planChainWithPlanets,
+} from './chain-planets';
+import { inferExtractableResourceTypes } from './chain-recipes';
+import * as T from './chain-types';
+import * as H from './chain-ui-helpers';
+import s from './CHAIN.module.css';
 
-// ── 启动时异步加载所需外部与缓存数据 ──
-void loadFioBuildings();
-void loadWorkforceNeeds();
+const listId = `rp-chain-tickers-${useId()}`;
+let dead = false;
+const hydrated = ref(false);
+const planets = shallowRef<SearchPlanet[]>([]);
+const details = shallowRef<Record<string, PlanetDetail>>({});
+const planDetails = shallowRef<Record<string, PlanetDetail>>({});
+const popr = shallowRef<Record<string, Workforce>>({});
+const envs = shallowRef<Record<string, PlanetEnvironment>>({});
+const planEnvs = shallowRef<Record<string, PlanetEnvironment>>({});
+const ver = reactive({ idx: 0, det: 0, popr: 0, env: 0 });
+const busy = reactive({ idx: false, detCnt: 0, popr: false, exp: false });
+const idxErr = ref<string | undefined>();
+const reqDet = new Set<string>();
+const reqEnv = new Set<string>();
 
-const planetIndex = shallowRef<SearchPlanet[]>(readCache()?.planets ?? []);
-const planetIndexLoading = ref(false);
-const planetIndexError = ref<string | undefined>();
-const planetDetails = shallowRef<Record<string, PlanetDetail>>(readDetails()?.byPlanet ?? {});
-const planetDetailsLoading = ref(false);
-const planetPopr = shallowRef<Record<string, Workforce>>(readPopr()?.byPlanet ?? {});
-const planetPoprLoading = ref(false);
-
-async function ensurePlanetIndex(force = false) {
-  const cached = readCache();
-  if (!force && cached !== undefined && isFresh(cached)) {
-    planetIndex.value = cached.planets;
+async function ensureIdx(force = false) {
+  const c = readCache();
+  if (!force && c && isFresh(c)) {
+    planets.value = c.planets;
+    ver.idx++;
     return;
   }
-  if (planetIndexLoading.value) {
+  if (busy.idx) {
     return;
   }
-  planetIndexLoading.value = true;
-  planetIndexError.value = undefined;
+  busy.idx = true;
+  idxErr.value = undefined;
   try {
     const fresh = await refreshIndex();
-    planetIndex.value = fresh.planets;
+    if (!dead) {
+      planets.value = fresh.planets;
+      ver.idx++;
+      if (force) {
+        reqDet.clear();
+        reqEnv.clear();
+      }
+    }
   } catch (err) {
-    planetIndexError.value = err instanceof Error ? err.message : '星球索引加载失败';
+    if (!dead) {
+      idxErr.value = err instanceof Error ? err.message : '星球索引加载失败';
+    }
   } finally {
-    planetIndexLoading.value = false;
+    if (!dead) {
+      busy.idx = false;
+    }
   }
 }
 
-void ensurePlanetIndex(false);
+let hydrateT: ReturnType<typeof setTimeout> | undefined;
+onMounted(() => {
+  hydrateT = setTimeout(() => {
+    hydrateT = undefined;
+    if (dead) {
+      return;
+    }
+    void loadFioBuildings();
+    void loadWorkforceNeeds();
+    requestCorporationData();
+    const ci = readCache();
+    if (ci) {
+      planets.value = ci.planets;
+      ver.idx++;
+    }
+    const cd = readDetails();
+    if (cd) {
+      details.value = planDetails.value = cd.byPlanet;
+      ver.det++;
+    }
+    const cp = readPopr();
+    if (cp) {
+      popr.value = cp.byPlanet;
+      ver.popr++;
+    }
+    hydrated.value = true;
+    void ensureIdx(false);
+  }, 0);
+});
 
-// ── 输入参数状态（输入防抖 + 回车/按钮立即提交，避免逐字触发重算） ──
-const initialParam = (useXitParameters()[0] ?? '').trim().toUpperCase();
-const tickerInput = ref(initialParam);
-const targetTicker = ref(initialParam);
-let tickerDebounceTimer: ReturnType<typeof setTimeout> | undefined;
-
-function commitTickerInput() {
-  if (tickerDebounceTimer !== undefined) {
-    clearTimeout(tickerDebounceTimer);
-    tickerDebounceTimer = undefined;
-  }
-  targetTicker.value = tickerInput.value.trim().toUpperCase();
+interface TermRow {
+  uid: number;
+  draft: string;
+  ticker: string;
+  mode: 'bases' | 'output';
+  baseCount: number;
+  dailyOutput: number | undefined;
 }
-
-watch(tickerInput, val => {
-  if (tickerDebounceTimer !== undefined) {
-    clearTimeout(tickerDebounceTimer);
+let uidSeq = 1;
+const mkRow = (t = '', baseCount = 1): TermRow => {
+  const n = t.trim().toUpperCase();
+  return { uid: uidSeq++, draft: n, ticker: n, mode: 'bases', baseCount, dailyOutput: undefined };
+};
+const initCnt = new Map<string, number>();
+for (const p of useXitParameters()) {
+  const n = p.trim().toUpperCase();
+  if (n) {
+    initCnt.set(n, (initCnt.get(n) ?? 0) + 1);
   }
-  const normalized = val.trim().toUpperCase();
-  if (normalized === '') {
-    targetTicker.value = '';
+}
+const termRows = ref<TermRow[]>(
+  initCnt.size > 0 ? [...initCnt].map(([t, c]) => mkRow(t, H.clampInt(c, 1, 64, 1))) : [mkRow('')],
+);
+const quickAdd = ref('');
+const rowTimers = new Map<number, ReturnType<typeof setTimeout>>();
+const stopRowT = (id: number) => {
+  clearTimeout(rowTimers.get(id));
+  rowTimers.delete(id);
+};
+const commitRow = (r: TermRow) => {
+  stopRowT(r.uid);
+  r.ticker = r.draft = r.draft.trim().toUpperCase();
+};
+const onRowIn = (r: TermRow, e: Event) => {
+  r.draft = (e.target as HTMLInputElement).value;
+  stopRowT(r.uid);
+  const n = r.draft.trim().toUpperCase();
+  if (!n) {
+    r.ticker = '';
+  } else {
+    rowTimers.set(
+      r.uid,
+      setTimeout(() => {
+        rowTimers.delete(r.uid);
+        r.ticker = n;
+      }, 350),
+    );
+  }
+};
+const addRow = (raw = '', enter = false) => {
+  const n = raw.trim().toUpperCase();
+  if (enter && !n) {
+    quickAdd.value = '';
     return;
   }
-  tickerDebounceTimer = setTimeout(() => {
-    tickerDebounceTimer = undefined;
-    targetTicker.value = normalized;
-  }, 350);
-});
-
-onBeforeUnmount(() => {
-  if (tickerDebounceTimer !== undefined) {
-    clearTimeout(tickerDebounceTimer);
+  const dup = n ? termRows.value.find(r => r.ticker === n && r.mode === 'bases') : undefined;
+  const only =
+    n && termRows.value.length === 1 && !termRows.value[0].ticker && !termRows.value[0].draft.trim()
+      ? termRows.value[0]
+      : undefined;
+  if (dup) {
+    dup.baseCount = H.clampInt(dup.baseCount + 1, 1, 64, dup.baseCount);
+  } else if (only) {
+    stopRowT(only.uid);
+    only.draft = only.ticker = n;
+  } else {
+    termRows.value.push(mkRow(n, 1));
   }
-});
+  if (n) {
+    quickAdd.value = '';
+  }
+};
+const delRow = (id: number) => {
+  stopRowT(id);
+  const i = termRows.value.findIndex(r => r.uid === id);
+  if (i >= 0) {
+    termRows.value.splice(i, 1);
+  }
+};
 
-const targetDailyOutput = ref<number | undefined>();
-const optimizeMode = ref<ChainOptimizeMode>('profit');
-const exchange = ref<string>(userData.settings.pricing.exchange || 'IC1');
-const priceMode = ref<ChainPriceMode>(
-  (userData.settings.pricing.method as ChainPriceMode | undefined) ?? 'DEFAULT',
+const targets = computed<T.ChainTerminalTarget[]>(() =>
+  termRows.value.flatMap<T.ChainTerminalTarget>(r => {
+    const t = r.ticker.trim().toUpperCase();
+    if (!t) {
+      return [];
+    }
+    return r.mode === 'output'
+      ? r.dailyOutput !== undefined && Number.isFinite(r.dailyOutput) && r.dailyOutput > 0
+        ? [{ ticker: t, dailyOutput: r.dailyOutput }]
+        : []
+      : [{ ticker: t, baseCount: H.clampInt(r.baseCount, 1, 64, 1) }];
+  }),
 );
-const showAdvanced = ref(false);
-
-// 高级设定（全部带确认后的默认值）
-const minAvgBaseProfit = ref<number>(DEFAULT_MIN_AVG_BASE_PROFIT);
-const baseStorageCapacity = ref<number>(DEFAULT_BASE_STORAGE.weight);
-const minStorageDays = ref<number>(DEFAULT_MIN_STORAGE_DAYS);
-const fillLeftoverWithSto = ref<boolean>(true);
-const extractionFactorPercent = ref<number>(Math.round(DEFAULT_EXTRACTION_FACTOR * 100));
-const defaultExperts = ref<number>(DEFAULT_EXPERTS);
-const allowMiningMerge = ref<boolean>(true);
-const includeCompanyHq = ref<boolean>(true);
-const corporateHq = ref<boolean>(false);
-const companyHq = usePlanCompanyHq();
-
-// 自动推荐星球参数
-const autoRecommendPlanets = ref<boolean>(true);
-const maxCxJumps = ref<number | undefined>();
-const normalEnvOnly = ref<boolean>(false);
-const allowGasPlanets = ref<boolean>(false);
-const requireUnemployedWorkforce = ref<boolean>(false);
-const includeRealFertility = ref<boolean>(true);
-
-// 用户手动覆盖状态
-const selectedRouteId = ref<string | undefined>();
-const nodeOverrides = reactive<Record<string, ChainNodeOverride>>({});
-const stoOverrides = reactive<Record<string, number>>({});
-const manualPlanets = reactive<Record<string, string>>({});
-const activeTab = ref<'bases' | 'tree' | 'flows'>('bases');
-const saveNotice = ref<string | undefined>();
-
-// 目标物料切换时清理与旧产物绑定的路线/手动覆盖
-watch(targetTicker, () => {
-  selectedRouteId.value = undefined;
-  for (const key of Object.keys(nodeOverrides)) {
-    delete nodeOverrides[key];
-  }
-  for (const key of Object.keys(stoOverrides)) {
-    delete stoOverrides[key];
-  }
-  for (const key of Object.keys(manualPlanets)) {
-    delete manualPlanets[key];
-  }
-  saveNotice.value = undefined;
+const exportTag = computed(() => {
+  const u = [...new Set(targets.value.map(t => t.ticker))];
+  return u.length === 0
+    ? '链'
+    : u.length <= 3
+      ? u.join('+')
+      : `${u.slice(0, 2).join('+')}等${u.length}产`;
 });
 
-const exchangeOptions = computed(() =>
+const exOpts = computed(() =>
   withOptionalRareExchanges(['UNIVERSE', 'IC1', 'AI1', 'NC1', 'CI1', 'NC2', 'CI2']),
 );
-
-const modeOptions = [
-  { value: 'profit', label: '利润最大（默认）' },
-  { value: 'output', label: '产量最大' },
-];
-
-const priceModeOptions = [
-  { value: 'DEFAULT', label: '跟随默认（7日优先）' },
-  { value: 'VWAP7D', label: '7 日均价' },
-  { value: 'VWAP30D', label: '30 日均价' },
-  { value: 'AVG', label: '日均价' },
-  { value: 'ASK', label: '实时卖一 (ASK)' },
-  { value: 'BID', label: '实时买一 (BID)' },
-  { value: 'ASK_BID', label: '买一/卖一（保守）' },
-];
-
-const knownTickers = computed(() => {
-  const list = (materialsStore.all.value ?? []).map(m => m.ticker);
-  return list.sort((a, b) => a.localeCompare(b));
+const ui = reactive({
+  mode: 'profit' as T.ChainOptimizeMode,
+  exchange: userData.settings.pricing.exchange || 'IC1',
+  priceMode: ((userData.settings.pricing.method as T.ChainPriceMode | undefined) ??
+    'DEFAULT') as T.ChainPriceMode,
+  showAdv: false,
+  minAvg: T.DEFAULT_MIN_AVG_BASE_PROFIT,
+  minSingle: T.DEFAULT_MIN_SINGLE_BASE_PROFIT,
+  mktShare: String(T.DEFAULT_MAX_SURPLUS_MARKET_SHARE),
+  minDays: T.DEFAULT_MIN_STORAGE_DAYS,
+  fillSto: true,
+  mergeMine: true,
+  useHq: true,
+  useCorpHq: true,
+  corpHqPlanet: '',
+  maxJumps: undefined as number | undefined,
+  normalOnly: false,
+  allowGas: true,
+  reqUnemp: false,
+});
+watch(
+  exOpts,
+  o => {
+    if (o.length > 0 && !o.includes(ui.exchange)) {
+      ui.exchange = o[0];
+    }
+  },
+  { immediate: true },
+);
+const advChecks = [
+  ['mergeMine', '开采与原矿处理可合并基地'],
+  ['fillSto', '边角空地零成本补 STO'],
+  ['normalOnly', '仅三正常星'],
+  ['allowGas', '允许气态星'],
+  ['reqUnemp', '要求失业人口充足'],
+] as const;
+const companyHq = usePlanCompanyHq();
+const deb = reactive({
+  minAvg: ui.minAvg,
+  minSingle: ui.minSingle,
+  minDays: ui.minDays,
+  maxJumps: ui.maxJumps,
+  corpHqPlanet: '',
+});
+let numT: ReturnType<typeof setTimeout> | undefined;
+let bgT: ReturnType<typeof setTimeout> | undefined;
+const flushDeb = () => {
+  clearTimeout(numT);
+  numT = undefined;
+  deb.minAvg = H.nonNeg(ui.minAvg);
+  deb.minSingle = H.nonNeg(ui.minSingle);
+  deb.minDays = H.nonNeg(ui.minDays);
+  deb.maxJumps = ui.maxJumps !== undefined && ui.maxJumps >= 0 ? ui.maxJumps : undefined;
+  deb.corpHqPlanet = ui.corpHqPlanet.trim().toUpperCase();
+};
+watch(
+  () => [ui.minAvg, ui.minSingle, ui.minDays, ui.maxJumps, ui.corpHqPlanet],
+  () => {
+    clearTimeout(numT);
+    numT = setTimeout(flushDeb, 150);
+  },
+);
+const commitAll = () => {
+  flushDeb();
+  for (const r of termRows.value) {
+    commitRow(r);
+  }
+  if (quickAdd.value.trim()) {
+    addRow(quickAdd.value);
+  }
+};
+onBeforeUnmount(() => {
+  dead = true;
+  for (const t of [hydrateT, numT, bgT, ...rowTimers.values()]) {
+    clearTimeout(t);
+  }
+  rowTimers.clear();
 });
 
-const isDataReady = computed(
+const selRoute = ref<string | undefined>();
+const nodeOv = reactive<Record<string, T.ChainNodeOverride>>({});
+const stoOv = reactive<Record<string, number>>({});
+const manPlanets = reactive<Record<string, string>>({});
+const baseEdits = reactive<Record<string, T.ChainBaseManualEdit>>({});
+const draftEdits = reactive<Record<string, T.ChainBaseManualEdit>>({});
+const editing = reactive<Record<string, boolean>>({});
+const addPick = reactive<Record<string, string>>({});
+const tab = ref<'bases' | 'tree' | 'flows'>('bases');
+const notice = reactive({
+  ok: undefined as string | undefined,
+  err: undefined as string | undefined,
+});
+
+const hasActiveEdits = () =>
+  plan.value
+    ? plan.value.bases.some(b => baseEdits[b.key] !== undefined)
+    : Object.keys(baseEdits).length > 0;
+watch(
+  () => targets.value.map(t => t.ticker).join(','),
+  key => {
+    notice.ok = notice.err = undefined;
+    if (!key) {
+      resetAll();
+    } else if (!hasActiveEdits()) {
+      selRoute.value = undefined;
+    }
+  },
+);
+watch(
+  () => [
+    ui.mode,
+    ui.exchange,
+    ui.priceMode,
+    deb.minAvg,
+    deb.minSingle,
+    ui.mktShare,
+    deb.minDays,
+    ui.mergeMine,
+    ui.useHq,
+    ui.useCorpHq,
+    deb.corpHqPlanet,
+    corporationHqPlanetId.value,
+    deb.maxJumps,
+    ui.normalOnly,
+    ui.allowGas,
+    ui.reqUnemp,
+  ],
+  () => {
+    if (!hasActiveEdits()) {
+      selRoute.value = undefined;
+    }
+  },
+);
+
+const knownTickers = computed(() =>
+  (materialsStore.all.value ?? []).map(m => m.ticker).sort((a, b) => a.localeCompare(b)),
+);
+const ready = computed(
   () =>
     fioBuildingsStore.buildings !== undefined &&
     workforceNeedsStore.needs !== undefined &&
-    cxStore.fetched,
+    materialsStore.fetched.value &&
+    cxStore.fetched &&
+    planets.value.length > 0,
 );
-
-const buildingByTicker = computed(() => {
-  const map = new Map<string, NonNullable<typeof fioBuildingsStore.buildings>[number]>();
-  for (const b of fioBuildingsStore.buildings ?? []) {
-    map.set(b.Ticker, b);
-  }
-  return map;
-});
-
-const extractableResources = computed(() =>
-  inferExtractableResources(planetIndex.value, materialCategoriesStore.all.value),
+const bldMap = computed(() => new Map((fioBuildingsStore.buildings ?? []).map(b => [b.Ticker, b])));
+const extractable = computed(() =>
+  inferExtractableResourceTypes(planets.value, materialCategoriesStore.all.value),
 );
-
-function readPositive(value: number | null | undefined): number | undefined {
-  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : undefined;
-}
-
-const ignoredMaterials = computed(
+const csvSet = (v: string) =>
+  new Set(
+    v
+      .split(',')
+      .map(x => x.trim().toUpperCase())
+      .filter(Boolean),
+  );
+const ignoredMats = computed(() => csvSet(userData.settings.financial.ignoredMaterials));
+const mmMats = computed(() => csvSet(userData.settings.financial.mmMaterials));
+const massMap = computed(
   () =>
-    new Set(
-      userData.settings.financial.ignoredMaterials
-        .split(',')
-        .map(x => x.trim().toUpperCase())
-        .filter(x => x !== ''),
+    new Map(
+      toRaw(materialsStore.all.value ?? []).map(m => [
+        m.ticker,
+        { weight: m.weight, volume: m.volume },
+      ]),
     ),
 );
-const mmMaterials = computed(
-  () =>
-    new Set(
-      userData.settings.financial.mmMaterials
-        .split(',')
-        .map(x => x.trim().toUpperCase())
-        .filter(x => x !== ''),
-    ),
+const economics = computed(() =>
+  H.createChainEconomics(
+    toRaw(cxStore.prices),
+    ui.exchange,
+    ui.priceMode,
+    ignoredMats.value,
+    mmMats.value,
+    massMap.value,
+  ),
 );
-
-function pickFromTickerInfo(
-  info: TickerPriceInfo | undefined,
-  mode: ChainPriceMode,
-  side: 'buy' | 'sell',
-): number | undefined {
-  if (info === undefined) {
-    return undefined;
-  }
-  switch (mode) {
-    case 'ASK_BID': {
-      const primary = side === 'buy' ? readPositive(info.Ask) : readPositive(info.Bid);
-      return (
-        primary ??
-        readPositive(info.VWAP7D) ??
-        readPositive(info.VWAP30D) ??
-        readPositive(info.PriceAverage)
-      );
-    }
-    case 'ASK':
-      return readPositive(info.Ask);
-    case 'BID':
-      return readPositive(info.Bid);
-    case 'AVG':
-      return readPositive(info.PriceAverage);
-    case 'VWAP7D':
-      return readPositive(info.VWAP7D);
-    case 'VWAP30D':
-      return readPositive(info.VWAP30D);
-    case 'DEFAULT':
-      return (
-        readPositive(info.VWAP7D) ??
-        readPositive(info.VWAP30D) ??
-        readPositive(info.PriceAverage) ??
-        readPositive(info.Ask) ??
-        readPositive(info.Bid)
-      );
-  }
-}
-
-const economics = computed<ChainEconomics>(() => {
-  const cxMap = cxStore.prices?.get(exchange.value);
-  const universeMap = cxStore.prices?.get('UNIVERSE');
-  const mode = priceMode.value;
-  const ignored = ignoredMaterials.value;
-  const mm = mmMaterials.value;
-
-  const lookupPrice = (ticker: string, side: 'buy' | 'sell'): number | undefined => {
-    const upper = ticker.toUpperCase();
-    if (ignored.has(upper)) {
-      return 0;
-    }
-    const localInfo = cxMap?.get(ticker);
-    if (mm.has(upper)) {
-      return (
-        readPositive(localInfo?.MMBuy) ??
-        readPositive(universeMap?.get(ticker)?.MMBuy) ??
-        pickFromTickerInfo(localInfo, 'DEFAULT', side)
-      );
-    }
-    // 优先取所选交易所按当前口径的价格，缺价时回退同所 DEFAULT，再回退 UNIVERSE（防止原料缺价被当 0 元白嫖）
-    return (
-      pickFromTickerInfo(localInfo, mode, side) ??
-      pickFromTickerInfo(localInfo, 'DEFAULT', side) ??
-      pickFromTickerInfo(universeMap?.get(ticker), mode, side) ??
-      pickFromTickerInfo(universeMap?.get(ticker), 'DEFAULT', side)
-    );
-  };
-
+const planetOpts = computed(() => {
+  const code = ui.exchange.toUpperCase();
   return {
-    getBuyPrice: ticker => lookupPrice(ticker, 'buy'),
-    getSellPrice: ticker => lookupPrice(ticker, 'sell'),
-    getMaterialMass: ticker => {
-      const mat = materialsStore.getByTicker(ticker);
-      if (mat === undefined) {
-        return undefined;
-      }
-      return { weight: mat.weight, volume: mat.volume };
-    },
+    anchorExchange: (code in CX_SYSTEMS ? code : 'UNIVERSE') as ExchangeCode | 'UNIVERSE',
+    maxCxJumps: deb.maxJumps,
+    normalEnvOnly: ui.normalOnly,
+    allowGasPlanets: ui.allowGas,
+    requireUnemployedWorkforce: ui.reqUnemp,
+    includeRealFertility: true,
   };
 });
-
-// ── 自动推荐星球参数（先算出农业推荐星肥力，直接反哺主规划引擎） ──
-const anchorExchange = computed<ExchangeCode | 'UNIVERSE'>(() => {
-  const code = exchange.value.toUpperCase();
-  if (code in CX_SYSTEMS) {
-    return code as ExchangeCode;
-  }
-  return 'UNIVERSE';
+const mktShareNum = computed(() => H.nonNeg(Number(ui.mktShare)));
+const autoCorpHqId = computed(() => {
+  const id = corporationHqPlanetId.value?.trim().toUpperCase();
+  return id !== undefined && id.length > 0 ? id : undefined;
 });
-
-const planetRecOptions = computed(() => ({
-  anchorExchange: anchorExchange.value,
-  maxCxJumps:
-    maxCxJumps.value !== undefined && maxCxJumps.value >= 0 ? maxCxJumps.value : undefined,
-  normalEnvOnly: normalEnvOnly.value,
-  allowGasPlanets: allowGasPlanets.value,
-  requireUnemployedWorkforce: requireUnemployedWorkforce.value,
-  includeRealFertility: includeRealFertility.value,
+const corpHqPlanetId = computed(() =>
+  ui.useCorpHq ? (deb.corpHqPlanet.length > 0 ? deb.corpHqPlanet : autoCorpHqId.value) : undefined,
+);
+const corpHqPlanetMatch = computed(() =>
+  corpHqPlanetId.value !== undefined
+    ? planets.value.find(p => p.id.toUpperCase() === corpHqPlanetId.value)
+    : undefined,
+);
+const corpHqSummary = computed(() => {
+  if (!ui.useCorpHq) {
+    return '';
+  }
+  if (deb.corpHqPlanet.length > 0) {
+    return corpHqPlanetMatch.value !== undefined
+      ? `手动 · 仅 ${corpHqPlanetMatch.value.id} +10%`
+      : '未在星图中找到该星球';
+  }
+  if (corporationProjectsStore.loading.value && autoCorpHqId.value === undefined) {
+    return '读取集团总部中…';
+  }
+  if (autoCorpHqId.value !== undefined) {
+    const corpCode = corporationStore.value?.code;
+    const corpTag = corpCode !== undefined && corpCode.length > 0 ? `${corpCode} · ` : '';
+    const rawName = corporationHqPlanetName.value;
+    const pName =
+      rawName !== undefined && rawName.toUpperCase() !== autoCorpHqId.value ? ` ${rawName}` : '';
+    return `${corpTag}仅 ${autoCorpHqId.value}${pName} +10%`;
+  }
+  return corporationProjectsStore.fetched.value ? '未检测到集团总部' : '未读取到集团总部';
+});
+const cfg = computed<T.ChainConfig>(() => ({
+  targetTicker: targets.value[0]?.ticker ?? '',
+  targets: targets.value,
+  mode: ui.mode,
+  minAvgBaseProfit: deb.minAvg,
+  minSingleBaseProfit: deb.minSingle,
+  maxSurplusMarketShare: mktShareNum.value > 0 ? mktShareNum.value : undefined,
+  baseStorageWeight: T.DEFAULT_BASE_STORAGE.weight,
+  baseStorageVolume: T.DEFAULT_BASE_STORAGE.volume,
+  minStorageDays: deb.minDays,
+  fillLeftoverWithSto: ui.fillSto,
+  extractionFactor: T.DEFAULT_EXTRACTION_FACTOR,
+  companyHq: ui.useHq ? companyHq.value : undefined,
+  corporateHqPlanetId: corpHqPlanetId.value,
+  defaultExperts: T.DEFAULT_EXPERTS,
+  allowMiningMerge: ui.mergeMine,
+  queueSlots: T.DEFAULT_CHAIN_QUEUE_SLOTS,
+  overrides: { ...nodeOv },
+  stoOverrides: { ...stoOv },
+  baseEdits: Object.keys(baseEdits).length > 0 ? { ...baseEdits } : undefined,
 }));
+const pool = computed(() =>
+  planets.value.length > 0 ? buildIndexedPlanetPool(planets.value, planetOpts.value) : undefined,
+);
 
-const manualAgriPlanetId = computed(() => {
-  for (const [key, pid] of Object.entries(manualPlanets)) {
-    if (key.includes('AGRICULTURE') && pid !== '') {
-      return pid;
-    }
-  }
-  return undefined;
+let cSig = '';
+let cAlts: T.ChainRouteSummary[] = [];
+let cRoute: string | undefined;
+
+const structSig = computed(() => {
+  const c = cfg.value;
+  return JSON.stringify([
+    c.targets,
+    c.mode,
+    ui.exchange,
+    ui.priceMode,
+    c.minAvgBaseProfit,
+    c.minSingleBaseProfit,
+    c.maxSurplusMarketShare,
+    c.minStorageDays,
+    c.fillLeftoverWithSto,
+    c.allowMiningMerge,
+    c.companyHq,
+    c.corporateHqPlanetId,
+    planetOpts.value,
+    Object.entries(c.overrides).sort(([a], [b]) => a.localeCompare(b)),
+    planets.value.length,
+    ver.idx,
+    ver.popr,
+    ver.det,
+    ver.env,
+    massMap.value.size,
+    ignoredMats.value.size,
+    mmMats.value.size,
+    cxStore.age,
+  ]);
 });
 
-const recommendedAgriPlanet = computed(() => {
-  if (
-    !autoRecommendPlanets.value ||
-    !includeRealFertility.value ||
-    planetIndex.value.length === 0
-  ) {
+const bundle = computed(() => {
+  if (!ready.value || targets.value.length === 0) {
     return undefined;
   }
-  return pickRecommendedAgriculturePlanet({
-    planets: planetIndex.value,
-    details: {},
-    popr: planetPopr.value,
-    options: planetRecOptions.value,
-    manualPlanetId: manualAgriPlanetId.value,
-  });
-});
-
-const chainConfig = computed<ChainConfig>(() => ({
-  targetTicker: targetTicker.value,
-  targetDailyOutput:
-    targetDailyOutput.value !== undefined && targetDailyOutput.value > 0
-      ? targetDailyOutput.value
-      : undefined,
-  mode: optimizeMode.value,
-  minAvgBaseProfit: Math.max(0, minAvgBaseProfit.value ?? DEFAULT_MIN_AVG_BASE_PROFIT),
-  baseStorageWeight: Math.max(0, baseStorageCapacity.value ?? DEFAULT_BASE_STORAGE.weight),
-  baseStorageVolume: Math.max(0, baseStorageCapacity.value ?? DEFAULT_BASE_STORAGE.volume),
-  minStorageDays: Math.max(0, minStorageDays.value ?? DEFAULT_MIN_STORAGE_DAYS),
-  fillLeftoverWithSto: fillLeftoverWithSto.value,
-  extractionFactor: Math.max(0.05, Math.min(2, (extractionFactorPercent.value ?? 50) / 100)),
-  agricultureFertility: recommendedAgriPlanet.value?.planet.fertility,
-  companyHq: includeCompanyHq.value ? companyHq.value : undefined,
-  corporateHq: corporateHq.value,
-  defaultExperts: Math.max(0, Math.min(5, Math.floor(defaultExperts.value ?? DEFAULT_EXPERTS))),
-  allowMiningMerge: allowMiningMerge.value,
-  queueSlots: DEFAULT_CHAIN_QUEUE_SLOTS,
-  overrides: { ...nodeOverrides },
-  stoOverrides: { ...stoOverrides },
-}));
-
-const chainPlan = computed(() => {
-  if (!isDataReady.value || targetTicker.value === '') {
-    return undefined;
-  }
-  return planIndustrialChain({
-    catalog: fioBuildingsStore.buildings!,
-    workforceNeeds: workforceNeedsStore.needs!,
-    extractableResources: extractableResources.value,
+  const sig = structSig.value;
+  const same = sig === cSig && Boolean(cRoute);
+  const res = planChainWithPlanets({
+    catalog: toRaw(fioBuildingsStore.buildings!),
+    workforceNeeds: toRaw(workforceNeedsStore.needs!),
+    extractableResources: extractable.value,
     economics: economics.value,
-    config: chainConfig.value,
-    selectedRouteId: selectedRouteId.value,
-  });
-});
-
-const planetRecommendation = computed(() => {
-  if (!autoRecommendPlanets.value || !chainPlan.value || planetIndex.value.length === 0) {
-    return undefined;
-  }
-  return recommendChainPlanets({
-    bases: chainPlan.value.bases,
-    planets: planetIndex.value,
-    details: planetDetails.value,
-    popr: planetPopr.value,
-    options: planetRecOptions.value,
-    manualSelections: { ...manualPlanets },
+    config: cfg.value,
+    planets: planets.value,
+    pool: pool.value,
+    details: planDetails.value,
+    planetEnvs: planEnvs.value,
+    popr: popr.value,
+    planetOptions: planetOpts.value,
+    manualSelections: { ...manPlanets },
+    selectedRouteId: selRoute.value,
+    onlyRouteId: same ? (selRoute.value ?? cRoute) : undefined,
     topN: 5,
   });
+  if (!same) {
+    cSig = sig;
+    cAlts = res.plan.alternatives;
+    cRoute = res.plan.selectedRouteId;
+    return res;
+  }
+  if (cAlts.length > 0 && res.plan.alternatives.length <= 1) {
+    if (res.plan.alternatives.length > 0) {
+      const f = res.plan.alternatives[0];
+      cAlts = cAlts.map(a => (a.id === res.plan.selectedRouteId ? f : a));
+    }
+    return { plan: { ...res.plan, alternatives: cAlts }, recommendation: res.recommendation };
+  }
+  return res;
 });
+const plan = computed(() => bundle.value?.plan);
+const rec = computed(() => bundle.value?.recommendation);
 
-// 懒拉推荐候选星球的精确矿藏丰度（只拉 Top5 中缺缓存的星球，单次极轻量）
-const requestedDetailIds = new Set<string>();
-watch(
-  planetRecommendation,
-  rec => {
-    if (rec === undefined) {
-      return;
-    }
-    const missing: string[] = [];
-    for (const list of rec.candidatesByBase.values()) {
-      for (const cand of list) {
-        if (
-          planetDetails.value[cand.planet.id] === undefined &&
-          !requestedDetailIds.has(cand.planet.id)
-        ) {
-          requestedDetailIds.add(cand.planet.id);
-          missing.push(cand.planet.id);
-        }
-      }
-    }
-    if (missing.length === 0) {
-      return;
-    }
-    planetDetailsLoading.value = true;
-    void refreshDetails(missing)
-      .then(cache => {
-        planetDetails.value = { ...planetDetails.value, ...cache.byPlanet };
-      })
-      .catch(() => {
-        for (const id of missing) {
-          requestedDetailIds.delete(id);
-        }
-      })
-      .finally(() => {
-        planetDetailsLoading.value = false;
-      });
-  },
-  { immediate: true },
-);
-
-async function loadRecommendedPopr() {
-  const rec = planetRecommendation.value;
-  if (rec === undefined || planetPoprLoading.value) {
+function scheduleSync(ids: readonly string[]) {
+  if (dead || !plan.value || !rec.value || ids.length === 0) {
     return;
   }
-  const ids = new Set<string>();
-  for (const list of rec.candidatesByBase.values()) {
-    for (const cand of list) {
-      ids.add(cand.planet.id);
-    }
-  }
-  if (ids.size === 0) {
+  const set = new Set(ids);
+  if (
+    !plan.value.bases.some(b => {
+      const p = rec.value?.selectedByBase.get(b.key);
+      return (
+        (b.extractsResources.length > 0 ||
+          b.hasFarming ||
+          b.isHybridMining ||
+          b.industries.length > 1) &&
+        p !== undefined &&
+        set.has(p.planet.id)
+      );
+    })
+  ) {
     return;
   }
-  planetPoprLoading.value = true;
-  try {
-    const cache = await refreshPopr([...ids]);
-    planetPopr.value = { ...planetPopr.value, ...cache.byPlanet };
-  } catch {
-    // 静默回退，不影响主规划
-  } finally {
-    planetPoprLoading.value = false;
-  }
+  clearTimeout(bgT);
+  bgT = setTimeout(() => {
+    bgT = undefined;
+    if (!dead) {
+      planDetails.value = details.value;
+      planEnvs.value = envs.value;
+      ver.det++;
+      ver.env++;
+    }
+  }, 120);
 }
 
-// 懒拉当前选中推荐星球的完整环境数据（获取真实行星生产税与精确丰度，使落地日净利与 BPLAN 逐项对齐）
-const planetEnvs = shallowRef<Record<string, PlanetEnvironment>>({});
-const requestedEnvIds = new Set<string>();
 watch(
-  planetRecommendation,
-  rec => {
-    if (rec === undefined) {
+  rec,
+  r => {
+    if (!r) {
       return;
     }
-    for (const cand of rec.selectedByBase.values()) {
-      if (cand === undefined) {
-        continue;
+    const uDet = [
+      ...new Set(
+        [...r.candidatesByBase.values()]
+          .flatMap(l => l.map(c => c.planet.id))
+          .filter(id => details.value[id] === undefined && !reqDet.has(id)),
+      ),
+    ];
+    if (uDet.length > 0) {
+      for (const id of uDet) {
+        reqDet.add(id);
       }
-      const pid = cand.planet.id;
-      if (planetEnvs.value[pid] !== undefined || requestedEnvIds.has(pid)) {
-        continue;
-      }
-      requestedEnvIds.add(pid);
-      void loadPlanetEnvironment(pid)
-        .then(env => {
-          if (env !== undefined) {
-            planetEnvs.value = { ...planetEnvs.value, [pid]: env };
-          } else {
-            requestedEnvIds.delete(pid);
+      busy.detCnt++;
+      void refreshDetails(uDet)
+        .then(cache => {
+          if (!dead) {
+            details.value = { ...details.value, ...cache.byPlanet };
+            for (const id of uDet) {
+              if (cache.byPlanet[id] === undefined) {
+                reqDet.delete(id);
+              }
+            }
+            scheduleSync(uDet);
           }
         })
         .catch(() => {
-          requestedEnvIds.delete(pid);
+          for (const id of uDet) {
+            reqDet.delete(id);
+          }
+        })
+        .finally(() => {
+          if (!dead) {
+            busy.detCnt = Math.max(0, busy.detCnt - 1);
+          }
         });
+    }
+    const uEnv = [
+      ...new Set(
+        [...r.selectedByBase.values()]
+          .map(c => c?.planet.id)
+          .filter(
+            (id): id is string => Boolean(id) && envs.value[id!] === undefined && !reqEnv.has(id!),
+          ),
+      ),
+    ];
+    if (uEnv.length > 0) {
+      for (const id of uEnv) {
+        reqEnv.add(id);
+      }
+      void Promise.all(
+        uEnv.map(async id => [id, await loadPlanetEnvironment(id).catch(() => undefined)] as const),
+      ).then(rows => {
+        if (dead || !materialsStore.fetched.value) {
+          if (!dead) {
+            for (const id of uEnv) {
+              reqEnv.delete(id);
+            }
+          }
+          return;
+        }
+        const add: Record<string, PlanetEnvironment> = {};
+        for (const [id, env] of rows) {
+          if (env) {
+            add[id] = env;
+          } else {
+            reqEnv.delete(id);
+          }
+        }
+        if (Object.keys(add).length > 0) {
+          envs.value = { ...envs.value, ...add };
+          scheduleSync(Object.keys(add));
+        }
+      });
     }
   },
   { immediate: true },
 );
 
-const exchangeCurrency = computed(() => exchangesStore.getByCode(exchange.value)?.currency.code);
-const isUniverseExchange = computed(() => exchange.value === 'UNIVERSE');
-
-// 阶段 2：按当前选定推荐星球实时回算真实利润、真实建造成本（含环境建材）、生产税与仓储周期
-const realEvalByBase = computed(() => {
-  const result = new Map<string, ChainBaseRealEvaluation>();
-  if (!chainPlan.value || !planetRecommendation.value) {
-    return result;
+async function loadPopr() {
+  if (!rec.value || busy.popr) {
+    return;
   }
-  for (const base of chainPlan.value.bases) {
-    const picked = planetRecommendation.value.selectedByBase.get(base.key);
-    if (picked === undefined) {
-      continue;
+  const ids = [
+    ...new Set([...rec.value.candidatesByBase.values()].flatMap(l => l.map(c => c.planet.id))),
+  ];
+  if (ids.length === 0) {
+    return;
+  }
+  busy.popr = true;
+  try {
+    const cache = await refreshPopr(ids);
+    if (!dead) {
+      popr.value = { ...popr.value, ...cache.byPlanet };
+      ver.popr++;
     }
-    result.set(
-      base.key,
-      evaluateBaseOnPlanet({
-        base,
-        planet: picked.planet,
-        detail: planetDetails.value[picked.planet.id],
-        planetEnv: planetEnvs.value[picked.planet.id],
-        marketCurrency: exchangeCurrency.value,
-        allowAnyFeeCurrency: isUniverseExchange.value,
-        buildingByTicker: buildingByTicker.value,
-        economics: economics.value,
-        config: chainConfig.value,
-        includeRealFertility: includeRealFertility.value,
-      }),
-    );
+  } finally {
+    if (!dead) {
+      busy.popr = false;
+    }
   }
-  return result;
+}
+
+const exCur = computed(() => exchangesStore.getByCode(ui.exchange)?.currency.code);
+const evalOn = (base: T.ChainPlannedBase, planet: SearchPlanet) =>
+  evaluateBaseOnPlanet({
+    base,
+    planet,
+    detail: details.value[planet.id],
+    planetEnv: envs.value[planet.id],
+    marketCurrency: exCur.value,
+    allowAnyFeeCurrency: ui.exchange === 'UNIVERSE',
+    buildingByTicker: bldMap.value,
+    economics: economics.value,
+    config: cfg.value,
+    includeRealFertility: true,
+  });
+
+const realEvals = computed(() => {
+  const m = new Map<string, T.ChainBaseRealEvaluation>();
+  for (const b of plan.value?.bases ?? []) {
+    const p = rec.value?.selectedByBase.get(b.key);
+    if (p) {
+      m.set(b.key, evalOn(b, p.planet));
+    }
+  }
+  return m;
 });
 
-const landedTotals = computed(() => {
-  if (!chainPlan.value || realEvalByBase.value.size === 0) {
+const bldgOpts = computed(() =>
+  (fioBuildingsStore.buildings ?? [])
+    .filter(b => b.Recipes.length > 0 || b.Ticker in H.BUILDING_TO_EXT_TYPE)
+    .map(b => ({ ticker: b.Ticker, label: `${H.bldgLabel(b.Ticker)} (${b.AreaCost}m²)` }))
+    .sort((a, b) => a.ticker.localeCompare(b.ticker)),
+);
+const nonExtRec = computed(() =>
+  H.buildNonExtRecipes(fioBuildingsStore.buildings ?? [], economics.value),
+);
+const recFor = (ticker: string, planet?: SearchPlanet) =>
+  ticker in H.BUILDING_TO_EXT_TYPE
+    ? H.buildExtRecipes(
+        ticker,
+        extractable.value,
+        planet,
+        planet ? details.value[planet.id] : undefined,
+        planet ? envs.value[planet.id] : undefined,
+      )
+    : (nonExtRec.value.get(ticker) ?? []);
+
+const draftCtx = computed(() => {
+  if (!ready.value) {
     return undefined;
   }
-  let dailyProfit = 0;
-  let buildCost = 0;
-  for (const base of chainPlan.value.bases) {
-    const ev = realEvalByBase.value.get(base.key);
-    dailyProfit += ev?.dailyProfit ?? base.dailyProfit;
-    buildCost += ev?.buildCost ?? base.buildCost;
-  }
-  const count = chainPlan.value.bases.length;
-  return {
-    dailyProfit,
-    avgBaseProfit: count > 0 ? dailyProfit / count : 0,
-    buildCost,
-    paybackDays: dailyProfit > 0 && buildCost > 0 ? buildCost / dailyProfit : undefined,
-  };
+  const constraints = pool.value
+    ? createPlanetConstraints({
+        planets: planets.value,
+        pool: pool.value,
+        details: details.value,
+        planetEnvs: envs.value,
+        popr: popr.value,
+        options: planetOpts.value,
+        manualSelections: {
+          ...Object.fromEntries(
+            [...(rec.value?.selectedByBase ?? [])].flatMap(([k, c]) =>
+              c ? [[k, c.planet.id] as const] : [],
+            ),
+          ),
+          ...manPlanets,
+        },
+        corporateHqPlanetId: cfg.value.corporateHqPlanetId,
+      })
+    : undefined;
+  return createPackerContext(
+    toRaw(fioBuildingsStore.buildings!),
+    toRaw(workforceNeedsStore.needs!),
+    economics.value,
+    cfg.value,
+    constraints,
+  );
 });
 
-// ── 操作函数 ──
-function adjustSto(base: ChainPlannedBase, delta: number) {
-  const current = stoOverrides[base.key] ?? base.stoCount;
-  stoOverrides[base.key] = Math.max(0, Math.min(12, current + delta));
-}
-
-function resetSto(baseKey: string) {
-  delete stoOverrides[baseKey];
-}
-
-function setNodeOverride(ticker: string, value: string) {
-  selectedRouteId.value = undefined;
-  if (value === 'auto') {
-    delete nodeOverrides[ticker];
-  } else if (value === 'buy') {
-    nodeOverrides[ticker] = { mode: 'buy' };
-  } else {
-    nodeOverrides[ticker] = { mode: 'produce', recipeId: value };
-  }
-}
-
-function resetAllOverrides() {
-  selectedRouteId.value = undefined;
-  for (const key of Object.keys(nodeOverrides)) {
-    delete nodeOverrides[key];
-  }
-  for (const key of Object.keys(stoOverrides)) {
-    delete stoOverrides[key];
-  }
-  for (const key of Object.keys(manualPlanets)) {
-    delete manualPlanets[key];
-  }
-}
-
-const hasAnyOverride = computed(
-  () =>
-    Object.keys(nodeOverrides).length > 0 ||
-    Object.keys(stoOverrides).length > 0 ||
-    Object.keys(manualPlanets).length > 0,
+const cards = computed(() =>
+  (plan.value?.bases ?? []).map(orig => {
+    const manEdit = baseEdits[orig.key];
+    const picked = rec.value?.selectedByBase.get(orig.key);
+    const isEd = editing[orig.key] === true;
+    const draft = isEd ? draftEdits[orig.key] : undefined;
+    const hasMan =
+      hasManualBaseEdit(manEdit) ||
+      manEdit?.housingCounts !== undefined ||
+      stoOv[orig.key] !== undefined ||
+      manPlanets[orig.key] !== undefined;
+    let base = orig;
+    let realEval = realEvals.value.get(orig.key);
+    let planetShift = false;
+    if (
+      isEd &&
+      draftCtx.value &&
+      (hasManualBaseEdit(draft) || draft?.housingCounts !== undefined || manEdit !== undefined)
+    ) {
+      base = applyManualBaseEdit(draftCtx.value, orig, draft ?? {});
+      if (picked) {
+        if (
+          base.extractsResources.some(r => (picked.resourceFactors[r] ?? 0) <= 0) ||
+          (base.hasFarming && (picked.planet.fertility ?? -1) <= -1)
+        ) {
+          planetShift = true;
+          realEval = undefined;
+        } else {
+          realEval = evalOn(base, picked.planet);
+        }
+      }
+    }
+    const pv = H.buildProfitView(base, realEval);
+    const st = realEval?.storage ?? base.storage;
+    const stoCnt = isEd ? (draft?.stoCount ?? base.stoCount) : base.stoCount;
+    const capW =
+      isEd && draft?.stoCount !== undefined
+        ? T.DEFAULT_BASE_STORAGE.weight + draft.stoCount * T.STO_STORAGE_CAPACITY.weight
+        : base.storage.capacityWeight;
+    const capV =
+      isEd && draft?.stoCount !== undefined
+        ? T.DEFAULT_BASE_STORAGE.volume + draft.stoCount * T.STO_STORAGE_CAPACITY.volume
+        : base.storage.capacityVolume;
+    return {
+      base,
+      draft,
+      isEd,
+      planetShift,
+      hasMan,
+      stoCnt,
+      capW,
+      capV,
+      hasStoOv: isEd
+        ? draft?.stoCount !== undefined
+        : stoOv[base.key] !== undefined || manEdit?.stoCount !== undefined,
+      headPills: H.buildHeaderPills(base, hasMan, pv, st, cfg.value),
+      bonusPills: H.buildBonusPills(
+        base,
+        cfg.value,
+        ui.useHq,
+        companyHq.value,
+        planetShift ? undefined : picked,
+        realEval,
+      ),
+      planetPills: H.buildPlanetPills(picked),
+      pv,
+      finItems: [
+        `收入 ${fixed0(pv.revenue)}`,
+        `原料 ${fixed0(pv.materialCost)}`,
+        `人口 ${fixed0(pv.workforceCost)}`,
+        `日折旧 ${fixed0(pv.dailyRepairs)}`,
+        ...(pv.revenue !== 0 ? [`利润率 ${percent2(pv.margin)}`] : []),
+        `建造 ${fixed0(pv.buildCost)}（回本 ${H.fmtDays(pv.paybackDays)}）`,
+      ],
+      logItems: [
+        `运入 ${fixed1(base.storage.importWeight)}t / ${fixed1(base.storage.importVolume)}m³`,
+        `运出 ${fixed1(base.storage.exportWeight)}t / ${fixed1(base.storage.exportVolume)}m³`,
+        `满仓 ${H.fmtDays(base.storage.fillDays)}`,
+      ],
+      rows: H.buildProdRows(base, isEd, isEd ? draft : manEdit),
+      cands: rec.value?.candidatesByBase.get(orig.key) ?? [],
+      picked,
+      realEval,
+    };
+  }),
 );
 
-async function openInBplan(base: ChainPlannedBase) {
-  const picked = planetRecommendation.value?.selectedByBase.get(base.key);
-  const planetId = picked?.planet.id ?? '';
-  const planetEnv = planetId !== '' ? await loadPlanetEnvironment(planetId) : undefined;
-  const plan = buildBasePlanForExport({
-    base,
-    planName: `[${targetTicker.value}链] ${base.label}`,
-    exchange: exchange.value,
-    planetId,
-    planetEnv,
-    corporateHq: corporateHq.value,
-  });
-  openBasePlan(plan);
-}
+const landed = computed(() =>
+  plan.value
+    ? H.computeLandedTotals(plan.value, realEvals.value, economics.value, cfg.value)
+    : undefined,
+);
+const profitOk = computed(() =>
+  !plan.value
+    ? true
+    : landed.value
+      ? landed.value.avgBaseProfit >= cfg.value.minAvgBaseProfit - 1e-2 &&
+        landed.value.minBaseProfit >= (cfg.value.minSingleBaseProfit ?? 0) - 1e-2
+      : plan.value.meetsProfitThreshold,
+);
+const banners = computed(() => {
+  const p = plan.value;
+  if (!p) {
+    return [];
+  }
+  const l = landed.value;
+  return [
+    ...(!profitOk.value
+      ? [
+          {
+            tone: 'danger' as H.Tone,
+            text: `警告：未满足利润门槛（均利 ${H.fmtProfit(l ? l.avgBaseProfit : p.avgBaseProfit)} / 门槛 ${fixed0(cfg.value.minAvgBaseProfit)}；最低单基 ${H.fmtProfit(l ? l.minBaseProfit : p.minBaseProfit)} / 门槛 ${fixed0(cfg.value.minSingleBaseProfit ?? 0)}），以下展示参考方案。`,
+          },
+        ]
+      : []),
+    ...(p.cyclesDetected.length > 0
+      ? [
+          {
+            tone: 'warn' as H.Tone,
+            text: `成环依赖提醒：已自动断开闭环 —— ${p.cyclesDetected.join('、')}`,
+          },
+        ]
+      : []),
+    ...(p.marketWarnings.length > 0
+      ? [
+          {
+            tone: 'warn' as H.Tone,
+            text: `市场消化提醒（${ui.exchange}）：${p.marketWarnings.map(H.fmtMktWarn).join('；')}`,
+          },
+        ]
+      : []),
+    ...(p.unpricedTickers.length > 0
+      ? [
+          {
+            tone: 'warn' as H.Tone,
+            text: `缺价提醒（${ui.exchange}）：${p.unpricedTickers.join('、')}`,
+          },
+        ]
+      : []),
+    ...(notice.err ? [{ tone: 'danger' as H.Tone, text: notice.err }] : []),
+    ...(notice.ok ? [{ tone: 'good' as H.Tone, text: notice.ok }] : []),
+  ];
+});
+const kpis = computed(() =>
+  plan.value
+    ? H.buildKpiCards(
+        plan.value,
+        landed.value,
+        targets.value,
+        cfg.value,
+        profitOk.value,
+        rec.value,
+        busy.detCnt > 0,
+        C.ColoredValue.positive,
+        C.ColoredValue.negative,
+      )
+    : [],
+);
 
-async function saveSingleToJh(base: ChainPlannedBase) {
-  const picked = planetRecommendation.value?.selectedByBase.get(base.key);
-  const planetId = picked?.planet.id ?? '';
-  const planetEnv = planetId !== '' ? await loadPlanetEnvironment(planetId) : undefined;
-  const plan = buildBasePlanForExport({
-    base,
-    planName: `[${targetTicker.value}链] ${base.label}${planetId !== '' ? ` · ${planetId}` : ''}`,
-    exchange: exchange.value,
-    planetId,
-    planetEnv,
-    corporateHq: corporateHq.value,
-  });
-  userData.basePlans.push(plan);
-  saveNotice.value = `已保存「${plan.name}」至 XIT JH`;
-}
-
-async function saveAllToJh() {
-  if (!chainPlan.value || chainPlan.value.bases.length === 0) {
+// ── 编辑与操作 ──
+const pinRoute = () => {
+  if (selRoute.value === undefined && plan.value?.selectedRouteId) {
+    selRoute.value = plan.value.selectedRouteId;
+  }
+};
+const clearObj = (o: Record<string, unknown>) => {
+  for (const k of Object.keys(o)) {
+    delete o[k];
+  }
+};
+const selRouteId = (id: string) => {
+  clearObj(draftEdits);
+  clearObj(editing);
+  selRoute.value = id;
+};
+const mutEdit = (key: string, fn: (d: T.ChainBaseManualEdit) => T.ChainBaseManualEdit) => {
+  if (editing[key]) {
+    draftEdits[key] = fn({ ...(draftEdits[key] ?? {}) });
     return;
   }
-  let saved = 0;
-  for (const base of chainPlan.value.bases) {
-    const picked = planetRecommendation.value?.selectedByBase.get(base.key);
-    const planetId = picked?.planet.id ?? '';
-    const planetEnv = planetId !== '' ? await loadPlanetEnvironment(planetId) : undefined;
-    const plan = buildBasePlanForExport({
-      base,
-      planName: `[${targetTicker.value}链] ${base.label}${planetId !== '' ? ` · ${planetId}` : ''}`,
-      exchange: exchange.value,
-      planetId,
-      planetEnv,
-      corporateHq: corporateHq.value,
+  pinRoute();
+  const next = fn({ ...(baseEdits[key] ?? {}) });
+  if (hasManualBaseEdit(next) || next.housingCounts !== undefined) {
+    baseEdits[key] = next;
+  } else {
+    delete baseEdits[key];
+  }
+};
+const toggleEdit = (b: T.ChainPlannedBase) => {
+  if (editing[b.key]) {
+    const d = draftEdits[b.key];
+    delete draftEdits[b.key];
+    editing[b.key] = false;
+    if (d !== undefined) {
+      delete stoOv[b.key];
+      if (hasManualBaseEdit(d) || d.housingCounts !== undefined) {
+        pinRoute();
+        baseEdits[b.key] = d;
+      } else {
+        delete baseEdits[b.key];
+      }
+    }
+    return;
+  }
+  const init = baseEdits[b.key] !== undefined ? H.cloneBaseEdit(baseEdits[b.key]) : {};
+  if (init.stoCount === undefined && stoOv[b.key] !== undefined) {
+    init.stoCount = stoOv[b.key];
+  }
+  draftEdits[b.key] = init;
+  editing[b.key] = true;
+};
+const resetBase = (k: string) => {
+  delete baseEdits[k];
+  delete draftEdits[k];
+  delete stoOv[k];
+  delete manPlanets[k];
+  editing[k] = false;
+};
+const updGrps = (
+  b: T.ChainPlannedBase,
+  fn: (g: T.ChainManualProductionGroup[]) => T.ChainManualProductionGroup[],
+) =>
+  mutEdit(b.key, d => {
+    const c: T.ChainBaseManualEdit = { ...d, productionGroups: fn(H.snapshotGroups(b, d)) };
+    delete c.buildingCounts;
+    delete c.recipeRatios;
+    return c;
+  });
+const readInt = (e: Event, min: number, max: number, prev: number) => {
+  const el = e.target as HTMLInputElement;
+  const v = H.clampInt(el.value, min, max, prev);
+  el.value = String(v);
+  return v;
+};
+const evVal = (e: Event) => (e.target as HTMLSelectElement).value;
+const setCnt = (b: T.ChainPlannedBase, gi: number, cnt: number) =>
+  updGrps(b, gs =>
+    gs.map((g, i) => (i === gi ? { ...g, count: H.clampInt(cnt, 0, 60, g.count) } : g)),
+  );
+const onBldgCh = (b: T.ChainPlannedBase, gi: number, p: SearchPlanet | undefined, e: Event) => {
+  const ticker = evVal(e);
+  const opt = recFor(ticker, p)[0]?.optionId;
+  if (!opt) {
+    return;
+  }
+  updGrps(b, gs => {
+    const ex = gs.findIndex((g, i) => i !== gi && g.buildingTicker === ticker);
+    return ex >= 0
+      ? gs
+          .map((g, i) =>
+            i === ex ? { ...g, count: g.count + Math.max(1, gs[gi]?.count ?? 1) } : g,
+          )
+          .filter((_, i) => i !== gi)
+      : gs.map((g, i) =>
+          i === gi
+            ? {
+                buildingTicker: ticker,
+                count: Math.max(1, g.count),
+                lines: [{ optionId: opt, ratio: 1 }],
+              }
+            : g,
+        );
+  });
+};
+const addBldg = (b: T.ChainPlannedBase, p?: SearchPlanet) => {
+  const ticker = addPick[b.key] ?? bldgOpts.value[0]?.ticker ?? '';
+  const opt = ticker ? recFor(ticker, p)[0]?.optionId : undefined;
+  if (!opt) {
+    return;
+  }
+  updGrps(b, gs => {
+    const idx = gs.findIndex(g => g.buildingTicker === ticker);
+    return idx >= 0
+      ? gs.map((g, i) => (i === idx ? { ...g, count: g.count + 1 } : g))
+      : [...gs, { buildingTicker: ticker, count: 1, lines: [{ optionId: opt, ratio: 1 }] }];
+  });
+};
+const addRec = (b: T.ChainPlannedBase, gi: number, p?: SearchPlanet) =>
+  updGrps(b, gs => {
+    if (gi < 0 || gi >= gs.length) {
+      return gs;
+    }
+    const next = recFor(gs[gi].buildingTicker, p).find(
+      c => !gs[gi].lines.some(l => l.optionId === c.optionId),
+    );
+    return next
+      ? gs.map((g, i) =>
+          i === gi ? { ...g, lines: [...g.lines, { optionId: next.optionId, ratio: 1 }] } : g,
+        )
+      : gs;
+  });
+const delRec = (b: T.ChainPlannedBase, gi: number, li: number) =>
+  updGrps(b, gs =>
+    gs.flatMap((g, i) =>
+      i !== gi
+        ? [g]
+        : g.lines.length > 1
+          ? [{ ...g, lines: g.lines.filter((_, j) => j !== li) }]
+          : [],
+    ),
+  );
+const setLine = (
+  b: T.ChainPlannedBase,
+  gi: number,
+  li: number,
+  patch: { optionId?: string; ratio?: number },
+) =>
+  updGrps(b, gs =>
+    gs.map((g, i) =>
+      i === gi ? { ...g, lines: g.lines.map((l, j) => (j === li ? { ...l, ...patch } : l)) } : g,
+    ),
+  );
+const setEditMap = (
+  b: T.ChainPlannedBase,
+  field: 'experts' | 'housingCounts',
+  k: string,
+  val: number,
+) =>
+  mutEdit(b.key, d => {
+    const baseMap =
+      field === 'experts' ? b.experts : Object.fromEntries(b.housing.map(h => [h.ticker, h.count]));
+    const next = { ...(d[field] ?? baseMap) };
+    if (val > 0) {
+      next[k] = val;
+    } else {
+      delete next[k];
+    }
+    return { ...d, [field]: next };
+  });
+const toggleHab = (b: T.ChainPlannedBase, on: boolean) =>
+  mutEdit(b.key, d => {
+    if (on) {
+      return { ...d, housingCounts: Object.fromEntries(b.housing.map(h => [h.ticker, h.count])) };
+    }
+    const c = { ...d };
+    delete c.housingCounts;
+    return c;
+  });
+const stepSto = (b: T.ChainPlannedBase, delta: number) => {
+  const cur =
+    (editing[b.key] ? draftEdits[b.key] : baseEdits[b.key])?.stoCount ?? stoOv[b.key] ?? b.stoCount;
+  const next = H.clampInt(cur + delta, 0, 12, cur);
+  if (editing[b.key] || hasManualBaseEdit(baseEdits[b.key])) {
+    mutEdit(b.key, d => ({ ...d, stoCount: next }));
+  } else {
+    stoOv[b.key] = next;
+  }
+};
+const resetSto = (k: string) => {
+  if (!editing[k]) {
+    delete stoOv[k];
+  }
+  if (editing[k] || baseEdits[k]?.stoCount !== undefined) {
+    mutEdit(k, d => {
+      const c = { ...d };
+      delete c.stoCount;
+      return c;
     });
-    userData.basePlans.push(plan);
-    saved++;
   }
-  saveNotice.value = `已批量保存全部 ${saved} 座基地至 XIT JH（可在 XIT BMAT 汇总建材）`;
+};
+const setNodeOv = (t: string, e: Event) => {
+  const v = evVal(e);
+  selRoute.value = undefined;
+  if (v === 'auto') {
+    delete nodeOv[t];
+  } else {
+    nodeOv[t] = v === 'buy' ? { mode: 'buy' } : { mode: 'produce', recipeId: v };
+  }
+};
+function resetAll() {
+  selRoute.value = cRoute = undefined;
+  cSig = '';
+  cAlts = [];
+  for (const m of [nodeOv, stoOv, manPlanets, baseEdits, draftEdits, editing, addPick]) {
+    clearObj(m);
+  }
 }
+const hasAnyOv = computed(() =>
+  [nodeOv, stoOv, manPlanets, baseEdits].some(o => Object.keys(o).length > 0),
+);
 
-function sendPurchasesToCbuy(days: number) {
-  if (!chainPlan.value) {
+async function exportPlans(bases: readonly T.ChainPlannedBase[], target: 'bplan' | 'jh') {
+  if (busy.exp || bases.length === 0) {
     return;
   }
-  const combined = new Map<string, number>();
-  for (const item of [...chainPlan.value.netPurchases, ...chainPlan.value.workforcePurchases]) {
-    combined.set(item.ticker, (combined.get(item.ticker) ?? 0) + item.dailyAmount * days);
+  busy.exp = true;
+  notice.err = undefined;
+  try {
+    const selMap = new Map(rec.value?.selectedByBase);
+    const plans = await Promise.all(
+      bases.map(async base => {
+        const pid = selMap.get(base.key)?.planet.id ?? '';
+        let env = pid ? envs.value[pid] : undefined;
+        if (pid && !env) {
+          env = await loadPlanetEnvironment(pid).catch(() => undefined);
+          if (env && !dead && materialsStore.fetched.value) {
+            envs.value = { ...envs.value, [pid]: env };
+          }
+        }
+        if (base.extractsResources.length > 0 && pid && !env) {
+          throw new Error(`无法拉取 ${pid} 星球环境数据，导出已取消。`);
+        }
+        return buildBasePlanForExport({
+          base,
+          planName: `[${exportTag.value}链] ${base.label}${target === 'jh' && pid ? ` · ${pid}` : ''}`,
+          exchange: ui.exchange,
+          planetId: pid,
+          planetEnv: env,
+          corporateHq: isCorporateHqPlanet(pid, cfg.value.corporateHqPlanetId),
+        });
+      }),
+    );
+    if (dead) {
+      return;
+    }
+    if (target === 'bplan') {
+      openBasePlan(plans[0]);
+    } else {
+      userData.basePlans.push(...plans);
+      notice.ok =
+        plans.length === 1
+          ? `已保存「${plans[0].name}」至 XIT JH`
+          : `已批量保存全部 ${plans.length} 座基地至 XIT JH（可在 XIT BMAT 汇总建材）`;
+    }
+  } catch (err) {
+    if (!dead) {
+      notice.err = err instanceof Error ? err.message : '导出失败，请稍后重试。';
+    }
+  } finally {
+    if (!dead) {
+      busy.exp = false;
+    }
   }
-  const items = [...combined.entries()]
-    .map(([ticker, amount]) => ({
-      ticker,
-      name: ticker,
-      amount: Math.max(1, Math.ceil(amount)),
-    }))
+}
+
+function sendCbuy(days: number) {
+  if (!plan.value) {
+    return;
+  }
+  const map = new Map<string, number>();
+  for (const x of [...plan.value.netPurchases, ...plan.value.workforcePurchases]) {
+    map.set(x.ticker, (map.get(x.ticker) ?? 0) + x.dailyAmount * days);
+  }
+  const items = [...map]
+    .map(([ticker, a]) => ({ ticker, name: ticker, amount: Math.max(1, Math.ceil(a)) }))
     .filter(x => x.amount > 0);
-  if (items.length === 0) {
-    return;
-  }
-  recipeQuoteRef.value = {
-    ticker: `${targetTicker.value}×${days}d`,
-    items,
-  };
-  void showBuffer(`XIT CBUY ${RECIPE_QUOTE_PARAM}`);
-}
-
-// ── 展示格式化工具 ──
-function formatProfit(val: number): string {
-  const sign = val > 0 ? '+' : '';
-  return `${sign}${fixed0(val)}`;
-}
-
-function formatDays(days: number | undefined): string {
-  if (days === undefined || !Number.isFinite(days)) {
-    return '∞';
-  }
-  return `${fixed1(days)} 天`;
-}
-
-function expertiseName(code: string): string {
-  return EXPERTISE_LABELS[code] ?? (code === 'GENERAL' ? '通用' : code);
-}
-
-function buildingLabel(ticker: string): string {
-  const zh = BUILDING_NAMES_ZH[ticker];
-  return zh !== undefined ? `${ticker} ${zh}` : ticker;
-}
-
-function formatExpertsText(experts: Readonly<Record<string, number>>): string {
-  const entries = Object.entries(experts).filter(([, c]) => c > 0);
-  if (entries.length === 0) {
-    return '0 专家';
-  }
-  return entries.map(([k, c]) => `${expertiseName(k)}×${c}`).join(' / ');
-}
-
-function statusMeta(status: ChainNodeStatus): { text: string; cls: string } {
-  switch (status) {
-    case 'produced':
-      return { text: '自产', cls: $style.tagGood };
-    case 'bought_low_profit':
-      return { text: '外购（未达均利门槛）', cls: $style.tagWarn };
-    case 'bought_negative':
-      return { text: '外购（自产亏损）', cls: $style.tagDanger };
-    case 'bought_no_recipe':
-      return { text: '外购（无配方）', cls: $style.tag };
-    case 'bought_manual':
-      return { text: '外购（手动锁定）', cls: $style.tag };
-    case 'bought_unpriced':
-      return { text: '外购（缺价）', cls: $style.tagWarn };
+  if (items.length > 0) {
+    recipeQuoteRef.value = { ticker: `${exportTag.value}×${days}d`, items };
+    void showBuffer(`XIT CBUY ${RECIPE_QUOTE_PARAM}`);
   }
 }
 
-function selectValueForNode(ticker: string): string {
-  const ov = nodeOverrides[ticker];
-  if (ov === undefined || ov.mode === 'auto') {
-    return 'auto';
+const tone = (t?: H.Tone) =>
+  t === 'good'
+    ? s.tGood
+    : t === 'warn'
+      ? s.tWarn
+      : t === 'danger'
+        ? s.tDanger
+        : t === 'accent'
+          ? s.tAccent
+          : '';
+const nodeVal = (t: string) =>
+  nodeOv[t] === undefined || nodeOv[t].mode === 'auto'
+    ? 'auto'
+    : nodeOv[t].mode === 'buy'
+      ? 'buy'
+      : (nodeOv[t].recipeId ?? 'auto');
+const isLoading = computed(
+  () =>
+    !hydrated.value ||
+    fioBuildingsStore.loading ||
+    workforceNeedsStore.loading ||
+    !materialsStore.fetched.value ||
+    !cxStore.fetched ||
+    (busy.idx && planets.value.length === 0),
+);
+const tabs = computed(() => [
+  { id: 'bases' as const, label: `基地蓝图与选址 (${plan.value?.bases.length ?? 0})` },
+  { id: 'tree' as const, label: `产业链结构 (${plan.value?.nodes.length ?? 0})` },
+  { id: 'flows' as const, label: '全链净物流与采购' },
+]);
+const flowTables = computed(() =>
+  plan.value
+    ? [
+        {
+          title: '对外销售（终产物 + 填满余量 + 副产品）',
+          amtCol: '日外销',
+          valCol: '有效日销售额',
+          depthCol: '实时买单',
+          isSell: true,
+          depth: true,
+          empty: '',
+          rows: plan.value.netSales,
+        },
+        {
+          title: '外部采购 — 生产原料',
+          amtCol: '日采购',
+          valCol: '日支出',
+          depthCol: '实时卖单',
+          isSell: false,
+          depth: true,
+          empty: '所有生产原料已由链内自给。',
+          rows: plan.value.netPurchases,
+        },
+        {
+          title: '外部采购 — 全链人口消耗品',
+          amtCol: '日消耗',
+          valCol: '日支出',
+          depthCol: '',
+          isSell: false,
+          depth: false,
+          empty: '',
+          rows: plan.value.workforcePurchases,
+        },
+      ]
+    : [],
+);
+const flowSummary = computed(() => {
+  const p = plan.value;
+  if (!p) {
+    return '';
   }
-  if (ov.mode === 'buy') {
-    return 'buy';
-  }
-  return ov.recipeId ?? 'auto';
-}
+  const sv = (xs: readonly { dailyValue: number }[]) =>
+    fixed0(xs.reduce((a, x) => a + x.dailyValue, 0));
+  return `日销售 +${sv(p.netSales)} − 外购原料 ${sv(p.netPurchases)} − 人口消耗 ${sv(p.workforcePurchases)} − 日折旧 ${fixed0(p.bases.reduce((a, b) => a + b.dailyRepairs, 0))} = 日净利 ${H.fmtProfit(p.totalDailyProfit)}`;
+});
 </script>
 
 <template>
-  <div :class="$style.root">
-    <!-- 顶部主参数栏 -->
-    <div :class="$style.toolbar">
-      <label :class="$style.field">
-        <span :class="$style.fieldLabel">目标产物</span>
-        <input
-          v-model="tickerInput"
-          :class="$style.tickerInput"
-          list="rp-chain-tickers"
-          placeholder="如 HCB / RAT"
-          @keydown.enter="commitTickerInput"
-          @change="commitTickerInput" />
-        <datalist id="rp-chain-tickers">
-          <option v-for="t in knownTickers" :key="t" :value="t" />
-        </datalist>
-      </label>
-      <PrunButton primary @click="commitTickerInput">规划</PrunButton>
+  <div :class="s.root">
+    <section :class="s.deck">
+      <div :class="[s.deckRow, s.row]">
+        <label :class="s.field"
+          ><span :class="s.lbl">优化策略</span
+          ><SelectInput v-model="ui.mode" :options="H.MODE_OPTIONS" :width="134"
+        /></label>
+        <label :class="s.field"
+          ><span :class="s.lbl">交易所</span
+          ><SelectInput v-model="ui.exchange" :options="exOpts" :width="92"
+        /></label>
+        <label :class="s.field"
+          ><span :class="s.lbl">行情口径</span
+          ><SelectInput v-model="ui.priceMode" :options="H.PRICE_MODE_OPTIONS" :width="144"
+        /></label>
+        <label :class="[s.field, s.numMd]" title="低于此日净利润的上游基地直接剪枝为外购"
+          ><span :class="s.lbl">单基最低利/天</span><NumberInput v-model="ui.minSingle" :min="0"
+        /></label>
+        <label :class="s.field" title="非终端多余产物最多按交易所日均成交量的该比例计入有效外销收入"
+          ><span :class="s.lbl">余量吃货上限</span
+          ><SelectInput v-model="ui.mktShare" :options="H.MARKET_SHARE_OPTIONS" :width="138"
+        /></label>
+        <span :class="s.row">
+          <PrunButton primary @click="commitAll">规划</PrunButton>
+          <PrunButton dark @click="ui.showAdv = !ui.showAdv">{{
+            ui.showAdv ? '收起参数' : '高级参数'
+          }}</PrunButton>
+          <PrunButton v-if="hasAnyOv" dark @click="resetAll">重置微调</PrunButton>
+        </span>
+      </div>
 
-      <label :class="[$style.field, $style.compactNumber]">
-        <span :class="$style.fieldLabel">目标日产量</span>
-        <NumberInput v-model="targetDailyOutput" optional placeholder="自动满1基" />
-      </label>
+      <div :class="[s.deckRow, s.col]">
+        <datalist :id="listId"><option v-for="t in knownTickers" :key="t" :value="t" /></datalist>
+        <div :class="[s.row, s.between]">
+          <span :class="s.lbl"
+            ><strong>终端产物基地</strong>（已设 {{ targets.length }} 个 ·
+            低于单基最低利的上游基地直接剪枝）</span
+          >
+          <span :class="s.row">
+            <input
+              v-model="quickAdd"
+              :class="s.tickerInput"
+              :list="listId"
+              placeholder="新增如 HCB"
+              @keydown.enter="addRow(quickAdd, true)" />
+            <PrunButton dark @click="addRow(quickAdd)">+ 添加终端基地</PrunButton>
+          </span>
+        </div>
+        <div :class="s.row">
+          <div v-for="r in termRows" :key="r.uid" :class="s.termChip">
+            <MaterialIcon v-if="r.ticker" :ticker="r.ticker" size="inline" />
+            <input
+              :value="r.draft"
+              :class="s.tickerInput"
+              :list="listId"
+              placeholder="物料如 HCB"
+              @input="onRowIn(r, $event)"
+              @keydown.enter="commitRow(r)"
+              @change="commitRow(r)" />
+            <select v-model="r.mode" :class="s.sel" style="max-width: 84px"
+              ><option value="bases">按基地数</option
+              ><option value="output">按日产量</option></select
+            >
+            <span v-if="r.mode === 'bases'" :class="s.row">
+              <PrunButton
+                dark
+                @click="r.baseCount = H.clampInt(r.baseCount - 1, 1, 64, r.baseCount)"
+                >-</PrunButton
+              >
+              <input
+                :class="s.miniInput"
+                type="number"
+                min="1"
+                max="64"
+                :value="r.baseCount"
+                @change="r.baseCount = readInt($event, 1, 64, r.baseCount)" />
+              <PrunButton
+                dark
+                @click="r.baseCount = H.clampInt(r.baseCount + 1, 1, 64, r.baseCount)"
+                >+</PrunButton
+              >
+              <span :class="s.muted">座</span>
+            </span>
+            <span v-else :class="[s.row, s.numSm]"
+              ><NumberInput v-model="r.dailyOutput" optional :min="0" placeholder="日产量" /><span
+                :class="s.muted"
+                >/天</span
+              ></span
+            >
+            <PrunButton dark title="移除此终端产物" @click="delRow(r.uid)">×</PrunButton>
+          </div>
+        </div>
+      </div>
 
-      <label :class="$style.field">
-        <span :class="$style.fieldLabel">优化策略</span>
-        <SelectInput
-          :model-value="optimizeMode"
-          :options="modeOptions"
-          :width="136"
-          @update:model-value="v => (optimizeMode = (v ?? 'profit') as ChainOptimizeMode)" />
-      </label>
+      <div :class="[s.deckRow, s.deckSub, s.row]">
+        <strong :class="s.lbl">效率加成：</strong>
+        <label
+          :class="s.check"
+          title="全链生效：按个人公司总部所在派系行业与许可证比例作用于全部基地"
+          ><input v-model="ui.useHq" type="checkbox" />公司总部（全链）<span
+            v-if="ui.useHq"
+            :class="[s.pill, companyHq ? s.tGood : '']"
+            >{{ H.fmtHqSummary(companyHq) }}</span
+          ></label
+        >
+        <label
+          :class="s.check"
+          title="单星生效：自动读取所在集团总部星球，仅对落在该星球的基地提供 +10% 全行业效率，与全链生效的公司总部不同"
+          ><input v-model="ui.useCorpHq" type="checkbox" />集团总部（单星）<span
+            v-if="ui.useCorpHq"
+            :class="[
+              s.pill,
+              corpHqPlanetId !== undefined
+                ? corpHqPlanetMatch !== undefined || deb.corpHqPlanet.length === 0
+                  ? s.tGood
+                  : s.tWarn
+                : '',
+            ]"
+            >{{ corpHqSummary }}</span
+          ></label
+        >
+        <span v-if="ui.useCorpHq" :class="s.row">
+          <input
+            v-model="ui.corpHqPlanet"
+            :class="s.tickerInput"
+            :placeholder="autoCorpHqId !== undefined ? `自动 ${autoCorpHqId}` : '手动填星球ID'"
+            title="留空自动跟随玩家所在集团的总部星球；填写星球ID可临时覆写试算"
+            @keydown.enter="flushDeb"
+            @change="flushDeb" />
+          <PrunButton
+            v-if="ui.corpHqPlanet.trim().length > 0"
+            dark
+            title="恢复自动识别集团总部星球"
+            @click="
+              ui.corpHqPlanet = '';
+              flushDeb();
+            "
+            >×</PrunButton
+          >
+        </span>
+        <span :class="[s.pill, s.tGood]"
+          >专家 {{ T.DEFAULT_EXPERTS }} 名 (+{{
+            percent1(EXPERT_BONUSES[T.DEFAULT_EXPERTS])
+          }})</span
+        >
+        <span :class="[s.pill, s.tGood]">CoGC 自动匹配 (+25%)</span>
+        <span :class="s.pill">肥力 / 矿产丰度跟随星球</span>
+      </div>
 
-      <label :class="$style.field">
-        <span :class="$style.fieldLabel">交易所</span>
-        <SelectInput
-          :model-value="exchange"
-          :options="exchangeOptions"
-          :width="96"
-          @update:model-value="v => (exchange = v ?? 'IC1')" />
-      </label>
+      <div v-if="ui.showAdv" :class="[s.deckRow, s.advRow, s.row]">
+        <label :class="[s.field, s.numMd]"
+          ><span :class="s.lbl">均利底线/基·天</span><NumberInput v-model="ui.minAvg" :min="0"
+        /></label>
+        <label :class="[s.field, s.numSm]"
+          ><span :class="s.lbl">目标库存周期(天)</span><NumberInput v-model="ui.minDays" :min="0"
+        /></label>
+        <label :class="[s.field, s.numSm]"
+          ><span :class="s.lbl">最大距CX跳数</span
+          ><NumberInput v-model="ui.maxJumps" integer optional :min="0" placeholder="不限"
+        /></label>
+        <label v-for="[k, lbl] in advChecks" :key="k" :class="s.check"
+          ><input v-model="ui[k]" type="checkbox" />{{ lbl }}</label
+        >
+      </div>
+    </section>
 
-      <label :class="$style.field">
-        <span :class="$style.fieldLabel">行情口径</span>
-        <SelectInput
-          :model-value="priceMode"
-          :options="priceModeOptions"
-          :width="148"
-          @update:model-value="v => (priceMode = (v ?? 'VWAP7D') as ChainPriceMode)" />
-      </label>
+    <div v-if="isLoading" :class="s.row"
+      ><LoadingSpinner /><span :class="s.muted"
+        >正在加载建筑、人口消耗、物料、行情与星球数据…</span
+      ></div
+    >
+    <div v-else-if="fioBuildingsStore.error" :class="[s.banner, s.tDanger]"
+      >FIO 建筑数据加载失败。<PrunButton dark @click="loadFioBuildings">重试</PrunButton></div
+    >
+    <div
+      v-else-if="!workforceNeedsStore.loading && workforceNeedsStore.needs === undefined"
+      :class="[s.banner, s.tDanger]"
+      >人口消耗数据加载失败。<PrunButton dark @click="loadWorkforceNeeds">重试</PrunButton></div
+    >
+    <div v-else-if="idxErr && planets.length === 0" :class="[s.banner, s.tDanger]"
+      >星球索引加载失败（{{ idxErr }}）。<PrunButton dark @click="ensureIdx(true)"
+        >重试</PrunButton
+      ></div
+    >
+    <div v-else-if="targets.length === 0" :class="s.empty"
+      >请在上方「终端产物基地」中添加至少 1 个终端产物（例如
+      <code>HCB</code
+      >、<code>RAT</code>、<code>FE</code>、<code>SF</code>），系统将自动统一规划上游供应链并剪枝低利润基地。</div
+    >
+    <div v-else-if="!plan || plan.bases.length === 0" :class="[s.banner, s.tWarn]"
+      >未找到
+      <strong>{{ exportTag }}</strong>
+      的可生产方案（可能是无配方、代码有误，或当前星球筛选条件下缺少对应矿藏/可耕星）。</div
+    >
 
-      <PrunButton dark @click="showAdvanced = !showAdvanced">
-        {{ showAdvanced ? '收起参数' : '高级参数' }}
-      </PrunButton>
-      <PrunButton v-if="hasAnyOverride" dark @click="resetAllOverrides">重置微调</PrunButton>
-    </div>
-
-    <!-- 折叠高级参数区 -->
-    <div v-if="showAdvanced" :class="$style.advancedPanel">
-      <label :class="[$style.field, $style.wideNumber]">
-        <span :class="$style.fieldLabel">均利底线/基·天</span>
-        <NumberInput
-          :model-value="minAvgBaseProfit"
-          :min="0"
-          @update:model-value="v => (minAvgBaseProfit = v ?? DEFAULT_MIN_AVG_BASE_PROFIT)" />
-      </label>
-      <label :class="[$style.field, $style.compactNumber]">
-        <span :class="$style.fieldLabel">自带仓储(t/m³)</span>
-        <NumberInput
-          :model-value="baseStorageCapacity"
-          :min="0"
-          @update:model-value="v => (baseStorageCapacity = v ?? DEFAULT_BASE_STORAGE.weight)" />
-      </label>
-      <label :class="[$style.field, $style.compactNumber]">
-        <span :class="$style.fieldLabel">目标库存周期(天)</span>
-        <NumberInput
-          :model-value="minStorageDays"
-          :min="0"
-          @update:model-value="v => (minStorageDays = v ?? DEFAULT_MIN_STORAGE_DAYS)" />
-      </label>
-      <label :class="[$style.field, $style.compactNumber]">
-        <span :class="$style.fieldLabel">开采丰度(%)</span>
-        <NumberInput
-          :model-value="extractionFactorPercent"
-          :min="5"
-          :max="200"
-          @update:model-value="v => (extractionFactorPercent = v ?? 50)" />
-      </label>
-      <label :class="[$style.field, $style.compactNumber]">
-        <span :class="$style.fieldLabel">默认专家(0~5)</span>
-        <NumberInput
-          :model-value="defaultExperts"
-          integer
-          :min="0"
-          :max="5"
-          @update:model-value="v => (defaultExperts = v ?? DEFAULT_EXPERTS)" />
-      </label>
-      <label :class="$style.checkboxLabel">
-        <input v-model="includeCompanyHq" type="checkbox" />
-        计入公司总部加成
-      </label>
-      <label :class="$style.checkboxLabel">
-        <input v-model="corporateHq" type="checkbox" />
-        集团总部 (+10%)
-      </label>
-      <label :class="$style.checkboxLabel">
-        <input v-model="allowMiningMerge" type="checkbox" />
-        开采与原矿处理可合并基地
-      </label>
-      <label :class="$style.checkboxLabel">
-        <input v-model="fillLeftoverWithSto" type="checkbox" />
-        边角空地零成本补 STO
-      </label>
-      <label :class="$style.checkboxLabel">
-        <input v-model="autoRecommendPlanets" type="checkbox" />
-        自动推荐星球
-      </label>
-      <template v-if="autoRecommendPlanets">
-        <label :class="[$style.field, $style.compactNumber]">
-          <span :class="$style.fieldLabel">最大距CX跳数</span>
-          <NumberInput v-model="maxCxJumps" integer optional :min="0" placeholder="不限" />
-        </label>
-        <label :class="$style.checkboxLabel">
-          <input v-model="normalEnvOnly" type="checkbox" />
-          仅三正常星
-        </label>
-        <label :class="$style.checkboxLabel">
-          <input v-model="allowGasPlanets" type="checkbox" />
-          允许气态星
-        </label>
-        <label :class="$style.checkboxLabel">
-          <input v-model="requireUnemployedWorkforce" type="checkbox" />
-          要求失业人口充足
-        </label>
-        <label :class="$style.checkboxLabel">
-          <input v-model="includeRealFertility" type="checkbox" />
-          农业肥力按推荐星球计算
-        </label>
-      </template>
-    </div>
-
-    <!-- 数据加载状态 -->
-    <div v-if="fioBuildingsStore.loading || workforceNeedsStore.loading || !cxStore.fetched">
-      <LoadingSpinner />
-      <span :class="$style.muted">正在加载建筑、人口消耗与行情数据…</span>
-    </div>
-    <div v-else-if="fioBuildingsStore.error" :class="$style.bannerDanger">
-      FIO 建筑数据加载失败。
-      <PrunButton dark @click="loadFioBuildings">重试</PrunButton>
-    </div>
-    <div v-else-if="targetTicker === ''" :class="$style.emptyState">
-      请输入最终目标产物代码（例如 <code>HCB</code>、<code>RAT</code>、<code>FE</code>、
-      <code>SF</code>），系统将自动遍历全配方并生成单许可满编产业链与推荐星球。
-    </div>
-    <div v-else-if="!chainPlan || chainPlan.bases.length === 0" :class="$style.bannerWarn">
-      未找到 <strong>{{ targetTicker }}</strong> 的可生产配方（可能是无配方物料或代码有误）。
-    </div>
-
-    <!-- 规划结果主体 -->
     <template v-else>
-      <!-- 告警与保存提示 -->
-      <div v-if="!chainPlan.meetsProfitThreshold" :class="$style.bannerDanger">
-        警告：当前行情下，所有可行组合的全局平均单基地日利润（{{
-          formatProfit(chainPlan.avgBaseProfit)
-        }}）均低于门槛
-        {{ fixed0(chainConfig.minAvgBaseProfit) }}，不建议直接投产（以下展示最高均利参考方案）。
-      </div>
-      <div v-if="chainPlan.unpricedTickers.length > 0" :class="$style.bannerWarn">
-        注意：以下物料在 {{ exchange }} 缺少行情报价，相关估值可能偏低：{{
-          chainPlan.unpricedTickers.join('、')
-        }}
-      </div>
-      <div v-if="saveNotice" :class="$style.bannerSuccess">{{ saveNotice }}</div>
-
-      <!-- KPI 总览 -->
-      <div :class="$style.kpiGrid">
-        <div :class="$style.kpiCard">
-          <span :class="$style.kpiTitle">总基地 / 许可数</span>
-          <span :class="$style.kpiValue">{{ chainPlan.bases.length }} 座</span>
-          <span :class="$style.kpiSub">全部 ≤ 1 许可 (≤ 500 面积)</span>
-        </div>
-
-        <div :class="$style.kpiCard">
-          <span :class="$style.kpiTitle">{{ chainPlan.targetTicker }} 日产量</span>
-          <span :class="$style.kpiValue">{{ fixed1(chainPlan.targetDailyOutput) }} / 天</span>
-          <span :class="$style.kpiSub">
-            {{
-              targetDailyOutput !== undefined && targetDailyOutput > 0
-                ? `目标 ≥ ${fixed1(targetDailyOutput)}`
-                : '按满编基地自动锚定'
-            }}
-          </span>
-        </div>
-
-        <div :class="$style.kpiCard">
-          <span :class="$style.kpiTitle">全链日总净利润（理论）</span>
-          <span
-            :class="[
-              $style.kpiValue,
-              chainPlan.totalDailyProfit >= 0 ? C.ColoredValue.positive : C.ColoredValue.negative,
-            ]">
-            {{ formatProfit(chainPlan.totalDailyProfit) }} / 天
-          </span>
-          <span v-if="landedTotals" :class="$style.kpiSub">
-            选星落地：{{ formatProfit(landedTotals.dailyProfit) }} / 天
-          </span>
-        </div>
-
-        <div :class="$style.kpiCard">
-          <span :class="$style.kpiTitle">全局平均单基地日利润</span>
-          <span
-            :class="[
-              $style.kpiValue,
-              chainPlan.meetsProfitThreshold ? C.ColoredValue.positive : C.ColoredValue.negative,
-            ]">
-            {{ formatProfit(chainPlan.avgBaseProfit) }} / 基
-          </span>
-          <span :class="$style.kpiSub">
-            门槛 ≥ {{ fixed0(chainConfig.minAvgBaseProfit) }}
-            <template v-if="landedTotals">
-              · 落地 {{ formatProfit(landedTotals.avgBaseProfit) }}
-            </template>
-          </span>
-        </div>
-
-        <div :class="$style.kpiCard">
-          <span :class="$style.kpiTitle">最短库存周期</span>
-          <span
-            :class="[
-              $style.kpiValue,
-              chainPlan.minStorageCycleDays >= chainConfig.minStorageDays
-                ? C.ColoredValue.positive
-                : C.ColoredValue.negative,
-            ]">
-            {{ formatDays(chainPlan.minStorageCycleDays) }}
-          </span>
-          <span :class="$style.kpiSub">
-            目标 ≥ {{ chainConfig.minStorageDays }} 天 · 自带
-            {{ chainConfig.baseStorageWeight }}t/m³
-          </span>
-        </div>
-
-        <div :class="$style.kpiCard">
-          <span :class="$style.kpiTitle">预估建造投入 / 回本</span>
-          <span :class="$style.kpiValue">{{ fixed0(chainPlan.totalBuildCost) }}</span>
-          <span :class="$style.kpiSub">
-            回本 {{ formatDays(chainPlan.paybackDays) }}
-            <template v-if="landedTotals">
-              · 含环境 {{ fixed0(landedTotals.buildCost) }}（{{
-                formatDays(landedTotals.paybackDays)
-              }}）
-            </template>
-          </span>
-        </div>
-
-        <div v-if="autoRecommendPlanets && planetRecommendation" :class="$style.kpiCard">
-          <span :class="$style.kpiTitle">推荐星域 / 距 CX</span>
-          <span :class="$style.kpiValue">{{ planetRecommendation.anchorCx }} 星域</span>
-          <span :class="$style.kpiSub">
-            均距
-            {{
-              planetRecommendation.avgCxJumps !== undefined
-                ? `${fixed1(planetRecommendation.avgCxJumps)} 跳`
-                : '—'
-            }}
-            <template v-if="planetDetailsLoading">· 拉丰度中…</template>
-          </span>
+      <div v-for="(b, i) in banners" :key="i" :class="[s.banner, tone(b.tone)]">{{ b.text }}</div>
+      <div :class="s.kpiGrid">
+        <div v-for="k in kpis" :key="k.title" :class="[s.kpiCard, k.accent && s.kpiAccent]">
+          <span :class="s.kpiTitle">{{ k.title }}</span>
+          <span :class="[s.kpiVal, k.cls]">{{ k.val }}</span>
+          <span :class="s.kpiSub">{{ k.sub }}</span>
         </div>
       </div>
 
-      <!-- Top 备选配方路线切换条 -->
-      <div v-if="chainPlan.alternatives.length > 1" :class="$style.routeBar">
-        <span :class="$style.fieldLabel">备选配方路线：</span>
+      <div v-if="plan.alternatives.length > 1" :class="s.row">
+        <span :class="s.lbl">备选配方路线：</span>
         <button
-          v-for="alt in chainPlan.alternatives"
-          :key="alt.id"
+          v-for="a in plan.alternatives"
+          :key="a.id"
           type="button"
-          :class="[
-            $style.routeChip,
-            alt.id === chainPlan.selectedRouteId && $style.routeChipActive,
-          ]"
-          @click="selectedRouteId = alt.id">
-          {{ alt.label }}（{{ alt.baseCount }}基 · 均利 {{ fixed0(alt.avgBaseProfit) }} · 产
-          {{ fixed1(alt.targetDailyOutput) }}）
+          :aria-pressed="a.id === plan.selectedRouteId"
+          :class="[s.routeChip, a.id === plan.selectedRouteId && s.routeChipActive]"
+          @click="selRouteId(a.id)">
+          {{ a.label }}（{{ a.baseCount }}基 · 均利 {{ fixed0(a.avgBaseProfit) }} · 产
+          {{ fixed1(a.targetDailyOutput) }}）
         </button>
       </div>
 
-      <!-- 标签切换与全局操作 -->
-      <div :class="$style.tabBar">
-        <div :class="$style.tabButtons">
+      <div :class="[s.tabBar, s.row, s.between]">
+        <div :class="s.row" role="tablist" aria-label="产业链规划视图">
           <PrunButton
-            :primary="activeTab === 'bases'"
-            :dark="activeTab !== 'bases'"
-            @click="activeTab = 'bases'">
-            基地蓝图与选址 ({{ chainPlan.bases.length }})
-          </PrunButton>
-          <PrunButton
-            :primary="activeTab === 'tree'"
-            :dark="activeTab !== 'tree'"
-            @click="activeTab = 'tree'">
-            产业链结构 ({{ chainPlan.nodes.length }})
-          </PrunButton>
-          <PrunButton
-            :primary="activeTab === 'flows'"
-            :dark="activeTab !== 'flows'"
-            @click="activeTab = 'flows'">
-            全链净物流与采购
-          </PrunButton>
+            v-for="t in tabs"
+            :key="t.id"
+            role="tab"
+            :aria-selected="tab === t.id"
+            :primary="tab === t.id"
+            :dark="tab !== t.id"
+            @click="tab = t.id"
+            >{{ t.label }}</PrunButton
+          >
         </div>
-
-        <div :class="$style.tabActions">
-          <PrunButton primary @click="saveAllToJh">全部保存至 XIT JH</PrunButton>
-          <PrunButton
-            v-if="autoRecommendPlanets"
-            dark
-            :disabled="planetIndexLoading"
-            @click="ensurePlanetIndex(true)">
-            {{ planetIndexLoading ? '更新星图…' : '刷新星球索引' }}
-          </PrunButton>
-          <PrunButton
-            v-if="autoRecommendPlanets && planetRecommendation"
-            dark
-            :disabled="planetPoprLoading"
-            @click="loadRecommendedPopr">
-            {{ planetPoprLoading ? '查失业人口…' : '拉取候选星失业人口' }}
-          </PrunButton>
+        <div :class="s.row">
+          <PrunButton primary :disabled="busy.exp" @click="exportPlans(plan.bases, 'jh')">{{
+            busy.exp ? '保存中…' : '全部保存至 XIT JH'
+          }}</PrunButton>
+          <PrunButton dark :disabled="busy.idx" @click="ensureIdx(true)">{{
+            busy.idx ? '更新星图…' : '刷新星球索引'
+          }}</PrunButton>
+          <PrunButton v-if="rec" dark :disabled="busy.popr" @click="loadPopr">{{
+            busy.popr ? '查失业人口…' : '拉取候选星失业人口'
+          }}</PrunButton>
         </div>
       </div>
 
-      <!-- TAB 1：基地蓝图与自动推荐星球 -->
-      <div v-if="activeTab === 'bases'" :class="$style.baseList">
-        <div v-if="planetIndexError" :class="$style.bannerWarn">
-          星球索引获取失败（{{ planetIndexError }}），暂无法自动推荐星球。
-        </div>
-
-        <div v-for="base in chainPlan.bases" :key="base.key" :class="$style.baseCard">
-          <div :class="$style.baseHeader">
-            <div :class="$style.baseTitleGroup">
-              <span :class="$style.baseTitle">{{ base.label }}</span>
-              <span :class="[$style.tag, base.isHybridMining ? $style.tagGood : '']">
-                CoGC：{{ expertiseName(base.cogcIndustry) }} (+25%)
-              </span>
-              <span :class="$style.tag">{{ formatExpertsText(base.experts) }}</span>
-              <span v-if="base.hasFarming" :class="[$style.tag, $style.tagGood]">
-                农业肥力
-                {{
-                  percent0(
-                    base.production.find(
-                      g => g.building.Ticker === 'FRM' || g.building.Ticker === 'ORC',
-                    )?.fertilityFactor ?? 1,
-                  )
-                }}
-              </span>
-              <span :class="$style.tag">面积 {{ base.area }} / {{ base.maxArea }}</span>
+      <div v-if="tab === 'bases'" :class="s.col">
+        <div v-if="idxErr" :class="[s.banner, s.tWarn]"
+          >星球索引刷新失败（{{ idxErr }}），当前沿用本地缓存数据。</div
+        >
+        <article
+          v-for="c in cards"
+          :key="c.base.key"
+          :class="[s.baseCard, c.base.isTerminal && s.baseCardTerm]">
+          <header :class="[s.baseHead, s.row, s.between]">
+            <div :class="s.row">
+              <span :class="s.baseTitle">{{ c.base.label }}</span>
               <span
-                :class="[
-                  $style.tag,
-                  base.storage.meetsTargetCycle ? $style.tagGood : $style.tagWarn,
-                ]">
-                库存周期 {{ formatDays(base.storage.cycleDays) }}（瓶颈
-                {{ base.storage.cycleLimiting }}）
-              </span>
-              <span
-                :class="[
-                  $style.tag,
-                  base.dailyProfit >= chainConfig.minAvgBaseProfit
-                    ? $style.tagGood
-                    : base.dailyProfit >= 0
-                      ? $style.tagWarn
-                      : $style.tagDanger,
-                ]">
-                日净利 {{ formatProfit(base.dailyProfit) }}
-              </span>
+                v-for="p in c.headPills"
+                :key="p.text"
+                :class="[s.pill, tone(p.tone)]"
+                :title="p.title"
+                >{{ p.text }}</span
+              >
             </div>
+            <div :class="s.row">
+              <PrunButton :primary="c.isEd" :dark="!c.isEd" @click="toggleEdit(c.base)">{{
+                c.isEd ? '完成编辑' : '编辑配置'
+              }}</PrunButton>
+              <PrunButton
+                v-if="c.isEd"
+                dark
+                @click="
+                  delete draftEdits[c.base.key];
+                  editing[c.base.key] = false;
+                "
+                >取消</PrunButton
+              >
+              <PrunButton v-if="c.hasMan" dark @click="resetBase(c.base.key)">还原自动</PrunButton>
+              <PrunButton dark :disabled="busy.exp" @click="exportPlans([c.base], 'bplan')"
+                >打开 BPLAN</PrunButton
+              >
+              <PrunButton dark :disabled="busy.exp" @click="exportPlans([c.base], 'jh')"
+                >存至 JH</PrunButton
+              >
+            </div>
+          </header>
 
-            <div :class="$style.tabActions">
-              <PrunButton dark @click="openInBplan(base)">打开 BPLAN</PrunButton>
-              <PrunButton dark @click="saveSingleToJh(base)">存至 JH</PrunButton>
-            </div>
+          <div :class="[s.strip, s.row]">
+            <strong :class="s.lbl">加成：</strong>
+            <span v-for="p in c.bonusPills" :key="p.text" :class="[s.pill, tone(p.tone)]">{{
+              p.text
+            }}</span>
           </div>
 
-          <div :class="$style.baseBodyGrid">
-            <!-- 左：建筑产线、住房与仓储明细 -->
-            <div :class="$style.subBox">
-              <table :class="$style.dataTable">
-                <thead>
-                  <tr>
-                    <th>建筑</th>
-                    <th :class="$style.numCell">数量</th>
-                    <th>配方 / 目标产出</th>
-                    <th :class="$style.numCell">日净产</th>
-                    <th :class="$style.numCell">需求</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  <template v-for="group in base.production" :key="group.building.Ticker">
-                    <tr v-for="(line, lIdx) in group.lines" :key="line.option.id">
+          <div v-if="c.isEd" :class="[s.strip, s.editDrawer, s.row]">
+            <span :class="s.muted">编辑中（实时预览单基，完成编辑后同步全链）</span>
+            <span v-if="c.planetShift" :class="[s.pill, s.tWarn]">完成编辑后将重选星球</span>
+            <label :class="s.field">
+              <span :class="s.lbl"
+                >CoGC{{
+                  H.isDualInd(c.base, bldMap, c.draft) && c.picked ? '（本星现有）' : ''
+                }}</span
+              >
+              <select
+                :class="s.sel"
+                :value="c.draft?.cogcIndustry ?? c.base.cogcIndustry"
+                @change="mutEdit(c.base.key, d => ({ ...d, cogcIndustry: evVal($event) }))">
+                <option
+                  v-for="o in H.cogcOptionsFor(
+                    c.base,
+                    bldMap,
+                    c.picked?.planet,
+                    c.picked ? envs[c.picked.planet.id] : undefined,
+                    c.draft,
+                  )"
+                  :key="o.value"
+                  :value="o.value"
+                  >{{ o.label }}</option
+                >
+              </select>
+            </label>
+            <span v-for="ind in H.expertIndsFor(c.base, bldMap, c.draft)" :key="ind" :class="s.row">
+              <span :class="s.lbl">{{ H.expName(ind) }}专家</span>
+              <PrunButton
+                dark
+                @click="
+                  setEditMap(
+                    c.base,
+                    'experts',
+                    ind,
+                    H.clampInt(((c.draft?.experts ?? c.base.experts)[ind] ?? 0) - 1, 0, 5, 0),
+                  )
+                "
+                >-</PrunButton
+              >
+              <strong>{{ (c.draft?.experts ?? c.base.experts)[ind] ?? 0 }}</strong>
+              <PrunButton
+                dark
+                @click="
+                  setEditMap(
+                    c.base,
+                    'experts',
+                    ind,
+                    H.clampInt(((c.draft?.experts ?? c.base.experts)[ind] ?? 0) + 1, 0, 5, 0),
+                  )
+                "
+                >+</PrunButton
+              >
+            </span>
+            <span :class="s.row">
+              <PrunButton
+                v-if="c.draft?.housingCounts === undefined"
+                dark
+                @click="toggleHab(c.base, true)"
+                >手动调住房</PrunButton
+              >
+              <template v-else>
+                <PrunButton dark @click="toggleHab(c.base, false)">恢复自动住房</PrunButton>
+                <span v-for="hab in H.HAB_TICKERS" :key="hab" :class="s.row">
+                  <span>{{ hab }}</span>
+                  <input
+                    :class="s.miniInput"
+                    type="number"
+                    min="0"
+                    max="40"
+                    :value="c.draft.housingCounts[hab] ?? 0"
+                    @change="
+                      setEditMap(
+                        c.base,
+                        'housingCounts',
+                        hab,
+                        readInt($event, 0, 40, c.draft.housingCounts[hab] ?? 0),
+                      )
+                    " />
+                </span>
+              </template>
+            </span>
+          </div>
+
+          <div :class="s.bodyGrid">
+            <div :class="s.pane">
+              <div :class="s.tableWrap">
+                <table :class="s.tbl">
+                  <thead
+                    ><tr
+                      ><th>建筑</th><th :class="s.num">数量</th><th>配方 / 目标产出</th
+                      ><th :class="s.num">配方比例</th><th :class="s.num">日净产</th
+                      ><th :class="s.num">需求</th></tr
+                    ></thead
+                  >
+                  <tbody>
+                    <tr v-for="row in c.rows" :key="row.key">
                       <td>
-                        <template v-if="lIdx === 0">
-                          <strong>{{ buildingLabel(group.building.Ticker) }}</strong>
+                        <template v-if="row.li === 0">
+                          <span v-if="c.isEd" :class="s.row">
+                            <select
+                              :class="s.sel"
+                              style="max-width: 140px"
+                              :value="row.bldg"
+                              @change="onBldgCh(c.base, row.gi, c.picked?.planet, $event)">
+                              <option v-for="bo in bldgOpts" :key="bo.ticker" :value="bo.ticker">{{
+                                bo.label
+                              }}</option>
+                            </select>
+                            <PrunButton dark @click="addRec(c.base, row.gi, c.picked?.planet)"
+                              >+配方</PrunButton
+                            >
+                            <PrunButton
+                              dark
+                              @click="updGrps(c.base, gs => gs.filter((_, i) => i !== row.gi))"
+                              >×</PrunButton
+                            >
+                          </span>
+                          <strong v-else>{{ H.bldgLabel(row.bldg) }}</strong>
                         </template>
                       </td>
-                      <td :class="$style.numCell">
-                        <template v-if="lIdx === 0">{{ group.count }}</template>
+                      <td :class="s.num">
+                        <template v-if="row.li === 0">
+                          <span v-if="c.isEd" :class="s.row">
+                            <PrunButton dark @click="setCnt(c.base, row.gi, row.count - 1)"
+                              >-</PrunButton
+                            >
+                            <input
+                              :class="s.miniInput"
+                              type="number"
+                              min="0"
+                              max="60"
+                              :value="row.count"
+                              @change="setCnt(c.base, row.gi, readInt($event, 0, 60, row.count))" />
+                            <PrunButton dark @click="setCnt(c.base, row.gi, row.count + 1)"
+                              >+</PrunButton
+                            >
+                          </span>
+                          <template v-else>{{ row.count }}</template>
+                        </template>
                       </td>
                       <td>
-                        <span :class="$style.inlineMat">
-                          <MaterialIcon :ticker="line.option.outputTicker" size="inline" />
-                          <span>{{ line.option.recipe.RecipeName }}</span>
+                        <span :class="s.row">
+                          <MaterialIcon
+                            v-if="row.outputTicker"
+                            :ticker="row.outputTicker"
+                            size="inline" />
+                          <template v-if="c.isEd">
+                            <select
+                              :class="s.sel"
+                              style="max-width: 180px"
+                              :value="row.optionId"
+                              @change="
+                                setLine(c.base, row.gi, row.li, { optionId: evVal($event) })
+                              ">
+                              <option
+                                v-for="ro in recFor(row.bldg, c.picked?.planet)"
+                                :key="ro.optionId"
+                                :value="ro.optionId"
+                                >{{ ro.label }}</option
+                              >
+                            </select>
+                            <PrunButton
+                              v-if="row.lineCount > 1"
+                              dark
+                              @click="delRec(c.base, row.gi, row.li)"
+                              >×</PrunButton
+                            >
+                          </template>
+                          <template v-else
+                            ><span>{{ row.recipeName }}</span
+                            ><span v-if="row.isByproduct" :class="s.pill">副产</span></template
+                          >
                         </span>
                       </td>
-                      <td :class="$style.numCell">{{ fixed1(line.dailyNetOutput) }}</td>
-                      <td :class="$style.numCell">{{ fixed1(line.requiredDailyOutput) }}</td>
+                      <td :class="s.num" :title="row.ratioTitle">
+                        <span v-if="c.isEd && row.lineCount > 1" :class="s.row">
+                          <input
+                            :class="s.miniInput"
+                            type="number"
+                            min="0"
+                            :max="T.DEFAULT_CHAIN_QUEUE_SLOTS"
+                            :value="row.ratioPart"
+                            @change="
+                              setLine(c.base, row.gi, row.li, {
+                                ratio: readInt(
+                                  $event,
+                                  0,
+                                  T.DEFAULT_CHAIN_QUEUE_SLOTS,
+                                  row.ratioPart,
+                                ),
+                              })
+                            " />
+                          <span :class="s.muted"
+                            >({{
+                              row.orderShare !== undefined
+                                ? percent0(row.orderShare)
+                                : row.ratioText
+                            }})</span
+                          >
+                        </span>
+                        <template v-else>{{ row.ratioText }}</template>
+                      </td>
+                      <td
+                        :class="s.num"
+                        :title="
+                          row.dailyNetOutput !== undefined ? fixed2(row.dailyNetOutput) : undefined
+                        "
+                        >{{
+                          row.dailyNetOutput !== undefined ? fixed1(row.dailyNetOutput) : '—'
+                        }}</td
+                      >
+                      <td
+                        :class="s.num"
+                        :title="
+                          row.requiredDailyOutput !== undefined
+                            ? fixed2(row.requiredDailyOutput)
+                            : undefined
+                        "
+                        >{{
+                          row.requiredDailyOutput !== undefined
+                            ? fixed1(row.requiredDailyOutput)
+                            : '—'
+                        }}</td
+                      >
                     </tr>
-                  </template>
-                </tbody>
-              </table>
-
-              <div :class="$style.metricRow">
-                <span>
-                  <strong>住房：</strong>
-                  <template v-if="base.housing.length === 0">无</template>
-                  <template v-else>
-                    {{ base.housing.map(h => `${h.ticker}×${h.count}`).join('、') }}
-                  </template>
-                </span>
-                <span :class="$style.stoControls">
-                  <strong>STO 仓库：</strong>{{ base.stoCount }} 座（总仓
-                  {{ fixed0(base.storage.capacityWeight) }}t /
-                  {{ fixed0(base.storage.capacityVolume) }}m³）
-                  <PrunButton dark @click="adjustSto(base, -1)">-</PrunButton>
-                  <PrunButton dark @click="adjustSto(base, 1)">+</PrunButton>
-                  <PrunButton
-                    v-if="stoOverrides[base.key] !== undefined"
-                    dark
-                    @click="resetSto(base.key)">
-                    自动
-                  </PrunButton>
-                </span>
+                  </tbody>
+                </table>
               </div>
 
-              <div :class="$style.metricRow">
-                <span>
-                  日净运入：{{ fixed1(base.storage.importWeight) }}t /
-                  {{ fixed1(base.storage.importVolume) }}m³
-                </span>
-                <span>
-                  日净运出：{{ fixed1(base.storage.exportWeight) }}t /
-                  {{ fixed1(base.storage.exportVolume) }}m³
-                </span>
-                <span>纯产出满仓：{{ formatDays(base.storage.fillDays) }}</span>
+              <div v-if="c.isEd" :class="s.row">
+                <span :class="s.lbl">新增生产建筑：</span>
+                <select
+                  :class="s.sel"
+                  :value="addPick[c.base.key] ?? bldgOpts[0]?.ticker ?? ''"
+                  @change="addPick[c.base.key] = evVal($event)">
+                  <option v-for="bo in bldgOpts" :key="bo.ticker" :value="bo.ticker">{{
+                    bo.label
+                  }}</option>
+                </select>
+                <PrunButton dark @click="addBldg(c.base, c.picked?.planet)">+ 添加建筑</PrunButton>
               </div>
 
-              <div :class="[$style.metricRow, $style.muted]">
-                <span>收入 {{ fixed0(base.revenue) }}</span>
-                <span>原料 {{ fixed0(base.materialCost) }}</span>
-                <span>人口 {{ fixed0(base.workforceCost) }}</span>
-                <span>日折旧 {{ fixed0(base.dailyRepairs) }}</span>
+              <div :class="s.row" style="font-size: 11px">
                 <span
-                  >建造 {{ fixed0(base.buildCost) }}（回本
-                  {{ formatDays(base.paybackDays) }}）</span
+                  ><strong>住房：</strong
+                  >{{
+                    c.base.housing.length === 0
+                      ? '无'
+                      : c.base.housing.map(h => `${h.ticker}×${h.count}`).join('、')
+                  }}</span
                 >
+                <span :class="s.row">
+                  <strong>STO：</strong>{{ c.stoCnt }} 座（{{ fixed0(c.capW) }}t /
+                  {{ fixed0(c.capV) }}m³）
+                  <PrunButton dark @click="stepSto(c.base, -1)">-</PrunButton>
+                  <PrunButton dark @click="stepSto(c.base, 1)">+</PrunButton>
+                  <PrunButton v-if="c.hasStoOv" dark @click="resetSto(c.base.key)">自动</PrunButton>
+                </span>
               </div>
+              <div :class="s.row" style="font-size: 11px"
+                ><span v-for="x in c.logItems" :key="x">{{ x }}</span></div
+              >
+              <div :class="[s.strip, s.row, s.muted]"
+                ><span v-for="x in c.finItems" :key="x">{{ x }}</span></div
+              >
             </div>
 
-            <!-- 右：自动推荐星球与落地真实评估 -->
-            <div v-if="autoRecommendPlanets" :class="$style.planetBox">
-              <div :class="$style.planetRow">
+            <div :class="[s.pane, s.planetPane]">
+              <div :class="s.row">
                 <strong>推荐星球：</strong>
-                <template
-                  v-if="(planetRecommendation?.candidatesByBase.get(base.key)?.length ?? 0) > 0">
+                <template v-if="c.cands.length > 0">
                   <select
-                    :class="$style.nativeSelect"
-                    :value="planetRecommendation?.selectedByBase.get(base.key)?.planet.id ?? ''"
-                    @change="manualPlanets[base.key] = ($event.target as HTMLSelectElement).value">
-                    <option
-                      v-for="cand in planetRecommendation?.candidatesByBase.get(base.key) ?? []"
-                      :key="cand.planet.id"
-                      :value="cand.planet.id">
-                      {{ cand.planet.id }}
-                      {{ cand.planet.name !== cand.planet.id ? cand.planet.name : '' }} ·
-                      {{ cand.cxCode }} {{ cand.cxJumps ?? '?' }}跳
-                      {{
-                        cand.chainAvgJumps !== undefined
-                          ? `· 链均${fixed1(cand.chainAvgJumps)}跳`
-                          : ''
-                      }}
-                      · {{ cand.envTags.join('/') }}
-                    </option>
+                    :class="s.sel"
+                    :value="c.picked?.planet.id ?? ''"
+                    @change="manPlanets[c.base.key] = evVal($event)">
+                    <option v-for="cand in c.cands" :key="cand.planet.id" :value="cand.planet.id">{{
+                      H.fmtPlanetOpt(cand)
+                    }}</option>
                   </select>
-                  <PrunLink
-                    v-if="planetRecommendation?.selectedByBase.get(base.key)"
-                    inline
-                    :command="`PLI ${planetRecommendation.selectedByBase.get(base.key)!.planet.id}`" />
+                  <PrunButton
+                    v-if="manPlanets[c.base.key] !== undefined"
+                    dark
+                    @click="delete manPlanets[c.base.key]"
+                    >自动选星</PrunButton
+                  >
+                  <PrunLink v-if="c.picked" inline :command="`PLI ${c.picked.planet.id}`" />
                 </template>
-                <span v-else :class="$style.muted">
-                  {{ planetIndexLoading ? '加载星图中…' : '当前筛选条件下无匹配星球' }}
-                </span>
+                <span v-else :class="s.muted">{{
+                  busy.idx ? '加载星图中…' : '当前筛选条件下无匹配星球'
+                }}</span>
               </div>
 
-              <template v-if="planetRecommendation?.selectedByBase.get(base.key)">
-                <div :class="$style.planetRow">
-                  <span
-                    :class="[
-                      $style.tag,
-                      planetRecommendation.selectedByBase.get(base.key)!.isNormalEnv
-                        ? $style.tagGood
-                        : $style.tagWarn,
-                    ]">
-                    环境：{{
-                      planetRecommendation.selectedByBase.get(base.key)!.envTags.join(' / ')
-                    }}
-                  </span>
-                  <span :class="$style.tag">
-                    空闲地块 {{ planetRecommendation.selectedByBase.get(base.key)!.freePlots }}
-                  </span>
-                  <span :class="$style.tag">
-                    距 {{ planetRecommendation.selectedByBase.get(base.key)!.cxCode }}
-                    {{ planetRecommendation.selectedByBase.get(base.key)!.cxJumps ?? '?' }} 跳
-                  </span>
-                  <span
-                    v-if="
-                      planetRecommendation.selectedByBase.get(base.key)!.chainAvgJumps !== undefined
-                    "
-                    :class="$style.tag">
-                    邻链均距
-                    {{ fixed1(planetRecommendation.selectedByBase.get(base.key)!.chainAvgJumps!) }}
-                    跳
-                  </span>
-                  <span
-                    v-if="
-                      base.hasFarming &&
-                      planetRecommendation.selectedByBase.get(base.key)!.fertilityPercent !==
-                        undefined
-                    "
-                    :class="$style.tag">
-                    星肥力
-                    {{ planetRecommendation.selectedByBase.get(base.key)!.fertilityPercent }}%
-                  </span>
-                </div>
-
-                <!-- 矿藏真实丰度 -->
-                <div v-if="base.extractsResources.length > 0" :class="$style.planetRow">
-                  <span :class="$style.muted">矿藏丰度：</span>
-                  <span v-for="res in base.extractsResources" :key="res" :class="$style.tag">
-                    {{ res }}
-                    {{
-                      planetRecommendation.selectedByBase.get(base.key)!.resourceFactors[res] !==
-                      undefined
-                        ? percent0(
-                            planetRecommendation.selectedByBase.get(base.key)!.resourceFactors[res],
-                          )
-                        : '缺矿'
-                    }}
-                  </span>
-                </div>
-
-                <!-- 警告标签 -->
-                <div
-                  v-if="planetRecommendation.selectedByBase.get(base.key)!.warnings.length > 0"
-                  :class="$style.planetRow">
-                  <span
-                    v-for="w in planetRecommendation.selectedByBase.get(base.key)!.warnings"
-                    :key="w"
-                    :class="[$style.tag, $style.tagWarn]">
-                    {{ w }}
-                  </span>
-                </div>
-
-                <!-- 阶段 2 落地真实利润与建造成本对比 -->
-                <div v-if="realEvalByBase.get(base.key)" :class="$style.metricRow">
+              <template v-if="c.picked">
+                <div :class="s.row"
+                  ><span v-for="p in c.planetPills" :key="p.text" :class="[s.pill, tone(p.tone)]">{{
+                    p.text
+                  }}</span></div
+                >
+                <div v-if="c.realEval" :class="s.row">
                   <span>
                     <strong>落地日净利：</strong>
                     <span
                       :class="
-                        realEvalByBase.get(base.key)!.dailyProfit >= 0
+                        c.realEval.dailyProfit >= 0
                           ? C.ColoredValue.positive
                           : C.ColoredValue.negative
-                      ">
-                      {{ formatProfit(realEvalByBase.get(base.key)!.dailyProfit) }}
-                    </span>
-                    <span :class="$style.muted">
-                      ({{ formatProfit(realEvalByBase.get(base.key)!.profitDelta) }})
-                    </span>
+                      "
+                      >{{ H.fmtProfit(c.realEval.dailyProfit) }}</span
+                    >
+                    <span v-if="Math.abs(c.realEval.profitDelta) >= 1" :class="s.muted">
+                      ({{ H.fmtProfit(c.realEval.profitDelta) }})</span
+                    >
                   </span>
-                  <span>
-                    <strong>含环境建造：</strong>
-                    {{ fixed0(realEvalByBase.get(base.key)!.buildCost) }}
-                    <span :class="$style.muted">
-                      (回本 {{ formatDays(realEvalByBase.get(base.key)!.paybackDays) }})
-                    </span>
-                  </span>
-                  <span v-if="realEvalByBase.get(base.key)!.dailyProductionFee > 0">
-                    <strong>生产税：</strong>
-                    -{{ fixed0(realEvalByBase.get(base.key)!.dailyProductionFee) }}/天
-                  </span>
-                  <span>
-                    <strong>落地周期：</strong>
-                    {{ formatDays(realEvalByBase.get(base.key)!.storage.cycleDays) }}
-                  </span>
+                  <span v-if="c.realEval.profitPerArea !== undefined"
+                    ><strong>单面积：</strong>{{ fixed02(c.realEval.profitPerArea) }}/㎡</span
+                  >
+                  <span
+                    ><strong>含环境建造：</strong>{{ fixed0(c.realEval.buildCost) }}
+                    <span :class="s.muted"
+                      >(回本 {{ H.fmtDays(c.realEval.paybackDays) }})</span
+                    ></span
+                  >
+                  <span
+                    ><strong>落地周期：</strong>{{ H.fmtDays(c.realEval.storage.cycleDays) }}</span
+                  >
                 </div>
+                <div v-if="c.pv.productionFeesText" :class="s.feeNote"
+                  >本地生产费参考（未计入日利润）：{{ c.pv.productionFeesText }}</div
+                >
               </template>
             </div>
           </div>
-        </div>
+        </article>
       </div>
 
-      <!-- TAB 2：产业链结构（物料树 + 手动覆盖） -->
-      <div v-else-if="activeTab === 'tree'">
-        <table :class="$style.dataTable">
-          <thead>
-            <tr>
-              <th>层级</th>
-              <th>物料</th>
-              <th>状态</th>
-              <th>当前配方 / 手动微调</th>
-              <th :class="$style.numCell">日需求</th>
-              <th :class="$style.numCell">日产出</th>
-              <th :class="$style.numCell">余量外销</th>
-              <th :class="$style.numCell">外购量</th>
-              <th>归属基地</th>
-            </tr>
-          </thead>
+      <div v-else-if="tab === 'tree'" :class="s.tableWrap">
+        <table :class="s.tbl">
+          <thead
+            ><tr
+              ><th>层级</th><th>物料</th><th>状态</th><th>当前配方 / 手动微调</th
+              ><th :class="s.num">日需求</th><th :class="s.num">日产出</th
+              ><th :class="s.num">余量外销</th><th :class="s.num">外购量</th><th>归属基地</th></tr
+            ></thead
+          >
           <tbody>
-            <tr v-for="node in chainPlan.nodes" :key="node.ticker">
-              <td>L{{ node.depth }}</td>
-              <td>
-                <span :class="$style.inlineMat">
-                  <MaterialIcon :ticker="node.ticker" size="inline" />
-                  <PrunLink inline :command="`MAT ${node.ticker}`" />
-                </span>
-              </td>
-              <td>
-                <span :class="[$style.tag, statusMeta(node.status).cls]">
-                  {{ statusMeta(node.status).text }}
-                </span>
-              </td>
+            <tr v-for="n in plan.nodes" :key="n.ticker">
+              <td :class="s.num">L{{ n.depth }}</td>
+              <td
+                ><span :class="s.row"
+                  ><MaterialIcon :ticker="n.ticker" size="inline" /><PrunLink
+                    inline
+                    :command="`MAT ${n.ticker}`" /></span
+              ></td>
+              <td
+                ><span :class="[s.pill, tone(H.NODE_STATUS_META[n.status].tone)]">{{
+                  H.NODE_STATUS_META[n.status].text
+                }}</span></td
+              >
               <td>
                 <select
-                  :class="$style.nativeSelect"
-                  :value="selectValueForNode(node.ticker)"
-                  @change="
-                    setNodeOverride(node.ticker, ($event.target as HTMLSelectElement).value)
-                  ">
-                  <option value="auto">
-                    自动{{
-                      node.selectedBuilding !== undefined
-                        ? `（${node.selectedBuilding} · ${node.selectedRecipeName}）`
+                  :class="s.sel"
+                  :value="nodeVal(n.ticker)"
+                  @change="setNodeOv(n.ticker, $event)">
+                  <option value="auto"
+                    >自动{{
+                      n.selectedBuilding
+                        ? `（${n.selectedBuilding} · ${n.selectedRecipeName}）`
                         : '（外购）'
-                    }}
-                  </option>
-                  <option v-if="node.ticker !== chainPlan.targetTicker" value="buy">
-                    强制外购
-                  </option>
+                    }}</option
+                  >
+                  <option v-if="!plan.targetTickers.includes(n.ticker)" value="buy"
+                    >强制外购</option
+                  >
                   <option
-                    v-for="cand in node.candidates"
+                    v-for="cand in n.candidates"
                     :key="cand.option.id"
-                    :value="cand.option.id">
-                    {{ cand.option.building.Ticker }} · {{ cand.option.recipe.RecipeName }}（单基利
-                    {{ fixed0(cand.fullBaseDailyProfit) }}）
-                  </option>
+                    :value="cand.option.id"
+                    >{{ H.fmtCandLabel(cand) }}</option
+                  >
                 </select>
               </td>
-              <td :class="$style.numCell">{{ fixed1(node.dailyDemand) }}</td>
-              <td :class="$style.numCell">{{ fixed1(node.dailyProduced) }}</td>
-              <td :class="$style.numCell">
-                {{ node.dailySurplus > 0.01 ? fixed1(node.dailySurplus) : '—' }}
-              </td>
-              <td :class="$style.numCell">
-                {{ node.dailyBought > 0.01 ? fixed1(node.dailyBought) : '—' }}
-              </td>
-              <td>
-                <template v-if="node.baseKeys.length === 0">—</template>
-                <template v-else>
-                  {{
-                    node.baseKeys
-                      .map(k => chainPlan!.bases.find(b => b.key === k)?.label ?? k)
-                      .join('、')
-                  }}
+              <td :class="s.num">{{ fixed1(n.dailyDemand) }}</td>
+              <td :class="s.num">{{ fixed1(n.dailyProduced) }}</td>
+              <td :class="s.num">
+                <template v-if="n.dailySurplus > 0.01">
+                  {{ fixed1(n.dailySurplus) }}
+                  <span
+                    v-if="n.surplusMarketStatus && n.surplusMarketStatus !== 'unknown'"
+                    :class="[s.pill, tone(H.mktTone(n.surplusMarketStatus))]"
+                    :title="
+                      n.dailyMarketVolume !== undefined
+                        ? `${ui.exchange} 日均成交 ${fixed1(n.dailyMarketVolume)}`
+                        : ''
+                    ">
+                    {{
+                      n.surplusMarketShare !== undefined && Number.isFinite(n.surplusMarketShare)
+                        ? `占日成交 ${percent0(n.surplusMarketShare)}`
+                        : '0 成交'
+                    }}
+                  </span>
                 </template>
+                <template v-else>—</template>
               </td>
+              <td :class="s.num">{{ n.dailyBought > 0.01 ? fixed1(n.dailyBought) : '—' }}</td>
+              <td>{{
+                n.baseKeys.length === 0
+                  ? '—'
+                  : n.baseKeys.map(k => plan!.bases.find(b => b.key === k)?.label ?? k).join('、')
+              }}</td>
             </tr>
           </tbody>
         </table>
       </div>
 
-      <!-- TAB 3：全链净物流与采购表 -->
-      <div v-else>
-        <div :class="$style.tabActions" style="margin-bottom: 8px">
-          <PrunButton primary @click="sendPurchasesToCbuy(7)">按 7 天净采购打开 CBUY</PrunButton>
-          <PrunButton dark @click="sendPurchasesToCbuy(14)">按 14 天净采购打开 CBUY</PrunButton>
-          <span :class="$style.muted">
-            日销售 +{{ fixed0(chainPlan.netSales.reduce((s, x) => s + x.dailyValue, 0)) }} −
-            外购原料 {{ fixed0(chainPlan.netPurchases.reduce((s, x) => s + x.dailyValue, 0)) }}
-            − 人口消耗
-            {{ fixed0(chainPlan.workforcePurchases.reduce((s, x) => s + x.dailyValue, 0)) }}
-            − 日折旧 {{ fixed0(chainPlan.bases.reduce((s, b) => s + b.dailyRepairs, 0)) }} = 日净利
-            {{ formatProfit(chainPlan.totalDailyProfit) }}
-          </span>
+      <div v-else :class="s.col">
+        <div :class="[s.strip, s.row, s.between]">
+          <span :class="s.row"
+            ><PrunButton primary @click="sendCbuy(7)">按 7 天净采购打开 CBUY</PrunButton
+            ><PrunButton dark @click="sendCbuy(14)">按 14 天净采购打开 CBUY</PrunButton></span
+          >
+          <span :class="s.muted">{{ flowSummary }}</span>
         </div>
-
-        <SectionHeader>对外销售（终产物 + 填满余量 + 副产品）</SectionHeader>
-        <table :class="$style.dataTable">
-          <thead>
-            <tr>
-              <th>物料</th>
-              <th :class="$style.numCell">日产出</th>
-              <th :class="$style.numCell">重量(t/天)</th>
-              <th :class="$style.numCell">体积(m³/天)</th>
-              <th :class="$style.numCell">单价</th>
-              <th :class="$style.numCell">日销售额</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr v-for="item in chainPlan.netSales" :key="`sell-${item.ticker}`">
-              <td>
-                <span :class="$style.inlineMat">
-                  <MaterialIcon :ticker="item.ticker" size="inline" />
-                  <PrunLink inline :command="`MAT ${item.ticker}`" />
-                </span>
-              </td>
-              <td :class="$style.numCell">{{ fixed1(item.dailyAmount) }}</td>
-              <td :class="$style.numCell">{{ fixed1(item.dailyWeight) }}</td>
-              <td :class="$style.numCell">{{ fixed1(item.dailyVolume) }}</td>
-              <td :class="$style.numCell">{{ fixed2(item.unitPrice) }}</td>
-              <td :class="[$style.numCell, C.ColoredValue.positive]">
-                +{{ fixed0(item.dailyValue) }}
-              </td>
-            </tr>
-          </tbody>
-        </table>
-
-        <SectionHeader>外部采购 — 生产原料</SectionHeader>
-        <p v-if="chainPlan.netPurchases.length === 0" :class="$style.muted">
-          所有生产原料已由链内自给。
-        </p>
-        <table v-else :class="$style.dataTable">
-          <thead>
-            <tr>
-              <th>物料</th>
-              <th :class="$style.numCell">日采购</th>
-              <th :class="$style.numCell">重量(t/天)</th>
-              <th :class="$style.numCell">体积(m³/天)</th>
-              <th :class="$style.numCell">单价</th>
-              <th :class="$style.numCell">日支出</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr v-for="item in chainPlan.netPurchases" :key="`buy-${item.ticker}`">
-              <td>
-                <span :class="$style.inlineMat">
-                  <MaterialIcon :ticker="item.ticker" size="inline" />
-                  <PrunLink inline :command="`MAT ${item.ticker}`" />
-                </span>
-              </td>
-              <td :class="$style.numCell">{{ fixed1(item.dailyAmount) }}</td>
-              <td :class="$style.numCell">{{ fixed1(item.dailyWeight) }}</td>
-              <td :class="$style.numCell">{{ fixed1(item.dailyVolume) }}</td>
-              <td :class="$style.numCell">{{ fixed2(item.unitPrice) }}</td>
-              <td :class="[$style.numCell, C.ColoredValue.negative]">
-                -{{ fixed0(item.dailyValue) }}
-              </td>
-            </tr>
-          </tbody>
-        </table>
-
-        <SectionHeader>外部采购 — 全链人口消耗品</SectionHeader>
-        <table :class="$style.dataTable">
-          <thead>
-            <tr>
-              <th>物料</th>
-              <th :class="$style.numCell">日消耗</th>
-              <th :class="$style.numCell">重量(t/天)</th>
-              <th :class="$style.numCell">体积(m³/天)</th>
-              <th :class="$style.numCell">单价</th>
-              <th :class="$style.numCell">日支出</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr v-for="item in chainPlan.workforcePurchases" :key="`wf-${item.ticker}`">
-              <td>
-                <span :class="$style.inlineMat">
-                  <MaterialIcon :ticker="item.ticker" size="inline" />
-                  <PrunLink inline :command="`MAT ${item.ticker}`" />
-                </span>
-              </td>
-              <td :class="$style.numCell">{{ fixed1(item.dailyAmount) }}</td>
-              <td :class="$style.numCell">{{ fixed1(item.dailyWeight) }}</td>
-              <td :class="$style.numCell">{{ fixed1(item.dailyVolume) }}</td>
-              <td :class="$style.numCell">{{ fixed2(item.unitPrice) }}</td>
-              <td :class="[$style.numCell, C.ColoredValue.negative]">
-                -{{ fixed0(item.dailyValue) }}
-              </td>
-            </tr>
-          </tbody>
-        </table>
+        <template v-for="sec in flowTables" :key="sec.title">
+          <SectionHeader>{{ sec.title }}</SectionHeader>
+          <p v-if="sec.rows.length === 0 && sec.empty" :class="s.muted">{{ sec.empty }}</p>
+          <div v-else :class="s.tableWrap">
+            <table :class="s.tbl">
+              <thead>
+                <tr>
+                  <th>物料</th><th :class="s.num">{{ sec.amtCol }}</th>
+                  <template v-if="sec.depth"
+                    ><th :class="s.num">市场日均成交</th
+                    ><th :class="s.num">{{ sec.depthCol }}</th></template
+                  >
+                  <th v-if="sec.isSell">市场消化</th>
+                  <th :class="s.num">重量(t/天)</th><th :class="s.num">体积(m³/天)</th
+                  ><th :class="s.num">单价</th><th :class="s.num">{{ sec.valCol }}</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="x in sec.rows" :key="`${sec.title}-${x.ticker}`">
+                  <td
+                    ><span :class="s.row"
+                      ><MaterialIcon :ticker="x.ticker" size="inline" /><PrunLink
+                        inline
+                        :command="`MAT ${x.ticker}`" /><span
+                        v-if="sec.isSell && x.isTerminalSale"
+                        :class="[s.pill, s.tAccent]"
+                        >终端</span
+                      ></span
+                    ></td
+                  >
+                  <td :class="s.num">{{ fixed1(x.dailyAmount) }}</td>
+                  <template v-if="sec.depth">
+                    <td :class="s.num">{{
+                      sec.isSell && x.hasMmBuy
+                        ? 'MM 无限'
+                        : x.dailyMarketVolume !== undefined
+                          ? fixed1(x.dailyMarketVolume)
+                          : '—'
+                    }}</td>
+                    <td :class="s.num">{{
+                      x.orderBookDepth !== undefined ? fixed0(x.orderBookDepth) : '—'
+                    }}</td>
+                  </template>
+                  <td v-if="sec.isSell"
+                    ><span :class="[s.pill, tone(H.mktTone(x.marketStatus))]">{{
+                      H.fmtMktBadge(x)
+                    }}</span></td
+                  >
+                  <td :class="s.num">{{ fixed1(x.dailyWeight) }}</td>
+                  <td :class="s.num">{{ fixed1(x.dailyVolume) }}</td>
+                  <td :class="s.num">{{ fixed2(x.unitPrice) }}</td>
+                  <td
+                    :class="[
+                      s.num,
+                      sec.isSell ? C.ColoredValue.positive : C.ColoredValue.negative,
+                    ]">
+                    {{ sec.isSell ? '+' : '-' }}{{ fixed0(x.dailyValue) }}
+                    <span
+                      v-if="sec.isSell && x.grossDailyValue !== undefined"
+                      :class="s.muted"
+                      :title="`全额估值 +${fixed0(x.grossDailyValue)}，超出吃货上限的 ${fixed1(x.unabsorbableAmount ?? 0)}/天 未计入利润`"
+                      >(全额 +{{ fixed0(x.grossDailyValue) }})</span
+                    >
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </template>
       </div>
     </template>
   </div>

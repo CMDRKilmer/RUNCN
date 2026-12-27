@@ -7,7 +7,13 @@ import {
   FioBuilding,
   FioRecipeIO,
 } from '@src/features/XIT/PLAN/fio-buildings';
-import { getPlanetRecipes, loadPlanetEnvironment, type PlanetEnvironment } from './plan-planet';
+import {
+  cogcProgramToPlanCode,
+  getActiveCogcCode,
+  getPlanetRecipes,
+  loadPlanetEnvironment,
+  type PlanetEnvironment,
+} from './plan-planet';
 import { collectPlanMaterials, envMaterials } from './plan-materials';
 import {
   HABITATION_FALLBACK,
@@ -22,10 +28,12 @@ import { useXitParameters } from '@src/hooks/use-xit-parameters';
 import { cxStore } from '@src/infrastructure/fio/cx';
 import { exchangesStore } from '@src/infrastructure/prun-api/data/exchanges';
 import { userData } from '@src/store/user-data';
+import { cogcsStore } from '@src/infrastructure/prun-api/data/cogcs';
 import { planetsStore } from '@src/infrastructure/prun-api/data/planets';
 import { sitesStore } from '@src/infrastructure/prun-api/data/sites';
 import { materialsStore } from '@src/infrastructure/prun-api/data/materials';
 import { sortMaterials } from '@src/core/sort-materials';
+import { COGC_PROGRAM_LABELS } from '@src/core/cogc-programs';
 import { EXPERT_BONUSES, EXPERTISE_LABELS } from '@src/core/experts';
 import { configurableValue } from '@src/features/XIT/ACT/shared-types';
 import { showBuffer } from '@src/infrastructure/prun-ui/buffers';
@@ -105,11 +113,20 @@ const EXPERTISE_CATEGORIES = [
   'RESOURCE_EXTRACTION',
 ] as const;
 
+const WORKFORCE_COGC_CODES = [
+  'WORKFORCE_PIONEERS',
+  'WORKFORCE_SETTLERS',
+  'WORKFORCE_TECHNICIANS',
+  'WORKFORCE_ENGINEERS',
+  'WORKFORCE_SCIENTISTS',
+] as const;
+
 const companyHq = usePlanCompanyHq();
 const addedPermits = computed(() => getPlanAddedPermits(planet.value, permits.value));
 
 function getEfficiencyBreakdown(fb: FioBuilding) {
   return planEfficiencyBreakdown(fb.Expertise, experts.value, cogcIndustry.value, {
+    building: fb,
     buildingTicker: fb.Ticker,
     fertility: planetEnv.value?.fertility,
     companyHq: companyHq.value,
@@ -727,11 +744,9 @@ const wfTierNames: Record<WfTier, string> = {
   Scientists: '科学家',
 };
 
-const workforceBillableCounts = computed(() =>
-  getPlanWorkforceCounts(workforceNeeded.value, workforceProvided.value),
-);
+const workforceBillableCounts = computed(() => getPlanWorkforceCounts(workforceNeeded.value));
 
-// 每日人口消耗品汇总（含闲置住房人口；按 FIO workforceneeds 每100人/天换算，不足1个取整为1）。
+// 每日人口消耗品汇总（按生产建筑实际需求人口与 FIO workforceneeds 每 100 人/天精确折算）。
 const dailyWorkforceConsumption = computed<Record<string, number>>(() => {
   const needs = workforceNeedsStore.needs;
   if (!needs) {
@@ -1052,9 +1067,27 @@ function addCoreIfMissing() {
   }
 }
 
+function detectPlanetActiveCogc(naturalId: string, env: PlanetEnvironment | undefined): string {
+  const now = Date.now();
+  const live = cogcsStore.findByPlanet(naturalId);
+  if (live !== undefined) {
+    if (live.status !== 'ACTIVE') {
+      return '';
+    }
+    const activeProg = live.programs.find(
+      p => p.start.timestamp <= now && now < p.end.timestamp,
+    )?.type;
+    const liveCode = cogcProgramToPlanCode(activeProg);
+    if (liveCode !== '') {
+      return liveCode;
+    }
+  }
+  return getActiveCogcCode(env, now);
+}
+
 watch(
   planet,
-  async (newVal, _, onCleanup) => {
+  async (newVal, oldVal, onCleanup) => {
     let active = true;
     onCleanup(() => (active = false));
     planetEnv.value = undefined;
@@ -1064,7 +1097,12 @@ watch(
       const env = await loadPlanetEnvironment(matched.naturalId);
       if (active) {
         planetEnv.value = env;
+        if (oldVal !== undefined || !cogcIndustry.value) {
+          cogcIndustry.value = detectPlanetActiveCogc(matched.naturalId, env);
+        }
       }
+    } else if (oldVal !== undefined) {
+      cogcIndustry.value = '';
     }
   },
   { immediate: true },
@@ -1292,6 +1330,9 @@ function wfOk(tier: WfTier): boolean {
             <option value="">— 无 —</option>
             <option v-for="cat in EXPERTISE_CATEGORIES" :key="cat" :value="cat">
               {{ EXPERTISE_LABELS[cat] }} (+25%)
+            </option>
+            <option v-for="wfCode in WORKFORCE_COGC_CODES" :key="wfCode" :value="wfCode">
+              教育：{{ COGC_PROGRAM_LABELS[wfCode] }} (+10%)
             </option>
           </select>
         </Active>

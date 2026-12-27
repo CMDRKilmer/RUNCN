@@ -1,7 +1,7 @@
 import { cxStore } from '@src/infrastructure/fio/cx';
 import { exchangesStore } from '@src/infrastructure/prun-api/data/exchanges';
 import { fioBuildingsStore } from './fio-buildings';
-import { HABITATION_FALLBACK, wfTiers, type WfTier } from './plan-housing';
+import { wfTiers, type WfTier } from './plan-housing';
 import { buildingCount, collectPlanMaterials } from './plan-materials';
 import { getPlanetRecipes, type PlanetEnvironment } from './plan-planet';
 import {
@@ -55,13 +55,6 @@ export function comparePlanAtMarket(
     Engineers: 0,
     Scientists: 0,
   };
-  const provided: Record<WfTier, number> = {
-    Pioneers: 0,
-    Settlers: 0,
-    Technicians: 0,
-    Engineers: 0,
-    Scientists: 0,
-  };
   for (const raw of plan.buildings) {
     const saved = migrateBuilding(raw as PlannedBuilding);
     const building = buildings.find(x => x.Ticker === saved.ticker);
@@ -77,12 +70,6 @@ export function comparePlanAtMarket(
       for (const tier of wfTiers) {
         needed[tier] += building[tier] * count;
       }
-    } else if (building.Ticker in HABITATION_FALLBACK || wfTiers.some(t => building[t] > 0)) {
-      for (const tier of wfTiers) {
-        const cap =
-          building[tier] > 0 ? building[tier] : (HABITATION_FALLBACK[building.Ticker]?.[tier] ?? 0);
-        provided[tier] += cap * count;
-      }
     }
 
     const shift = planBatchRuns(
@@ -90,6 +77,7 @@ export function comparePlanAtMarket(
       recipes,
       count,
       planEfficiency(building.Expertise, plan.experts ?? {}, plan.cogcIndustry ?? '', {
+        building,
         buildingTicker: building.Ticker,
         fertility: env?.fertility,
         companyHq: options.companyHq,
@@ -127,7 +115,7 @@ export function comparePlanAtMarket(
     }
   }
 
-  const workforce = getPlanWorkforceCounts(needed, provided);
+  const workforce = getPlanWorkforceCounts(needed);
   const workforceReady =
     workforceNeedsStore.fetched || Object.values(workforce).every(x => x === 0);
   for (const [ticker, amount] of Object.entries(

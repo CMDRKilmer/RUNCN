@@ -57,6 +57,12 @@ function syncCacheVersion() {
 }
 
 /** 从指定星系出发做一次 BFS，返回所有可达星系的最短跳数表；星图未就绪或星系不在图中返回 undefined。 */
+export function getSystemDistanceMap(
+  targetSystem: string,
+): ReadonlyMap<string, number> | undefined {
+  return distanceMapFrom(targetSystem);
+}
+
 function distanceMapFrom(targetSystem: string): Map<string, number> | undefined {
   syncCacheVersion();
   const origin = targetSystem.trim().toUpperCase();

@@ -25,6 +25,7 @@ export interface PlanCompanyHq {
 }
 
 export interface PlanEfficiencyOptions {
+  building?: FioBuilding;
   buildingTicker?: string;
   fertility?: number;
   companyHq?: PlanCompanyHq;
@@ -102,7 +103,18 @@ export function planEfficiencyBreakdown(
   }
   const expertCount = Math.min(5, Math.max(0, experts[expertise] ?? 0));
   const expertsFactor = 1 + EXPERT_BONUSES[expertCount];
-  const cogc = 1 + (cogcIndustry === expertise ? 0.25 : 0);
+  let cogc = 1;
+  if (cogcIndustry.startsWith('WORKFORCE_')) {
+    const b = options.building;
+    if (
+      b !== undefined &&
+      wfTiers.some(t => b[t] > 0 && cogcIndustry === `WORKFORCE_${t.toUpperCase()}`)
+    ) {
+      cogc = 1.1;
+    }
+  } else if (cogcIndustry === expertise) {
+    cogc = 1.25;
+  }
   let companyHq = 1;
   const hq = options.companyHq;
   if (hq !== undefined) {
@@ -153,17 +165,14 @@ export function planBatchRuns(
     : { batchRuns: (86400000 * buildingCount) / totalBatchTime, eff: efficiency };
 }
 
-// 闲置住房人口同样消耗物资；未配置住房前按生产需求人数估算。
-export function getPlanWorkforceCounts(
-  needed: Record<WfTier, number>,
-  provided: Record<WfTier, number>,
-): Record<string, number> {
+// 按生产建筑实际需求人口计费（闲置住房空床位不消耗物资，与游戏内 BURN / SiteProfitDetail 一致）。
+export function getPlanWorkforceCounts(needed: Record<WfTier, number>): Record<string, number> {
   return {
-    PIONEER: Math.max(needed.Pioneers, provided.Pioneers),
-    SETTLER: Math.max(needed.Settlers, provided.Settlers),
-    TECHNICIAN: Math.max(needed.Technicians, provided.Technicians),
-    ENGINEER: Math.max(needed.Engineers, provided.Engineers),
-    SCIENTIST: Math.max(needed.Scientists, provided.Scientists),
+    PIONEER: Math.max(0, needed.Pioneers),
+    SETTLER: Math.max(0, needed.Settlers),
+    TECHNICIAN: Math.max(0, needed.Technicians),
+    ENGINEER: Math.max(0, needed.Engineers),
+    SCIENTIST: Math.max(0, needed.Scientists),
   };
 }
 
@@ -181,9 +190,6 @@ export function planWorkforceConsumption(
       const ticker = need.MaterialTicker;
       result[ticker] = (result[ticker] ?? 0) + (need.Amount * count) / 100;
     }
-  }
-  for (const ticker of Object.keys(result)) {
-    result[ticker] = Math.max(1, Math.ceil(result[ticker]));
   }
   return result;
 }

@@ -3,21 +3,32 @@ import type { FioBuilding } from '@src/features/XIT/PLAN/fio-buildings';
 import type { WorkforceNeed } from '@src/features/XIT/PLAN/workforce-needs';
 import type { SearchPlanet } from '@src/features/XIT/PSEARCH/psearch-index';
 import {
+  applyManualBaseEdit,
+  calcChainEfficiencyBreakdown,
+  computeGroupRecipeRatios,
+  createPackerContext,
+  isCorporateHqPlanet,
+} from './chain-packer';
+import {
   buildBasePlanForExport,
   evaluateBaseOnPlanet,
   pickRecommendedAgriculturePlanet,
+  planChainWithPlanets,
   recommendChainPlanets,
 } from './chain-planets';
 import { planIndustrialChain } from './chain-planner';
+import { inferExtractableResourceTypes } from './chain-recipes';
 import { computeBaseStorage } from './chain-storage';
 import {
   DEFAULT_BASE_STORAGE,
   DEFAULT_CHAIN_QUEUE_SLOTS,
+  DEFAULT_EXPERTS,
   DEFAULT_MIN_AVG_BASE_PROFIT,
   DEFAULT_MIN_STORAGE_DAYS,
   MAX_BASE_AREA,
   type ChainConfig,
   type ChainEconomics,
+  type ChainMarketLiquidity,
   type ExtractableResourceType,
 } from './chain-types';
 
@@ -399,17 +410,17 @@ describe('XIT CHAIN planner core', () => {
     expect(plan.bases.length).toBeGreaterThan(0);
   });
 
-  it('computes storage cycle with 2500t/m3 base storage and adds STO automatically for bulky bases', () => {
+  it('computes storage cycle with 1500t/m3 base storage and adds STO automatically for bulky bases', () => {
     // 验证纯仓储计算口径
     const summary = computeBaseStorage(
       new Map([['FEO', 1000]]), // 每天产出 1000 单位
       0,
-      { weight: 2500, volume: 2500 },
+      DEFAULT_BASE_STORAGE,
       () => ({ weight: 1, volume: 0.5 }),
       7,
     );
-    expect(summary.capacityWeight).toBe(2500);
-    expect(summary.cycleDays).toBeCloseTo(2.5, 5);
+    expect(summary.capacityWeight).toBe(1500);
+    expect(summary.cycleDays).toBeCloseTo(1.5, 5);
     expect(summary.cycleLimiting).toBe('t');
     expect(summary.meetsTargetCycle).toBe(false);
 
@@ -673,7 +684,7 @@ describe('XIT CHAIN planner core', () => {
       workforceNeeds: TEST_WORKFORCE_NEEDS,
       extractableResources: TEST_RESOURCES,
       economics,
-      config: makeConfig({ targetTicker: 'GRN', minAvgBaseProfit: 0 }),
+      config: makeConfig({ targetTicker: 'GRN', minAvgBaseProfit: 0, minStorageDays: 0 }),
     });
     const fertilePlan = planIndustrialChain({
       catalog: TEST_CATALOG,
@@ -683,6 +694,7 @@ describe('XIT CHAIN planner core', () => {
       config: makeConfig({
         targetTicker: 'GRN',
         minAvgBaseProfit: 0,
+        minStorageDays: 0,
         agricultureFertility: picked?.planet.fertility,
       }),
     });
@@ -702,6 +714,7 @@ describe('XIT CHAIN planner core', () => {
       config: makeConfig({
         targetTicker: 'GRN',
         minAvgBaseProfit: 0,
+        minStorageDays: 0,
         agricultureFertility: picked?.planet.fertility,
       }),
       includeRealFertility: true,
@@ -717,6 +730,7 @@ describe('XIT CHAIN planner core', () => {
       config: makeConfig({
         targetTicker: 'GRN',
         minAvgBaseProfit: 0,
+        minStorageDays: 0,
         agricultureFertility: picked?.planet.fertility,
       }),
       includeRealFertility: true,
@@ -1070,7 +1084,7 @@ describe('XIT CHAIN planner core', () => {
     const gadNode = pricedPlan.nodes.find(n => n.ticker === 'GAD');
     expect(gadNode?.selectedRecipeName).toBe('6xFE=>5xGAD');
 
-    // 3) 推荐星含生产税且缺少 CoGC 时，落地回算准确扣除生产税与 25% CoGC 差额
+    // 3) 推荐星含生产税且缺少 CoGC 时：与 XIT FIN 统一口径，落地日利润仅反映缺少 CoGC 的效率差额，不扣除本地生产费（生产费仅作参考明细）
     const elecBase = plan.bases.find(b => b.cogcIndustry === 'ELECTRONICS')!;
     const noCogcPlanet: SearchPlanet = {
       id: 'AA-001z',
@@ -1119,8 +1133,3088 @@ describe('XIT CHAIN planner core', () => {
     });
     expect(ev.cogcMatched).toBe(false);
     expect(ev.dailyProductionFee).toBeGreaterThan(0);
+    expect(ev.productionFees).toHaveLength(1);
+    expect(ev.productionFees[0].currency).toBe('ICA');
+    expect(ev.dailyProfit).toBeCloseTo(
+      ev.revenue - ev.materialCost - ev.workforceCost - ev.dailyRepairs,
+      6,
+    );
     expect(ev.dailyProfit).toBeLessThan(elecBase.dailyProfit);
     // 同为三正常岩质星，不应重复累加 MCG 建造成本
     expect(ev.buildCostDelta).toBeCloseTo(0, 5);
+  });
+
+  it('strictly follows planet fertility (including -1 < fertility < 0) and planet resource factors, and enforces deposits on all extraction bases except Carbon (INC)', () => {
+    const incAndRigCatalog: FioBuilding[] = [
+      ...TEST_CATALOG,
+      makeBuilding({
+        Ticker: 'RIG',
+        AreaCost: 10,
+        Expertise: 'RESOURCE_EXTRACTION',
+        Pioneers: 30,
+      }),
+      makeBuilding({
+        Ticker: 'INC',
+        AreaCost: 12,
+        Expertise: 'RESOURCE_EXTRACTION',
+        Pioneers: 40,
+        Recipes: [
+          {
+            RecipeName: '4xGRN=>4xC',
+            DurationMs: 4 * HOUR_MS,
+            Inputs: [{ CommodityTicker: 'GRN', Amount: 4 }],
+            Outputs: [{ CommodityTicker: 'C', Amount: 4 }],
+          },
+        ],
+      }),
+      makeBuilding({
+        Ticker: 'SME_C',
+        AreaCost: 30,
+        Expertise: 'METALLURGY',
+        Pioneers: 50,
+        Recipes: [
+          {
+            RecipeName: '6xFEO+2xC=>4xSTL_C',
+            DurationMs: 6 * HOUR_MS,
+            Inputs: [
+              { CommodityTicker: 'FEO', Amount: 6 },
+              { CommodityTicker: 'C', Amount: 2 },
+            ],
+            Outputs: [{ CommodityTicker: 'STL_C', Amount: 4 }],
+          },
+        ],
+      }),
+    ];
+
+    // 构造星球：
+    // - AA-001a：仅含高丰度 FEO（80%），无 H2O，贫瘠
+    // - AA-001b：仅含低丰度 FEO（25%），无 H2O，贫瘠
+    // - AA-001c：仅含 H2O（90%），无 FEO，贫瘠
+    // - BB-002a：负肥力可耕星（fertility = -0.33 => 90% 肥力），无任何矿藏
+    // - BB-002b：无矿贫瘠工业星（供 INC 烧碳使用，碳不依赖矿藏）
+    const planets: SearchPlanet[] = [
+      {
+        id: 'AA-001a',
+        name: 'Rich Iron',
+        surface: true,
+        gravity: 'NORMAL',
+        pressure: 'NORMAL',
+        temperature: 'NORMAL',
+        fertility: -1,
+        cogcStatus: 'ACTIVE',
+        cogcPrograms: ['ADVERTISING_RESOURCE_EXTRACTION'],
+        hasLocalMarket: true,
+        hasCogc: true,
+        hasWarehouse: true,
+        hasAdm: false,
+        hasShipyard: false,
+        plotsTotal: 50,
+        plotsUsed: 5,
+        ghostSites: 0,
+        resources: [{ ticker: 'FEO', type: 'MINERAL', daily: 56, maxDaily: 70 }],
+      },
+      {
+        id: 'AA-001b',
+        name: 'Poor Iron',
+        surface: true,
+        gravity: 'NORMAL',
+        pressure: 'NORMAL',
+        temperature: 'NORMAL',
+        fertility: -1,
+        cogcStatus: 'ACTIVE',
+        cogcPrograms: ['ADVERTISING_RESOURCE_EXTRACTION'],
+        hasLocalMarket: true,
+        hasCogc: true,
+        hasWarehouse: false,
+        hasAdm: false,
+        hasShipyard: false,
+        plotsTotal: 50,
+        plotsUsed: 5,
+        ghostSites: 0,
+        resources: [{ ticker: 'FEO', type: 'MINERAL', daily: 17.5, maxDaily: 25 }],
+      },
+      {
+        id: 'AA-001c',
+        name: 'Water World',
+        surface: true,
+        gravity: 'NORMAL',
+        pressure: 'NORMAL',
+        temperature: 'NORMAL',
+        fertility: -1,
+        cogcStatus: 'ACTIVE',
+        cogcPrograms: ['ADVERTISING_RESOURCE_EXTRACTION'],
+        hasLocalMarket: true,
+        hasCogc: true,
+        hasWarehouse: false,
+        hasAdm: false,
+        hasShipyard: false,
+        plotsTotal: 50,
+        plotsUsed: 5,
+        ghostSites: 0,
+        resources: [{ ticker: 'H2O', type: 'LIQUID', daily: 63, maxDaily: 75 }],
+      },
+      {
+        id: 'BB-002a',
+        name: 'Sub100 Farm',
+        surface: true,
+        gravity: 'NORMAL',
+        pressure: 'NORMAL',
+        temperature: 'NORMAL',
+        fertility: -0.33, // 1 + (-0.33 * 10 / 33) = 0.90 (90%)
+        cogcStatus: 'ACTIVE',
+        cogcPrograms: ['ADVERTISING_AGRICULTURE'],
+        hasLocalMarket: true,
+        hasCogc: true,
+        hasWarehouse: false,
+        hasAdm: false,
+        hasShipyard: false,
+        plotsTotal: 50,
+        plotsUsed: 5,
+        ghostSites: 0,
+        resources: [],
+      },
+      {
+        id: 'BB-002b',
+        name: 'Barren Hub',
+        surface: true,
+        gravity: 'NORMAL',
+        pressure: 'NORMAL',
+        temperature: 'NORMAL',
+        fertility: -1,
+        cogcStatus: 'ACTIVE',
+        cogcPrograms: ['ADVERTISING_RESOURCE_EXTRACTION', 'ADVERTISING_METALLURGY'],
+        hasLocalMarket: true,
+        hasCogc: true,
+        hasWarehouse: true,
+        hasAdm: false,
+        hasShipyard: false,
+        plotsTotal: 50,
+        plotsUsed: 5,
+        ghostSites: 0,
+        resources: [],
+      },
+    ];
+
+    const details = {
+      'AA-001a': {
+        factors: { FEO: 0.8 },
+        facilities: {
+          hasLocalMarket: true,
+          hasCogc: true,
+          hasWarehouse: true,
+          hasAdm: false,
+          hasShipyard: false,
+        },
+        savedAt: Date.now(),
+      },
+      'AA-001b': {
+        factors: { FEO: 0.25 },
+        facilities: {
+          hasLocalMarket: true,
+          hasCogc: true,
+          hasWarehouse: false,
+          hasAdm: false,
+          hasShipyard: false,
+        },
+        savedAt: Date.now(),
+      },
+      'AA-001c': {
+        factors: { H2O: 0.9 },
+        facilities: {
+          hasLocalMarket: true,
+          hasCogc: true,
+          hasWarehouse: false,
+          hasAdm: false,
+          hasShipyard: false,
+        },
+        savedAt: Date.now(),
+      },
+    };
+
+    const planetOptions = {
+      anchorExchange: 'IC1' as const,
+      normalEnvOnly: false,
+      allowGasPlanets: false,
+      requireUnemployedWorkforce: false,
+      includeRealFertility: true,
+    };
+
+    // 1) 矿产丰度必须跟随星球真实丰度（而非硬编码 50%），且切换选星后产能同步更新
+    const feoEcon = makeEconomics({ BSE: 500, RAT: 80, FEO: 400 });
+    const richFeo = planChainWithPlanets({
+      catalog: incAndRigCatalog,
+      workforceNeeds: TEST_WORKFORCE_NEEDS,
+      extractableResources: TEST_RESOURCES,
+      economics: feoEcon,
+      config: makeConfig({ targetTicker: 'FEO', extractionFactor: 0.5, minAvgBaseProfit: 0 }),
+      planets,
+      details,
+      planetOptions,
+    });
+    expect(richFeo.plan.bases.length).toBe(1);
+    const feoBaseKey = richFeo.plan.bases[0].key;
+    expect(richFeo.recommendation.selectedByBase.get(feoBaseKey)?.planet.id).toBe('AA-001a');
+    expect(richFeo.plan.bases[0].plannedResourceFactors.FEO).toBeCloseTo(0.8, 5);
+
+    const poorFeo = planChainWithPlanets({
+      catalog: incAndRigCatalog,
+      workforceNeeds: TEST_WORKFORCE_NEEDS,
+      extractableResources: TEST_RESOURCES,
+      economics: feoEcon,
+      config: makeConfig({ targetTicker: 'FEO', extractionFactor: 0.5, minAvgBaseProfit: 0 }),
+      planets,
+      details,
+      planetOptions,
+      manualSelections: { [feoBaseKey]: 'AA-001b' },
+    });
+    expect(poorFeo.recommendation.selectedByBase.get(feoBaseKey)?.planet.id).toBe('AA-001b');
+    expect(poorFeo.plan.bases[0].plannedResourceFactors.FEO).toBeCloseTo(0.25, 5);
+    expect(poorFeo.plan.targetDailyOutput).toBeLessThan(richFeo.plan.targetDailyOutput * 0.4);
+
+    // 2) 负肥力可耕星（-1 < fertility < 0）必须被正确识别，且规划肥力跟随该星 90%
+    const grnEcon = makeEconomics({ BSE: 500, RAT: 80, H2O: 40, GRN: 400 });
+    const sub100Farm = planChainWithPlanets({
+      catalog: incAndRigCatalog,
+      workforceNeeds: TEST_WORKFORCE_NEEDS,
+      extractableResources: TEST_RESOURCES,
+      economics: grnEcon,
+      config: makeConfig({ targetTicker: 'GRN', minAvgBaseProfit: 0 }),
+      planets,
+      details,
+      planetOptions,
+    });
+    const farmBase = sub100Farm.plan.bases.find(b => b.hasFarming);
+    expect(farmBase).toBeDefined();
+    expect(farmBase!.plannedFertility).toBeCloseTo(-0.33, 5);
+    expect(farmBase!.production[0].fertilityFactor).toBeCloseTo(0.9, 5);
+    const pickedFarm = sub100Farm.recommendation.selectedByBase.get(farmBase!.key);
+    expect(pickedFarm?.planet.id).toBe('BB-002a');
+    expect(pickedFarm?.fertilityPercent).toBe(90);
+    // 由于 BB-002a 无 H2O，FRM 与 H2O 不得强行合并进同一基地；若自产 H2O 则必须独立落到含 H2O 的 AA-001c
+    for (const b of sub100Farm.plan.bases) {
+      const p = sub100Farm.recommendation.selectedByBase.get(b.key);
+      expect(p).toBeDefined();
+      expect(p!.missingResources).toEqual([]);
+    }
+
+    // 3) 碳 (C) 由 INC 生产，即使全星池没有任何矿藏也不受「必须含矿」限制
+    const barrenOnlyPlanets = [planets[4]]; // BB-002b：无矿、贫瘠、含 RESOURCE_EXTRACTION CoGC
+    const carbonEcon = makeEconomics({ BSE: 500, RAT: 80, GRN: 50, C: 600 });
+    const carbonPlan = planChainWithPlanets({
+      catalog: incAndRigCatalog,
+      workforceNeeds: TEST_WORKFORCE_NEEDS,
+      extractableResources: TEST_RESOURCES,
+      economics: carbonEcon,
+      config: makeConfig({ targetTicker: 'C', minAvgBaseProfit: 0 }),
+      planets: barrenOnlyPlanets,
+      details: {},
+      planetOptions,
+    });
+    expect(carbonPlan.plan.bases.length).toBe(1);
+    expect(carbonPlan.plan.bases[0].extractsResources).toEqual([]);
+    expect(
+      carbonPlan.recommendation.selectedByBase.get(carbonPlan.plan.bases[0].key)?.planet.id,
+    ).toBe('BB-002b');
+
+    // 4) INC (碳) 与真实开采 (FEO) 共存时，两者 base.key 不得冲突，且开采基地必落含 FEO 星球
+    const stlCEcon = makeEconomics({
+      BSE: 500,
+      RAT: 80,
+      GRN: 50,
+      C: 500,
+      FEO: 250,
+      STL_C: 2400,
+    });
+    const stlCPlan = planChainWithPlanets({
+      catalog: incAndRigCatalog,
+      workforceNeeds: TEST_WORKFORCE_NEEDS,
+      extractableResources: TEST_RESOURCES,
+      economics: stlCEcon,
+      config: makeConfig({ targetTicker: 'STL_C', allowMiningMerge: false, minAvgBaseProfit: 0 }),
+      planets,
+      details,
+      planetOptions,
+    });
+    const keys = stlCPlan.plan.bases.map(b => b.key);
+    expect(new Set(keys).size).toBe(keys.length);
+    for (const b of stlCPlan.plan.bases) {
+      const picked = stlCPlan.recommendation.selectedByBase.get(b.key);
+      expect(picked).toBeDefined();
+      expect(picked!.missingResources).toEqual([]);
+    }
+
+    // 5) 若全星池不含目标矿藏（如仅贫瘠星），严禁规划无矿开采基地，节点标为 bought_no_planet
+    const noOrePlan = planChainWithPlanets({
+      catalog: incAndRigCatalog,
+      workforceNeeds: TEST_WORKFORCE_NEEDS,
+      extractableResources: TEST_RESOURCES,
+      economics: makeEconomics({ BSE: 500, RAT: 80, FEO: 200, FE: 1500 }),
+      config: makeConfig({ targetTicker: 'FE', minAvgBaseProfit: 0 }),
+      planets: barrenOnlyPlanets,
+      details: {},
+      planetOptions,
+    });
+    expect(noOrePlan.plan.bases.every(b => b.extractsResources.length === 0)).toBe(true);
+    const feoNode = noOrePlan.plan.nodes.find(n => n.ticker === 'FEO');
+    expect(feoNode?.status).toBe('bought_no_planet');
+  });
+
+  it('handles manual STO overrides on cloned full bases, clamps excessive STO, and ignores stale manual planet selections', () => {
+    // 1) 超大目标日产量拆出多座满编基地时，对 #1 的手动 STO 覆盖必须生效；超 500 面积时向下钳制而非删库
+    const econ = makeEconomics(
+      { BSE: 500, RAT: 80, FEO: 600 },
+      { FEO: { weight: 1, volume: 1 }, RAT: { weight: 0.2, volume: 0.2 } },
+    );
+    const baseRun = planIndustrialChain({
+      catalog: TEST_CATALOG,
+      workforceNeeds: TEST_WORKFORCE_NEEDS,
+      extractableResources: TEST_RESOURCES,
+      economics: econ,
+      config: makeConfig({
+        targetTicker: 'FEO',
+        targetDailyOutput: 1500,
+        minAvgBaseProfit: 0,
+        minStorageDays: 1,
+        fillLeftoverWithSto: false,
+      }),
+    });
+    expect(baseRun.bases.length).toBeGreaterThanOrEqual(2);
+    const firstKey = baseRun.bases[0].key;
+
+    const overriddenRun = planIndustrialChain({
+      catalog: TEST_CATALOG,
+      workforceNeeds: TEST_WORKFORCE_NEEDS,
+      extractableResources: TEST_RESOURCES,
+      economics: econ,
+      config: makeConfig({
+        targetTicker: 'FEO',
+        targetDailyOutput: 1500,
+        minAvgBaseProfit: 0,
+        minStorageDays: 1,
+        fillLeftoverWithSto: false,
+        stoOverrides: { [firstKey]: 3 },
+      }),
+    });
+    expect(overriddenRun.bases.find(b => b.key === firstKey)?.stoCount).toBe(3);
+
+    // 极端手动 STO（如 19 座，475 面积）也不得导致单基地链整个消失
+    const extremeStoRun = planIndustrialChain({
+      catalog: TEST_CATALOG,
+      workforceNeeds: TEST_WORKFORCE_NEEDS,
+      extractableResources: TEST_RESOURCES,
+      economics: econ,
+      config: makeConfig({
+        targetTicker: 'FEO',
+        minAvgBaseProfit: 0,
+        stoOverrides: { 'ext:RESOURCE_EXTRACTION#1': 19 },
+      }),
+    });
+    expect(extremeStoRun.bases.length).toBeGreaterThan(0);
+    expect(extremeStoRun.bases[0].area).toBeLessThanOrEqual(MAX_BASE_AREA);
+
+    // 2) 残留的无效 manualSelections key 不得把星球从现存基地的黑名单中永久排除
+    const onlyPlanet: SearchPlanet = {
+      id: 'AA-001a',
+      name: 'Only Ore',
+      surface: true,
+      gravity: 'NORMAL',
+      pressure: 'NORMAL',
+      temperature: 'NORMAL',
+      fertility: -1,
+      cogcStatus: 'ACTIVE',
+      cogcPrograms: ['ADVERTISING_RESOURCE_EXTRACTION'],
+      hasLocalMarket: true,
+      hasCogc: true,
+      hasWarehouse: false,
+      hasAdm: false,
+      hasShipyard: false,
+      plotsTotal: 50,
+      plotsUsed: 5,
+      ghostSites: 0,
+      resources: [{ ticker: 'FEO', type: 'MINERAL', daily: 35, maxDaily: 50 }],
+    };
+    const recWithStale = recommendChainPlanets({
+      bases: [extremeStoRun.bases[0]],
+      planets: [onlyPlanet],
+      details: {},
+      popr: {},
+      options: {
+        anchorExchange: 'IC1',
+        normalEnvOnly: false,
+        allowGasPlanets: false,
+        requireUnemployedWorkforce: false,
+        includeRealFertility: true,
+      },
+      manualSelections: { 'stale:REMOVED_BASE#1': 'AA-001a' },
+    });
+    expect(recWithStale.selectedByBase.get(extremeStoRun.bases[0].key)?.planet.id).toBe('AA-001a');
+  });
+
+  it('distinguishes primary vs byproduct in multi-output recipes and never attributes main product profit to byproducts', () => {
+    const multiCatalog: FioBuilding[] = [
+      ...TEST_CATALOG,
+      makeBuilding({
+        Ticker: 'COL',
+        AreaCost: 15,
+        Expertise: 'RESOURCE_EXTRACTION',
+        Pioneers: 50,
+      }),
+      makeBuilding({
+        Ticker: 'AL_SME',
+        AreaCost: 30,
+        Expertise: 'METALLURGY',
+        Pioneers: 50,
+        Recipes: [
+          // 主产物 AL (单批产值 10,000) + 副产物 BYP_O (单批产值 100)，整基利润极高
+          {
+            RecipeName: '2xALO=>2xAL+2xBYP_O',
+            DurationMs: 6 * HOUR_MS,
+            Inputs: [{ CommodityTicker: 'ALO', Amount: 2 }],
+            Outputs: [
+              { CommodityTicker: 'AL', Amount: 2 },
+              { CommodityTicker: 'BYP_O', Amount: 2 },
+            ],
+          },
+          // 主产物 AL2 (单批产值 10,000) + 仅能作为副产获得的 ONLY_BYP (单批产值 100)
+          {
+            RecipeName: '2xALO=>2xAL2+2xONLY_BYP',
+            DurationMs: 6 * HOUR_MS,
+            Inputs: [{ CommodityTicker: 'ALO', Amount: 2 }],
+            Outputs: [
+              { CommodityTicker: 'AL2', Amount: 2 },
+              { CommodityTicker: 'ONLY_BYP', Amount: 2 },
+            ],
+          },
+        ],
+      }),
+      makeBuilding({
+        Ticker: 'USER_FAC',
+        AreaCost: 25,
+        Expertise: 'CHEMISTRY',
+        Pioneers: 50,
+        Recipes: [
+          {
+            RecipeName: '2xBYP_O=>1xUSE_O',
+            DurationMs: 6 * HOUR_MS,
+            Inputs: [{ CommodityTicker: 'BYP_O', Amount: 2 }],
+            Outputs: [{ CommodityTicker: 'USE_O', Amount: 1 }],
+          },
+          {
+            RecipeName: '2xONLY_BYP=>1xUSE_ONLY_BYP',
+            DurationMs: 6 * HOUR_MS,
+            Inputs: [{ CommodityTicker: 'ONLY_BYP', Amount: 2 }],
+            Outputs: [{ CommodityTicker: 'USE_ONLY_BYP', Amount: 1 }],
+          },
+        ],
+      }),
+    ];
+
+    const multiResources = new Map<string, ExtractableResourceType>([
+      ...TEST_RESOURCES,
+      ['BYP_O', 'GASEOUS'],
+    ]);
+
+    const econ = makeEconomics({
+      BSE: 500,
+      RAT: 80,
+      ALO: 500,
+      AL: 5000, // 主产物极高价值
+      AL2: 5000,
+      BYP_O: 150, // 副产物低价值；但 COL 专采仍可稳定盈利
+      ONLY_BYP: 50,
+      USE_O: 3000,
+      USE_ONLY_BYP: 3000,
+    });
+
+    // 1) 上游 BYP_O 有专采配方 (COL) 时，绝不能因为 AL_SME 的主产物 AL 利润极高而误选 AL_SME
+    const useOPlan = planIndustrialChain({
+      catalog: multiCatalog,
+      workforceNeeds: TEST_WORKFORCE_NEEDS,
+      extractableResources: multiResources,
+      economics: econ,
+      config: makeConfig({ targetTicker: 'USE_O', minAvgBaseProfit: 0 }),
+    });
+    const bypONode = useOPlan.nodes.find(n => n.ticker === 'BYP_O');
+    expect(bypONode?.selectedBuilding).toBe('COL');
+    expect(useOPlan.bases.some(b => b.producedTickers.includes('AL'))).toBe(false);
+
+    // 2) 上游 ONLY_BYP 没有任何非副产配方时，默认外购，绝不为拿副产物而强建 AL2 主产工厂
+    const useOnlyBypPlan = planIndustrialChain({
+      catalog: multiCatalog,
+      workforceNeeds: TEST_WORKFORCE_NEEDS,
+      extractableResources: multiResources,
+      economics: econ,
+      config: makeConfig({ targetTicker: 'USE_ONLY_BYP', minAvgBaseProfit: 0 }),
+    });
+    const onlyBypNode = useOnlyBypPlan.nodes.find(n => n.ticker === 'ONLY_BYP');
+    expect(onlyBypNode?.status).not.toBe('produced');
+    expect(useOnlyBypPlan.bases.some(b => b.producedTickers.includes('AL2'))).toBe(false);
+
+    // 3) 直接以 ONLY_BYP 为目标时，其候选归属利润按产值占比分摊，远低于主产物 AL2 的整基利润
+    const directByp = planIndustrialChain({
+      catalog: multiCatalog,
+      workforceNeeds: TEST_WORKFORCE_NEEDS,
+      extractableResources: multiResources,
+      economics: econ,
+      config: makeConfig({ targetTicker: 'ONLY_BYP', minAvgBaseProfit: 0 }),
+    });
+    const directNode = directByp.nodes.find(n => n.ticker === 'ONLY_BYP');
+    expect(directNode?.candidates.length).toBe(1);
+    const bypCand = directNode!.candidates[0];
+    expect(bypCand.option.isByproduct).toBe(true);
+    expect(bypCand.option.primaryOutputTicker).toBe('AL2');
+    expect(bypCand.attributedDailyProfit).toBeLessThan(bypCand.fullBaseDailyProfit * 0.05);
+  });
+
+  it('defaults to 5 experts and computes GCD-reduced recipe ratios within queue slots', () => {
+    expect(DEFAULT_EXPERTS).toBe(5);
+
+    const econ = makeEconomics({ BSE: 500, RAT: 80, FEO: 200, FE: 1000, STL: 2600 });
+    const planWith5Experts = planIndustrialChain({
+      catalog: TEST_CATALOG,
+      workforceNeeds: TEST_WORKFORCE_NEEDS,
+      extractableResources: TEST_RESOURCES,
+      economics: econ,
+      config: makeConfig({
+        targetTicker: 'STL',
+        defaultExperts: DEFAULT_EXPERTS,
+        allowMiningMerge: false,
+        minAvgBaseProfit: 0,
+      }),
+    });
+    const metBase = planWith5Experts.bases.find(b => b.cogcIndustry === 'METALLURGY');
+    expect(metBase).toBeDefined();
+    expect(metBase!.experts.METALLURGY).toBe(5);
+
+    // 验证多配方整数队列配比（约去 GCD 且总和 <= 20）
+    const fakeLine = (dailyBatches: number) =>
+      ({
+        dailyBatches,
+        dailyNetOutput: dailyBatches,
+        requiredDailyOutput: dailyBatches,
+        orderShare: 0.5,
+      }) as never;
+
+    expect(computeGroupRecipeRatios([fakeLine(10), fakeLine(20)])).toEqual([1, 2]);
+    expect(computeGroupRecipeRatios([fakeLine(12), fakeLine(12)])).toEqual([1, 1]);
+    expect(computeGroupRecipeRatios([fakeLine(3), fakeLine(7)])).toEqual([3, 7]);
+    const extreme = computeGroupRecipeRatios([fakeLine(1), fakeLine(50)], 20);
+    expect(extreme).toEqual([1, 19]);
+    expect(extreme.reduce((a, b) => a + b, 0)).toBeLessThanOrEqual(20);
+  });
+
+  it('recalculates chain after manual base edits without overwriting edited fields or pruning edited bases', () => {
+    const econ = makeEconomics({
+      BSE: 500,
+      RAT: 80,
+      FEO: 200,
+      FE: 1100,
+      STL: 2400,
+    });
+
+    const initial = planIndustrialChain({
+      catalog: TEST_CATALOG,
+      workforceNeeds: TEST_WORKFORCE_NEEDS,
+      extractableResources: TEST_RESOURCES,
+      economics: econ,
+      config: makeConfig({
+        targetTicker: 'STL',
+        targetDailyOutput: 60,
+        defaultExperts: 5,
+        allowMiningMerge: false,
+        minAvgBaseProfit: 50_000,
+      }),
+    });
+
+    const metBase = initial.bases.find(b => b.cogcIndustry === 'METALLURGY')!;
+    const extBase = initial.bases.find(b => b.cogcIndustry === 'RESOURCE_EXTRACTION')!;
+    expect(metBase).toBeDefined();
+    expect(extBase).toBeDefined();
+    const autoSmeCount = metBase.production[0].count;
+    expect(autoSmeCount).toBeGreaterThan(6);
+
+    const feLine = metBase.production[0].lines.find(l => l.option.outputTicker === 'FE')!;
+    const stlLine = metBase.production[0].lines.find(l => l.option.outputTicker === 'STL')!;
+    expect(feLine).toBeDefined();
+    expect(stlLine).toBeDefined();
+
+    // 手动编辑冶金基地：建筑数改为 6、配方比例 FE:STL = 3:1、关闭 CoGC、专家改为 3、STO 改为 2、手动住房 HB1=3
+    // 同时变更全局参数 corporateHq 与 minAvgBaseProfit，验证重算绝不覆盖任何手动编辑项、也不误剪已编辑基地
+    const edited = planIndustrialChain({
+      catalog: TEST_CATALOG,
+      workforceNeeds: TEST_WORKFORCE_NEEDS,
+      extractableResources: TEST_RESOURCES,
+      economics: econ,
+      config: makeConfig({
+        targetTicker: 'STL',
+        targetDailyOutput: 60,
+        defaultExperts: 5,
+        allowMiningMerge: false,
+        minAvgBaseProfit: 100_000,
+        corporateHq: true,
+        baseEdits: {
+          [metBase.key]: {
+            buildingCounts: { SME: 6 },
+            recipeRatios: {
+              [feLine.option.id]: 3,
+              [stlLine.option.id]: 1,
+            },
+            cogcIndustry: '',
+            experts: { METALLURGY: 3 },
+            stoCount: 2,
+            housingCounts: { HB1: 3 },
+          },
+        },
+      }),
+      selectedRouteId: initial.selectedRouteId,
+      onlyRouteId: initial.selectedRouteId,
+    });
+
+    const editedMet = edited.bases.find(b => b.key === metBase.key)!;
+    expect(editedMet).toBeDefined();
+    expect(editedMet.isManuallyEdited).toBe(true);
+    expect(editedMet.production[0].count).toBe(6);
+    expect(editedMet.cogcIndustry).toBe('');
+    expect(editedMet.experts.METALLURGY).toBe(3);
+    expect(editedMet.stoCount).toBe(2);
+    expect(editedMet.housing).toEqual([{ ticker: 'HB1', count: 3, area: 30 }]);
+    const newFe = editedMet.production[0].lines.find(l => l.option.outputTicker === 'FE')!;
+    const newStl = editedMet.production[0].lines.find(l => l.option.outputTicker === 'STL')!;
+    expect(newFe.dailyBatches / newStl.dailyBatches).toBeCloseTo(3, 4);
+
+    // 仅编辑建筑数（不手动锁住房）时，住房应随建筑数自动重算缩减
+    const autoHousingEdited = planIndustrialChain({
+      catalog: TEST_CATALOG,
+      workforceNeeds: TEST_WORKFORCE_NEEDS,
+      extractableResources: TEST_RESOURCES,
+      economics: econ,
+      config: makeConfig({
+        targetTicker: 'STL',
+        targetDailyOutput: 60,
+        defaultExperts: 5,
+        allowMiningMerge: false,
+        minAvgBaseProfit: 50_000,
+        baseEdits: {
+          [metBase.key]: { buildingCounts: { SME: 4 } },
+        },
+      }),
+      selectedRouteId: initial.selectedRouteId,
+      onlyRouteId: initial.selectedRouteId,
+    });
+    const shrunkMet = autoHousingEdited.bases.find(b => b.key === metBase.key)!;
+    expect(shrunkMet.production[0].count).toBe(4);
+    expect(shrunkMet.area).toBeLessThan(metBase.area);
+
+    // 即使手动调到超 500 面积，也不得静默丢弃基地，而是给出 editWarnings
+    const overflowed = planIndustrialChain({
+      catalog: TEST_CATALOG,
+      workforceNeeds: TEST_WORKFORCE_NEEDS,
+      extractableResources: TEST_RESOURCES,
+      economics: econ,
+      config: makeConfig({
+        targetTicker: 'STL',
+        targetDailyOutput: 60,
+        defaultExperts: 5,
+        allowMiningMerge: false,
+        minAvgBaseProfit: 0,
+        baseEdits: {
+          [metBase.key]: { buildingCounts: { SME: 20 } },
+        },
+      }),
+      selectedRouteId: initial.selectedRouteId,
+      onlyRouteId: initial.selectedRouteId,
+    });
+    const overMet = overflowed.bases.find(b => b.key === metBase.key)!;
+    expect(overMet).toBeDefined();
+    expect(overMet.production[0].count).toBe(20);
+    expect(overMet.area).toBeGreaterThan(MAX_BASE_AREA);
+    expect(overMet.editWarnings?.some(w => w.includes('面积超限'))).toBe(true);
+  });
+
+  it('enforces per-base minSingleBaseProfit even when global average already meets minAvgBaseProfit', () => {
+    // FIN 极高利（单基地 > 220k），GRN 微利（~30k~40k）；
+    // 当均利底线=100k 且不限单基最低利时，两座基地均利 > 125k >= 100k，会保留 GRN 基地；
+    // 当设置单基最低利=60k 时，GRN 基地因自身低于 60k 必须被裁剪为外购！
+    const economics = makeEconomics({
+      BSE: 500,
+      RAT: 100,
+      H2O: 50,
+      GRN: 160,
+      BAD: 5000,
+      CHM: 1000,
+      FIN: 5000,
+    });
+
+    const withoutSingleLimit = planIndustrialChain({
+      catalog: TEST_CATALOG,
+      workforceNeeds: TEST_WORKFORCE_NEEDS,
+      extractableResources: TEST_RESOURCES,
+      economics,
+      config: makeConfig({
+        targetTicker: 'FIN',
+        minAvgBaseProfit: 100_000,
+        minSingleBaseProfit: 0,
+      }),
+    });
+    expect(withoutSingleLimit.meetsProfitThreshold).toBe(true);
+    expect(withoutSingleLimit.nodes.find(n => n.ticker === 'GRN')?.status).toBe('produced');
+    expect(withoutSingleLimit.minBaseProfit).toBeLessThan(60_000);
+
+    const withSingleLimit = planIndustrialChain({
+      catalog: TEST_CATALOG,
+      workforceNeeds: TEST_WORKFORCE_NEEDS,
+      extractableResources: TEST_RESOURCES,
+      economics,
+      config: makeConfig({
+        targetTicker: 'FIN',
+        minAvgBaseProfit: 100_000,
+        minSingleBaseProfit: 60_000,
+      }),
+    });
+    expect(withSingleLimit.meetsProfitThreshold).toBe(true);
+    expect(withSingleLimit.meetsSingleBaseProfitThreshold).toBe(true);
+    expect(withSingleLimit.minBaseProfit).toBeGreaterThanOrEqual(60_000);
+    expect(withSingleLimit.bases.every(b => b.dailyProfit >= 60_000)).toBe(true);
+    expect(withSingleLimit.nodes.find(n => n.ticker === 'GRN')?.status).toBe('bought_low_profit');
+  });
+
+  it('supports adding/changing/removing production buildings in baseEdits and includes gas planets in planning', () => {
+    const gasCatalog: FioBuilding[] = [
+      ...TEST_CATALOG,
+      makeBuilding({
+        Ticker: 'COL',
+        AreaCost: 15,
+        Expertise: 'RESOURCE_EXTRACTION',
+        Pioneers: 50,
+      }),
+    ];
+    const gasResources = new Map<string, ExtractableResourceType>([
+      ...TEST_RESOURCES,
+      ['HE3', 'GASEOUS'],
+    ]);
+    const gasPlanets: SearchPlanet[] = [
+      {
+        id: 'AA-001g',
+        name: 'Helium Giant',
+        surface: false, // 气态巨星
+        gravity: 'NORMAL',
+        pressure: 'NORMAL',
+        temperature: 'NORMAL',
+        fertility: -1,
+        cogcStatus: 'ACTIVE',
+        cogcPrograms: ['ADVERTISING_RESOURCE_EXTRACTION'],
+        hasLocalMarket: true,
+        hasCogc: true,
+        hasWarehouse: true,
+        hasAdm: false,
+        hasShipyard: false,
+        plotsTotal: 50,
+        plotsUsed: 5,
+        ghostSites: 0,
+        resources: [{ ticker: 'HE3', type: 'GASEOUS', daily: 48, maxDaily: 60 }],
+      },
+    ];
+    const gasDetails = {
+      'AA-001g': {
+        factors: { HE3: 0.8 },
+        facilities: {
+          hasLocalMarket: true,
+          hasCogc: true,
+          hasWarehouse: true,
+          hasAdm: false,
+          hasShipyard: false,
+        },
+        savedAt: Date.now(),
+      },
+    };
+    const gasEcon = makeEconomics({
+      BSE: 500,
+      MCG: 10,
+      AEF: 400,
+      RAT: 80,
+      HE3: 900,
+      FEO: 200,
+      FE: 1200,
+      STL: 2600,
+    });
+
+    // 1) 气态星球参与计算：仅存在于气态巨星的 HE3 能够按 80% 真实丰度正常规划并落到 AA-001g，且落地成本计入 AEF
+    const gasPlan = planChainWithPlanets({
+      catalog: gasCatalog,
+      workforceNeeds: TEST_WORKFORCE_NEEDS,
+      extractableResources: gasResources,
+      economics: gasEcon,
+      config: makeConfig({ targetTicker: 'HE3', minAvgBaseProfit: 0 }),
+      planets: gasPlanets,
+      details: gasDetails,
+      planetOptions: {
+        anchorExchange: 'IC1',
+        normalEnvOnly: false,
+        allowGasPlanets: true,
+        requireUnemployedWorkforce: false,
+        includeRealFertility: true,
+      },
+    });
+    expect(gasPlan.plan.bases.length).toBe(1);
+    const colBase = gasPlan.plan.bases[0];
+    expect(colBase.plannedResourceFactors.HE3).toBeCloseTo(0.8, 5);
+    expect(gasPlan.recommendation.selectedByBase.get(colBase.key)?.planet.id).toBe('AA-001g');
+
+    const buildingMap = new Map(gasCatalog.map(b => [b.Ticker, b]));
+    const gasLanding = evaluateBaseOnPlanet({
+      base: colBase,
+      planet: gasPlanets[0],
+      detail: gasDetails['AA-001g'],
+      buildingByTicker: buildingMap,
+      economics: gasEcon,
+      config: makeConfig({ targetTicker: 'HE3', minAvgBaseProfit: 0 }),
+      includeRealFertility: true,
+    });
+    // 气态星用 AEF(400) 替代 MCG(10)，落地建造成本高于标准岩质星
+    expect(gasLanding.buildCost).toBeGreaterThan(colBase.buildCost);
+
+    // 2) 编辑配置中支持增删改生产建筑与配方（如把 COL 基地额外加上 2 栋 SME 炼 FE，重算后保留全部手动生产建筑）
+    const editedGas = planChainWithPlanets({
+      catalog: gasCatalog,
+      workforceNeeds: TEST_WORKFORCE_NEEDS,
+      extractableResources: gasResources,
+      economics: gasEcon,
+      config: makeConfig({
+        targetTicker: 'HE3',
+        minAvgBaseProfit: 0,
+        baseEdits: {
+          [colBase.key]: {
+            productionGroups: [
+              {
+                buildingTicker: 'COL',
+                count: 8,
+                lines: [{ optionId: 'COL#EXT:HE3', ratio: 1 }],
+              },
+              {
+                buildingTicker: 'SME',
+                count: 2,
+                lines: [
+                  { optionId: 'SME#0:FE', ratio: 2 },
+                  { optionId: 'SME#1:STL', ratio: 1 },
+                ],
+              },
+            ],
+          },
+        },
+      }),
+      planets: gasPlanets,
+      details: gasDetails,
+      planetOptions: {
+        anchorExchange: 'IC1',
+        normalEnvOnly: false,
+        allowGasPlanets: true,
+        requireUnemployedWorkforce: false,
+        includeRealFertility: true,
+      },
+      selectedRouteId: gasPlan.plan.selectedRouteId,
+    });
+    const editedCol = editedGas.plan.bases.find(b => b.key === colBase.key)!;
+    expect(editedCol.isManuallyEdited).toBe(true);
+    expect(editedCol.production.map(g => `${g.building.Ticker}x${g.count}`)).toEqual([
+      'COLx8',
+      'SMEx2',
+    ]);
+    expect(editedCol.producedTickers).toEqual(expect.arrayContaining(['HE3', 'FE', 'STL']));
+    const smeGroup = editedCol.production.find(g => g.building.Ticker === 'SME')!;
+    expect(smeGroup.lines[0].dailyBatches / smeGroup.lines[1].dailyBatches).toBeCloseTo(2, 4);
+  });
+
+  it('plans unlimited manual terminal product bases with shared upstream consolidation and multi-base counts', () => {
+    const economics = makeEconomics({
+      BSE: 500,
+      RAT: 80,
+      FEO: 200,
+      FE: 1200,
+      STL: 2600,
+      GAD: 6500,
+      H2O: 40,
+      GRN: 300,
+      CHM: 1200,
+      FIN: 5000,
+    });
+
+    // 手动设置 3 个不同终端产物（其中 GAD 设 2 座满编基地），共享上游供应并合并核算
+    const multiPlan = planIndustrialChain({
+      catalog: TEST_CATALOG,
+      workforceNeeds: TEST_WORKFORCE_NEEDS,
+      extractableResources: TEST_RESOURCES,
+      economics,
+      config: makeConfig({
+        targetTicker: 'GAD',
+        targets: [
+          { ticker: 'GAD', baseCount: 2 },
+          { ticker: 'FIN', baseCount: 1 },
+          { ticker: 'STL', baseCount: 1 },
+        ],
+        allowMiningMerge: false,
+        minAvgBaseProfit: 0,
+        minSingleBaseProfit: 0,
+      }),
+    });
+
+    expect(multiPlan.targetTickers).toEqual(['GAD', 'FIN', 'STL']);
+    expect(multiPlan.targetDailyOutputs.GAD).toBeGreaterThan(0);
+    expect(multiPlan.targetDailyOutputs.FIN).toBeGreaterThan(0);
+    expect(multiPlan.targetDailyOutputs.STL).toBeGreaterThan(0);
+
+    // 校验 GAD 2 座满编基地确实比 1 座满编基地产出翻倍
+    const singleGad = planIndustrialChain({
+      catalog: TEST_CATALOG,
+      workforceNeeds: TEST_WORKFORCE_NEEDS,
+      extractableResources: TEST_RESOURCES,
+      economics,
+      config: makeConfig({
+        targetTicker: 'GAD',
+        targets: [{ ticker: 'GAD', baseCount: 1 }],
+        allowMiningMerge: false,
+        minAvgBaseProfit: 0,
+        minSingleBaseProfit: 0,
+      }),
+    });
+    expect(multiPlan.targetDailyOutputs.GAD).toBeCloseTo(singleGad.targetDailyOutputs.GAD * 2, 1);
+
+    // 终端基地全部标记 isTerminal，且全部 L0 节点 depth === 0
+    const terminalBases = multiPlan.bases.filter(b => b.isTerminal);
+    expect(terminalBases.length).toBeGreaterThanOrEqual(4);
+    for (const t of ['GAD', 'FIN', 'STL']) {
+      expect(multiPlan.nodes.find(n => n.ticker === t)?.depth).toBe(0);
+    }
+
+    // 合并净现金流严格对账
+    const sales = multiPlan.netSales.reduce((s, x) => s + x.dailyValue, 0);
+    const rawBuy = multiPlan.netPurchases.reduce((s, x) => s + x.dailyValue, 0);
+    const wfBuy = multiPlan.workforcePurchases.reduce((s, x) => s + x.dailyValue, 0);
+    const repairs = multiPlan.bases.reduce((s, b) => s + b.dailyRepairs, 0);
+    expect(multiPlan.totalDailyProfit).toBeCloseTo(sales - rawBuy - wfBuy - repairs, 2);
+  });
+
+  it('directly prunes all upstream bases below minSingleBaseProfit across many terminals without leaving low-profit bases behind', () => {
+    // 构造 8 个独立终端（不限制数量），每个终端各有 1 个独立微利上游（约 20k~35k/天，超过旧 6 候选上限），
+    // 且终端自身利润极高（> 300k/天），使全局均利远超 100k。
+    // 设定 minSingleBaseProfit = 80_000 时，8 个低利润上游基地必须全部被直接剪枝掉！
+    const buildings: FioBuilding[] = [...TEST_CATALOG];
+    const prices: Record<string, number> = {
+      BSE: 500,
+      RAT: 80,
+    };
+    const targets: { ticker: string; baseCount: number }[] = [];
+
+    for (let i = 0; i < 8; i++) {
+      const upTicker = `LOW_${i}`;
+      const termTicker = `TOP_${i}`;
+      const rawTicker = `RAW_${i}`;
+      prices[rawTicker] = 100;
+      prices[upTicker] = 180; // 净利微薄（约 20k~30k/基·天）
+      prices[termTicker] = 1800; // 终端高利（> 300k/基·天）
+
+      buildings.push(
+        makeBuilding({
+          Ticker: `UPF_${i}`,
+          AreaCost: 30,
+          Expertise: `UP_IND_${i}`,
+          Pioneers: 40,
+          Recipes: [
+            {
+              RecipeName: `1x${rawTicker}=>1x${upTicker}`,
+              DurationMs: 6 * HOUR_MS,
+              Inputs: [{ CommodityTicker: rawTicker, Amount: 1 }],
+              Outputs: [{ CommodityTicker: upTicker, Amount: 1 }],
+            },
+          ],
+        }),
+        makeBuilding({
+          Ticker: `TPF_${i}`,
+          AreaCost: 30,
+          Expertise: `TOP_IND_${i}`,
+          Pioneers: 40,
+          Recipes: [
+            {
+              RecipeName: `1x${upTicker}=>1x${termTicker}`,
+              DurationMs: 6 * HOUR_MS,
+              Inputs: [{ CommodityTicker: upTicker, Amount: 1 }],
+              Outputs: [{ CommodityTicker: termTicker, Amount: 1 }],
+            },
+          ],
+        }),
+      );
+      targets.push({ ticker: termTicker, baseCount: 1 });
+    }
+
+    const econ = makeEconomics(prices);
+
+    // 不设单基最低利时，8 个微利上游全被保留
+    const unpruned = planIndustrialChain({
+      catalog: buildings,
+      workforceNeeds: TEST_WORKFORCE_NEEDS,
+      extractableResources: TEST_RESOURCES,
+      economics: econ,
+      config: makeConfig({
+        targetTicker: 'TOP_0',
+        targets,
+        minAvgBaseProfit: 50_000,
+        minSingleBaseProfit: 0,
+      }),
+    });
+    expect(unpruned.targetTickers).toHaveLength(8);
+    expect(unpruned.bases.length).toBe(16);
+    expect(unpruned.bases.filter(b => !b.isTerminal && b.dailyProfit < 80_000).length).toBe(8);
+
+    // 设单基最低利 = 80,000 后，8 个低利润上游基地全部被直接剪枝掉，仅保留 8 个终端基地
+    const pruned = planIndustrialChain({
+      catalog: buildings,
+      workforceNeeds: TEST_WORKFORCE_NEEDS,
+      extractableResources: TEST_RESOURCES,
+      economics: econ,
+      config: makeConfig({
+        targetTicker: 'TOP_0',
+        targets,
+        minAvgBaseProfit: 50_000,
+        minSingleBaseProfit: 80_000,
+      }),
+    });
+    expect(pruned.targetTickers).toHaveLength(8);
+    expect(pruned.bases.length).toBe(8);
+    expect(pruned.bases.every(b => b.isTerminal)).toBe(true);
+    expect(pruned.bases.every(b => b.dailyProfit >= 80_000)).toBe(true);
+    expect(pruned.meetsSingleBaseProfitThreshold).toBe(true);
+    for (let i = 0; i < 8; i++) {
+      expect(pruned.nodes.find(n => n.ticker === `LOW_${i}`)?.status).toBe('bought_low_profit');
+    }
+  });
+
+  it('bills exact required workforce with fractional consumables (no empty-bed or ceil inflation) and zero ASK_BID spread on intra-base self-consumption', () => {
+    // 复现用户实测 DRS×12（需 480 技工 + 240 工程师；住房 HB3×2+HBM×4 提供 500 技工 + 300 工程师）
+    // 以及同基地内部自产自销 DRF -> DCH -> CCD 在 ASK_BID 价差下的利润核算
+    const drsCatalog: FioBuilding[] = [
+      ...TEST_CATALOG,
+      makeBuilding({
+        Ticker: 'HB3',
+        AreaCost: 10,
+        Expertise: null,
+        BuildingCosts: [{ CommodityTicker: 'BSE', Amount: 6 }],
+      }),
+      makeBuilding({
+        Ticker: 'HBM',
+        AreaCost: 12,
+        Expertise: null,
+        BuildingCosts: [{ CommodityTicker: 'BSE', Amount: 8 }],
+      }),
+      makeBuilding({
+        Ticker: 'DRS',
+        AreaCost: 35,
+        Expertise: 'ELECTRONICS',
+        Technicians: 40,
+        Engineers: 20,
+        BuildingCosts: [{ CommodityTicker: 'BSE', Amount: 100 }],
+        Recipes: [
+          {
+            RecipeName: '50xNFI 1xDCS=>1xDRF',
+            DurationMs: 4.8 * HOUR_MS,
+            Inputs: [
+              { CommodityTicker: 'NFI', Amount: 50 },
+              { CommodityTicker: 'DCS', Amount: 1 },
+            ],
+            Outputs: [{ CommodityTicker: 'DRF', Amount: 1 }],
+          },
+          {
+            RecipeName: '1xMPC 1xPOW 1xSOL 1xDRF=>1xDCH',
+            DurationMs: 7.0 * HOUR_MS,
+            Inputs: [
+              { CommodityTicker: 'MPC', Amount: 1 },
+              { CommodityTicker: 'POW', Amount: 1 },
+              { CommodityTicker: 'SOL', Amount: 1 },
+              { CommodityTicker: 'DRF', Amount: 1 },
+            ],
+            Outputs: [{ CommodityTicker: 'DCH', Amount: 1 }],
+          },
+          {
+            RecipeName: '1xBSC 1xDCH=>1xCCD',
+            DurationMs: 12.2 * HOUR_MS,
+            Inputs: [
+              { CommodityTicker: 'BSC', Amount: 1 },
+              { CommodityTicker: 'DCH', Amount: 1 },
+            ],
+            Outputs: [{ CommodityTicker: 'CCD', Amount: 1 }],
+          },
+        ],
+      }),
+    ];
+
+    const drsWfNeeds: WorkforceNeed[] = [
+      {
+        WorkforceType: 'TECHNICIAN',
+        Needs: [
+          { MaterialTicker: 'DW', Amount: 7.5 },
+          { MaterialTicker: 'RAT', Amount: 7 },
+          { MaterialTicker: 'ALE', Amount: 1 },
+          { MaterialTicker: 'HMS', Amount: 0.5 },
+        ],
+      },
+      {
+        WorkforceType: 'ENGINEER',
+        Needs: [
+          { MaterialTicker: 'DW', Amount: 10 },
+          { MaterialTicker: 'FIM', Amount: 7 },
+          { MaterialTicker: 'GIN', Amount: 1 },
+          { MaterialTicker: 'HSS', Amount: 0.2 },
+          { MaterialTicker: 'PDA', Amount: 0.1 },
+        ],
+      },
+    ];
+
+    // 刻意设置较大的买卖价差（尤其对基地内自产自销的 DCH 与 DRF）
+    const spreadEcon: ChainEconomics = {
+      getBuyPrice: t =>
+        ({
+          BSE: 500,
+          MCG: 10,
+          DW: 142.25,
+          RAT: 230.1,
+          ALE: 1815.81,
+          HMS: 2145.81,
+          FIM: 3151.1,
+          GIN: 2240.69,
+          HSS: 3223.19,
+          PDA: 4000,
+          NFI: 18.62,
+          DCS: 2149.29,
+          MPC: 2429.27,
+          POW: 9493.22,
+          SOL: 1279.96,
+          BSC: 52741.67,
+          DRF: 9000, // 买价高出卖价 2000，若错误计价会虚扣价差
+          DCH: 28000, // 买价高出卖价 5000，若错误计价会虚扣价差
+          CCD: 82000,
+        })[t],
+      getSellPrice: t =>
+        ({
+          BSE: 500,
+          MCG: 10,
+          DW: 142.25,
+          RAT: 230.1,
+          ALE: 1815.81,
+          HMS: 2145.81,
+          FIM: 3151.1,
+          GIN: 2240.69,
+          HSS: 3223.19,
+          PDA: 4000,
+          NFI: 18.62,
+          DCS: 2149.29,
+          MPC: 2429.27,
+          POW: 9493.22,
+          SOL: 1279.96,
+          BSC: 52741.67,
+          DRF: 7000,
+          DCH: 23000,
+          CCD: 80081.45,
+        })[t],
+      getMaterialMass: () => ({ weight: 0.5, volume: 0.5 }),
+    };
+
+    const plan = planIndustrialChain({
+      catalog: drsCatalog,
+      workforceNeeds: drsWfNeeds,
+      extractableResources: TEST_RESOURCES,
+      economics: spreadEcon,
+      config: makeConfig({
+        targetTicker: 'CCD',
+        minAvgBaseProfit: 0,
+        minSingleBaseProfit: 0,
+        baseEdits: {
+          'ind:ELECTRONICS#1': {
+            productionGroups: [
+              {
+                buildingTicker: 'DRS',
+                count: 12,
+                lines: [
+                  { optionId: 'DRS#0:DRF', ratio: 1 },
+                  { optionId: 'DRS#1:DCH', ratio: 1 },
+                  { optionId: 'DRS#2:CCD', ratio: 1 },
+                ],
+              },
+            ],
+            housingCounts: { HB3: 2, HBM: 4 },
+            stoCount: 0,
+            cogcIndustry: 'ELECTRONICS',
+            experts: { ELECTRONICS: 5 },
+          },
+        },
+      }),
+    });
+
+    const drsBase = plan.bases.find(b => b.key === 'ind:ELECTRONICS#1')!;
+    expect(drsBase).toBeDefined();
+    // 1) 住房容量是 500 技工 / 300 工程师，但实际在岗计费人口必须是 480 / 240（空床位不计消耗）
+    expect(drsBase.providedWorkforce.Technicians).toBe(500);
+    expect(drsBase.providedWorkforce.Engineers).toBe(300);
+    expect(drsBase.billedWorkforce.TECHNICIAN).toBe(480);
+    expect(drsBase.billedWorkforce.ENGINEER).toBe(240);
+
+    // 2) 日消耗品必须是精确小数，不做日级 Math.ceil 向上取整
+    expect(drsBase.workforceConsumption.FIM).toBeCloseTo(16.8, 6);
+    expect(drsBase.workforceConsumption.ALE).toBeCloseTo(4.8, 6);
+    expect(drsBase.workforceConsumption.DW).toBeCloseTo(60, 6);
+    expect(drsBase.workforceConsumption.RAT).toBeCloseTo(33.6, 6);
+    expect(drsBase.workforceConsumption.GIN).toBeCloseTo(2.4, 6);
+    expect(drsBase.workforceConsumption.HMS).toBeCloseTo(2.4, 6);
+    expect(drsBase.workforceConsumption.HSS).toBeCloseTo(0.48, 6);
+    expect(drsBase.workforceConsumption.PDA).toBeCloseTo(0.24, 6);
+
+    // 3) 单基地日净利严格等于对外净现金流 - 日折旧（自产自销的 DRF/DCH 不扣 ASK_BID 买卖价差）
+    let netCashflow = -drsBase.dailyRepairs;
+    for (const [ticker, amt] of drsBase.netFlows) {
+      if (amt > 0) {
+        netCashflow += amt * (spreadEcon.getSellPrice(ticker) ?? 0);
+      } else {
+        netCashflow += amt * (spreadEcon.getBuyPrice(ticker) ?? 0);
+      }
+    }
+    expect(drsBase.dailyProfit).toBeCloseTo(netCashflow, 2);
+    expect(
+      drsBase.revenue - drsBase.materialCost - drsBase.workforceCost - drsBase.dailyRepairs,
+    ).toBeCloseTo(drsBase.dailyProfit, 2);
+
+    // 4) 编辑生产建筑但未手动锁 STO 时，不得沿用旧自动 STO 撑爆 500 面积，应随剩余空间自动重算 STO
+    const unpinnedStoPlan = planIndustrialChain({
+      catalog: drsCatalog,
+      workforceNeeds: drsWfNeeds,
+      extractableResources: TEST_RESOURCES,
+      economics: spreadEcon,
+      config: makeConfig({
+        targetTicker: 'CCD',
+        minAvgBaseProfit: 0,
+        minSingleBaseProfit: 0,
+        fillLeftoverWithSto: true,
+        baseEdits: {
+          'ind:ELECTRONICS#1': {
+            productionGroups: [
+              {
+                buildingTicker: 'DRS',
+                count: 11, // 11*35=385 + CM(25) + HB3*2(20) + HBM*4(48) = 478，剩余 22 < STO(25)
+                lines: [
+                  { optionId: 'DRS#0:DRF', ratio: 1 },
+                  { optionId: 'DRS#1:DCH', ratio: 1 },
+                  { optionId: 'DRS#2:CCD', ratio: 1 },
+                ],
+              },
+            ],
+            cogcIndustry: 'ELECTRONICS',
+            experts: { ELECTRONICS: 5 },
+          },
+        },
+      }),
+    });
+    const autoStoBase = unpinnedStoPlan.bases.find(b => b.key === 'ind:ELECTRONICS#1')!;
+    expect(autoStoBase).toBeDefined();
+    expect(autoStoBase.stoCount).toBe(0);
+    expect(autoStoBase.area).toBeLessThanOrEqual(MAX_BASE_AREA);
+    expect(autoStoBase.editWarnings).toBeUndefined();
+  });
+
+  it('strictly matches extraction building to per-planet resource state (e.g. MINERAL ice H2O uses EXT, LIQUID H2O uses RIG, never RIG on mineral H2O)', () => {
+    const extRigCatalog: FioBuilding[] = [
+      ...TEST_CATALOG,
+      makeBuilding({
+        Ticker: 'RIG',
+        AreaCost: 10,
+        Expertise: 'RESOURCE_EXTRACTION',
+        Pioneers: 30,
+      }),
+    ];
+
+    // 复现 VH-043a Phantasm：低温冰星，H2O 为岩态 MINERAL（67%），必须用 EXT 而非 RIG
+    const mineralH2oPlanet: SearchPlanet = {
+      id: 'AA-001a',
+      name: 'Phantasm Ice',
+      surface: true,
+      gravity: 'NORMAL',
+      pressure: 'NORMAL',
+      temperature: 'LOW',
+      fertility: -1,
+      cogcStatus: 'ACTIVE',
+      cogcPrograms: ['ADVERTISING_RESOURCE_EXTRACTION'],
+      hasLocalMarket: true,
+      hasCogc: true,
+      hasWarehouse: true,
+      hasAdm: true,
+      hasShipyard: false,
+      plotsTotal: 375,
+      plotsUsed: 49,
+      ghostSites: 0,
+      resources: [{ ticker: 'H2O', type: 'MINERAL', daily: 47, maxDaily: 70 }],
+    };
+
+    const liquidH2oPlanet: SearchPlanet = {
+      id: 'BB-002a',
+      name: 'Ocean World',
+      surface: true,
+      gravity: 'NORMAL',
+      pressure: 'NORMAL',
+      temperature: 'NORMAL',
+      fertility: -1,
+      cogcStatus: 'ACTIVE',
+      cogcPrograms: ['ADVERTISING_RESOURCE_EXTRACTION'],
+      hasLocalMarket: true,
+      hasCogc: true,
+      hasWarehouse: true,
+      hasAdm: true,
+      hasShipyard: false,
+      plotsTotal: 300,
+      plotsUsed: 20,
+      ghostSites: 0,
+      resources: [{ ticker: 'H2O', type: 'LIQUID', daily: 35, maxDaily: 50 }],
+    };
+
+    const econ = makeEconomics({ BSE: 500, RAT: 80, H2O: 80 });
+    const planetOptions = {
+      anchorExchange: 'IC1' as const,
+      normalEnvOnly: false,
+      allowGasPlanets: true,
+      requireUnemployedWorkforce: false,
+      includeRealFertility: true,
+    };
+
+    // 1) 当星池中只有岩态 H2O 星球时，必须规划 EXT 采集器，严禁规划 RIG 钻机
+    const iceOnlyTypes = inferExtractableResourceTypes([mineralH2oPlanet]);
+    expect(iceOnlyTypes.get('H2O')).toEqual(['MINERAL']);
+    const iceOnly = planChainWithPlanets({
+      catalog: extRigCatalog,
+      workforceNeeds: TEST_WORKFORCE_NEEDS,
+      extractableResources: iceOnlyTypes,
+      economics: econ,
+      config: makeConfig({ targetTicker: 'H2O', minAvgBaseProfit: 0 }),
+      planets: [mineralH2oPlanet],
+      planetOptions,
+    });
+    expect(iceOnly.plan.bases.length).toBe(1);
+    expect(iceOnly.plan.bases[0].production[0].building.Ticker).toBe('EXT');
+    expect(iceOnly.plan.bases[0].extractResourceTypes?.H2O).toBe('MINERAL');
+    expect(iceOnly.recommendation.selectedByBase.get(iceOnly.plan.bases[0].key)?.planet.id).toBe(
+      'AA-001a',
+    );
+
+    // 2) 当星池同时存在岩态 H2O（AA-001a）与液态 H2O（BB-002a）时：
+    //    - 选 RIG（液态）必须严格落到液态星 BB-002a，绝不能错落到高丰度岩态星 AA-001a；
+    //    - 选 EXT（岩态）必须严格落到岩态星 AA-001a，绝不能错落到液态星 BB-002a。
+    const bothTypes = inferExtractableResourceTypes([mineralH2oPlanet, liquidH2oPlanet]);
+    expect(bothTypes.get('H2O')).toEqual(expect.arrayContaining(['MINERAL', 'LIQUID']));
+
+    const rigPlan = planChainWithPlanets({
+      catalog: extRigCatalog,
+      workforceNeeds: TEST_WORKFORCE_NEEDS,
+      extractableResources: bothTypes,
+      economics: econ,
+      config: makeConfig({
+        targetTicker: 'H2O',
+        minAvgBaseProfit: 0,
+        overrides: { H2O: { mode: 'produce', recipeId: 'RIG#EXT:H2O' } },
+      }),
+      planets: [mineralH2oPlanet, liquidH2oPlanet],
+      planetOptions,
+    });
+    expect(rigPlan.plan.bases[0].production[0].building.Ticker).toBe('RIG');
+    expect(rigPlan.recommendation.selectedByBase.get(rigPlan.plan.bases[0].key)?.planet.id).toBe(
+      'BB-002a',
+    );
+
+    const extPlan = planChainWithPlanets({
+      catalog: extRigCatalog,
+      workforceNeeds: TEST_WORKFORCE_NEEDS,
+      extractableResources: bothTypes,
+      economics: econ,
+      config: makeConfig({
+        targetTicker: 'H2O',
+        minAvgBaseProfit: 0,
+        overrides: { H2O: { mode: 'produce', recipeId: 'EXT#EXT:H2O' } },
+      }),
+      planets: [mineralH2oPlanet, liquidH2oPlanet],
+      planetOptions,
+    });
+    expect(extPlan.plan.bases[0].production[0].building.Ticker).toBe('EXT');
+    expect(extPlan.recommendation.selectedByBase.get(extPlan.plan.bases[0].key)?.planet.id).toBe(
+      'AA-001a',
+    );
+  });
+
+  it('constrains dual-industry base CoGC strictly to the planet existing CoGC (never fabricates missing CoGC)', () => {
+    const econ = makeEconomics({
+      BSE: 500,
+      RAT: 80,
+      FEO: 270,
+      FE: 740,
+    });
+    const planetOptions = {
+      anchorExchange: 'IC1' as const,
+      normalEnvOnly: false,
+      allowGasPlanets: true,
+      requireUnemployedWorkforce: false,
+      includeRealFertility: true,
+    };
+
+    // 场景 1：唯一含 FEO 星球只有 RESOURCE_EXTRACTION CoGC（没有 METALLURGY CoGC）
+    const extCogcOnlyPlanet: SearchPlanet = {
+      id: 'AA-001a',
+      name: 'Ext Cogc Iron',
+      surface: true,
+      gravity: 'NORMAL',
+      pressure: 'NORMAL',
+      temperature: 'NORMAL',
+      fertility: -1,
+      cogcStatus: 'ACTIVE',
+      cogcPrograms: ['ADVERTISING_RESOURCE_EXTRACTION'],
+      hasLocalMarket: true,
+      hasCogc: true,
+      hasWarehouse: true,
+      hasAdm: true,
+      hasShipyard: false,
+      plotsTotal: 100,
+      plotsUsed: 5,
+      ghostSites: 0,
+      resources: [{ ticker: 'FEO', type: 'MINERAL', daily: 56, maxDaily: 70 }],
+    };
+
+    const res1 = planChainWithPlanets({
+      catalog: TEST_CATALOG,
+      workforceNeeds: TEST_WORKFORCE_NEEDS,
+      extractableResources: inferExtractableResourceTypes([extCogcOnlyPlanet]),
+      economics: econ,
+      config: makeConfig({
+        targetTicker: 'FE',
+        allowMiningMerge: true,
+        minAvgBaseProfit: 160_000,
+        minSingleBaseProfit: 0,
+      }),
+      planets: [extCogcOnlyPlanet],
+      planetOptions,
+    });
+    const hybrid1 = res1.plan.bases.find(b => b.isHybridMining);
+    expect(hybrid1).toBeDefined();
+    expect(hybrid1!.cogcIndustry).toBe('RESOURCE_EXTRACTION');
+
+    // 场景 2：唯一含 FEO 星球无任何 CoGC -> 双行业合并基地 CoGC 必须为 ''（无加成）
+    const noCogcPlanet: SearchPlanet = {
+      ...extCogcOnlyPlanet,
+      id: 'BB-002a',
+      name: 'No Cogc Iron',
+      cogcStatus: null,
+      cogcPrograms: [],
+      hasCogc: false,
+    };
+
+    const res2 = planChainWithPlanets({
+      catalog: TEST_CATALOG,
+      workforceNeeds: TEST_WORKFORCE_NEEDS,
+      extractableResources: inferExtractableResourceTypes([noCogcPlanet]),
+      economics: econ,
+      config: makeConfig({
+        targetTicker: 'FE',
+        allowMiningMerge: true,
+        minAvgBaseProfit: 160_000,
+        minSingleBaseProfit: 0,
+      }),
+      planets: [noCogcPlanet],
+      planetOptions,
+    });
+    const hybrid2 = res2.plan.bases.find(b => b.isHybridMining);
+    expect(hybrid2).toBeDefined();
+    expect(hybrid2!.cogcIndustry).toBe('');
+
+    // 场景 3：手动编辑为双行业基地（SME + EXT）并尝试设不存在的 METALLURGY CoGC，仍按该星现有 CoGC 计算
+    const res3 = planChainWithPlanets({
+      catalog: TEST_CATALOG,
+      workforceNeeds: TEST_WORKFORCE_NEEDS,
+      extractableResources: inferExtractableResourceTypes([extCogcOnlyPlanet]),
+      economics: econ,
+      config: makeConfig({
+        targetTicker: 'FE',
+        allowMiningMerge: true,
+        minAvgBaseProfit: 160_000,
+        minSingleBaseProfit: 0,
+        baseEdits: {
+          [hybrid1!.key]: {
+            cogcIndustry: 'METALLURGY',
+          },
+        },
+      }),
+      planets: [extCogcOnlyPlanet],
+      planetOptions,
+      selectedRouteId: res1.plan.selectedRouteId,
+    });
+    const editedHybrid = res3.plan.bases.find(b => b.key === hybrid1!.key)!;
+    expect(editedHybrid.cogcIndustry).toBe('RESOURCE_EXTRACTION');
+
+    // 场景 4：星球存在按工作人口的 CoGC（WORKFORCE_PIONEERS 教育活动 +10%）：
+    // 双行业基地（SME 与 EXT 均雇佣先驱者）应识别 WORKFORCE_PIONEERS 并同时对两个行业生效 +10%
+    const wfCogcPlanet: SearchPlanet = {
+      ...extCogcOnlyPlanet,
+      id: 'CC-003a',
+      name: 'Pioneer Edu Iron',
+      cogcStatus: 'ACTIVE',
+      cogcPrograms: ['WORKFORCE_PIONEERS'],
+    };
+    const res4 = planChainWithPlanets({
+      catalog: TEST_CATALOG,
+      workforceNeeds: TEST_WORKFORCE_NEEDS,
+      extractableResources: inferExtractableResourceTypes([wfCogcPlanet]),
+      economics: econ,
+      config: makeConfig({
+        targetTicker: 'FE',
+        allowMiningMerge: true,
+        minAvgBaseProfit: 160_000,
+        minSingleBaseProfit: 0,
+      }),
+      planets: [wfCogcPlanet],
+      planetOptions,
+    });
+    const hybrid4 = res4.plan.bases.find(b => b.isHybridMining);
+    expect(hybrid4).toBeDefined();
+    expect(hybrid4!.cogcIndustry).toBe('WORKFORCE_PIONEERS');
+    // 与无 CoGC 的 res2 相比，WORKFORCE_PIONEERS 为 SME 与 EXT 均带来 +10% 效率，利润与效率都更高
+    expect(hybrid4!.dailyProfit).toBeGreaterThan(hybrid2!.dailyProfit);
+    for (const g of hybrid4!.production) {
+      const refGroup = hybrid2!.production.find(x => x.building.Ticker === g.building.Ticker);
+      if (refGroup !== undefined) {
+        expect(g.efficiency).toBeCloseTo(refGroup.efficiency * 1.1, 4);
+      }
+    }
+  });
+
+  it('preserves all other terminal bases in the same industry when manually editing terminal base #1', () => {
+    const econ = makeEconomics({
+      BSE: 500,
+      RAT: 80,
+      FEO: 200,
+      FE: 1200,
+      STL: 2600,
+      GAD: 6500,
+    });
+
+    // 场景 1：同一终端产物设 2 座满编基地（电子 #1、电子 #2），手动编辑 #1 后 #2 不得消失
+    const twoSameInitial = planIndustrialChain({
+      catalog: TEST_CATALOG,
+      workforceNeeds: TEST_WORKFORCE_NEEDS,
+      extractableResources: TEST_RESOURCES,
+      economics: econ,
+      config: makeConfig({
+        targetTicker: 'GAD',
+        targets: [{ ticker: 'GAD', baseCount: 2 }],
+        allowMiningMerge: false,
+        minAvgBaseProfit: 0,
+        minSingleBaseProfit: 0,
+      }),
+    });
+    const elecBasesBefore = twoSameInitial.bases.filter(b => b.industry === 'ELECTRONICS');
+    expect(elecBasesBefore.length).toBe(2);
+    const elec1 = elecBasesBefore[0];
+    const elec2 = elecBasesBefore[1];
+
+    const twoSameEdited = planIndustrialChain({
+      catalog: TEST_CATALOG,
+      workforceNeeds: TEST_WORKFORCE_NEEDS,
+      extractableResources: TEST_RESOURCES,
+      economics: econ,
+      config: makeConfig({
+        targetTicker: 'GAD',
+        targets: [{ ticker: 'GAD', baseCount: 2 }],
+        allowMiningMerge: false,
+        minAvgBaseProfit: 0,
+        minSingleBaseProfit: 0,
+        baseEdits: {
+          [elec1.key]: {
+            productionGroups: [
+              {
+                buildingTicker: elec1.production[0].building.Ticker,
+                count: 5,
+                lines: [{ optionId: elec1.production[0].lines[0].option.id, ratio: 1 }],
+              },
+            ],
+          },
+        },
+      }),
+      selectedRouteId: twoSameInitial.selectedRouteId,
+      onlyRouteId: twoSameInitial.selectedRouteId,
+    });
+    const elecBasesAfter = twoSameEdited.bases.filter(b => b.industry === 'ELECTRONICS');
+    expect(elecBasesAfter.length).toBe(2);
+    expect(elecBasesAfter.find(b => b.key === elec1.key)?.production[0].count).toBe(5);
+    expect(elecBasesAfter.find(b => b.key === elec2.key)).toBeDefined();
+    expect(elecBasesAfter.find(b => b.key === elec2.key)?.isManuallyEdited).toBeFalsy();
+
+    // 场景 2：同行业 2 个不同终端产物（FE + STL 都在 METALLURGY），手动编辑 #1 后 #2 不得消失
+    const twoDiffInitial = planIndustrialChain({
+      catalog: TEST_CATALOG,
+      workforceNeeds: TEST_WORKFORCE_NEEDS,
+      extractableResources: TEST_RESOURCES,
+      economics: econ,
+      config: makeConfig({
+        targetTicker: 'FE',
+        targets: [
+          { ticker: 'FE', baseCount: 1 },
+          { ticker: 'STL', baseCount: 1 },
+        ],
+        allowMiningMerge: false,
+        minAvgBaseProfit: 0,
+        minSingleBaseProfit: 0,
+      }),
+    });
+    const metBasesBefore = twoDiffInitial.bases.filter(b => b.industry === 'METALLURGY');
+    expect(metBasesBefore.length).toBeGreaterThanOrEqual(2);
+    const met1 = metBasesBefore[0];
+    const met2 = metBasesBefore[1];
+
+    const twoDiffEdited = planIndustrialChain({
+      catalog: TEST_CATALOG,
+      workforceNeeds: TEST_WORKFORCE_NEEDS,
+      extractableResources: TEST_RESOURCES,
+      economics: econ,
+      config: makeConfig({
+        targetTicker: 'FE',
+        targets: [
+          { ticker: 'FE', baseCount: 1 },
+          { ticker: 'STL', baseCount: 1 },
+        ],
+        allowMiningMerge: false,
+        minAvgBaseProfit: 0,
+        minSingleBaseProfit: 0,
+        baseEdits: {
+          [met1.key]: {
+            productionGroups: [
+              {
+                buildingTicker: met1.production[0].building.Ticker,
+                count: 6,
+                lines: met1.production[0].lines.map(l => ({ optionId: l.option.id, ratio: 1 })),
+              },
+            ],
+          },
+        },
+      }),
+      selectedRouteId: twoDiffInitial.selectedRouteId,
+      onlyRouteId: twoDiffInitial.selectedRouteId,
+    });
+    const metBasesAfter = twoDiffEdited.bases.filter(b => b.industry === 'METALLURGY');
+    expect(metBasesAfter.length).toBe(metBasesBefore.length);
+    expect(metBasesAfter.find(b => b.key === met1.key)?.production[0].count).toBe(6);
+    expect(metBasesAfter.find(b => b.key === met2.key)).toBeDefined();
+  });
+
+  it('builds self-contained vertical production lines for same-building terminal intermediates (e.g. DRS: DRF -> DCH -> CCD)', () => {
+    const drsCatalog: FioBuilding[] = [
+      makeBuilding({ Ticker: 'CM', AreaCost: 25 }),
+      makeBuilding({ Ticker: 'HB1', AreaCost: 10 }),
+      makeBuilding({ Ticker: 'HB2', AreaCost: 12 }),
+      makeBuilding({ Ticker: 'HB3', AreaCost: 14 }),
+      makeBuilding({ Ticker: 'HBM', AreaCost: 16 }),
+      makeBuilding({ Ticker: 'STO', AreaCost: 25 }),
+      makeBuilding({
+        Ticker: 'DRS',
+        AreaCost: 30,
+        Expertise: 'ELECTRONICS',
+        Technicians: 40,
+        Engineers: 20,
+        BuildingCosts: [{ CommodityTicker: 'BSE', Amount: 20 }],
+        Recipes: [
+          {
+            RecipeName: '1xBSC 1xDCH=>1xCCD',
+            DurationMs: 12 * HOUR_MS,
+            Inputs: [
+              { CommodityTicker: 'BSC', Amount: 1 },
+              { CommodityTicker: 'DCH', Amount: 1 },
+            ],
+            Outputs: [{ CommodityTicker: 'CCD', Amount: 1 }],
+          },
+          {
+            RecipeName: '1xMPC 1xPOW 1xSOL 1xDRF=>1xDCH',
+            DurationMs: 7 * HOUR_MS,
+            Inputs: [
+              { CommodityTicker: 'MPC', Amount: 1 },
+              { CommodityTicker: 'POW', Amount: 1 },
+              { CommodityTicker: 'SOL', Amount: 1 },
+              { CommodityTicker: 'DRF', Amount: 1 },
+            ],
+            Outputs: [{ CommodityTicker: 'DCH', Amount: 1 }],
+          },
+          {
+            RecipeName: '50xNFI 1xDCS=>1xDRF',
+            DurationMs: 5 * HOUR_MS,
+            Inputs: [
+              { CommodityTicker: 'NFI', Amount: 50 },
+              { CommodityTicker: 'DCS', Amount: 1 },
+            ],
+            Outputs: [{ CommodityTicker: 'DRF', Amount: 1 }],
+          },
+        ],
+      }),
+      makeBuilding({
+        Ticker: 'ELP',
+        AreaCost: 25,
+        Expertise: 'ELECTRONICS',
+        Settlers: 50,
+        BuildingCosts: [{ CommodityTicker: 'BSE', Amount: 12 }],
+        Recipes: [
+          // 另一建筑上的高利润 BCO 终端，以及不同商会可替代制作 DCH 的异行业配方（验证同建筑垂直产线优先）
+          {
+            RecipeName: '2xBSC=>2xBCO',
+            DurationMs: 6 * HOUR_MS,
+            Inputs: [{ CommodityTicker: 'BSC', Amount: 2 }],
+            Outputs: [{ CommodityTicker: 'BCO', Amount: 2 }],
+          },
+        ],
+      }),
+      makeBuilding({
+        Ticker: 'ALT_MFG',
+        AreaCost: 25,
+        Expertise: 'MANUFACTURING',
+        Settlers: 50,
+        BuildingCosts: [{ CommodityTicker: 'BSE', Amount: 12 }],
+        Recipes: [
+          {
+            RecipeName: '1xMPC 1xPOW 1xSOL 1xDRF=>1xDCH',
+            DurationMs: 6 * HOUR_MS,
+            Inputs: [
+              { CommodityTicker: 'MPC', Amount: 1 },
+              { CommodityTicker: 'POW', Amount: 1 },
+              { CommodityTicker: 'SOL', Amount: 1 },
+              { CommodityTicker: 'DRF', Amount: 1 },
+            ],
+            Outputs: [{ CommodityTicker: 'DCH', Amount: 1 }],
+          },
+        ],
+      }),
+    ];
+
+    const drsWfNeeds: WorkforceNeed[] = [
+      { WorkforceType: 'SETTLER', Needs: [{ MaterialTicker: 'RAT', Amount: 6 }] },
+      { WorkforceType: 'TECHNICIAN', Needs: [{ MaterialTicker: 'RAT', Amount: 6 }] },
+      { WorkforceType: 'ENGINEER', Needs: [{ MaterialTicker: 'RAT', Amount: 8 }] },
+    ];
+
+    // 刻意让纯 CCD 单工时利润高于 DCH 和 DRF，但三者均有正附加值，检验仍自动组成 1 座垂直产线基地
+    const economics = makeEconomics({
+      BSE: 500,
+      RAT: 100,
+      BSC: 50_000,
+      MPC: 2_500,
+      POW: 9_500,
+      SOL: 1_300,
+      NFI: 20,
+      DCS: 2_200,
+      DRF: 7_000, // 原料 1000+2200 = 3200，毛价差 +3800 > 0
+      DCH: 25_000, // 原料 2500+9500+1300+7000 = 20300，毛价差 +4700 > 0
+      CCD: 88_000, // 原料 50000+25000 = 75000，毛价差 +13000 > 0（纯 CCD 单基更赚钱，但应优先垂直产线）
+      BCO: 62_000,
+    });
+
+    // 1. 单终端 CCD（1 座）：自动生成 1 座 DRS 垂直产线基地，1:1:1 配比，DCH/DRF 对外净流量严格为 0
+    const singlePlan = planIndustrialChain({
+      catalog: drsCatalog,
+      workforceNeeds: drsWfNeeds,
+      extractableResources: new Map(),
+      economics,
+      config: makeConfig({
+        targetTicker: 'CCD',
+        targets: [{ ticker: 'CCD', baseCount: 1 }],
+        minAvgBaseProfit: 50_000,
+        minSingleBaseProfit: 50_000,
+        minStorageDays: 7,
+      }),
+    });
+    expect(singlePlan.bases.length).toBe(1);
+    const vBase = singlePlan.bases[0];
+    expect(vBase.isTerminal).toBe(true);
+    expect(vBase.isVerticalLine).toBe(true);
+    expect(vBase.production.length).toBe(1);
+    expect(vBase.production[0].building.Ticker).toBe('DRS');
+    const lineTickers = vBase.production[0].lines.map(l => l.option.outputTicker).sort();
+    expect(lineTickers).toEqual(['CCD', 'DCH', 'DRF']);
+    const ratios = computeGroupRecipeRatios(vBase.production[0].lines);
+    expect(ratios).toEqual([1, 1, 1]);
+    expect(Math.abs(vBase.netFlows.get('DCH') ?? 0)).toBeLessThan(1e-4);
+    expect(Math.abs(vBase.netFlows.get('DRF') ?? 0)).toBeLessThan(1e-4);
+    expect(vBase.area).toBeLessThanOrEqual(MAX_BASE_AREA);
+
+    // 2. 单终端 CCD（2 座）：生成 2 座完全对称的 DRS 垂直基地，绝不拆成 1 座纯 CCD + 1 座 DCH/DRF
+    const doublePlan = planIndustrialChain({
+      catalog: drsCatalog,
+      workforceNeeds: drsWfNeeds,
+      extractableResources: new Map(),
+      economics,
+      config: makeConfig({
+        targetTicker: 'CCD',
+        targets: [{ ticker: 'CCD', baseCount: 2 }],
+        minAvgBaseProfit: 50_000,
+        minSingleBaseProfit: 50_000,
+        minStorageDays: 7,
+      }),
+    });
+    expect(doublePlan.bases.length).toBe(2);
+    for (const b of doublePlan.bases) {
+      expect(b.isTerminal).toBe(true);
+      expect(b.isVerticalLine).toBe(true);
+      expect(b.production[0].building.Ticker).toBe('DRS');
+      expect(b.production[0].lines.map(l => l.option.outputTicker).sort()).toEqual([
+        'CCD',
+        'DCH',
+        'DRF',
+      ]);
+      expect(Math.abs(b.netFlows.get('DCH') ?? 0)).toBeLessThan(1e-4);
+      expect(Math.abs(b.netFlows.get('DRF') ?? 0)).toBeLessThan(1e-4);
+    }
+
+    // 3. 同行业双终端（CCD 垂直 DRS + BCO ELP）：干净拆成 2 座基地，不打散 CCD 垂直产线
+    const dualTermPlan = planIndustrialChain({
+      catalog: drsCatalog,
+      workforceNeeds: drsWfNeeds,
+      extractableResources: new Map(),
+      economics,
+      config: makeConfig({
+        targetTicker: 'CCD',
+        targets: [
+          { ticker: 'CCD', baseCount: 1 },
+          { ticker: 'BCO', baseCount: 1 },
+        ],
+        minAvgBaseProfit: 50_000,
+        minSingleBaseProfit: 50_000,
+        minStorageDays: 7,
+      }),
+    });
+    expect(dualTermPlan.bases.length).toBe(2);
+    const drsBase = dualTermPlan.bases.find(b =>
+      b.production.some(p => p.building.Ticker === 'DRS'),
+    );
+    const elpBase = dualTermPlan.bases.find(b =>
+      b.production.some(p => p.building.Ticker === 'ELP'),
+    );
+    expect(drsBase?.isVerticalLine).toBe(true);
+    expect(drsBase?.production[0].lines.map(l => l.option.outputTicker).sort()).toEqual([
+      'CCD',
+      'DCH',
+      'DRF',
+    ]);
+    expect(elpBase?.producedTickers).toEqual(['BCO']);
+
+    // 4. 手动将 DCH 设为外购时，尊重用户覆盖，不强行垂直自产 DCH/DRF
+    const buyDchPlan = planIndustrialChain({
+      catalog: drsCatalog,
+      workforceNeeds: drsWfNeeds,
+      extractableResources: new Map(),
+      economics,
+      config: makeConfig({
+        targetTicker: 'CCD',
+        targets: [{ ticker: 'CCD', baseCount: 1 }],
+        minAvgBaseProfit: 50_000,
+        minSingleBaseProfit: 50_000,
+        overrides: { DCH: { mode: 'buy' } },
+      }),
+    });
+    expect(buyDchPlan.bases.length).toBe(1);
+    expect(buyDchPlan.bases[0].isVerticalLine).toBe(false);
+    expect(buyDchPlan.bases[0].producedTickers).toEqual(['CCD']);
+
+    // 5. 若 DRF 市场价格倒挂（原料 3200 > 外购 DRF 2000），仅把有正附加值的 DCH 合入垂直线，不强行自产亏损 DRF
+    const invertedDrfEcon = makeEconomics({
+      BSE: 500,
+      RAT: 100,
+      BSC: 50_000,
+      MPC: 2_500,
+      POW: 9_500,
+      SOL: 1_300,
+      NFI: 20,
+      DCS: 2_200,
+      DRF: 2_000, // 倒挂：原料 3200 > 成品 2000
+      DCH: 25_000, // 原料 2500+9500+1300+2000 = 15300 < 25000，正附加值
+      CCD: 88_000,
+    });
+    const invertedPlan = planIndustrialChain({
+      catalog: drsCatalog,
+      workforceNeeds: drsWfNeeds,
+      extractableResources: new Map(),
+      economics: invertedDrfEcon,
+      config: makeConfig({
+        targetTicker: 'CCD',
+        targets: [{ ticker: 'CCD', baseCount: 1 }],
+        minAvgBaseProfit: 50_000,
+        minSingleBaseProfit: 50_000,
+      }),
+    });
+    expect(invertedPlan.bases.length).toBe(1);
+    expect(invertedPlan.bases[0].isVerticalLine).toBe(true);
+    expect(
+      invertedPlan.bases[0].production[0].lines.map(l => l.option.outputTicker).sort(),
+    ).toEqual(['CCD', 'DCH']);
+  });
+
+  it('never labels a single-industry base as hybrid mining or assigns ghost experts for absent industries', () => {
+    // 当冶炼需求本身已接近填满 1 座 500 面积基地（SME 满编）而装不下 EXT 时，
+    // 绝不允许产出一座只有 SME 却标着「冶金+开采 #1」且带「资源开采×1」幽灵专家的假混合基地。
+    const econ = makeEconomics({
+      BSE: 500,
+      RAT: 80,
+      FEO: 240,
+      FE: 1050,
+      STL: 2300,
+      GAD: 6000,
+    });
+
+    const plan = planIndustrialChain({
+      catalog: TEST_CATALOG,
+      workforceNeeds: TEST_WORKFORCE_NEEDS,
+      extractableResources: TEST_RESOURCES,
+      economics: econ,
+      config: makeConfig({
+        targetTicker: 'GAD',
+        targets: [{ ticker: 'GAD', baseCount: 2 }],
+        allowMiningMerge: true,
+        defaultExperts: 5,
+        minAvgBaseProfit: 0,
+        minSingleBaseProfit: 0,
+      }),
+    });
+
+    expect(plan.bases.length).toBeGreaterThan(0);
+    for (const base of plan.bases) {
+      const activeIndustries = new Set(
+        base.production
+          .filter(g => g.count > 0 && g.lines.length > 0)
+          .map(g => g.building.Expertise ?? 'GENERAL'),
+      );
+      if (base.isHybridMining) {
+        expect(base.extractsResources.length).toBeGreaterThan(0);
+        expect(activeIndustries.size).toBeGreaterThan(1);
+      } else {
+        expect(base.label).not.toContain('+开采');
+      }
+      // 基地上的每一类专家都必须有对应行业的实际生产建筑
+      for (const [expInd, count] of Object.entries(base.experts)) {
+        if (count > 0) {
+          expect(activeIndustries.has(expInd)).toBe(true);
+        }
+      }
+    }
+  });
+
+  it('reports non-zero requiredDailyOutput on cloned full bases and skips zero-demand upstream bases', () => {
+    const econ = makeEconomics({
+      BSE: 500,
+      RAT: 80,
+      FEO: 240,
+      FE: 1050,
+      STL: 2300,
+      GAD: 6000,
+    });
+
+    // 1. 需要多座满编基地（克隆 fullBaseTemplate）时，每座满编基地的 requiredDailyOutput 均不得归零
+    const multiPlan = planIndustrialChain({
+      catalog: TEST_CATALOG,
+      workforceNeeds: TEST_WORKFORCE_NEEDS,
+      extractableResources: TEST_RESOURCES,
+      economics: econ,
+      config: makeConfig({
+        targetTicker: 'GAD',
+        targets: [{ ticker: 'GAD', baseCount: 3 }],
+        allowMiningMerge: false,
+        defaultExperts: 5,
+        minAvgBaseProfit: 0,
+        minSingleBaseProfit: 0,
+      }),
+    });
+    const extBases = multiPlan.bases.filter(b => b.extractsResources.includes('FEO'));
+    expect(extBases.length).toBeGreaterThanOrEqual(2);
+    for (const b of extBases) {
+      const line = b.production[0].lines[0];
+      expect(line.requiredDailyOutput).toBeGreaterThan(0);
+    }
+
+    // 2. 手动编辑下游基地使其不再消耗上游矿产（如把 GAD 改成不消耗 FE/FEO 的其他配方，或建筑数改 0）时，
+    // 不得残留「需求 0.0」的上游空转开采基地
+    const singleInitial = planIndustrialChain({
+      catalog: TEST_CATALOG,
+      workforceNeeds: TEST_WORKFORCE_NEEDS,
+      extractableResources: TEST_RESOURCES,
+      economics: econ,
+      config: makeConfig({
+        targetTicker: 'GAD',
+        targets: [{ ticker: 'GAD', baseCount: 1 }],
+        allowMiningMerge: false,
+        defaultExperts: 5,
+        minAvgBaseProfit: 0,
+        minSingleBaseProfit: 0,
+      }),
+    });
+    const gadBase = singleInitial.bases.find(b => b.isTerminal)!;
+    const zeroDemandEdited = planIndustrialChain({
+      catalog: TEST_CATALOG,
+      workforceNeeds: TEST_WORKFORCE_NEEDS,
+      extractableResources: TEST_RESOURCES,
+      economics: econ,
+      config: makeConfig({
+        targetTicker: 'GAD',
+        targets: [{ ticker: 'GAD', baseCount: 1 }],
+        allowMiningMerge: false,
+        defaultExperts: 5,
+        minAvgBaseProfit: 0,
+        minSingleBaseProfit: 0,
+        baseEdits: {
+          [gadBase.key]: {
+            productionGroups: [
+              {
+                buildingTicker: 'ELP',
+                count: 0,
+                lines: [{ optionId: gadBase.production[0].lines[0].option.id, ratio: 1 }],
+              },
+            ],
+          },
+        },
+      }),
+      selectedRouteId: singleInitial.selectedRouteId,
+      onlyRouteId: singleInitial.selectedRouteId,
+    });
+    const phantomUpstreams = zeroDemandEdited.bases.filter(
+      b => !b.isTerminal && b.production.every(g => g.lines.every(l => l.requiredDailyOutput <= 0)),
+    );
+    expect(phantomUpstreams).toEqual([]);
+  });
+
+  it('caps unabsorbable non-terminal surplus by CX market demand, trims/prunes oversupplied upstream bases, and warns on terminal market overload', () => {
+    // 场景：终端 FIN 消耗 GRN（FRM 生产 GRN，满编约产 500+/天，而 1 座 FIN 终端仅需约 140/天 GRN）。
+    // 当 GRN 市场极窄（日均成交 40、无 MM 收购）时，满编 FRM 会产生 ~360/天卖不出去的余量。
+    const basePrices = {
+      BSE: 500,
+      RAT: 80,
+      H2O: 20,
+      GRN: 320,
+      BAD: 5000,
+      CHM: 1200,
+      FIN: 5200,
+    };
+    const makeMarketEcon = (
+      liquidityByTicker: Record<string, ChainMarketLiquidity>,
+    ): ChainEconomics => ({
+      ...makeEconomics(basePrices),
+      getMarketLiquidity: ticker => liquidityByTicker[ticker],
+    });
+
+    // 1. 不设市场限制时，FRM 满编建设且余量全额计利，高利润通过 minSingleBaseProfit=60,000
+    const unlimitedPlan = planIndustrialChain({
+      catalog: TEST_CATALOG,
+      workforceNeeds: TEST_WORKFORCE_NEEDS,
+      extractableResources: TEST_RESOURCES,
+      economics: makeMarketEcon({
+        GRN: { dailyMarketVolume: 40, orderBookDemand: 25, orderBookSupply: 100, hasMmBuy: false },
+        FIN: {
+          dailyMarketVolume: 2000,
+          orderBookDemand: 800,
+          orderBookSupply: 300,
+          hasMmBuy: false,
+        },
+      }),
+      config: makeConfig({
+        targetTicker: 'FIN',
+        targets: [{ ticker: 'FIN', baseCount: 1 }],
+        minAvgBaseProfit: 60_000,
+        minSingleBaseProfit: 60_000,
+        maxSurplusMarketShare: undefined,
+      }),
+    });
+    const unlimitedFrm = unlimitedPlan.bases.find(b => b.producedTickers.includes('GRN'));
+    expect(unlimitedFrm).toBeDefined();
+    expect(unlimitedFrm!.production[0].count).toBeGreaterThanOrEqual(10);
+
+    // 2. 启用 50% 余量吃货上限后：GRN 最多只能外销 20/天，多余产值折减后 FRM 无法达到 60k 单基门槛 -> 自动剪枝改为外购
+    const prunedByMarketPlan = planIndustrialChain({
+      catalog: TEST_CATALOG,
+      workforceNeeds: TEST_WORKFORCE_NEEDS,
+      extractableResources: TEST_RESOURCES,
+      economics: makeMarketEcon({
+        GRN: { dailyMarketVolume: 40, orderBookDemand: 25, orderBookSupply: 100, hasMmBuy: false },
+        FIN: {
+          dailyMarketVolume: 2000,
+          orderBookDemand: 800,
+          orderBookSupply: 300,
+          hasMmBuy: false,
+        },
+      }),
+      config: makeConfig({
+        targetTicker: 'FIN',
+        targets: [{ ticker: 'FIN', baseCount: 1 }],
+        minAvgBaseProfit: 60_000,
+        minSingleBaseProfit: 60_000,
+        maxSurplusMarketShare: 0.5,
+      }),
+    });
+    expect(prunedByMarketPlan.bases.some(b => b.producedTickers.includes('GRN'))).toBe(false);
+    expect(prunedByMarketPlan.nodes.find(n => n.ticker === 'GRN')?.status).toBe(
+      'bought_low_profit',
+    );
+
+    // 3. 同样窄市场下放宽单基门槛（minSingleBaseProfit=0），FRM 应自动缩容到“满足自用+市场可消化余量”附近，不再盲目铺满 500 面积
+    const trimmedPlan = planIndustrialChain({
+      catalog: TEST_CATALOG,
+      workforceNeeds: TEST_WORKFORCE_NEEDS,
+      extractableResources: TEST_RESOURCES,
+      economics: makeMarketEcon({
+        GRN: { dailyMarketVolume: 40, orderBookDemand: 25, orderBookSupply: 100, hasMmBuy: false },
+        FIN: {
+          dailyMarketVolume: 2000,
+          orderBookDemand: 800,
+          orderBookSupply: 300,
+          hasMmBuy: false,
+        },
+      }),
+      config: makeConfig({
+        targetTicker: 'FIN',
+        targets: [{ ticker: 'FIN', baseCount: 1 }],
+        minAvgBaseProfit: 0,
+        minSingleBaseProfit: 0,
+        maxSurplusMarketShare: 0.5,
+      }),
+    });
+    const trimmedFrm = trimmedPlan.bases.find(b => b.producedTickers.includes('GRN'));
+    expect(trimmedFrm).toBeDefined();
+    expect(trimmedFrm!.production[0].count).toBeLessThan(unlimitedFrm!.production[0].count);
+    // 合并净现金流严格对账（折减后的有效净外销 - 采购 - 人口 - 维修 === totalDailyProfit）
+    const trimSales = trimmedPlan.netSales.reduce((s, x) => s + x.dailyValue, 0);
+    const trimRaw = trimmedPlan.netPurchases.reduce((s, x) => s + x.dailyValue, 0);
+    const trimWf = trimmedPlan.workforcePurchases.reduce((s, x) => s + x.dailyValue, 0);
+    const trimRep = trimmedPlan.bases.reduce((s, b) => s + b.dailyRepairs, 0);
+    expect(trimmedPlan.totalDailyProfit).toBeCloseTo(trimSales - trimRaw - trimWf - trimRep, 2);
+
+    // 校验落地评估 evaluateBaseOnPlanet 同步扣除超市场容量的不可消化余量产值
+    const fertilePlanet: SearchPlanet = {
+      id: 'AA-001a',
+      name: 'Green World',
+      surface: true,
+      gravity: 'NORMAL',
+      pressure: 'NORMAL',
+      temperature: 'NORMAL',
+      fertility: 0.5,
+      cogcStatus: 'ACTIVE',
+      cogcPrograms: ['ADVERTISING_AGRICULTURE'],
+      hasLocalMarket: true,
+      hasCogc: true,
+      hasWarehouse: true,
+      hasAdm: false,
+      hasShipyard: false,
+      plotsTotal: 50,
+      plotsUsed: 5,
+      ghostSites: 0,
+      resources: [],
+    };
+    const buildingMap = new Map(TEST_CATALOG.map(b => [b.Ticker, b]));
+    const landedUncapped = evaluateBaseOnPlanet({
+      base: unlimitedFrm!,
+      planet: fertilePlanet,
+      buildingByTicker: buildingMap,
+      economics: makeMarketEcon({ GRN: { dailyMarketVolume: 40, hasMmBuy: false } }),
+      config: makeConfig({ targetTicker: 'FIN', maxSurplusMarketShare: undefined }),
+      includeRealFertility: true,
+    });
+    const landedCapped = evaluateBaseOnPlanet({
+      base: unlimitedFrm!,
+      planet: fertilePlanet,
+      buildingByTicker: buildingMap,
+      economics: makeMarketEcon({ GRN: { dailyMarketVolume: 40, hasMmBuy: false } }),
+      config: makeConfig({ targetTicker: 'FIN', maxSurplusMarketShare: 0.5 }),
+      includeRealFertility: true,
+    });
+    // 与 XIT FIN 统一口径：dailyProfit 始终保持 FIN 账面口径，超市场容量折减反映在 effectiveDailyProfit 与 unabsorbableSurplusValue 上
+    expect(landedCapped.dailyProfit).toBeCloseTo(landedUncapped.dailyProfit, 6);
+    expect(landedCapped.unabsorbableSurplusValue ?? 0).toBeGreaterThan(0);
+    expect(landedCapped.effectiveDailyProfit).toBeLessThan(landedUncapped.effectiveDailyProfit);
+
+    // 4. 若该物料有 MM 无限收购（hasMmBuy: true），即使日常成交量很低也不受吃货上限限制
+    const mmBuyPlan = planIndustrialChain({
+      catalog: TEST_CATALOG,
+      workforceNeeds: TEST_WORKFORCE_NEEDS,
+      extractableResources: TEST_RESOURCES,
+      economics: makeMarketEcon({
+        GRN: { dailyMarketVolume: 40, orderBookDemand: 10, orderBookSupply: 50, hasMmBuy: true },
+        FIN: {
+          dailyMarketVolume: 2000,
+          orderBookDemand: 800,
+          orderBookSupply: 300,
+          hasMmBuy: false,
+        },
+      }),
+      config: makeConfig({
+        targetTicker: 'FIN',
+        targets: [{ ticker: 'FIN', baseCount: 1 }],
+        minAvgBaseProfit: 60_000,
+        minSingleBaseProfit: 60_000,
+        maxSurplusMarketShare: 0.5,
+      }),
+    });
+    const mmFrm = mmBuyPlan.bases.find(b => b.producedTickers.includes('GRN'));
+    expect(mmFrm).toBeDefined();
+    expect(mmFrm!.production[0].count).toBe(unlimitedFrm!.production[0].count);
+    expect(mmFrm!.unabsorbableSurplusValue ?? 0).toBe(0);
+    expect(mmBuyPlan.netSales.find(s => s.ticker === 'GRN')?.marketStatus).toBe('ok');
+
+    // 5. 终端产物本身超市场日均成交量时：保留用户指定的终端基地不剪枝，并在 marketWarnings 中给出超载预警
+    const terminalOverloadPlan = planIndustrialChain({
+      catalog: TEST_CATALOG,
+      workforceNeeds: TEST_WORKFORCE_NEEDS,
+      extractableResources: TEST_RESOURCES,
+      economics: makeMarketEcon({
+        GRN: {
+          dailyMarketVolume: 5000,
+          orderBookDemand: 2000,
+          orderBookSupply: 500,
+          hasMmBuy: false,
+        },
+        FIN: { dailyMarketVolume: 50, orderBookDemand: 30, orderBookSupply: 120, hasMmBuy: false },
+      }),
+      config: makeConfig({
+        targetTicker: 'FIN',
+        targets: [{ ticker: 'FIN', baseCount: 1 }],
+        minAvgBaseProfit: 0,
+        minSingleBaseProfit: 0,
+        maxSurplusMarketShare: 0.5,
+      }),
+    });
+    expect(terminalOverloadPlan.bases.some(b => b.isTerminal)).toBe(true);
+    const finSale = terminalOverloadPlan.netSales.find(s => s.ticker === 'FIN');
+    expect(finSale).toBeDefined();
+    expect(finSale!.isTerminalSale).toBe(true);
+    expect(finSale!.dailyMarketVolume).toBe(50);
+    expect(finSale!.orderBookDepth).toBe(30);
+    expect(finSale!.marketStatus).toBe('overload');
+    expect(terminalOverloadPlan.marketWarnings.some(w => w.ticker === 'FIN')).toBe(true);
+  });
+
+  it('recognizes and packs cross-building same-base vertical lines (same-industry multi-building, hybrid mining, manual edits, and infeasible guard)', () => {
+    // 构造同商会跨建筑 3 级垂直产线：PP1 (PG) -> PP2 (PE) -> PP3 (PSL)（均属 MANUFACTURING）
+    // 以及超大面积异建筑中间品 HUGE_UP（1 栋 PP3 需要 25 栋 HUGE_BLD，无法装入单许可 500 面积）
+    const crossCatalog: FioBuilding[] = [
+      ...TEST_CATALOG,
+      makeBuilding({
+        Ticker: 'PP1',
+        AreaCost: 20,
+        Expertise: 'MANUFACTURING',
+        Pioneers: 40,
+        Recipes: [
+          {
+            RecipeName: '1xRAW_P=>2xPG',
+            DurationMs: 6 * HOUR_MS,
+            Inputs: [{ CommodityTicker: 'RAW_P', Amount: 1 }],
+            Outputs: [{ CommodityTicker: 'PG', Amount: 2 }],
+          },
+        ],
+      }),
+      makeBuilding({
+        Ticker: 'PP2',
+        AreaCost: 25,
+        Expertise: 'MANUFACTURING',
+        Pioneers: 50,
+        Recipes: [
+          {
+            RecipeName: '1xPG=>1xPE',
+            DurationMs: 6 * HOUR_MS,
+            Inputs: [{ CommodityTicker: 'PG', Amount: 1 }],
+            Outputs: [{ CommodityTicker: 'PE', Amount: 1 }],
+          },
+        ],
+      }),
+      makeBuilding({
+        Ticker: 'PP3',
+        AreaCost: 30,
+        Expertise: 'MANUFACTURING',
+        Pioneers: 60,
+        Recipes: [
+          {
+            RecipeName: '1xPE=>1xPSL',
+            DurationMs: 6 * HOUR_MS,
+            Inputs: [{ CommodityTicker: 'PE', Amount: 1 }],
+            Outputs: [{ CommodityTicker: 'PSL', Amount: 1 }],
+          },
+          {
+            RecipeName: '1xHUGE_UP=>1xPSL_BIG',
+            DurationMs: 6 * HOUR_MS,
+            Inputs: [{ CommodityTicker: 'HUGE_UP', Amount: 1 }],
+            Outputs: [{ CommodityTicker: 'PSL_BIG', Amount: 1 }],
+          },
+        ],
+      }),
+      makeBuilding({
+        Ticker: 'HUGE_BLD',
+        AreaCost: 40,
+        Expertise: 'MANUFACTURING',
+        Pioneers: 40,
+        Recipes: [
+          {
+            RecipeName: '1xRAW_P=>1xHUGE_UP',
+            DurationMs: 120 * HOUR_MS, // 慢 20 倍：1 栋 PP3 需 20 栋 HUGE_BLD (800 面积 > 500)
+            Inputs: [{ CommodityTicker: 'RAW_P', Amount: 1 }],
+            Outputs: [{ CommodityTicker: 'HUGE_UP', Amount: 1 }],
+          },
+        ],
+      }),
+    ];
+
+    const econ = makeEconomics({
+      BSE: 500,
+      RAT: 80,
+      FEO: 200,
+      FE: 1100,
+      STL: 2600,
+      RAW_P: 100,
+      PG: 500, // 毛价差 2*500 - 100 = +900
+      PE: 1300, // 毛价差 1300 - 500 = +800
+      PSL: 3200, // 毛价差 3200 - 1300 = +1900（纯 PSL 单基利润最高，但应与 PP1/PP2 组成跨建筑垂直基地）
+      HUGE_UP: 500,
+      PSL_BIG: 3200,
+    });
+
+    // 1. 单终端 PSL（1 座）：PP1 + PP2 + PP3 自动打入同一座制造基地，标为垂直产线，且 PG/PE 对外净流接近 0
+    const singleCross = planIndustrialChain({
+      catalog: crossCatalog,
+      workforceNeeds: TEST_WORKFORCE_NEEDS,
+      extractableResources: TEST_RESOURCES,
+      economics: econ,
+      config: makeConfig({
+        targetTicker: 'PSL',
+        targets: [{ ticker: 'PSL', baseCount: 1 }],
+        minAvgBaseProfit: 50_000,
+        minSingleBaseProfit: 50_000,
+        maxSurplusMarketShare: 0.5,
+      }),
+    });
+    expect(singleCross.bases.length).toBe(1);
+    const crossBase = singleCross.bases[0];
+    expect(crossBase.isTerminal).toBe(true);
+    expect(crossBase.isVerticalLine).toBe(true);
+    expect(crossBase.area).toBeLessThanOrEqual(MAX_BASE_AREA);
+    expect(crossBase.production.map(p => p.building.Ticker).sort()).toEqual(['PP1', 'PP2', 'PP3']);
+    expect(crossBase.producedTickers.sort()).toEqual(['PE', 'PG', 'PSL']);
+    expect(crossBase.netFlows.get('PE') ?? 0).toBeGreaterThanOrEqual(-1e-3);
+    expect(crossBase.netFlows.get('PG') ?? 0).toBeGreaterThanOrEqual(-1e-3);
+
+    // 2. 双终端基地 PSL（2 座）：拆出 2 座对称的跨建筑垂直基地，绝不拆成 2 座纯 PP3 + 单独 PP2/PP1
+    const doubleCross = planIndustrialChain({
+      catalog: crossCatalog,
+      workforceNeeds: TEST_WORKFORCE_NEEDS,
+      extractableResources: TEST_RESOURCES,
+      economics: econ,
+      config: makeConfig({
+        targetTicker: 'PSL',
+        targets: [{ ticker: 'PSL', baseCount: 2 }],
+        minAvgBaseProfit: 50_000,
+        minSingleBaseProfit: 50_000,
+      }),
+    });
+    expect(doubleCross.bases.length).toBe(2);
+    for (const b of doubleCross.bases) {
+      expect(b.isTerminal).toBe(true);
+      expect(b.isVerticalLine).toBe(true);
+      expect(b.production.map(p => p.building.Ticker).sort()).toEqual(['PP1', 'PP2', 'PP3']);
+    }
+
+    // 3. 混合开采+冶炼基地（EXT 产 FEO -> SME 耗 FEO）：建筑间直供同样识别为垂直产线
+    const hybridPlan = planIndustrialChain({
+      catalog: TEST_CATALOG,
+      workforceNeeds: TEST_WORKFORCE_NEEDS,
+      extractableResources: TEST_RESOURCES,
+      economics: makeEconomics({ BSE: 500, RAT: 80, FEO: 270, FE: 740 }),
+      config: makeConfig({
+        targetTicker: 'FE',
+        allowMiningMerge: true,
+        minAvgBaseProfit: 110_000,
+      }),
+    });
+    const hybridBase = hybridPlan.bases.find(b => b.isHybridMining);
+    expect(hybridBase).toBeDefined();
+    expect(hybridBase!.isVerticalLine).toBe(true);
+
+    // 4. 手动编辑把异建筑上游（PP1: PG）加到同基地内供给下游（PP2: PE），重算后同样识别为垂直产线
+    const peOnlyPlan = planIndustrialChain({
+      catalog: crossCatalog,
+      workforceNeeds: TEST_WORKFORCE_NEEDS,
+      extractableResources: TEST_RESOURCES,
+      economics: econ,
+      config: makeConfig({
+        targetTicker: 'PE',
+        targets: [{ ticker: 'PE', baseCount: 1 }],
+        overrides: { PG: { mode: 'buy' } },
+        minAvgBaseProfit: 0,
+        minSingleBaseProfit: 0,
+      }),
+    });
+    expect(peOnlyPlan.bases[0].isVerticalLine).toBe(false);
+    const manualCrossPlan = planIndustrialChain({
+      catalog: crossCatalog,
+      workforceNeeds: TEST_WORKFORCE_NEEDS,
+      extractableResources: TEST_RESOURCES,
+      economics: econ,
+      config: makeConfig({
+        targetTicker: 'PE',
+        targets: [{ ticker: 'PE', baseCount: 1 }],
+        overrides: { PG: { mode: 'buy' } },
+        minAvgBaseProfit: 0,
+        minSingleBaseProfit: 0,
+        baseEdits: {
+          [peOnlyPlan.bases[0].key]: {
+            productionGroups: [
+              { buildingTicker: 'PP2', count: 6, lines: [{ optionId: 'PP2#0:PE', ratio: 1 }] },
+              { buildingTicker: 'PP1', count: 3, lines: [{ optionId: 'PP1#0:PG', ratio: 1 }] },
+            ],
+          },
+        },
+      }),
+      selectedRouteId: peOnlyPlan.selectedRouteId,
+      onlyRouteId: peOnlyPlan.selectedRouteId,
+    });
+    expect(manualCrossPlan.bases[0].isVerticalLine).toBe(true);
+
+    // 5. 超大跨建筑中间品（1 栋 PP3 需要 20 栋 HUGE_BLD > 500 面积）安全跳过合束，不得导致终端基地消失
+    const hugePlan = planIndustrialChain({
+      catalog: crossCatalog,
+      workforceNeeds: TEST_WORKFORCE_NEEDS,
+      extractableResources: TEST_RESOURCES,
+      economics: econ,
+      config: makeConfig({
+        targetTicker: 'PSL_BIG',
+        targets: [{ ticker: 'PSL_BIG', baseCount: 1 }],
+        minAvgBaseProfit: 50_000,
+        minSingleBaseProfit: 50_000,
+      }),
+    });
+    const termHuge = hugePlan.bases.find(b => b.isTerminal);
+    expect(termHuge).toBeDefined();
+    expect(termHuge!.area).toBeLessThanOrEqual(MAX_BASE_AREA);
+    expect(termHuge!.production.some(p => p.building.Ticker === 'PP3')).toBe(true);
+  });
+
+  it('retains cross-building vertical lines (e.g. SD->SE->SL) even when intermediates are thin standalone or terminal is below minSingleBaseProfit, and previews intra-base demand in draft edits', () => {
+    const swCatalog: FioBuilding[] = [
+      ...TEST_CATALOG,
+      makeBuilding({
+        Ticker: 'HB5',
+        AreaCost: 18,
+        Expertise: null,
+        BuildingCosts: [{ CommodityTicker: 'BSE', Amount: 20 }],
+      }),
+      makeBuilding({
+        Ticker: 'SD',
+        AreaCost: 20,
+        Expertise: 'ELECTRONICS',
+        Scientists: 20,
+        BuildingCosts: [{ CommodityTicker: 'BSE', Amount: 16 }],
+        Recipes: [
+          {
+            RecipeName: '=>1xBAI',
+            DurationMs: 100 * HOUR_MS, // 无原料软件开发配方
+            Inputs: [],
+            Outputs: [{ CommodityTicker: 'BAI', Amount: 1 }],
+          },
+        ],
+      }),
+      makeBuilding({
+        Ticker: 'SE',
+        AreaCost: 20,
+        Expertise: 'ELECTRONICS',
+        Scientists: 20,
+        BuildingCosts: [{ CommodityTicker: 'BSE', Amount: 18 }],
+        Recipes: [
+          {
+            RecipeName: '1xBAI 1xMLI=>1xNN',
+            DurationMs: 36 * HOUR_MS,
+            Inputs: [
+              { CommodityTicker: 'BAI', Amount: 1 },
+              { CommodityTicker: 'MLI', Amount: 1 },
+            ],
+            Outputs: [{ CommodityTicker: 'NN', Amount: 1 }],
+          },
+        ],
+      }),
+      makeBuilding({
+        Ticker: 'SL',
+        AreaCost: 20,
+        Expertise: 'ELECTRONICS',
+        Scientists: 20,
+        BuildingCosts: [{ CommodityTicker: 'BSE', Amount: 20 }],
+        Recipes: [
+          {
+            RecipeName: '1xNN 1xROM=>1xWAI',
+            DurationMs: 48 * HOUR_MS,
+            Inputs: [
+              { CommodityTicker: 'NN', Amount: 1 },
+              { CommodityTicker: 'ROM', Amount: 1 },
+            ],
+            Outputs: [{ CommodityTicker: 'WAI', Amount: 1 }],
+          },
+        ],
+      }),
+    ];
+
+    const swWfNeeds: WorkforceNeed[] = [
+      { WorkforceType: 'SCIENTIST', Needs: [{ MaterialTicker: 'RAT', Amount: 100 }] },
+    ];
+
+    // 刻意设定：
+    // - SD (BAI) 单建满编利润 <= 0（科学家工资高，但 0 原料毛价差 +15,000 > 0）
+    // - SL (WAI) 单建满编利润约 +55k（低于 minSingleBaseProfit = 100k）
+    // 验证：routeVerticalCandidates 不提前预剪 SD/SE，且剪枝阶段不白白拆散无法靠剥离达标的垂直终端基地！
+    const swEcon = makeEconomics({
+      BSE: 500,
+      RAT: 120,
+      MLI: 8_000,
+      ROM: 20_000,
+      BAI: 15_000, // 0 原料 => 毛价差 +15,000 > 0；但单建 20 栋 SD 收入 ~84k < 人口+折旧 ~90k (<= 0!)
+      NN: 35_000, // 原料 15000+8000 = 23000 => 毛价差 +12,000 > 0
+      WAI: 70_000, // 原料 35000+20000 = 55000 => 毛价差 +15,000 > 0
+    });
+
+    const swPlan = planIndustrialChain({
+      catalog: swCatalog,
+      workforceNeeds: swWfNeeds,
+      extractableResources: new Map(),
+      economics: swEcon,
+      config: makeConfig({
+        targetTicker: 'WAI',
+        targets: [{ ticker: 'WAI', baseCount: 1 }],
+        defaultExperts: 5,
+        minAvgBaseProfit: 100_000,
+        minSingleBaseProfit: 100_000,
+      }),
+    });
+
+    expect(swPlan.bases.length).toBe(1);
+    const waiBase = swPlan.bases[0];
+    expect(waiBase.isTerminal).toBe(true);
+    expect(waiBase.isVerticalLine).toBe(true);
+    expect(waiBase.production.map(p => p.building.Ticker).sort()).toEqual(['SD', 'SE', 'SL']);
+    expect(waiBase.producedTickers.sort()).toEqual(['BAI', 'NN', 'WAI']);
+    expect(waiBase.area).toBeLessThanOrEqual(MAX_BASE_AREA);
+
+    // 验证草稿预览 applyManualBaseEdit：给纯 SL 基地加上 SD(11) 和 SE(4) 后，
+    // 立即产出非零日净产、实时回填 NN 与 BAI 的本基直供需求，且标为垂直产线
+    const pureSlPlan = planIndustrialChain({
+      catalog: swCatalog,
+      workforceNeeds: swWfNeeds,
+      extractableResources: new Map(),
+      economics: swEcon,
+      config: makeConfig({
+        targetTicker: 'WAI',
+        targets: [{ ticker: 'WAI', baseCount: 1 }],
+        defaultExperts: 5,
+        overrides: { NN: { mode: 'buy' }, BAI: { mode: 'buy' } },
+        minAvgBaseProfit: 0,
+        minSingleBaseProfit: 0,
+      }),
+    });
+    const pureSlBase = pureSlPlan.bases[0];
+    expect(pureSlBase.isVerticalLine).toBe(false);
+
+    const previewCtx = createPackerContext(
+      swCatalog,
+      swWfNeeds,
+      swEcon,
+      makeConfig({
+        targetTicker: 'WAI',
+        targets: [{ ticker: 'WAI', baseCount: 1 }],
+        defaultExperts: 5,
+        minAvgBaseProfit: 0,
+        minSingleBaseProfit: 0,
+      }),
+    );
+    const preview = applyManualBaseEdit(previewCtx, pureSlBase, {
+      productionGroups: [
+        { buildingTicker: 'SL', count: 5, lines: [{ optionId: 'SL#0:WAI', ratio: 1 }] },
+        { buildingTicker: 'SD', count: 11, lines: [{ optionId: 'SD#0:BAI', ratio: 1 }] },
+        { buildingTicker: 'SE', count: 4, lines: [{ optionId: 'SE#0:NN', ratio: 1 }] },
+      ],
+    });
+    expect(preview.isVerticalLine).toBe(true);
+    const slLine = preview.production.find(g => g.building.Ticker === 'SL')!.lines[0];
+    const seLine = preview.production.find(g => g.building.Ticker === 'SE')!.lines[0];
+    const sdLine = preview.production.find(g => g.building.Ticker === 'SD')!.lines[0];
+    expect(slLine.dailyNetOutput).toBeGreaterThan(0);
+    expect(seLine.dailyNetOutput).toBeGreaterThan(0);
+    expect(sdLine.dailyNetOutput).toBeGreaterThan(0);
+    // SE(NN) 需求自动对齐 SL(WAI) 消耗，SD(BAI) 需求自动对齐 SE(NN) 消耗
+    expect(seLine.requiredDailyOutput).toBeCloseTo(slLine.dailyNetOutput, 3);
+    expect(sdLine.requiredDailyOutput).toBeCloseTo(seLine.dailyNetOutput, 3);
+  });
+
+  it('matches XIT FIN base profitability accounting exactly (excludes production fees & non-repairable CM/HB/STO repairs, includes real planet env repairs & market value)', () => {
+    const prices: Record<string, number> = {
+      BSE: 500,
+      BBH: 800,
+      BDE: 600,
+      MCG: 20,
+      HSE: 12_000,
+      TSH: 15_000,
+      DW: 60,
+      RAT: 120,
+      OVE: 150,
+      EXO: 300,
+      PT: 250,
+      FE: 1_000,
+      GAD: 2_500,
+    };
+    const econ = makeEconomics(prices);
+    const plan = planIndustrialChain({
+      catalog: TEST_CATALOG,
+      workforceNeeds: TEST_WORKFORCE_NEEDS,
+      extractableResources: TEST_RESOURCES,
+      economics: econ,
+      config: makeConfig({
+        targetTicker: 'GAD',
+        targets: [{ ticker: 'GAD', baseCount: 1 }],
+        overrides: { FE: { mode: 'buy' } },
+        minAvgBaseProfit: 0,
+        minSingleBaseProfit: 0,
+      }),
+    });
+    const base = plan.bases[0];
+    expect(base).toBeDefined();
+
+    // 高压 + 高温岩质星（需 HSE×1 + TSH×1 + MCG×4×Area）且带高额本地生产费
+    const harshPlanet: SearchPlanet = {
+      id: 'XX-900a',
+      name: 'Hot High Pressure',
+      surface: true,
+      gravity: 'NORMAL',
+      pressure: 'HIGH',
+      temperature: 'HIGH',
+      fertility: -1,
+      cogcStatus: 'ACTIVE',
+      cogcPrograms: ['ADVERTISING_ELECTRONICS'],
+      hasLocalMarket: true,
+      hasCogc: true,
+      hasWarehouse: true,
+      hasAdm: true,
+      hasShipyard: false,
+      plotsTotal: 100,
+      plotsUsed: 10,
+      ghostSites: 0,
+      resources: [],
+    };
+    const buildingMap = new Map(TEST_CATALOG.map(b => [b.Ticker, b]));
+    const evWithFee = evaluateBaseOnPlanet({
+      base,
+      planet: harshPlanet,
+      planetEnv: {
+        surface: true,
+        gravity: 1.0,
+        pressure: 2.5,
+        temperature: 100,
+        resources: [],
+        productionFees: [
+          {
+            Category: 'ELECTRONICS',
+            WorkforceLevel: 'SETTLER',
+            FeeAmount: 999,
+            FeeCurrency: 'ICA',
+          },
+        ],
+      },
+      marketCurrency: 'ICA',
+      buildingByTicker: buildingMap,
+      economics: econ,
+      config: makeConfig({ targetTicker: 'GAD', targets: [{ ticker: 'GAD', baseCount: 1 }] }),
+      includeRealFertility: true,
+    });
+    const evNoFee = evaluateBaseOnPlanet({
+      base,
+      planet: harshPlanet,
+      planetEnv: {
+        surface: true,
+        gravity: 1.0,
+        pressure: 2.5,
+        temperature: 100,
+        resources: [],
+        productionFees: [],
+      },
+      marketCurrency: 'ICA',
+      buildingByTicker: buildingMap,
+      economics: econ,
+      config: makeConfig({ targetTicker: 'GAD', targets: [{ ticker: 'GAD', baseCount: 1 }] }),
+      includeRealFertility: true,
+    });
+
+    // 1. 生产费仅作为参考展示，绝不扣减基地日利润（与 XIT FIN 完全一致）
+    expect(evWithFee.dailyProductionFee).toBeGreaterThan(0);
+    expect(evWithFee.productionFees).toEqual([
+      { currency: 'ICA', dailyAmount: evWithFee.dailyProductionFee },
+    ]);
+    expect(evWithFee.dailyProfit).toBeCloseTo(evNoFee.dailyProfit, 6);
+
+    // 2. 手算 FIN 精确公式核对（建筑市价含全部建筑环境建材；日维修仅计入生产/开采建筑 ÷ 180）
+    const envExtraPerBuilding = prices.HSE + prices.TSH; // 高压 1 HSE + 高温 1 TSH
+    const prodBuildingCount = base.production.reduce((s, g) => s + g.count, 0);
+    const totalBuildingCount =
+      1 + base.stoCount + base.housing.reduce((s, h) => s + h.count, 0) + prodBuildingCount;
+    const expectedBuildCost = base.buildCost + totalBuildingCount * envExtraPerBuilding;
+    const expectedRepairs = base.dailyRepairs + (prodBuildingCount * envExtraPerBuilding) / 180;
+    const expectedProfit =
+      evWithFee.revenue - evWithFee.materialCost - evWithFee.workforceCost - expectedRepairs;
+
+    expect(evWithFee.buildCost).toBeCloseTo(expectedBuildCost, 4);
+    expect(evWithFee.dailyRepairs).toBeCloseTo(expectedRepairs, 4);
+    expect(evWithFee.dailyProfit).toBeCloseTo(expectedProfit, 4);
+    expect(evWithFee.margin).toBeCloseTo(expectedProfit / evWithFee.revenue, 6);
+    expect(evWithFee.profitPerArea).toBeCloseTo(expectedProfit / base.area, 4);
+    expect(evWithFee.paybackDays).toBeCloseTo(expectedBuildCost / expectedProfit, 4);
+  });
+
+  it('quantizes multi-recipe building outputs to exact integer queue ratios matching PRUNplanner and BPLAN (DRS/ECA/CLR)', () => {
+    // 复现真实电子垂直基地：DRS×9 (1:1:1 CCD/DCH/DRF), ECA×2 (1:12 SOL/POW), CLR×1 (1:3 NFI/NCS)
+    // 160.5% 效率（CoGC 电子 +25% × 5专家 +28.4%）下的精确队列日净产：
+    //   DRS×9: CCD = DCH = DRF = 14.74
+    //   ECA×2: SOL = POW = 14.82（1:12 批比下 1×12 SOL 与 12×1 POW 严格相等！）
+    //   CLR×1: NFI = 740.77, NCS = 185.19（1:3 批比下 NFI/NCS = 4:1！）
+    const ccdCatalog: FioBuilding[] = [
+      makeBuilding({ Ticker: 'CM', AreaCost: 25 }),
+      makeBuilding({ Ticker: 'HB2', AreaCost: 12 }),
+      makeBuilding({ Ticker: 'HB3', AreaCost: 14 }),
+      makeBuilding({ Ticker: 'HBM', AreaCost: 16 }),
+      makeBuilding({ Ticker: 'STO', AreaCost: 25 }),
+      makeBuilding({
+        Ticker: 'DRS',
+        AreaCost: 30,
+        Expertise: 'ELECTRONICS',
+        Technicians: 40,
+        Engineers: 20,
+        Recipes: [
+          {
+            RecipeName: '1xBSC 1xDCH=>1xCCD',
+            DurationMs: 12 * HOUR_MS,
+            Inputs: [
+              { CommodityTicker: 'BSC', Amount: 1 },
+              { CommodityTicker: 'DCH', Amount: 1 },
+            ],
+            Outputs: [{ CommodityTicker: 'CCD', Amount: 1 }],
+          },
+          {
+            RecipeName: '1xMPC 1xPOW 1xSOL 1xDRF=>1xDCH',
+            DurationMs: 6.72 * HOUR_MS,
+            Inputs: [
+              { CommodityTicker: 'MPC', Amount: 1 },
+              { CommodityTicker: 'POW', Amount: 1 },
+              { CommodityTicker: 'SOL', Amount: 1 },
+              { CommodityTicker: 'DRF', Amount: 1 },
+            ],
+            Outputs: [{ CommodityTicker: 'DCH', Amount: 1 }],
+          },
+          {
+            RecipeName: '50xNFI 1xDCS=>1xDRF',
+            DurationMs: 4.8 * HOUR_MS,
+            Inputs: [
+              { CommodityTicker: 'NFI', Amount: 50 },
+              { CommodityTicker: 'DCS', Amount: 1 },
+            ],
+            Outputs: [{ CommodityTicker: 'DRF', Amount: 1 }],
+          },
+        ],
+      }),
+      makeBuilding({
+        Ticker: 'ECA',
+        AreaCost: 35,
+        Expertise: 'ELECTRONICS',
+        Settlers: 30,
+        Technicians: 30,
+        Recipes: [
+          {
+            RecipeName: '2xCU 2xSI 4xBCO 1xBRO=>12xSOL',
+            DurationMs: 4.8 * HOUR_MS,
+            Inputs: [
+              { CommodityTicker: 'CU', Amount: 2 },
+              { CommodityTicker: 'SI', Amount: 2 },
+              { CommodityTicker: 'BCO', Amount: 4 },
+              { CommodityTicker: 'BRO', Amount: 1 },
+            ],
+            Outputs: [{ CommodityTicker: 'SOL', Amount: 12 }],
+          },
+          {
+            RecipeName: '1xNCS 4xLI=>1xPOW',
+            DurationMs: 4.8 * HOUR_MS,
+            Inputs: [
+              { CommodityTicker: 'NCS', Amount: 1 },
+              { CommodityTicker: 'LI', Amount: 4 },
+            ],
+            Outputs: [{ CommodityTicker: 'POW', Amount: 1 }],
+          },
+        ],
+      }),
+      makeBuilding({
+        Ticker: 'CLR',
+        AreaCost: 27,
+        Expertise: 'ELECTRONICS',
+        Technicians: 40,
+        Engineers: 20,
+        Recipes: [
+          {
+            RecipeName: '10xC 2xSI=>1200xNFI',
+            DurationMs: 19.2 * HOUR_MS,
+            Inputs: [
+              { CommodityTicker: 'C', Amount: 10 },
+              { CommodityTicker: 'SI', Amount: 2 },
+            ],
+            Outputs: [{ CommodityTicker: 'NFI', Amount: 1200 }],
+          },
+          {
+            RecipeName: '1xC=>100xNCS',
+            DurationMs: 14.4 * HOUR_MS,
+            Inputs: [{ CommodityTicker: 'C', Amount: 1 }],
+            Outputs: [{ CommodityTicker: 'NCS', Amount: 100 }],
+          },
+        ],
+      }),
+    ];
+    const ccdWf: WorkforceNeed[] = [
+      { WorkforceType: 'SETTLER', Needs: [{ MaterialTicker: 'RAT', Amount: 6 }] },
+      { WorkforceType: 'TECHNICIAN', Needs: [{ MaterialTicker: 'RAT', Amount: 6 }] },
+      { WorkforceType: 'ENGINEER', Needs: [{ MaterialTicker: 'RAT', Amount: 8 }] },
+    ];
+    const econ = makeEconomics({
+      BSE: 500,
+      RAT: 100,
+      BSC: 52_000,
+      MPC: 2_400,
+      DCS: 2_000,
+      CU: 1_800,
+      SI: 2_700,
+      BCO: 750,
+      BRO: 2_400,
+      LI: 2_000,
+      C: 1_170,
+      NFI: 18,
+      NCS: 46,
+      SOL: 1_300,
+      POW: 9_000,
+      DRF: 6_500,
+      DCH: 25_000,
+      CCD: 88_000,
+    });
+
+    const plan = planIndustrialChain({
+      catalog: ccdCatalog,
+      workforceNeeds: ccdWf,
+      extractableResources: new Map(),
+      economics: econ,
+      config: makeConfig({
+        targetTicker: 'CCD',
+        targets: [{ ticker: 'CCD', baseCount: 1 }],
+        defaultExperts: 5,
+        minAvgBaseProfit: 0,
+        minSingleBaseProfit: 0,
+        maxSurplusMarketShare: undefined,
+      }),
+    });
+    expect(plan.bases.length).toBe(1);
+    const base = plan.bases[0];
+    const byOut = (b: typeof base, t: string) =>
+      b.production.flatMap(g => g.lines).find(l => l.option.outputTicker === t)!;
+
+    // 自动规划即按整数队列配比算出精确日净产
+    const drsGroup = base.production.find(g => g.building.Ticker === 'DRS')!;
+    const ecaGroup = base.production.find(g => g.building.Ticker === 'ECA')!;
+    const clrGroup = base.production.find(g => g.building.Ticker === 'CLR')!;
+    expect(drsGroup.count).toBe(9);
+    expect(ecaGroup.count).toBe(2);
+    expect(clrGroup.count).toBe(1);
+    const ratioMap = (g: typeof drsGroup) => {
+      const rs = computeGroupRecipeRatios(g.lines);
+      return Object.fromEntries(g.lines.map((l, i) => [l.option.outputTicker, rs[i]]));
+    };
+    expect(ratioMap(drsGroup)).toEqual({ CCD: 1, DCH: 1, DRF: 1 });
+    expect(ratioMap(ecaGroup)).toEqual({ SOL: 1, POW: 12 });
+    expect(ratioMap(clrGroup)).toEqual({ NFI: 1, NCS: 3 });
+
+    expect(byOut(base, 'CCD').dailyNetOutput).toBeCloseTo(14.74, 2);
+    expect(byOut(base, 'DCH').dailyNetOutput).toBeCloseTo(14.74, 2);
+    expect(byOut(base, 'DRF').dailyNetOutput).toBeCloseTo(14.74, 2);
+    expect(byOut(base, 'SOL').dailyNetOutput).toBeCloseTo(14.82, 2);
+    expect(byOut(base, 'POW').dailyNetOutput).toBeCloseTo(14.82, 2);
+    expect(byOut(base, 'NFI').dailyNetOutput).toBeCloseTo(740.77, 2);
+    expect(byOut(base, 'NCS').dailyNetOutput).toBeCloseTo(185.19, 2);
+
+    // 仅编辑 STO（未改动配方比例）后，applyManualBaseEdit 也严格保持整数队列产量，不退化为浮点配比
+    const ctx = createPackerContext(
+      ccdCatalog,
+      ccdWf,
+      econ,
+      makeConfig({
+        targetTicker: 'CCD',
+        targets: [{ ticker: 'CCD', baseCount: 1 }],
+        defaultExperts: 5,
+        minAvgBaseProfit: 0,
+        minSingleBaseProfit: 0,
+      }),
+    );
+    const edited = applyManualBaseEdit(ctx, base, { stoCount: 0 });
+    expect(byOut(edited, 'SOL').dailyNetOutput).toBeCloseTo(14.82, 2);
+    expect(byOut(edited, 'POW').dailyNetOutput).toBeCloseTo(14.82, 2);
+    expect(byOut(edited, 'NFI').dailyNetOutput).toBeCloseTo(740.77, 2);
+    expect(byOut(edited, 'NCS').dailyNetOutput).toBeCloseTo(185.19, 2);
+  });
+
+  it('separates global companyHq from single-planet corporateHqPlanetId across planning, landing, pills, and BPLAN export', () => {
+    const econ = makeEconomics({
+      BSE: 500,
+      RAT: 80,
+      FEO: 200,
+      FE: 1000,
+      STL: 2200,
+      GAD: 6500,
+    });
+    const planets: SearchPlanet[] = [
+      {
+        id: 'AA-001a',
+        name: 'Corp HQ World',
+        surface: true,
+        gravity: 'NORMAL',
+        pressure: 'NORMAL',
+        temperature: 'NORMAL',
+        fertility: -1,
+        cogcStatus: 'ACTIVE',
+        cogcPrograms: ['ADVERTISING_ELECTRONICS'],
+        hasLocalMarket: true,
+        hasCogc: true,
+        hasWarehouse: true,
+        hasAdm: false,
+        hasShipyard: false,
+        plotsTotal: 100,
+        plotsUsed: 5,
+        ghostSites: 0,
+        resources: [],
+      },
+      {
+        id: 'BB-002a',
+        name: 'Other Electronics World',
+        surface: true,
+        gravity: 'NORMAL',
+        pressure: 'NORMAL',
+        temperature: 'NORMAL',
+        fertility: -1,
+        cogcStatus: 'ACTIVE',
+        cogcPrograms: ['ADVERTISING_ELECTRONICS'],
+        hasLocalMarket: true,
+        hasCogc: true,
+        hasWarehouse: true,
+        hasAdm: false,
+        hasShipyard: false,
+        plotsTotal: 100,
+        plotsUsed: 5,
+        ghostSites: 0,
+        resources: [],
+      },
+    ];
+    const companyHq = { faction: 'AI', usedPermits: 9, totalPermits: 10 };
+    const config = makeConfig({
+      targetTicker: 'GAD',
+      targets: [{ ticker: 'GAD', baseCount: 2 }],
+      defaultExperts: 5,
+      companyHq,
+      corporateHqPlanetId: 'AA-001a',
+      overrides: { STL: { mode: 'buy' }, FE: { mode: 'buy' } },
+      minAvgBaseProfit: 0,
+      minSingleBaseProfit: 0,
+    });
+    const { plan, recommendation } = planChainWithPlanets({
+      catalog: TEST_CATALOG,
+      workforceNeeds: TEST_WORKFORCE_NEEDS,
+      extractableResources: TEST_RESOURCES,
+      economics: econ,
+      config,
+      planets,
+      planetOptions: {
+        anchorExchange: 'IC1',
+        normalEnvOnly: false,
+        allowGasPlanets: true,
+        requireUnemployedWorkforce: false,
+        includeRealFertility: true,
+      },
+      manualSelections: {
+        'ind:ELECTRONICS#1': 'AA-001a',
+        'ind:ELECTRONICS#2': 'BB-002a',
+      },
+    });
+
+    expect(plan.bases.length).toBe(2);
+    const corpBase = plan.bases.find(
+      b => recommendation.selectedByBase.get(b.key)?.planet.id === 'AA-001a',
+    )!;
+    const otherBase = plan.bases.find(
+      b => recommendation.selectedByBase.get(b.key)?.planet.id === 'BB-002a',
+    )!;
+    expect(corpBase).toBeDefined();
+    expect(otherBase).toBeDefined();
+
+    // 1. 仅落在集团总部星球 AA-001a 的基地获得 +10% 集团总部效率，BB-002a 基地不得获得；
+    //    两座基地均获得公司总部（AI 电子）全局加成，因此 corpBase 效率严格为 otherBase 的 1.1 倍！
+    expect(corpBase.hasCorporateHq).toBe(true);
+    expect(otherBase.hasCorporateHq).toBe(false);
+    expect(corpBase.production[0].efficiency / otherBase.production[0].efficiency).toBeCloseTo(
+      1.1,
+      6,
+    );
+
+    // 2. 落地评估、加成标签与 BPLAN 导出严格区分单星集团总部 vs 全局公司总部
+    const buildingMap = new Map(TEST_CATALOG.map(b => [b.Ticker, b]));
+    const evCorp = evaluateBaseOnPlanet({
+      base: corpBase,
+      planet: planets[0],
+      buildingByTicker: buildingMap,
+      economics: econ,
+      config,
+      includeRealFertility: true,
+    });
+    const evOther = evaluateBaseOnPlanet({
+      base: otherBase,
+      planet: planets[1],
+      buildingByTicker: buildingMap,
+      economics: econ,
+      config,
+      includeRealFertility: true,
+    });
+    expect(evCorp.corporateHqActive).toBe(true);
+    expect(evOther.corporateHqActive).toBe(false);
+    expect(evCorp.revenue / evOther.revenue).toBeCloseTo(1.1, 4);
+
+    const corpBd = calcChainEfficiencyBreakdown(
+      'ELECTRONICS',
+      corpBase.cogcIndustry,
+      corpBase.experts,
+      corpBase.production[0].building,
+      undefined,
+      companyHq,
+      evCorp.corporateHqActive,
+    );
+    const otherBd = calcChainEfficiencyBreakdown(
+      'ELECTRONICS',
+      otherBase.cogcIndustry,
+      otherBase.experts,
+      otherBase.production[0].building,
+      undefined,
+      companyHq,
+      evOther.corporateHqActive,
+    );
+    expect(corpBd.companyHq).toBeGreaterThan(1);
+    expect(corpBd.corporateHq).toBeCloseTo(1.1, 6);
+    expect(otherBd.companyHq).toBeCloseTo(corpBd.companyHq, 6);
+    expect(otherBd.corporateHq).toBe(1);
+
+    const exportedCorp = buildBasePlanForExport({
+      base: corpBase,
+      planName: 'corp',
+      exchange: 'IC1',
+      planetId: 'AA-001a',
+      corporateHq: isCorporateHqPlanet('AA-001a', config.corporateHqPlanetId),
+    });
+    const exportedOther = buildBasePlanForExport({
+      base: otherBase,
+      planName: 'other',
+      exchange: 'IC1',
+      planetId: 'BB-002a',
+      corporateHq: isCorporateHqPlanet('BB-002a', config.corporateHqPlanetId),
+    });
+    expect(exportedCorp.corporateHq).toBe(true);
+    expect(exportedOther.corporateHq).toBe(false);
   });
 });

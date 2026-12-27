@@ -269,8 +269,8 @@ check('开采建筑 EXT 计入折损与生产税', failures => {
   // EXT 建材：BSE 10×100 + MCG 76×10 = 1760，日折损 1760/180。
   expectClose(failures, 'EXT 每日折损', 9.777777777777779, result?.maintenance);
   expectClose(failures, 'EXT 每日生产税', 50, result?.feeTotal);
-  // 产出 18×(86400000/44434286)×50 ≈ 1749.99998875，人口 60 Pioneer 消耗 ceil(2.4)=3 DW → 60，净 1689.99998875 - 折损 - 50。
-  expectClose(failures, 'EXT 日利润估算', 1630.2222109696504, result?.profit);
+  // 产出 18×(86400000/44434286)×50 ≈ 1749.99998875，人口 60 Pioneer 按实际需求精确消耗 2.4 DW → 48，净 1701.99998875 - 折损 - 50。
+  expectClose(failures, 'EXT 日利润估算', 1642.2222109696504, result?.profit);
 });
 
 check('畸形生产税数组项安全返回待核算而不抛错', failures => {
@@ -308,9 +308,9 @@ check('UNIVERSE 全宇宙均价下生产税按 1:1 计入不报币种冲突', fa
   expectClose(failures, '日利润估算', 7103.555555555556, result?.profit);
 });
 
-check('闲置住房人口计入人口消耗品', failures => {
+check('闲置住房空床位不计入人口消耗品', failures => {
   resetStores();
-  // HB1×2 提供 200 Pioneer（BMP×2 仅需 100 Pioneer + 100 Settler），多出 100 闲置 Pioneer 额外消耗 4 DW（+80）。
+  // HB1×2 提供 200 Pioneer（BMP×2 仅需 100 Pioneer + 100 Settler），多出 100 空床位不消耗物资，日利润与 HB1×1 一致。
   const plan = makeBasePlan({
     buildings: [
       { ticker: 'CM', count: 1, recipes: [] },
@@ -319,7 +319,20 @@ check('闲置住房人口计入人口消耗品', failures => {
     ],
   });
   const result = comparePlanAtMarket(plan, makeEnv(), 'AI1');
-  expectClose(failures, '日利润扣减闲置人口消耗', 7023.555555555556, result?.profit);
+  expectClose(failures, '日利润仅按实际需求人口扣除消耗品', 7103.555555555556, result?.profit);
+});
+
+check('人口教育 CoGC（WORKFORCE_PIONEERS +10%）正确加成使用对应工种的建筑', failures => {
+  resetStores();
+  // BMP 使用 Pioneer 与 Settler，WORKFORCE_PIONEERS 提供 +10% 效率：
+  // 净毛利 7600 × 1.1 = 8360，劳动力 9 DW × 20 = 180，生产税 300 × 1.1 = 330，折损 2960/180。
+  const result = comparePlanAtMarket(
+    makeBasePlan({ cogcIndustry: 'WORKFORCE_PIONEERS' }),
+    makeEnv(),
+    'AI1',
+  );
+  expectClose(failures, '生产税放大 10%', 330, result?.feeTotal);
+  expectClose(failures, '日利润估算', 7833.555555555556, result?.profit);
 });
 
 check('农场肥力系数生效且贫瘠星球(-1)不可生产', failures => {
