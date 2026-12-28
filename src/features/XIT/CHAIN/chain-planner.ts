@@ -11,14 +11,20 @@ import {
   isBaseVerticalLineProduction,
   packAndFillSingleBase,
   packGroupIntoBases,
+  resolvePlanetBaseCogc,
   resolveSiteCorporateHq,
   stripCoveredTerminalTargets,
   type PackerContext,
   type PackingTask,
 } from './chain-packer';
-import { buildChainRecipeIndex, expandReachableMaterials } from './chain-recipes';
+import {
+  buildChainRecipeIndex,
+  expandReachableMaterials,
+  selectOptionsToExpand,
+} from './chain-recipes';
 import {
   DEFAULT_MIN_SELF_PRODUCE_FULL_BASE_SHARE,
+  MAX_BASE_AREA,
   type ChainBaseManualEdit,
   ChainConfig,
   ChainEconomics,
@@ -37,6 +43,7 @@ import {
 } from './chain-types';
 
 const EPS = 1e-6;
+const DAY_MS = 86_400_000;
 const MAX_ROUTES = 10;
 const MAX_FIXED_POINT_PASSES = 2;
 const MAX_PRUNE_CANDS = 6;
@@ -45,7 +52,12 @@ const LARGE_GRAPH_ROUTE_NODES = 12;
 const MAX_LARGE_GRAPH_ROUTES = 1;
 const MAX_LARGE_GRAPH_MULTI_ROUTES = 2;
 const MAX_LARGE_GRAPH_PRUNE_EVALS = 6;
-const MAX_LARGE_GRAPH_THRESHOLD_EVALS = 24;
+const MAX_LARGE_GRAPH_THRESHOLD_EVALS = 12;
+
+const safeFinite = (v: number | undefined, fallback: number) =>
+  v !== undefined && Number.isFinite(v) ? v : fallback;
+const safeNonNeg = (v: number | undefined, fallback = 0) => Math.max(0, safeFinite(v, fallback));
+const safeQueueSlots = (v: number | undefined) => Math.max(1, Math.floor(safeFinite(v, 20)));
 
 interface NormTarget {
   ticker: string;
@@ -171,9 +183,13 @@ function collectEditSeedTickers(edits: EditsMap): Set<string> {
       out.add(id.slice(i + 1));
     }
   };
-  for (const e of Object.values(edits ?? {})) {
+  for (const [key, e] of Object.entries(edits ?? {})) {
     if (!hasManualBaseEdit(e)) {
       continue;
+    }
+    const extMatch = /^ext:([^#]+)#/.exec(key);
+    if (extMatch && extMatch[1] !== 'RESOURCE_EXTRACTION') {
+      out.add(extMatch[1]);
     }
     for (const g of e.productionGroups ?? []) {
       if (g.count > 0) {
@@ -200,12 +216,34 @@ const collectProtectedTickers = (bases: readonly ChainPlannedBase[]) =>
       .flatMap(b => b.production.flatMap(g => g.lines.map(l => l.option.outputTicker))),
   );
 
-function scoreBases(list: readonly ChainPlannedBase[], minAvg: number, minSingle: number): number {
+function scoreBaseSet(
+  list: readonly ChainPlannedBase[],
+  minAvg: number,
+  minSingle: number,
+  targetSet: ReadonlySet<string>,
+  econ: ChainEconomics,
+  maxShare: number | undefined,
+): number {
   if (list.length === 0) {
     return -Infinity;
   }
-  const total = list.reduce((s, b) => s + b.dailyProfit, 0);
-  const minP = Math.min(...list.map(b => b.dailyProfit));
+  const netAll = new Map<string, number>();
+  let totalRepairs = 0;
+  let minP = Infinity;
+  for (const b of list) {
+    totalRepairs += b.dailyRepairs;
+    minP = Math.min(minP, b.dailyProfit);
+    for (const [t, n] of b.netFlows) {
+      addMap(netAll, t, n);
+    }
+  }
+  const { effectiveProfit: total } = calcNetFlowProfits(
+    netAll,
+    totalRepairs,
+    targetSet,
+    econ,
+    maxShare,
+  );
   const avg = total / list.length;
   return (
     (avg >= minAvg - 1e-2 && minP >= minSingle - 1e-2 ? 1e12 : 0) +
@@ -391,7 +429,7 @@ function estimateBundleMinArea(b: VerticalBundle, termBld: string, coreArea: num
   const loadByB = new Map<string, { bld: FioBuilding; load: number }>();
   for (const m of b.members) {
     const e = loadByB.get(m.option.building.Ticker) ?? { bld: m.option.building, load: 0 };
-    e.load += (m.batchPerUnit * Math.max(1, m.option.recipe.DurationMs)) / 86_400_000;
+    e.load += (m.batchPerUnit * Math.max(1, m.option.recipe.DurationMs)) / DAY_MS;
     loadByB.set(m.option.building.Ticker, e);
   }
   const termLoad = loadByB.get(termBld)?.load ?? 0;
@@ -479,7 +517,7 @@ function buildTerminalVerticalBundles(
                 new Set([...memberSet, dep]),
                 activeRecipes,
               );
-              if (!trial || estimateBundleMinArea(trial, termBld, ctx.coreArea) > 500) {
+              if (!trial || estimateBundleMinArea(trial, termBld, ctx.coreArea) > MAX_BASE_AREA) {
                 return;
               }
             }
@@ -542,9 +580,9 @@ function probeVerticalBundleFullBaseOutput(
   const farm = bundle.members.some(
     m => m.option.building.Ticker === 'FRM' || m.option.building.Ticker === 'ORC',
   );
+  const retrofitMode = ctx.config.planMode === 'retrofit';
   const site =
-    ctx.planetConstraints &&
-    (farm || (baseKey !== undefined && Boolean(ctx.config.corporateHqPlanetId)))
+    ctx.planetConstraints && (farm || retrofitMode || baseKey !== undefined)
       ? ctx.planetConstraints.resolveSite({
           extractsResources: [],
           hasFarming: farm,
@@ -552,6 +590,20 @@ function probeVerticalBundleFullBaseOutput(
           baseKey,
         })
       : undefined;
+  const inds = new Set(
+    bundle.members.map(m => m.option.expertise).filter(e => e !== '' && e !== 'GENERAL'),
+  );
+  const cogcIndustry =
+    site?.cogcIndustries !== undefined
+      ? resolvePlanetBaseCogc(
+          bundle.industry,
+          site,
+          inds,
+          collectBuildingWorkforceCogcs(bundle.members.map(m => m.option.building)),
+          inds.size > 1,
+          retrofitMode,
+        )
+      : bundle.industry;
   const probed = packAndFillSingleBase(
     ctx,
     bundle.members.map(m => ({
@@ -567,7 +619,7 @@ function probeVerticalBundleFullBaseOutput(
       label: bundle.terminalTicker,
       industry: bundle.industry,
       isHybridMining: false,
-      cogcIndustry: bundle.industry,
+      cogcIndustry,
       experts:
         ctx.config.defaultExperts > 0 ? { [bundle.industry]: ctx.config.defaultExperts } : {},
       fertilityOverride: farm ? site?.fertility : undefined,
@@ -760,6 +812,7 @@ function enumerateCandidateRoutes(
   reachableDepths: ReadonlyMap<string, number>,
   economics: ChainEconomics,
   overrides: OverridesMap,
+  mode: ChainConfig['mode'],
 ): CandidateRoute[] {
   const routes: CandidateRoute[] = [];
   const seen = new Set<string>();
@@ -783,6 +836,10 @@ function enumerateCandidateRoutes(
     );
 
   const profitMap = buildMap(c => maxBy(c, x => x.attributedDailyProfit));
+  const outputMap = buildMap(c => maxBy(c, x => x.fullBaseDailyOutput));
+  if (mode === 'output') {
+    addRoute('产量优先路线', outputMap);
+  }
   addRoute('利润优先路线', profitMap);
 
   const verticalMap = new Map(profitMap);
@@ -821,10 +878,9 @@ function enumerateCandidateRoutes(
   if (mutated) {
     addRoute('终端垂直产线路线', verticalMap);
   }
-  addRoute(
-    '产量优先路线',
-    buildMap(c => maxBy(c, x => x.fullBaseDailyOutput)),
-  );
+  if (mode !== 'output') {
+    addRoute('产量优先路线', outputMap);
+  }
 
   const termExps = new Set(
     targetTickers.map(t => profitMap.get(t)?.expertise).filter((x): x is string => x !== undefined),
@@ -847,6 +903,7 @@ function enumerateCandidateRoutes(
   );
 
   if (routes.length > 0) {
+    const seedMap = mode === 'output' ? outputMap : profitMap;
     const branch = [...routes[0].activeRecipes.keys()]
       .filter(t => (candsByTicker.get(t)?.length ?? 0) > 1)
       .sort((a, b) => (reachableDepths.get(a) ?? 99) - (reachableDepths.get(b) ?? 99));
@@ -855,10 +912,10 @@ function enumerateCandidateRoutes(
         break;
       }
       for (const cand of candsByTicker.get(node) ?? []) {
-        if (cand.option.id !== profitMap.get(node)?.id) {
+        if (cand.option.id !== seedMap.get(node)?.id) {
           addRoute(
             `${node} 改用 ${cand.option.building.Ticker}`,
-            new Map(profitMap).set(node, cand.option),
+            new Map(seedMap).set(node, cand.option),
           );
         }
       }
@@ -870,7 +927,7 @@ function enumerateCandidateRoutes(
           for (const c2 of (candsByTicker.get(top[j]) ?? []).slice(0, 2)) {
             addRoute(
               `${top[i]}:${c1.option.building.Ticker} + ${top[j]}:${c2.option.building.Ticker}`,
-              new Map(profitMap).set(top[i], c1.option).set(top[j], c2.option),
+              new Map(seedMap).set(top[i], c1.option).set(top[j], c2.option),
             );
           }
         }
@@ -929,15 +986,29 @@ function evaluateChainAssignment(
     };
   }
 
-  const minSingle = Math.max(0, ctx.config.minSingleBaseProfit ?? 0);
+  const minSingle = safeNonNeg(ctx.config.minSingleBaseProfit, 0);
+  const minAvg = safeFinite(ctx.config.minAvgBaseProfit, 0);
+  const queueSlots = safeQueueSlots(ctx.config.queueSlots);
   const verticalBundles = buildTerminalVerticalBundles(
     ctx,
     activeTerms,
     targetSet,
     activeRecipes,
     selfSet,
-    ctx.config.queueSlots,
+    queueSlots,
   );
+  const procByInd = new Map<string, ChainRecipeOption[]>();
+  const extOpts: ChainRecipeOption[] = [];
+  for (const t of topoOrder) {
+    const opt = selfSet.has(t) ? activeRecipes.get(t) : undefined;
+    if (opt) {
+      if (opt.isExtraction) {
+        extOpts.push(opt);
+      } else {
+        pushList(procByInd, opt.expertise, opt);
+      }
+    }
+  }
   const termsPerInd = new Map<string, number>();
   for (const term of activeTerms) {
     const opt = activeRecipes.get(term.ticker)!;
@@ -966,11 +1037,18 @@ function evaluateChainAssignment(
       }
     }
     const rawOpts = bundle ? bundle.members.map(m => m.option) : [opt];
+    const allowedInInd = new Set(rawOpts.map(o => o.outputTicker));
+    const indProcOpts = opt.isExtraction ? [] : (procByInd.get(opt.expertise) ?? []);
+    const onlyOwnIndRecipes =
+      !opt.isExtraction &&
+      indProcOpts.length > 0 &&
+      indProcOpts.every(o => allowedInInd.has(o.outputTicker));
     const canMergeRaw =
       ctx.config.allowMiningMerge &&
       term.explicitDailyOutput === 0 &&
       term.baseCount === 1 &&
       singleInInd &&
+      onlyOwnIndRecipes &&
       rawOpts.some(o =>
         o.consumesRawResources.some(r => selfSet.has(r) && activeRecipes.get(r)?.isExtraction),
       );
@@ -999,19 +1077,6 @@ function evaluateChainAssignment(
         term.ticker,
         term.explicitDailyOutput + term.baseCount * Math.max(1e-3, fullOut) * (1 - 1e-6),
       );
-    }
-  }
-
-  const procByInd = new Map<string, ChainRecipeOption[]>();
-  const extOpts: ChainRecipeOption[] = [];
-  for (const t of topoOrder) {
-    const opt = selfSet.has(t) ? activeRecipes.get(t) : undefined;
-    if (opt) {
-      if (opt.isExtraction) {
-        extOpts.push(opt);
-      } else {
-        pushList(procByInd, opt.expertise, opt);
-      }
     }
   }
   const miningAttach = new Map<string, ChainRecipeOption[]>();
@@ -1054,6 +1119,7 @@ function evaluateChainAssignment(
     const produced = new Map<string, number>();
     const externalSupply = new Map<string, number>();
     const consumedPacked = new Map<string, number>();
+    const externalConsumed = new Map<string, number>();
     const bases: ChainPlannedBase[] = [];
     const packed = new Set<string>();
 
@@ -1135,11 +1201,19 @@ function evaluateChainAssignment(
             const ot = l.option.outputTicker;
             addMap(produced, ot, l.dailyNetOutput);
             addMap(iMain, ot, l.dailyNetOutput);
-            eachIo(l.option.recipe.Inputs, (k, a) => addMap(iIn, k, a * l.dailyBatches));
+            const lineIn = new Map<string, number>();
+            eachIo(l.option.recipe.Inputs, (k, a) => {
+              addMap(iIn, k, a * l.dailyBatches);
+              addMap(lineIn, k, a);
+            });
             eachIo(l.option.recipe.Outputs, (k, a) => {
               addMap(iOut, k, a * l.dailyBatches);
               if (k !== ot) {
                 addMap(iByp, k, a * l.dailyBatches);
+                const netSec = a - (lineIn.get(k) ?? 0);
+                if (netSec > EPS && l.dailyBatches > EPS) {
+                  addMap(produced, k, netSec * l.dailyBatches);
+                }
               }
             });
           }
@@ -1154,6 +1228,9 @@ function evaluateChainAssignment(
             }
           } else if (net < -EPS) {
             addMap(consumedPacked, t, -net);
+            if ((iMain.get(t) ?? 0) <= EPS) {
+              addMap(externalConsumed, t, -net);
+            }
           }
         }
       }
@@ -1225,10 +1302,7 @@ function evaluateChainAssignment(
         }
       }
 
-      const splitTasks =
-        attachedMines.length === 0
-          ? bundleVerticalComponents(procTasks, `ind:${industry}`)
-          : procTasks;
+      const splitTasks = bundleVerticalComponents(procTasks, `ind:${industry}`);
       const splitProc = packGroupIntoBases(ctx, splitTasks, {
         groupKey: `ind:${industry}`,
         labelPrefix: indLabel(industry),
@@ -1318,18 +1392,20 @@ function evaluateChainAssignment(
         ctx.config.defaultExperts,
       );
       const exp1 = splits[0] ?? {};
+      const expMid = splits.length > 2 ? splits[1] : undefined;
       const exp2 = splits[splits.length - 1] ?? exp1;
       const trials: { cogc: string; expMap: Record<string, number> }[] = [
         { cogc: industry, expMap: exp1 },
+        ...(expMid ? [{ cogc: industry, expMap: expMid }] : []),
         { cogc: 'RESOURCE_EXTRACTION', expMap: exp2 },
+        ...(expMid ? [{ cogc: 'RESOURCE_EXTRACTION', expMap: expMid }] : []),
       ];
       if (ctx.planetConstraints?.hasCogcProgram) {
         for (const wf of collectBuildingWorkforceCogcs(hybridTasks.map(t => t.option.building))) {
           if (ctx.planetConstraints.hasCogcProgram(wf)) {
-            trials.push(
-              { cogc: wf, expMap: exp1 },
-              ...(exp2 !== exp1 ? [{ cogc: wf, expMap: exp2 }] : []),
-            );
+            for (const expMap of splits) {
+              trials.push({ cogc: wf, expMap });
+            }
           }
         }
       }
@@ -1351,6 +1427,20 @@ function evaluateChainAssignment(
         if (merged.length === 0 || (!hasHybridEdit && !merged.some(b => b.isHybridMining))) {
           continue;
         }
+        const mergedConsumed = new Map<string, number>();
+        if (unmergeable.length > 0) {
+          const unmSet = new Set(unmergeable.map(m => m.outputTicker));
+          for (const b of merged) {
+            for (const g of b.production) {
+              for (const l of g.lines) {
+                eachIo(
+                  l.option.recipe.Inputs,
+                  (k, a) => unmSet.has(k) && addMap(mergedConsumed, k, a * l.dailyBatches),
+                );
+              }
+            }
+          }
+        }
         const extra = unmergeable.flatMap(opt =>
           packMineGroup(
             ctx,
@@ -1359,7 +1449,10 @@ function evaluateChainAssignment(
                 option: opt,
                 minDailyOutput: Math.max(
                   0,
-                  (splitDem.get(opt.outputTicker) ?? 0) - (byproducts.get(opt.outputTicker) ?? 0),
+                  Math.max(
+                    demands.get(opt.outputTicker) ?? 0,
+                    mergedConsumed.get(opt.outputTicker) ?? 0,
+                  ) - (byproducts.get(opt.outputTicker) ?? 0),
                 ),
                 isTarget: targetSet.has(opt.outputTicker),
               },
@@ -1369,7 +1462,14 @@ function evaluateChainAssignment(
             bases.length + merged.length,
           ),
         );
-        const s = scoreBases([...merged, ...extra], ctx.config.minAvgBaseProfit, minSingle);
+        const s = scoreBaseSet(
+          [...merged, ...extra],
+          minAvg,
+          minSingle,
+          targetSet,
+          ctx.economics,
+          ctx.config.maxSurplusMarketShare,
+        );
         if (s > bestScore) {
           bestScore = s;
           bestMerged = merged;
@@ -1379,7 +1479,16 @@ function evaluateChainAssignment(
         bestMerged &&
         (hasHybridEdit ||
           (!hasSplitEdit &&
-            bestScore > scoreBases(splitAll, ctx.config.minAvgBaseProfit, minSingle) + EPS))
+            bestScore >
+              scoreBaseSet(
+                splitAll,
+                minAvg,
+                minSingle,
+                targetSet,
+                ctx.economics,
+                ctx.config.maxSurplusMarketShare,
+              ) +
+                EPS))
       ) {
         commitBases(
           bestMerged,
@@ -1438,8 +1547,23 @@ function evaluateChainAssignment(
           if (
             hasSplitExtEdit ||
             (!hasMergedExtEdit &&
-              scoreBases(splitExt, ctx.config.minAvgBaseProfit, minSingle) >
-                scoreBases(chosenExt, ctx.config.minAvgBaseProfit, minSingle) + EPS)
+              scoreBaseSet(
+                splitExt,
+                minAvg,
+                minSingle,
+                targetSet,
+                ctx.economics,
+                ctx.config.maxSurplusMarketShare,
+              ) >
+                scoreBaseSet(
+                  chosenExt,
+                  minAvg,
+                  minSingle,
+                  targetSet,
+                  ctx.economics,
+                  ctx.config.maxSurplusMarketShare,
+                ) +
+                  EPS)
           ) {
             chosenExt = splitExt;
           }
@@ -1461,10 +1585,12 @@ function evaluateChainAssignment(
     const nextFloor = new Map(minFloor);
     for (const ticker of selfSet) {
       if (!editedTickers.has(ticker)) {
-        const req = (initDemands.get(ticker) ?? 0) + (consumedPacked.get(ticker) ?? 0);
-        if (req > (externalSupply.get(ticker) ?? 0) + 1e-3) {
+        const req = (initDemands.get(ticker) ?? 0) + (externalConsumed.get(ticker) ?? 0);
+        const deficit = req - (externalSupply.get(ticker) ?? 0);
+        if (deficit > 1e-3) {
           converged = false;
-          nextFloor.set(ticker, Math.max(nextFloor.get(ticker) ?? 0, req));
+          const grossNeed = (produced.get(ticker) ?? 0) + deficit;
+          nextFloor.set(ticker, Math.max(nextFloor.get(ticker) ?? 0, grossNeed));
         }
       }
     }
@@ -1502,7 +1628,7 @@ function evaluateChainAssignment(
     ctx.config.maxSurplusMarketShare,
   );
   const avgBaseProfit = finalBases.length > 0 ? totalDailyProfit / finalBases.length : 0;
-  const meetsAvg = finalBases.length > 0 && avgBaseProfit >= ctx.config.minAvgBaseProfit - 1e-2;
+  const meetsAvg = finalBases.length > 0 && avgBaseProfit >= minAvg - 1e-2;
   const meetsSingle = finalBases.length > 0 && minBaseProfit >= minSingle - 1e-2;
   const targetDailyOutputs = Object.fromEntries(
     terminals.map(t => [t.ticker, finalProduced.get(t.ticker) ?? 0]),
@@ -1537,21 +1663,26 @@ function bundleVerticalComponents(tasks: readonly PackingTask[], groupKey: strin
   }
   const merged = new Map<string, PackingTask>();
   for (const t of tasks) {
-    const prev = merged.get(t.option.id);
+    const key = `${t.option.id}|${t.verticalBundleId ?? ''}`;
+    const prev = merged.get(key);
     if (prev) {
       prev.minDailyOutput += t.minDailyOutput;
       prev.isTarget = prev.isTarget || t.isTarget;
     } else {
-      merged.set(t.option.id, { ...t });
+      merged.set(key, { ...t });
     }
   }
   const list = [...merged.values()];
   if (list.length < 2) {
     return list;
   }
+  const bundledOptIds = new Set<string>();
   const byOutput = new Map<string, number[]>();
   for (let i = 0; i < list.length; i++) {
     pushList(byOutput, list[i].option.outputTicker, i);
+    if (list[i].verticalBundleId) {
+      bundledOptIds.add(`${list[i].option.id}|${list[i].verticalBundleId}`);
+    }
   }
   const parent = list.map((_, i) => i);
   const find = (x: number): number => {
@@ -1571,14 +1702,25 @@ function bundleVerticalComponents(tasks: readonly PackingTask[], groupKey: strin
   };
   for (let i = 0; i < list.length; i++) {
     const opt = list[i].option;
+    const iBundle = list[i].verticalBundleId;
     for (const inp of opt.recipe.Inputs) {
       if (!inp.CommodityTicker || inp.Amount <= 0) {
         continue;
       }
       for (const j of byOutput.get(inp.CommodityTicker) ?? []) {
-        if (j !== i) {
-          union(i, j);
+        if (j === i) {
+          continue;
         }
+        // 已有终端垂直产线束时，不把跨行业额外需求（无束的同名任务）强行并入原束，
+        // 避免冲淡或污染原终端垂直产线的配比。
+        if (
+          iBundle !== undefined &&
+          list[j].verticalBundleId === undefined &&
+          bundledOptIds.has(`${list[j].option.id}|${iBundle}`)
+        ) {
+          continue;
+        }
+        union(i, j);
       }
     }
   }
@@ -1592,13 +1734,11 @@ function bundleVerticalComponents(tasks: readonly PackingTask[], groupKey: strin
       comps.set(r, [i]);
     }
   }
-  const out = [...list];
+  const out: PackingTask[] = [];
   for (const ids of comps.values()) {
-    if (ids.length < 2) {
-      continue;
-    }
     const members = ids.map(i => list[i]);
     if (
+      ids.length < 2 ||
       members.some(
         t =>
           !Number.isFinite(t.minDailyOutput) ||
@@ -1607,40 +1747,58 @@ function bundleVerticalComponents(tasks: readonly PackingTask[], groupKey: strin
           t.option.netOutput <= EPS,
       )
     ) {
+      out.push(...members);
       continue;
     }
     // 若整个连通分量已经由同一个终端垂直产线束覆盖，保留现有束及配比，
     // 只合并跨终端/跨束的任务（多终端共享中间品的场景）。
     const firstBundle = members[0].verticalBundleId;
     if (firstBundle && members.every(t => t.verticalBundleId === firstBundle)) {
+      out.push(...members);
       continue;
     }
-    const anchor = members.find(t => t.isTarget) ?? members[0];
+    const dedup = new Map<string, PackingTask>();
+    for (const m of members) {
+      const prev = dedup.get(m.option.id);
+      if (prev) {
+        prev.minDailyOutput += m.minDailyOutput;
+        prev.isTarget = prev.isTarget || m.isTarget;
+      } else {
+        dedup.set(m.option.id, { ...m });
+      }
+    }
+    const compTasks = [...dedup.values()];
+    if (compTasks.length < 2) {
+      out.push(...members);
+      continue;
+    }
+    const anchor = compTasks.find(t => t.isTarget) ?? compTasks[0];
     const anchorOut = anchor.minDailyOutput;
     if (anchorOut <= EPS) {
+      out.push(...members);
       continue;
     }
-    const bundleId = `vcomp:${groupKey}:${hashSig(members.map(t => t.option.id).join('|'))}`;
-    const weights = new Map<number, number>();
+    const bundleId = `vcomp:${groupKey}:${hashSig(compTasks.map(t => t.option.id).join('|'))}`;
+    const weights: number[] = [];
     let valid = true;
-    for (const i of ids) {
-      const t = list[i];
+    for (const t of compTasks) {
       const w = t.minDailyOutput / anchorOut / t.option.netOutput;
       if (!Number.isFinite(w) || w <= 0) {
         valid = false;
         break;
       }
-      weights.set(i, w);
+      weights.push(w);
     }
     if (!valid) {
+      out.push(...members);
       continue;
     }
-    for (const i of ids) {
-      out[i] = {
-        ...list[i],
+    for (let k = 0; k < compTasks.length; k++) {
+      out.push({
+        ...compTasks[k],
         verticalBundleId: bundleId,
-        verticalBatchPerUnit: weights.get(i)!,
-      };
+        verticalBatchPerUnit: weights[k],
+      });
     }
   }
   return out;
@@ -1689,12 +1847,14 @@ function pruneRouteToThreshold(
   targetSet: ReadonlySet<string>,
   activeRecipes: ReadonlyMap<string, ChainRecipeOption>,
   topoOrder: readonly string[],
+  allBenches: ReadonlyMap<string, readonly ChainRecipeBenchmark[]>,
   benchmarksById: ReadonlyMap<string, ChainRecipeBenchmark>,
   unavailableTickers: ReadonlySet<string>,
 ): { plan: EvaluatedChain; pruneReasons: Map<string, ChainNodeStatus> } {
   const pruneReasons = new Map<string, ChainNodeStatus>();
   const manualSeeds = collectEditSeedTickers(ctx.config.baseEdits);
-  const minSingle = Math.max(0, ctx.config.minSingleBaseProfit ?? 0);
+  const minSingle = safeNonNeg(ctx.config.minSingleBaseProfit, 0);
+  const minAvg = safeFinite(ctx.config.minAvgBaseProfit, 0);
   const hasPosVert = (t: string) => {
     const opt = activeRecipes.get(t);
     const m = opt ? calcVerticalSelfMakeMargin(opt, ctx.economics) : undefined;
@@ -1740,7 +1900,18 @@ function pruneRouteToThreshold(
     }
     const opt = activeRecipes.get(t);
     if (!opt) {
-      pruneReasons.set(t, unavailableTickers.has(t) ? 'bought_no_planet' : 'bought_no_recipe');
+      const tBenches = allBenches.get(t) ?? [];
+      const onlyUnpriced =
+        tBenches.length > 0 &&
+        tBenches.every(b => b.fullBaseBuildings === 0 && b.unpricedTickers.length > 0);
+      pruneReasons.set(
+        t,
+        onlyUnpriced
+          ? 'bought_unpriced'
+          : unavailableTickers.has(t)
+            ? 'bought_no_planet'
+            : 'bought_no_recipe',
+      );
       continue;
     }
     const bench = benchmarksById.get(opt.id);
@@ -1776,14 +1947,12 @@ function pruneRouteToThreshold(
       prot,
     );
   const evalCache = new Map<string, EvaluatedChain>();
-  const maxEvals =
-    topoOrder.length >= LARGE_GRAPH_ROUTE_NODES
-      ? minSingle <= 0
-        ? MAX_LARGE_GRAPH_PRUNE_EVALS
-        : MAX_LARGE_GRAPH_THRESHOLD_EVALS
-      : MAX_PRUNE_EVALS;
-  let evalCount = 0;
-  const evalSet = (set: Set<string>) => {
+  const isLargeGraph = topoOrder.length >= LARGE_GRAPH_ROUTE_NODES;
+  const maxNegEvals = isLargeGraph ? MAX_LARGE_GRAPH_PRUNE_EVALS : MAX_PRUNE_EVALS;
+  const maxThreshEvals = isLargeGraph ? MAX_LARGE_GRAPH_THRESHOLD_EVALS : MAX_PRUNE_EVALS;
+  let negEvals = 0;
+  let threshEvals = 0;
+  const evalSet = (set: Set<string>, budget?: 'neg' | 'thresh') => {
     const sig = setSig(set);
     let hit = evalCache.get(sig);
     if (!hit) {
@@ -1797,7 +1966,11 @@ function pruneRouteToThreshold(
         set,
       );
       evalCache.set(sig, hit);
-      evalCount++;
+      if (budget === 'neg') {
+        negEvals++;
+      } else if (budget === 'thresh') {
+        threshEvals++;
+      }
     }
     return hit;
   };
@@ -1897,8 +2070,10 @@ function pruneRouteToThreshold(
   };
 
   const pruneLowDemand = () => {
-    const minShare =
-      ctx.config.minSelfProduceFullBaseShare ?? DEFAULT_MIN_SELF_PRODUCE_FULL_BASE_SHARE;
+    const minShare = safeNonNeg(
+      ctx.config.minSelfProduceFullBaseShare,
+      DEFAULT_MIN_SELF_PRODUCE_FULL_BASE_SHARE,
+    );
     if (minShare <= 0) {
       return false;
     }
@@ -1945,9 +2120,12 @@ function pruneRouteToThreshold(
     }
     return false;
   };
-  for (let i = 0; i < topoOrder.length + 4 && pruneLowDemand(); i++) {
-    // 小需求量上游逐个改为 CX 外购
-  }
+  const runPruneLowDemand = () => {
+    for (let i = 0; i < topoOrder.length + 4 && pruneLowDemand(); i++) {
+      // 小需求量上游逐个改为 CX 外购
+    }
+  };
+  runPruneLowDemand();
 
   const buildCandidates = (
     plan: EvaluatedChain,
@@ -1979,7 +2157,7 @@ function pruneRouteToThreshold(
         sets.push(nextSet);
       }
     };
-    const ceiling = Math.max(ctx.config.minAvgBaseProfit, minSingle);
+    const ceiling = Math.max(minAvg, minSingle);
     for (const b of [...plan.bases].sort((a, b2) => a.dailyProfit - b2.dailyProfit)) {
       if (sets.length >= MAX_PRUNE_CANDS) {
         break;
@@ -1987,7 +2165,9 @@ function pruneRouteToThreshold(
       if (
         b.isManuallyEdited ||
         (phase === 'negative' && b.dailyProfit > ceiling && b.producedTickers.length <= 1) ||
-        (phase === 'threshold' && b.dailyProfit >= ceiling)
+        (phase === 'threshold' &&
+          b.dailyProfit >= ceiling &&
+          (b.isTerminal || plan.meetsAvgProfitThreshold))
       ) {
         continue;
       }
@@ -2001,13 +2181,13 @@ function pruneRouteToThreshold(
     return sets;
   };
 
-  for (let step = 0; step < 12 && evalCount < maxEvals; step++) {
+  for (let step = 0; step < 12 && negEvals < maxNegEvals; step++) {
     let best: { set: Set<string>; plan: EvaluatedChain; gain: number } | undefined;
     for (const nextSet of buildCandidates(cur, 'negative')) {
-      if (evalCount >= maxEvals) {
+      if (negEvals >= maxNegEvals) {
         break;
       }
-      const nextPlan = evalSet(nextSet);
+      const nextPlan = evalSet(nextSet, 'neg');
       const gain = nextPlan.totalDailyProfit - cur.totalDailyProfit;
       if (gain > 1e-2 && (!best || gain > best.gain)) {
         best = { set: nextSet, plan: nextPlan, gain };
@@ -2019,12 +2199,11 @@ function pruneRouteToThreshold(
     applyMove(best.set, best.plan, 'bought_negative');
   }
   directPrune();
+  runPruneLowDemand();
 
   const deficit = (p: EvaluatedChain) => ({
     viol: p.bases.filter(b => b.dailyProfit < minSingle - 1e-2).length,
-    def:
-      Math.max(0, ctx.config.minAvgBaseProfit - p.avgBaseProfit) +
-      Math.max(0, minSingle - p.minBaseProfit),
+    def: Math.max(0, minAvg - p.avgBaseProfit) + Math.max(0, minSingle - p.minBaseProfit),
   });
   const betterNonMeet = (a: EvaluatedChain, b: EvaluatedChain) => {
     const ka = deficit(a);
@@ -2040,15 +2219,19 @@ function pruneRouteToThreshold(
             : a.totalDailyProfit > b.totalDailyProfit + EPS;
   };
 
-  for (let step = 0; step < 15 && !cur.meetsProfitThreshold && evalCount < maxEvals; step++) {
+  for (
+    let step = 0;
+    step < 15 && !cur.meetsProfitThreshold && threshEvals < maxThreshEvals;
+    step++
+  ) {
     const curViol = deficit(cur).viol;
     let bestMeet: { set: Set<string>; plan: EvaluatedChain } | undefined;
     let bestImp: { set: Set<string>; plan: EvaluatedChain } | undefined;
     for (const nextSet of buildCandidates(cur, 'threshold')) {
-      if (evalCount >= maxEvals) {
+      if (threshEvals >= maxThreshEvals) {
         break;
       }
-      const nextPlan = evalSet(nextSet);
+      const nextPlan = evalSet(nextSet, 'thresh');
       if (nextPlan.meetsProfitThreshold) {
         if (
           !bestMeet ||
@@ -2076,6 +2259,7 @@ function pruneRouteToThreshold(
     applyMove(chosen.set, chosen.plan, 'bought_low_profit');
   }
   directPrune();
+  runPruneLowDemand();
   return { plan: cur, pruneReasons };
 }
 
@@ -2094,13 +2278,15 @@ function compareEvaluatedPlans(
     if (a.meetsSingleBaseProfitThreshold !== b.meetsSingleBaseProfitThreshold) {
       return a.meetsSingleBaseProfitThreshold ? 1 : -1;
     }
-    if (
-      mode !== 'output' &&
-      a.minBaseProfit > EPS &&
-      b.minBaseProfit > EPS &&
-      a.verticalIntermediateCount !== b.verticalIntermediateCount
-    ) {
-      return a.verticalIntermediateCount - b.verticalIntermediateCount;
+    if (mode !== 'output') {
+      const aPos = a.minBaseProfit > EPS ? 1 : 0;
+      const bPos = b.minBaseProfit > EPS ? 1 : 0;
+      if (aPos !== bPos) {
+        return aPos - bPos;
+      }
+      if (aPos === 1 && a.verticalIntermediateCount !== b.verticalIntermediateCount) {
+        return a.verticalIntermediateCount - b.verticalIntermediateCount;
+      }
     }
     return Math.abs(a.avgBaseProfit - b.avgBaseProfit) > 1
       ? a.avgBaseProfit - b.avgBaseProfit
@@ -2217,7 +2403,16 @@ export function planIndustrialChain(params: {
   const allBenches = new Map<string, ChainRecipeBenchmark[]>();
   const benchesById = new Map<string, ChainRecipeBenchmark>();
   for (const ticker of reachableDepths.keys()) {
-    const benches = (expandedOptions.get(ticker) ?? recipeIndex.get(ticker) ?? []).map(opt => {
+    const ov = ctx.config.overrides[ticker];
+    const baseOpts =
+      ov?.mode === 'buy' || ov?.recipeId !== undefined
+        ? selectOptionsToExpand(ticker, recipeIndex.get(ticker) ?? [], economics)
+        : (expandedOptions.get(ticker) ?? recipeIndex.get(ticker) ?? []);
+    const optMap = new Map(baseOpts.map(o => [o.id, o]));
+    for (const o of expandedOptions.get(ticker) ?? []) {
+      optMap.set(o.id, o);
+    }
+    const benches = [...optMap.values()].map(opt => {
       const b = benchmarkSingleRecipe(ctx, opt, undefined, targetSet.has(ticker));
       benchesById.set(opt.id, b);
       return b;
@@ -2251,6 +2446,7 @@ export function planIndustrialChain(params: {
     reachableDepths,
     ctx.economics,
     ctx.config.overrides,
+    config.mode,
   );
   const hitOnly = onlyRouteId !== undefined ? allRoutes.find(r => r.id === onlyRouteId) : undefined;
   const routesToEval = hitOnly ? [hitOnly] : allRoutes;
@@ -2280,6 +2476,7 @@ export function planIndustrialChain(params: {
       targetSet,
       route.activeRecipes,
       route.topoOrder,
+      allBenches,
       benchesById,
       unavailableTickers,
     );
@@ -2317,16 +2514,27 @@ export function planIndustrialChain(params: {
   const wfNeed = new Map<string, number>();
   const netAll = new Map<string, number>();
   const unpriced = new Set<string>();
+  const manualProduced = new Set<string>();
+  const manualTickers = new Set<string>();
 
   for (const base of plan.bases) {
-    for (const t of base.producedTickers) {
-      pushList(baseKeysByTicker, t, base.key);
-    }
+    const baseProdSet = new Set<string>(base.producedTickers);
     for (const g of base.production) {
       for (const l of g.lines) {
+        if (l.dailyBatches > EPS) {
+          eachIo(l.option.recipe.Outputs, k => baseProdSet.add(k));
+          if (base.isManuallyEdited) {
+            manualProduced.add(l.option.outputTicker);
+            manualTickers.add(l.option.outputTicker);
+            eachIo(l.option.recipe.Inputs, k => manualTickers.add(k));
+          }
+        }
         eachIo(l.option.recipe.Inputs, (k, a) => addMap(chainIn, k, a * l.dailyBatches));
         eachIo(l.option.recipe.Outputs, (k, a) => addMap(chainOut, k, a * l.dailyBatches));
       }
+    }
+    for (const t of baseProdSet) {
+      pushList(baseKeysByTicker, t, base.key);
     }
     for (const [t, n] of base.netFlows) {
       addMap(netAll, t, n);
@@ -2338,7 +2546,7 @@ export function planIndustrialChain(params: {
     }
   }
 
-  const activeTickers = new Set([...targetTickers, ...plan.selfProduceSet]);
+  const activeTickers = new Set([...targetTickers, ...plan.selfProduceSet, ...manualTickers]);
   for (const t of plan.selfProduceSet) {
     const opt = route.activeRecipes.get(t);
     if (opt) {
@@ -2349,22 +2557,35 @@ export function planIndustrialChain(params: {
   const maxShare = ctx.config.maxSurplusMarketShare;
 
   const nodes: ChainNodeResult[] = [...activeTickers].map(ticker => {
-    const isProd = plan.selfProduceSet.has(ticker);
+    const baseKeys = baseKeysByTicker.get(ticker) ?? [];
+    const prod = chainOut.get(ticker) ?? 0;
+    const actuallyBuilt = prod > EPS && baseKeys.length > 0;
+    const isProd =
+      (plan.selfProduceSet.has(ticker) && actuallyBuilt) ||
+      (!plan.selfProduceSet.has(ticker) && manualProduced.has(ticker) && actuallyBuilt);
     const opt = route.activeRecipes.get(ticker);
     const cands = allBenches.get(ticker) ?? [];
     const inpNeed = chainIn.get(ticker) ?? 0;
     const demand = targetSet.has(ticker) ? (termExplicit.get(ticker) ?? 0) + inpNeed : inpNeed;
-    const prod = chainOut.get(ticker) ?? 0;
-    const surplus = Math.max(0, prod - demand - (wfNeed.get(ticker) ?? 0));
-    const bought = Math.max(0, demand - prod);
+    const surplus = Math.max(0, prod - inpNeed - (wfNeed.get(ticker) ?? 0));
+    const bought = Math.max(0, inpNeed - prod);
     const status: ChainNodeStatus = isProd
       ? 'produced'
-      : (pruneReasons.get(ticker) ??
-        (unavailableTickers.has(ticker)
+      : plan.selfProduceSet.has(ticker)
+        ? unavailableTickers.has(ticker) ||
+          (planetConstraints !== undefined &&
+            Boolean(
+              opt &&
+              (opt.isExtraction || opt.building.Ticker === 'FRM' || opt.building.Ticker === 'ORC'),
+            ))
           ? 'bought_no_planet'
-          : cands.length === 0
-            ? 'bought_no_recipe'
-            : 'bought_low_profit'));
+          : 'bought_low_profit'
+        : (pruneReasons.get(ticker) ??
+          (unavailableTickers.has(ticker)
+            ? 'bought_no_planet'
+            : cands.length === 0
+              ? 'bought_no_recipe'
+              : 'bought_low_profit'));
     if (isProd && opt) {
       for (const u of benchesById.get(opt.id)?.unpricedTickers ?? []) {
         unpriced.add(u);
@@ -2399,7 +2620,7 @@ export function planIndustrialChain(params: {
       dailyMarketVolume: liq?.dailyMarketVolume,
       surplusMarketShare: sm?.share,
       surplusMarketStatus: sm?.status,
-      baseKeys: baseKeysByTicker.get(ticker) ?? [],
+      baseKeys,
     };
   });
   nodes.sort((a, b) =>
@@ -2463,6 +2684,9 @@ export function planIndustrialChain(params: {
   const netSales: ChainFlowEntry[] = [];
   for (const [ticker, net] of netAll) {
     if (net > EPS) {
+      if (economics.getSellPrice(ticker) === undefined) {
+        unpriced.add(ticker);
+      }
       netSales.push(makeFlow(ticker, net, 'sell', false));
     } else if (net < -EPS) {
       const totalBuy = -net;

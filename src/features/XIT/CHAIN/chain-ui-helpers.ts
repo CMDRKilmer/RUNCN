@@ -5,7 +5,11 @@ import { fixed0, fixed1, percent0, percent1 } from '@src/utils/format';
 import { BUILDING_NAMES_ZH } from '@src/features/XIT/PLAN/building-names-zh';
 import type { FioBuilding } from '@src/features/XIT/PLAN/fio-buildings';
 import type { PlanetEnvironment } from '@src/features/XIT/PLAN/plan-planet';
-import { HQ_BONUSES, planEfficiencyBreakdown } from '@src/features/XIT/PLAN/plan-production';
+import {
+  calcRequiredPermits,
+  HQ_BONUSES,
+  planEfficiencyBreakdown,
+} from '@src/features/XIT/PLAN/plan-production';
 import type { PlanetDetail, SearchPlanet } from '@src/features/XIT/PSEARCH/psearch-index';
 import {
   calcBuildingCogcFactor,
@@ -23,6 +27,7 @@ import {
 } from './chain-recipes';
 import {
   DEFAULT_CHAIN_QUEUE_SLOTS,
+  MAX_BASE_AREA,
   type ChainBaseManualEdit,
   type ChainBaseProductionGroup,
   type ChainBaseRealEvaluation,
@@ -125,7 +130,13 @@ export const clampInt = (raw: unknown, min: number, max: number, fb: number) => 
 };
 export const nonNeg = (v: number | undefined) =>
   v !== undefined && Number.isFinite(v) ? Math.max(0, v) : 0;
-export const fmtProfit = (v: number) => `${v > 0 ? '+' : ''}${fixed0(v)}`;
+export const fmtProfit = (v: number) => {
+  if (!Number.isFinite(v)) {
+    return '—';
+  }
+  const n = Math.abs(v) < 0.5 ? 0 : v;
+  return `${n > 0 ? '+' : ''}${fixed0(n)}`;
+};
 export const fmtMatQty = (v: number) =>
   Math.abs(v - Math.round(v)) < 1e-6 ? fixed0(v) : fixed1(v);
 export const fmtMaterialBag = (bag: Readonly<Record<string, number>> | undefined): string => {
@@ -185,6 +196,24 @@ const pickPrice = (i: TickerPriceInfo | undefined, mode: ChainPriceMode, side: '
   );
 };
 
+const pickFallbackPrice = (
+  i: TickerPriceInfo | undefined,
+  mode: ChainPriceMode,
+  side: 'buy' | 'sell',
+) => {
+  if (!i) {
+    return undefined;
+  }
+  const p = (v: number | null | undefined, pos = false) => numOr(v, pos);
+  if (mode === 'BID' || (mode === 'ASK_BID' && side === 'sell')) {
+    return p(i.VWAP7D) ?? p(i.VWAP30D) ?? p(i.PriceAverage) ?? p(i.Bid);
+  }
+  if (mode === 'ASK' || (mode === 'ASK_BID' && side === 'buy')) {
+    return p(i.VWAP7D) ?? p(i.VWAP30D) ?? p(i.PriceAverage) ?? p(i.Ask);
+  }
+  return pickPrice(i, 'DEFAULT', side);
+};
+
 export function createChainEconomics(
   cxPrices: Map<string, Map<string, TickerPriceInfo>> | undefined,
   cxCode: string,
@@ -212,11 +241,14 @@ export function createChainEconomics(
     const val = ignored.has(u)
       ? 0
       : mm.has(u)
-        ? (numOr(loc?.MMBuy, true) ?? numOr(uni?.MMBuy, true) ?? pickPrice(loc, 'DEFAULT', side))
-        : (pickPrice(loc, mode, side) ??
+        ? (numOr(loc?.MMBuy, true) ??
+          numOr(uni?.MMBuy, true) ??
           pickPrice(loc, 'DEFAULT', side) ??
+          pickPrice(uni, 'DEFAULT', side))
+        : (pickPrice(loc, mode, side) ??
+          pickFallbackPrice(loc, mode, side) ??
           pickPrice(uni, mode, side) ??
-          pickPrice(uni, 'DEFAULT', side));
+          pickFallbackPrice(uni, mode, side));
     pc[side].set(u, val);
     return val;
   };
@@ -271,7 +303,7 @@ export function createChainEconomics(
   return {
     getBuyPrice: t => price(t, 'buy'),
     getSellPrice: t => price(t, 'sell'),
-    getMaterialMass: t => massMap.get(t),
+    getMaterialMass: t => massMap.get(t) ?? massMap.get(t.toUpperCase()),
     getMarketLiquidity: liq,
   };
 }
@@ -341,8 +373,11 @@ export function buildProdRows(
           ratio: clampInt(l.ratio, 0, DEFAULT_CHAIN_QUEUE_SLOTS, 0),
         })),
       }))
-    : base.production.map((g, gi) => {
+    : base.production.map(g => {
         const auto = computeGroupRecipeRatios(g.lines, DEFAULT_CHAIN_QUEUE_SLOTS);
+        const editGroup = edit?.productionGroups?.find(
+          eg => eg.buildingTicker === g.building.Ticker,
+        );
         return {
           bldg: g.building.Ticker,
           count: g.count,
@@ -350,7 +385,7 @@ export function buildProdRows(
           lines: g.lines.map((l, i) => ({
             id: l.option.id,
             ratio: clampInt(
-              edit?.productionGroups?.[gi]?.lines[i]?.ratio ??
+              editGroup?.lines.find(el => el.optionId === l.option.id)?.ratio ??
                 edit?.recipeRatios?.[l.option.id] ??
                 auto[i],
               0,
@@ -486,12 +521,35 @@ export function cogcOptionsFor(
   planet?: SearchPlanet,
   env?: PlanetEnvironment,
   edit?: ChainBaseManualEdit,
+  liveCogcPrograms?: readonly string[],
+  retrofitMode = false,
 ) {
-  if (!isDualInd(b, bldMap, edit) || !planet) {
+  if ((!retrofitMode && !isDualInd(b, bldMap, edit)) || !planet) {
     return COGC_EDIT_OPTIONS;
   }
-  const ex = getPlanetActiveCogcIndustries(planet, env);
-  const cur = edit?.cogcIndustry ?? b.cogcIndustry;
+  const ex = getPlanetActiveCogcIndustries(planet, env, liveCogcPrograms);
+  const rawCur = edit?.cogcIndustry ?? b.cogcIndustry;
+  const cur = rawCur === 'GENERAL' ? '' : rawCur;
+  if (retrofitMode) {
+    const opts =
+      ex.length > 0
+        ? ex.map(c => ({
+            value: c,
+            label: isWorkforceCogc(c)
+              ? `教育：${COGC_PROGRAM_LABELS[c] ?? c} (+10% · 现有基地固定)`
+              : `${expName(c)} (+25% · 现有基地固定)`,
+          }))
+        : [{ value: '', label: '无 CoGC（该现有基地无生效 CoGC）' }];
+    if (cur && !ex.includes(cur)) {
+      opts.unshift({
+        value: cur,
+        label: `${cogcShortName(cur)}（落星无此 CoGC，未生效）`,
+      });
+    } else if (cur === '' && ex.length > 0) {
+      opts.unshift({ value: '', label: '无 CoGC' });
+    }
+    return opts;
+  }
   const opts = [
     { value: '', label: ex.length === 0 ? '无 CoGC（该星无可用 CoGC）' : '无 CoGC' },
     ...ex.map(c => ({
@@ -501,7 +559,7 @@ export function cogcOptionsFor(
         : `${expName(c)} (+25% · 本星现有)`,
     })),
   ];
-  if (cur && cur !== 'GENERAL' && !ex.includes(cur)) {
+  if (cur && !ex.includes(cur)) {
     opts.splice(1, 0, {
       value: cur,
       label: `${cogcShortName(cur)}（落星无此 CoGC，未生效）`,
@@ -538,51 +596,80 @@ export function buildBonusPills(
   picked?: { resourceFactors: Record<string, number> },
   realEval?: ChainBaseRealEvaluation,
 ): PillItem[] {
-  const effCogc = realEval?.cogcMatched === false ? '' : base.cogcIndustry;
+  const realActiveCogc = realEval?.activeCogc;
+  const effCogcForBuilding = (b?: ChainBaseProductionGroup['building']) => {
+    if (realActiveCogc !== undefined) {
+      let bestCode = '';
+      let bestFactor = 1;
+      for (const code of realActiveCogc) {
+        const factor = calcBuildingCogcFactor(b, code);
+        if (factor > bestFactor) {
+          bestFactor = factor;
+          bestCode = code;
+        }
+      }
+      return bestCode;
+    }
+    return realEval?.cogcMatched === false ? '' : base.cogcIndustry;
+  };
   const seen = new Set<string>();
   const slots: {
     label: string;
     exp: string;
     b?: ChainBaseProductionGroup['building'];
     farm: boolean;
+    cogc: string;
   }[] = [];
   for (const g of base.production) {
     if (g.count > 0) {
       const exp = g.building.Expertise ?? 'GENERAL';
       const farm = g.building.Ticker === 'FRM' || g.building.Ticker === 'ORC';
-      const k = `${exp}|${farm ? 1 : 0}|${calcBuildingCogcFactor(g.building, effCogc) > 1 ? 1 : 0}`;
+      const cogc = effCogcForBuilding(g.building);
+      const k = `${exp}|${farm ? 1 : 0}|${calcBuildingCogcFactor(g.building, cogc) > 1 ? 1 : 0}`;
       if (!seen.has(k)) {
         seen.add(k);
-        slots.push({ label: expName(exp), exp, b: g.building, farm });
+        slots.push({ label: expName(exp), exp, b: g.building, farm, cogc });
       }
     }
   }
   if (slots.length === 0) {
-    slots.push({ label: expName(base.industry), exp: base.industry, farm: base.hasFarming });
+    slots.push({
+      label: expName(base.industry),
+      exp: base.industry,
+      farm: base.hasFarming,
+      cogc: effCogcForBuilding(undefined),
+    });
+  }
+  const expCounts = new Map<string, number>();
+  for (const s of slots) {
+    expCounts.set(s.exp, (expCounts.get(s.exp) ?? 0) + 1);
+  }
+  for (const s of slots) {
+    if ((expCounts.get(s.exp) ?? 0) > 1 && s.b) {
+      s.label = `${expName(s.exp)}(${s.b.Ticker})`;
+    }
   }
   const realFert = realEval ? Math.max(0, realEval.fertilityFactor) : null;
   const corpHqActive = realEval?.corporateHqActive ?? base.hasCorporateHq === true;
+  const addedPermits = config.planMode === 'retrofit' ? 0 : 1;
   const bds = slots.map(s => {
+    const useRealFert = s.farm && realFert !== null;
     const bd = calcChainEfficiencyBreakdown(
       s.exp,
-      effCogc,
+      s.cogc,
       base.experts,
       s.b,
-      s.farm ? base.plannedFertility : undefined,
+      s.farm ? (useRealFert ? undefined : base.plannedFertility) : undefined,
       config.companyHq,
       corpHqActive,
       config.buildingCondition ?? 1,
+      addedPermits,
     );
     return {
       s,
       bd: {
         ...bd,
-        total:
-          s.farm && realFert !== null
-            ? bd.fertility > 0
-              ? (bd.total / bd.fertility) * realFert
-              : 0
-            : bd.total,
+        total: useRealFert ? bd.total * realFert : bd.total,
       },
     };
   });
@@ -592,7 +679,14 @@ export function buildBonusPills(
       tone: 'good',
     },
   ];
-  if (base.cogcIndustry && base.cogcIndustry !== 'GENERAL') {
+  const appliedRealCogc = [...new Set(slots.map(s => s.cogc).filter(Boolean))];
+  if (realActiveCogc !== undefined && appliedRealCogc.length > 0) {
+    for (const code of appliedRealCogc) {
+      const wf = isWorkforceCogc(code);
+      const nm = wf ? `教育：${COGC_PROGRAM_LABELS[code] ?? code}` : expName(code);
+      pills.push({ text: `CoGC ${nm} ${wf ? '+10%' : '+25%'}`, tone: 'good' });
+    }
+  } else if (base.cogcIndustry && base.cogcIndustry !== 'GENERAL') {
     const wf = isWorkforceCogc(base.cogcIndustry);
     const applies = slots.some(
       s => calcChainEfficiencyBreakdown(s.exp, base.cogcIndustry, {}, s.b).cogc > 1 + 1e-6,
@@ -659,11 +753,27 @@ export function buildBonusPills(
   return pills;
 }
 
-export function buildProfitView(base: ChainPlannedBase, ev?: ChainBaseRealEvaluation) {
+export function buildProfitView(
+  base: ChainPlannedBase,
+  ev?: ChainBaseRealEvaluation,
+  overrideBuildCost?: number,
+) {
   const unabs = ev ? (ev.unabsorbableSurplusValue ?? 0) : (base.unabsorbableSurplusValue ?? 0);
   const revenue = ev ? ev.revenue : (base.grossRevenue ?? base.revenue + unabs);
   const dailyProfit = ev ? ev.dailyProfit : (base.finDailyProfit ?? base.dailyProfit + unabs);
-  const buildCost = ev?.buildCost ?? base.buildCost;
+  const buildCost = overrideBuildCost ?? ev?.buildCost ?? base.buildCost;
+  const paybackDays =
+    overrideBuildCost !== undefined
+      ? dailyProfit > 0
+        ? buildCost > 1e-6
+          ? buildCost / dailyProfit
+          : 0
+        : undefined
+      : ev
+        ? ev.paybackDays
+        : dailyProfit > 0 && buildCost > 0
+          ? buildCost / dailyProfit
+          : undefined;
   return {
     revenue,
     materialCost: ev?.materialCost ?? base.materialCost,
@@ -674,11 +784,7 @@ export function buildProfitView(base: ChainPlannedBase, ev?: ChainBaseRealEvalua
     unabsorbableSurplusValue: unabs,
     margin: ev ? ev.margin : revenue !== 0 ? dailyProfit / revenue : 0,
     buildCost,
-    paybackDays: ev
-      ? ev.paybackDays
-      : dailyProfit > 0 && buildCost > 0
-        ? buildCost / dailyProfit
-        : undefined,
+    paybackDays,
     productionFeesText:
       ev && ev.productionFees.length > 0
         ? ev.productionFees.map(f => `${fixed0(f.dailyAmount)} ${f.currency}/日`).join(' · ')
@@ -751,7 +857,7 @@ export const buildPlanetPills = (p?: ChainPlanetCandidate): PillItem[] =>
       ];
 
 export const fmtPlanetOpt = (c: ChainPlanetCandidate) =>
-  `${c.planet.id}${c.planet.name !== c.planet.id ? ` ${c.planet.name}` : ''} · ${c.cxCode} ${c.cxJumps ?? '?'}跳${c.chainAvgJumps !== undefined ? ` · 链均${fixed1(c.chainAvgJumps)}跳` : ''} · ${c.envTags.join('/')} · CoGC ${
+  `${c.isManualSelection ? '[手动] ' : ''}${c.planet.id}${c.planet.name !== c.planet.id ? ` ${c.planet.name}` : ''} · ${c.cxCode} ${c.cxJumps ?? '?'}跳${c.chainAvgJumps !== undefined ? ` · 链均${fixed1(c.chainAvgJumps)}跳` : ''} · ${c.envTags.join('/')} · CoGC ${
     (c.activeCogc ?? []).length > 0 ? (c.activeCogc ?? []).map(cogcShortName).join('/') : '无'
   }${(c.activeCogc ?? []).length > 0 && !c.cogcMatched ? '（不匹配）' : ''}`;
 
@@ -760,6 +866,7 @@ export function computeLandedTotals(
   evalMap: ReadonlyMap<string, ChainBaseRealEvaluation>,
   econ: ChainEconomics,
   cfg: ChainConfig,
+  retrofitBuildCosts?: ReadonlyMap<string, number>,
 ) {
   if (evalMap.size === 0) {
     return undefined;
@@ -770,13 +877,16 @@ export function computeLandedTotals(
   let buildCost = 0;
   let minBaseProfit = Infinity;
   let minStorageCycleDays = Infinity;
+  const useRetrofitCost = cfg.planMode === 'retrofit' && retrofitBuildCosts !== undefined;
   for (const b of plan.bases) {
     const ev = evalMap.get(b.key);
     for (const [t, n] of ev?.netFlows ?? b.netFlows) {
       netMap.set(t, (netMap.get(t) ?? 0) + n);
     }
     repairs += ev?.dailyRepairs ?? b.dailyRepairs;
-    buildCost += ev?.buildCost ?? b.buildCost;
+    buildCost += useRetrofitCost
+      ? (retrofitBuildCosts!.get(b.key) ?? 0)
+      : (ev?.buildCost ?? b.buildCost);
     // 门槛判定使用有效利润口径（扣不可消化余量），与规划器剪枝口径一致。
     minBaseProfit = Math.min(minBaseProfit, ev?.effectiveDailyProfit ?? b.dailyProfit);
     minStorageCycleDays = Math.min(
@@ -795,6 +905,15 @@ export function computeLandedTotals(
     cfg.maxSurplusMarketShare,
   );
   const n = plan.bases.length;
+  const paybackDays = useRetrofitCost
+    ? dailyProfit > 0
+      ? buildCost > 1e-6
+        ? buildCost / dailyProfit
+        : 0
+      : undefined
+    : dailyProfit > 0 && buildCost > 0
+      ? buildCost / dailyProfit
+      : undefined;
   return {
     dailyProfit,
     effectiveDailyProfit,
@@ -802,7 +921,7 @@ export function computeLandedTotals(
     minBaseProfit: Number.isFinite(minBaseProfit) ? minBaseProfit : 0,
     minStorageCycleDays,
     buildCost,
-    paybackDays: dailyProfit > 0 && buildCost > 0 ? buildCost / dailyProfit : undefined,
+    paybackDays,
     productionFeesText:
       fees.size > 0
         ? [...fees]
@@ -847,11 +966,17 @@ export function buildKpiCards(
             .join(' · ')}${pl.targetTickers.length > 3 ? ` 等${pl.targetTickers.length}种` : ''}`,
           sub: `合计 ${fixed1(pl.targetDailyOutput)} / 天 · 共享上游合并规划`,
         };
+  const totalPermits = pl.bases.reduce((sum, b) => sum + calcRequiredPermits(b.area), 0);
+  const allSinglePermit = pl.bases.every(b => b.area <= MAX_BASE_AREA);
   return [
     {
       title: '总基地 / 许可数',
-      val: `${pl.bases.length} 座`,
-      sub: '全部 ≤ 1 许可 (≤ 500 面积)',
+      val: allSinglePermit
+        ? `${pl.bases.length} 座`
+        : `${pl.bases.length} 座 / ${totalPermits} 许可`,
+      sub: allSinglePermit
+        ? `全部 ≤ 1 许可 (≤ ${MAX_BASE_AREA} 面积)`
+        : `含超 ${MAX_BASE_AREA}㎡ 基地（共需 ${totalPermits} 许可）`,
       accent: false,
       cls: '',
     },
@@ -880,9 +1005,14 @@ export function buildKpiCards(
       cls: minC >= cfg.minStorageDays ? pos : neg,
     },
     {
-      title: '预估建造投入 / 回本',
-      val: fixed0(l ? l.buildCost : pl.totalBuildCost),
-      sub: `回本 ${fmtDays(l ? l.paybackDays : pl.paybackDays)}${l ? ` · ${l.unlandedCount > 0 ? `含环境建材（${l.unlandedCount}座未落星）` : '含星球环境建材'}` : ''}`,
+      title: cfg.planMode === 'retrofit' ? '预估改造投入 / 回本' : '预估建造投入 / 回本',
+      val: fixed0(
+        cfg.planMode === 'retrofit' ? (l ? l.buildCost : 0) : l ? l.buildCost : pl.totalBuildCost,
+      ),
+      sub:
+        cfg.planMode === 'retrofit'
+          ? `回本 ${fmtDays(l?.paybackDays)} · 仅计净需求建材${l && l.unlandedCount > 0 ? `（${l.unlandedCount}座未匹配）` : ''}`
+          : `回本 ${fmtDays(l ? l.paybackDays : pl.paybackDays)}${l ? ` · ${l.unlandedCount > 0 ? `含环境建材（${l.unlandedCount}座未落星）` : '含星球环境建材'}` : ''}`,
       accent: false,
       cls: '',
     },
@@ -932,7 +1062,13 @@ export function buildCogcCounts(bases: readonly ChainPlannedBase[]): CogcCount[]
   const counts = new Map<string, number>();
   for (const b of bases) {
     const raw = (b.cogcIndustry ?? '').trim();
-    const code = raw && raw !== 'GENERAL' ? raw : '';
+    const candidate = raw && raw !== 'GENERAL' ? raw : '';
+    const activeBlds = b.production.filter(g => g.count > 0).map(g => g.building);
+    const applies =
+      candidate !== '' &&
+      (activeBlds.length === 0 ||
+        activeBlds.some(bld => calcBuildingCogcFactor(bld, candidate) > 1 + 1e-6));
+    const code = applies ? candidate : '';
     counts.set(code, (counts.get(code) ?? 0) + 1);
   }
   return [...counts]

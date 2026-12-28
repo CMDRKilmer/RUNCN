@@ -30,62 +30,81 @@ const RESOURCE_TYPE_BUILDING: Record<string, string> = {
 };
 
 const planetEnvCache = new Map<string, PlanetEnvironment>();
+const planetEnvInflight = new Map<string, Promise<PlanetEnvironment | undefined>>();
 export async function loadPlanetEnvironment(naturalId: string, refresh = false) {
-  const cached = planetEnvCache.get(naturalId);
+  const key = naturalId.trim().toUpperCase();
+  if (!key) {
+    return undefined;
+  }
+  const cached = planetEnvCache.get(key);
   if (!refresh && cached !== undefined) {
     return cached;
   }
-  try {
-    const resp = await fetch(`https://rest.fnar.net/planet/${encodeURIComponent(naturalId)}`);
-    if (!resp.ok) {
-      return undefined;
+  if (!refresh) {
+    const inflight = planetEnvInflight.get(key);
+    if (inflight !== undefined) {
+      return inflight;
     }
-    const data = await resp.json();
-    if (
-      !Number.isFinite(data.Gravity) ||
-      !Number.isFinite(data.Temperature) ||
-      !Number.isFinite(data.Pressure) ||
-      typeof data.Surface !== 'boolean'
-    ) {
-      return undefined;
-    }
-    const resources: PlanetResource[] = [];
-    for (const r of (data.Resources ?? []) as {
-      MaterialId: string;
-      ResourceType: string;
-      Factor: number;
-    }[]) {
-      const mat = materialsStore.getById(r.MaterialId);
-      if (mat && Number.isFinite(r.Factor) && r.Factor > 0) {
-        resources.push({
-          ticker: mat.ticker,
-          type: r.ResourceType as PlanetResource['type'],
-          factor: r.Factor,
-        });
-      }
-    }
-    const env: PlanetEnvironment = {
-      fertility: data.Fertility ?? undefined,
-      factionCode: data.FactionCode as string | null | undefined,
-      cogcPrograms: data.COGCProgramStatus === 'ACTIVE' ? data.COGCPrograms : undefined,
-      productionFees:
-        Array.isArray(data.ProductionFees) &&
-        data.ProductionFees.every((x: unknown) => typeof x === 'object' && x !== null)
-          ? data.ProductionFees
-          : undefined,
-      gravity: data.Gravity as number,
-      temperature: data.Temperature as number,
-      pressure: data.Pressure as number,
-      surface: data.Surface as boolean,
-      resources,
-    };
-    if (materialsStore.fetched.value) {
-      planetEnvCache.set(naturalId, env);
-    }
-    return env;
-  } catch {
-    return undefined;
   }
+  const task = (async () => {
+    try {
+      const resp = await fetch(`https://rest.fnar.net/planet/${encodeURIComponent(naturalId)}`);
+      if (!resp.ok) {
+        return undefined;
+      }
+      const data = await resp.json();
+      if (
+        !Number.isFinite(data.Gravity) ||
+        !Number.isFinite(data.Temperature) ||
+        !Number.isFinite(data.Pressure) ||
+        typeof data.Surface !== 'boolean'
+      ) {
+        return undefined;
+      }
+      const resources: PlanetResource[] = [];
+      for (const r of (data.Resources ?? []) as {
+        MaterialId: string;
+        ResourceType: string;
+        Factor: number;
+      }[]) {
+        const mat = materialsStore.getById(r.MaterialId);
+        if (mat && Number.isFinite(r.Factor) && r.Factor > 0) {
+          resources.push({
+            ticker: mat.ticker,
+            type: r.ResourceType as PlanetResource['type'],
+            factor: r.Factor,
+          });
+        }
+      }
+      const env: PlanetEnvironment = {
+        fertility: data.Fertility ?? undefined,
+        factionCode: data.FactionCode as string | null | undefined,
+        cogcPrograms: data.COGCProgramStatus === 'ACTIVE' ? data.COGCPrograms : undefined,
+        productionFees:
+          Array.isArray(data.ProductionFees) &&
+          data.ProductionFees.every((x: unknown) => typeof x === 'object' && x !== null)
+            ? data.ProductionFees
+            : undefined,
+        gravity: data.Gravity as number,
+        temperature: data.Temperature as number,
+        pressure: data.Pressure as number,
+        surface: data.Surface as boolean,
+        resources,
+      };
+      if (materialsStore.fetched.value) {
+        planetEnvCache.set(key, env);
+      }
+      return env;
+    } catch {
+      return undefined;
+    }
+  })().finally(() => {
+    if (planetEnvInflight.get(key) === task) {
+      planetEnvInflight.delete(key);
+    }
+  });
+  planetEnvInflight.set(key, task);
+  return task;
 }
 
 export function getActiveCogcProgram(env: PlanetEnvironment, timestamp: number) {

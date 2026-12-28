@@ -33,7 +33,7 @@ import { planetsStore } from '@src/infrastructure/prun-api/data/planets';
 import { sitesStore } from '@src/infrastructure/prun-api/data/sites';
 import { materialsStore } from '@src/infrastructure/prun-api/data/materials';
 import { sortMaterials } from '@src/core/sort-materials';
-import { COGC_PROGRAM_LABELS } from '@src/core/cogc-programs';
+import { COGC_PROGRAM_LABELS, resolvePlanetCogcState } from '@src/core/cogc-programs';
 import { EXPERT_BONUSES, EXPERTISE_LABELS } from '@src/core/experts';
 import { configurableValue } from '@src/features/XIT/ACT/shared-types';
 import { showBuffer } from '@src/infrastructure/prun-ui/buffers';
@@ -51,6 +51,7 @@ import SavePlanOverlay from '@src/features/XIT/PLAN/SavePlanOverlay.vue';
 import { withOptionalRareExchanges } from '@src/core/exchange-options';
 import {
   BUILDING_DEGRADATION_DAYS,
+  calcPermitsArea,
   getPlanProductionFees,
   getPlanWorkforceCounts,
   hasFeeCurrencyMismatch,
@@ -79,27 +80,46 @@ const customOutputPrices = useTileState('customOutputPrices');
 const customWfPrices = useTileState('customWfPrices');
 const jhPlanId = useTileState('jhPlanId');
 
-// 从 JH 工作区加载数据（从 JH 列表打开计划时）。
-{
-  const ws = getTileState('bplan-workspace') as Record<string, unknown>;
-  if (Object.keys(ws).length > 0) {
-    planet.value = (ws.planet as string) ?? '';
-    permits.value = (ws.permits as number) ?? 1;
-    exchange.value = (ws.exchange as string) ?? 'UNIVERSE';
-    buildings.value = JSON.parse(JSON.stringify(ws.buildings ?? []));
-    experts.value = { ...((ws.experts as Record<string, number>) ?? {}) };
-    cogcIndustry.value = (ws.cogcIndustry as string) ?? '';
-    corporateHq.value = (ws.corporateHq as boolean) ?? false;
-    customInputPrices.value = { ...((ws.customInputPrices as Record<string, number>) ?? {}) };
-    customOutputPrices.value = { ...((ws.customOutputPrices as Record<string, number>) ?? {}) };
-    customWfPrices.value = { ...((ws.customWfPrices as Record<string, number>) ?? {}) };
-    jhPlanId.value = (ws.jhPlanId as string) ?? '';
-    // 清空工作区，避免残留。
-    for (const key of Object.keys(ws)) {
-      delete ws[key];
-    }
+// 从 JH / CHAIN 工作区加载数据（打开或复用已打开的 XIT BPLAN 窗口时都能立即同步）。
+const bplanWorkspace = getTileState('bplan-workspace') as Record<string, unknown>;
+let preserveExplicitCogc = false;
+function loadFromWorkspace() {
+  if (Object.keys(bplanWorkspace).length === 0) {
+    return;
+  }
+  const hasExplicitPlan =
+    'cogcIndustry' in bplanWorkspace &&
+    ('buildings' in bplanWorkspace || 'jhPlanId' in bplanWorkspace);
+  preserveExplicitCogc = hasExplicitPlan;
+  planet.value = (bplanWorkspace.planet as string) ?? '';
+  permits.value = (bplanWorkspace.permits as number) ?? 1;
+  exchange.value = (bplanWorkspace.exchange as string) ?? 'UNIVERSE';
+  buildings.value = JSON.parse(JSON.stringify(bplanWorkspace.buildings ?? []));
+  experts.value = { ...((bplanWorkspace.experts as Record<string, number>) ?? {}) };
+  cogcIndustry.value = (bplanWorkspace.cogcIndustry as string) ?? '';
+  corporateHq.value = (bplanWorkspace.corporateHq as boolean) ?? false;
+  customInputPrices.value = {
+    ...((bplanWorkspace.customInputPrices as Record<string, number>) ?? {}),
+  };
+  customOutputPrices.value = {
+    ...((bplanWorkspace.customOutputPrices as Record<string, number>) ?? {}),
+  };
+  customWfPrices.value = { ...((bplanWorkspace.customWfPrices as Record<string, number>) ?? {}) };
+  jhPlanId.value = (bplanWorkspace.jhPlanId as string) ?? '';
+  // 清空工作区，避免残留。
+  for (const key of Object.keys(bplanWorkspace)) {
+    delete bplanWorkspace[key];
   }
 }
+loadFromWorkspace();
+watch(
+  () => Object.keys(bplanWorkspace).length,
+  len => {
+    if (len > 0) {
+      loadFromWorkspace();
+    }
+  },
+);
 
 const EXPERTISE_CATEGORIES = [
   'AGRICULTURE',
@@ -309,7 +329,7 @@ const totalArea = computed<number>(() => {
   return sum;
 });
 
-const maxArea = computed<number>(() => permits.value * 500);
+const maxArea = computed<number>(() => calcPermitsArea(permits.value));
 
 // 各层级劳动力需求（来自生产建筑）。
 const workforceNeeded = computed(() => {
@@ -1071,16 +1091,8 @@ function detectPlanetActiveCogc(naturalId: string, env: PlanetEnvironment | unde
   const now = Date.now();
   const live = cogcsStore.findByPlanet(naturalId);
   if (live !== undefined) {
-    if (live.status !== 'ACTIVE') {
-      return '';
-    }
-    const activeProg = live.programs.find(
-      p => p.start.timestamp <= now && now < p.end.timestamp,
-    )?.type;
-    const liveCode = cogcProgramToPlanCode(activeProg);
-    if (liveCode !== '') {
-      return liveCode;
-    }
+    const state = resolvePlanetCogcState(live, now);
+    return state.kind === 'active' ? cogcProgramToPlanCode(state.programType) : '';
   }
   return getActiveCogcCode(env, now);
 }
@@ -1090,6 +1102,8 @@ watch(
   async (newVal, oldVal, onCleanup) => {
     let active = true;
     onCleanup(() => (active = false));
+    const keepCogc = preserveExplicitCogc;
+    preserveExplicitCogc = false;
     planetEnv.value = undefined;
     const matched = planetsStore.find(newVal.trim());
     if (matched) {
@@ -1097,11 +1111,11 @@ watch(
       const env = await loadPlanetEnvironment(matched.naturalId);
       if (active) {
         planetEnv.value = env;
-        if (oldVal !== undefined || !cogcIndustry.value) {
+        if (!keepCogc && (oldVal !== undefined || !cogcIndustry.value)) {
           cogcIndustry.value = detectPlanetActiveCogc(matched.naturalId, env);
         }
       }
-    } else if (oldVal !== undefined) {
+    } else if (oldVal !== undefined && !keepCogc) {
       cogcIndustry.value = '';
     }
   },

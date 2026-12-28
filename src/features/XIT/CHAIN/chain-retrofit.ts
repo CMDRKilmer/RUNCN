@@ -1,25 +1,32 @@
+import { COGC_PROGRAM_LABELS } from '@src/core/cogc-programs';
+import { EXPERTISE_LABELS } from '@src/core/experts';
 import {
   getEntityNameFromAddress,
   getEntityNaturalIdFromAddress,
 } from '@src/infrastructure/prun-api/data/addresses';
 import { envMaterials, type PlanetEnv } from '@src/features/XIT/PLAN/plan-materials';
 import type { PlanetEnvironment } from '@src/features/XIT/PLAN/plan-planet';
+import { calcRequiredPermits } from '@src/features/XIT/PLAN/plan-production';
 import type { FioBuilding } from '@src/features/XIT/PLAN/fio-buildings';
 import type { SearchPlanet } from '@src/features/XIT/PSEARCH/psearch-index';
 import {
-  MAX_BASE_AREA,
   type ChainBaseRetrofitPlan,
+  type ChainEconomics,
   type ChainExistingSite,
   type ChainPlannedBase,
+  type ChainRetrofitBuildingDiff,
   type ChainRetrofitPlatform,
+  type ExtractableResourceType,
 } from './chain-types';
-import { getPlanetActiveCogcIndustries, planetToSyntheticEnv } from './chain-planets';
+import {
+  getPlanetActiveCogcIndustries,
+  planetToSyntheticEnv,
+  targetBuildingsOfBase,
+  type TargetBuildingCount,
+} from './chain-planets';
 import { collectBaseCogcBonusCodes } from './chain-packer';
 
-export interface TargetBuildingCount {
-  ticker: string;
-  count: number;
-}
+export { targetBuildingsOfBase, type TargetBuildingCount };
 
 interface MaterialBag {
   [ticker: string]: number;
@@ -43,35 +50,12 @@ const cleanBag = (bag: MaterialBag): Record<string, number> => {
   return out;
 };
 
-/** 目标基地的建筑清单（与 BPLAN/JH 导出口径一致，零批次产线不计入）。 */
-export function targetBuildingsOfBase(base: ChainPlannedBase): TargetBuildingCount[] {
-  const counts = new Map<string, number>();
-  const add = (ticker: string, count: number) => {
-    if (!ticker || count <= 0) {
-      return;
-    }
-    counts.set(ticker, (counts.get(ticker) ?? 0) + count);
-  };
-  add('CM', 1);
-  for (const g of base.production) {
-    if (g.count > 0 && g.lines.some(l => l.dailyBatches > 1e-6)) {
-      add(g.building.Ticker, g.count);
-    }
-  }
-  for (const h of base.housing) {
-    add(h.ticker, h.count);
-  }
-  add('STO', base.stoCount);
-  return [...counts.entries()]
-    .map(([ticker, count]) => ({ ticker, count }))
-    .sort((a, b) => a.ticker.localeCompare(b.ticker));
-}
-
 /** 将游戏站点数据归一化为不可变的现有基地快照。 */
 export function normalizeExistingSite(
   site: PrunApi.Site,
   planet?: SearchPlanet,
   env?: PlanetEnvironment,
+  liveCogcPrograms?: readonly string[],
 ): ChainExistingSite | undefined {
   const planetId = getEntityNaturalIdFromAddress(site.address)?.toUpperCase();
   if (!planetId) {
@@ -125,17 +109,30 @@ export function normalizeExistingSite(
     .sort((a, b) => a.ticker.localeCompare(b.ticker));
   const fertility = env?.fertility ?? planet?.fertility;
   const resourceTickers = new Set<string>();
+  const resourceTypesMap = new Map<string, Set<ExtractableResourceType>>();
+  const addRes = (ticker: string, type?: string) => {
+    resourceTickers.add(ticker);
+    if (type === 'MINERAL' || type === 'LIQUID' || type === 'GASEOUS') {
+      const set = resourceTypesMap.get(ticker) ?? new Set<ExtractableResourceType>();
+      set.add(type);
+      resourceTypesMap.set(ticker, set);
+    }
+  };
   if (env) {
     for (const r of env.resources) {
-      resourceTickers.add(r.ticker);
+      addRes(r.ticker, r.type);
     }
   } else {
     for (const r of planet?.resources ?? []) {
       if (r.maxDaily > 0 || r.daily > 0) {
-        resourceTickers.add(r.ticker);
+        addRes(r.ticker, r.type);
       }
     }
   }
+  const resourceTypes =
+    resourceTypesMap.size > 0
+      ? Object.fromEntries([...resourceTypesMap].map(([t, s]) => [t, [...s]]))
+      : undefined;
   return {
     siteId: site.siteId,
     planetId,
@@ -145,9 +142,10 @@ export function normalizeExistingSite(
     investedPermits: site.investedPermits,
     maximumPermits: site.maximumPermits,
     buildings,
-    cogcIndustries: getPlanetActiveCogcIndustries(planet, env),
+    cogcIndustries: getPlanetActiveCogcIndustries(planet, env, liveCogcPrograms),
     fertility: Number.isFinite(fertility) ? fertility : undefined,
     resources: [...resourceTickers].sort(),
+    resourceTypes,
   };
 }
 
@@ -157,10 +155,11 @@ export function computeBaseRetrofitPlan(params: {
   existing?: ChainExistingSite;
   planet?: SearchPlanet;
   planetEnv?: PlanetEnvironment;
+  liveCogcPrograms?: readonly string[];
   planetId?: string;
   buildingByTicker: ReadonlyMap<string, FioBuilding>;
 }): ChainBaseRetrofitPlan {
-  const { base, existing, planet, planetEnv, buildingByTicker } = params;
+  const { base, existing, planet, planetEnv, liveCogcPrograms, buildingByTicker } = params;
   const planetId = (params.planetId ?? existing?.planetId ?? planet?.id ?? '').toUpperCase();
   const env: PlanetEnv | undefined =
     planetEnv ?? (planet ? planetToSyntheticEnv(planet) : undefined);
@@ -177,6 +176,7 @@ export function computeBaseRetrofitPlan(params: {
   const buildBag: MaterialBag = {};
   const warnings: string[] = [];
 
+  let totalBuiltCount = 0;
   for (const ticker of tickers) {
     const existingBuilding = existingByTicker.get(ticker);
     const existingPlatforms = existingBuilding?.platforms ?? [];
@@ -204,11 +204,10 @@ export function computeBaseRetrofitPlan(params: {
       }
     }
     if (buildCount > 0) {
+      totalBuiltCount += buildCount;
       const building = buildingByTicker.get(ticker);
       if (!building) {
-        if (ticker !== 'CM') {
-          warnings.push(`缺少建筑 ${ticker} 数据，未计入建材需求`);
-        }
+        warnings.push(`缺少建筑 ${ticker} 数据，未计入建材需求`);
       } else {
         for (const cost of building.BuildingCosts) {
           if (cost.CommodityTicker) {
@@ -228,6 +227,9 @@ export function computeBaseRetrofitPlan(params: {
       demolishCount,
       buildCount,
     });
+  }
+  if (totalBuiltCount > 0 && !env) {
+    warnings.push('缺少星球环境参数，新建建材暂未计入环境建材');
   }
 
   const buildMaterials = cleanBag(buildBag);
@@ -249,7 +251,7 @@ export function computeBaseRetrofitPlan(params: {
   const targetArea = allKnown ? targetAreaFromBuildings : base.area;
   const existingArea = existing?.area ?? 0;
   const existingPermits = existing?.investedPermits ?? 0;
-  const targetPermits = Math.max(1, Math.ceil(targetArea / MAX_BASE_AREA));
+  const targetPermits = calcRequiredPermits(targetArea);
   const addedPermits = existing ? Math.max(0, targetPermits - existingPermits) : targetPermits;
 
   if (existing) {
@@ -261,20 +263,63 @@ export function computeBaseRetrofitPlan(params: {
         `所需许可 ${existingPermits + addedPermits} 超过本星上限 ${existing.maximumPermits}`,
       );
     }
-    for (const res of base.extractsResources) {
-      if (!existing.resources.includes(res)) {
-        warnings.push(`现有基地所在星球缺少矿藏 ${res}`);
+    const siteResTypes = new Map<string, Set<ExtractableResourceType>>();
+    const addSiteRes = (ticker: string, type?: string) => {
+      const set = siteResTypes.get(ticker) ?? new Set<ExtractableResourceType>();
+      if (type === 'MINERAL' || type === 'LIQUID' || type === 'GASEOUS') {
+        set.add(type);
+      }
+      siteResTypes.set(ticker, set);
+    };
+    if (planetEnv !== undefined) {
+      for (const r of planetEnv.resources) {
+        addSiteRes(r.ticker, r.type);
+      }
+    } else if (planet !== undefined) {
+      for (const r of planet.resources) {
+        if (r.maxDaily > 0 || r.daily > 0) {
+          addSiteRes(r.ticker, r.type);
+        }
+      }
+    } else {
+      for (const r of existing.resources) {
+        const types = existing.resourceTypes?.[r];
+        if (types && types.length > 0) {
+          for (const t of types) {
+            addSiteRes(r, t);
+          }
+        } else {
+          addSiteRes(r);
+        }
       }
     }
-    if (base.hasFarming && existing.fertility !== undefined && existing.fertility <= -1) {
+    for (const res of base.extractsResources) {
+      const reqType = base.extractResourceTypes?.[res];
+      const types = siteResTypes.get(res);
+      if (!types) {
+        warnings.push(`现有基地所在星球缺少矿藏 ${res}`);
+      } else if (reqType && types.size > 0 && !types.has(reqType)) {
+        warnings.push(`现有基地所在星球矿藏 ${res} 形态不匹配目标开采建筑`);
+      }
+    }
+    const siteFertility = planetEnv?.fertility ?? planet?.fertility ?? existing.fertility;
+    if (base.hasFarming && siteFertility !== undefined && siteFertility <= -1) {
       warnings.push('现有基地所在星球不可耕作');
     }
     const cogcNeeded = collectBaseCogcBonusCodes(base);
-    const hasCogcBonus = existing.cogcIndustries.some(c => cogcNeeded.has(c));
+    const siteCogc =
+      liveCogcPrograms !== undefined || planetEnv !== undefined || planet !== undefined
+        ? getPlanetActiveCogcIndustries(planet, planetEnv, liveCogcPrograms)
+        : existing.cogcIndustries;
+    const hasCogcBonus = siteCogc.some(c => cogcNeeded.has(c));
     if (cogcNeeded.size > 0 && !hasCogcBonus) {
+      const fmtCogc = (code: string) =>
+        code.startsWith('WORKFORCE_')
+          ? `教育 ${COGC_PROGRAM_LABELS[code] ?? code}`
+          : (EXPERTISE_LABELS[code] ?? code);
       warnings.push(
-        existing.cogcIndustries.length > 0
-          ? `本星 CoGC（${existing.cogcIndustries.join('/')}）与目标产线不匹配，无 CoGC 加成`
+        siteCogc.length > 0
+          ? `本星 CoGC（${siteCogc.map(fmtCogc).join('/')}）与目标产线不匹配，无 CoGC 加成`
           : '本星无 CoGC，目标产线无 CoGC 加成',
       );
     }
@@ -316,4 +361,25 @@ export function summarizeRetrofitPlans(
     }
   }
   return { build: cleanBag(build), reclaim: cleanBag(reclaim), net: cleanBag(net) };
+}
+
+/** 仅返回需要拆除或补建的建筑差异行（隐藏完全未变动的建筑）。 */
+export function getChangedRetrofitBuildings(
+  plan: Pick<ChainBaseRetrofitPlan, 'buildings'>,
+): ChainRetrofitBuildingDiff[] {
+  return plan.buildings.filter(d => d.demolishCount > 0 || d.buildCount > 0);
+}
+
+/** 按净需求建材（仅计正数待采购部分）计算改造成本。 */
+export function calcRetrofitNetMaterialCost(
+  netMaterials: Readonly<Record<string, number>>,
+  economics: Pick<ChainEconomics, 'getBuyPrice'>,
+): number {
+  let total = 0;
+  for (const [ticker, amount] of Object.entries(netMaterials)) {
+    if (Number.isFinite(amount) && amount > 1e-6) {
+      total += amount * (economics.getBuyPrice(ticker) ?? 0);
+    }
+  }
+  return total;
 }

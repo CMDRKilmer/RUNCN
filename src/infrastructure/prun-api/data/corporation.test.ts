@@ -136,4 +136,43 @@ describe('corporation HQ store', () => {
     expect(corporationProjectsStore.fetched.value).toBe(true);
     expect(corporationHqPlanetId.value).toBeUndefined();
   });
+
+  it('ignores foreign corporation projects before own corporationId is known and allows retry after timeout', () => {
+    vi.useFakeTimers();
+    try {
+      // 未拉取己方集团前打开他人集团，绝不得污染己方 HQ 或置 fetched=true。
+      dispatch({
+        type: 'CORPORATION_PROJECTS_DATA',
+        data: {
+          corporationId: 'foreign-corp',
+          projects: [
+            {
+              id: 'foreign-hq',
+              naturalId: 'P.FOR.1',
+              type: 'HQ',
+              address: {
+                lines: [
+                  { entity: { id: 'pf', naturalId: 'ZZ-999z', name: 'Foreign' }, type: 'PLANET' },
+                ],
+              },
+              completionDate: { timestamp: 1800000000000 },
+            },
+          ],
+        },
+      });
+      expect(corporationProjectsStore.fetched.value).toBe(false);
+      expect(corporationHqPlanetId.value).toBeUndefined();
+
+      // 首次请求超时后不锁死，后续调用可正常重试。
+      expect(requestCorporationData()).toBe(true);
+      expect(corporationProjectsStore.loading.value).toBe(true);
+      vi.advanceTimersByTime(10_500);
+      expect(corporationProjectsStore.loading.value).toBe(false);
+      expect(corporationProjectsStore.fetched.value).toBe(false);
+      expect(requestCorporationData()).toBe(true);
+      expect(sentMessages.length).toBe(4);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

@@ -113,6 +113,8 @@ export interface ChainConfig {
   corporateHqPlanetId?: string;
   defaultExperts: number;
   allowMiningMerge: boolean;
+  /** 同厂优先：开启后仅合并相同建筑或存在垂直上下游关系的产线，不把无关建筑混建到同一基地（可能增加基地数）。 */
+  preferDedicatedBuildings?: boolean;
   queueSlots: number;
   overrides: Readonly<Record<string, ChainNodeOverride>>;
   stoOverrides: Readonly<Record<string, number>>;
@@ -335,6 +337,8 @@ export interface ChainPlanetCandidate {
   activeCogc: string[];
   /** 改造模式：该候选是否为选中的现有基地星球。 */
   isExistingSite?: boolean;
+  /** 是否为手动输入/指定的星球。 */
+  isManualSelection?: boolean;
   envTags: string[];
   isNormalEnv: boolean;
   fertilityPercent: number | undefined;
@@ -374,6 +378,7 @@ export interface ChainExistingSite {
   cogcIndustries: readonly string[];
   fertility?: number;
   resources: readonly string[];
+  resourceTypes?: Readonly<Record<string, readonly ExtractableResourceType[]>>;
 }
 
 export interface ChainRetrofitBuildingDiff {
@@ -433,6 +438,8 @@ export interface ChainBaseRealEvaluation {
   usedRealFactors: boolean;
   fertilityFactor: number;
   cogcMatched: boolean;
+  /** 落星后星球当前实际生效的 CoGC 代码列表。 */
+  activeCogc?: string[];
   corporateHqActive?: boolean;
   /** 落星后按真实 CoGC/星球条件折算的各产线日净产（key: 配方 option id）。 */
   lineOutputs?: Record<string, number>;

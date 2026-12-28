@@ -255,11 +255,13 @@ export function buildChainRecipeIndex(
 
   for (const [ticker, rawTypes] of extractableResources) {
     let any = false;
+    let sawBuilding = false;
     for (const rt of normalizeExtractableResourceTypes(rawTypes)) {
       const building = byT.get(RESOURCE_TYPE_TO_BUILDING[rt]);
       if (!building) {
         continue;
       }
+      sawBuilding = true;
       let f = extractionFactor;
       if (planetConstraints) {
         if (planetConstraints.hasResource) {
@@ -283,9 +285,13 @@ export function buildChainRecipeIndex(
       any = true;
       push(createExtractionRecipeOption(building, ticker, rt, f));
     }
-    if (!any && planetConstraints) {
+    if (sawBuilding && !any && planetConstraints) {
       unavailableTickers.add(ticker);
     }
+  }
+  // 存在其他可用配方（如 HYF 替代 FRM，或化工合成替代开采）的物料不得记为无星不可产。
+  for (const ticker of index.keys()) {
+    unavailableTickers.delete(ticker);
   }
   return { index, unavailableTickers };
 }
@@ -307,7 +313,7 @@ export function withExtractionFactor(
   return { ...option, recipe, netOutput: recipe.Outputs[0].Amount };
 }
 
-function selectOptionsToExpand(
+export function selectOptionsToExpand(
   ticker: string,
   options: readonly ChainRecipeOption[],
   econ?: ChainEconomics,

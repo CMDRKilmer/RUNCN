@@ -17,20 +17,28 @@ export function computeBaseStorage(
   minStorageDays: number,
 ): ChainStorageSummary {
   const safeSto = Number.isFinite(stoCount) ? Math.max(0, Math.floor(stoCount)) : 0;
-  const capacityWeight = Math.max(0, baseStorage.weight) + safeSto * STO_STORAGE_CAPACITY.weight;
-  const capacityVolume = Math.max(0, baseStorage.volume) + safeSto * STO_STORAGE_CAPACITY.volume;
+  const baseW = Number.isFinite(baseStorage.weight) ? Math.max(0, baseStorage.weight) : 0;
+  const baseV = Number.isFinite(baseStorage.volume) ? Math.max(0, baseStorage.volume) : 0;
+  const safeMinDays = Number.isFinite(minStorageDays) ? Math.max(0, minStorageDays) : 0;
+  const capacityWeight = baseW + safeSto * STO_STORAGE_CAPACITY.weight;
+  const capacityVolume = baseV + safeSto * STO_STORAGE_CAPACITY.volume;
   let importWeight = 0;
   let importVolume = 0;
   let exportWeight = 0;
   let exportVolume = 0;
   for (const [ticker, net] of netFlows) {
+    if (!Number.isFinite(net)) {
+      continue;
+    }
     const abs = Math.abs(net);
     const mass = abs >= 1e-8 ? getMaterialMass(ticker) : undefined;
     if (!mass) {
       continue;
     }
-    const w = abs * Math.max(0, mass.weight);
-    const v = abs * Math.max(0, mass.volume);
+    const mw = Number.isFinite(mass.weight) ? Math.max(0, mass.weight) : 0;
+    const mv = Number.isFinite(mass.volume) ? Math.max(0, mass.volume) : 0;
+    const w = abs * mw;
+    const v = abs * mv;
     if (net > 0) {
       exportWeight += w;
       exportVolume += v;
@@ -62,7 +70,7 @@ export function computeBaseStorage(
     fillLimiting,
     stoCount: safeSto,
     meetsTargetCycle: Number.isFinite(cycleDays)
-      ? cycleDays >= minStorageDays - 1e-6
+      ? cycleDays >= safeMinDays - 1e-6
       : !Number.isNaN(cycleDays),
   };
 }

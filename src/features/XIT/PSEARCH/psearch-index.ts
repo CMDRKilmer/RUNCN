@@ -197,6 +197,10 @@ export async function refreshIndex(): Promise<CachedIndex> {
   const cache: CachedIndex = { savedAt: Date.now(), planets };
   memory = cache;
   try {
+    // 清理旧版本索引键，避免约 2.5MB 旧缓存长期占用 localStorage 导致新版本写入超出 5MB 配额。
+    for (const oldKey of ['rp-psearch-index-v1', 'rp-psearch-index-v2', 'rp-psearch-index-v3']) {
+      window.localStorage.removeItem(oldKey);
+    }
     window.localStorage.setItem(STORAGE_KEY, JSON.stringify(cache));
   } catch {
     // 超出配额就只留内存：下次打开重新拉，不影响本次使用。

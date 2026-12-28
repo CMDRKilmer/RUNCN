@@ -20,9 +20,10 @@ const projects = shallowRef<PrunApi.CorporationProject[]>([]);
 const fetched = ref(false);
 const loading = ref(false);
 
-let requested = false;
 let pendingCorpActionId: string | undefined;
 let pendingProjectsActionId: string | undefined;
+let lastForcedCorpActionId: string | undefined;
+let lastForcedProjectsActionId: string | undefined;
 let pendingTimer: ReturnType<typeof setTimeout> | undefined;
 
 function clearPendingTimer() {
@@ -59,8 +60,7 @@ function applyCorporationProjectsData(data: PrunApi.CorporationProjectsData, act
   const isOwnRequest = actionId !== undefined && actionId === pendingProjectsActionId;
   if (
     !isOwnRequest &&
-    corporationId.value !== undefined &&
-    data.corporationId !== corporationId.value
+    (corporationId.value === undefined || data.corporationId !== corporationId.value)
   ) {
     return;
   }
@@ -88,9 +88,10 @@ function resetState() {
   projects.value = [];
   fetched.value = false;
   loading.value = false;
-  requested = false;
   pendingCorpActionId = undefined;
   pendingProjectsActionId = undefined;
+  lastForcedCorpActionId = undefined;
+  lastForcedProjectsActionId = undefined;
   clearPendingTimer();
 }
 
@@ -99,9 +100,17 @@ onApiMessage({
     resetState();
   },
   CORPORATION_DATA(data: PrunApi.CorporationData, actionId?: string) {
+    if (actionId !== undefined && actionId === lastForcedCorpActionId) {
+      lastForcedCorpActionId = undefined;
+      return;
+    }
     applyCorporationData(data, actionId);
   },
   CORPORATION_PROJECTS_DATA(data: PrunApi.CorporationProjectsData, actionId?: string) {
+    if (actionId !== undefined && actionId === lastForcedProjectsActionId) {
+      lastForcedProjectsActionId = undefined;
+      return;
+    }
     applyCorporationProjectsData(data, actionId);
   },
   CORPORATION_PROJECT_DATA(data: PrunApi.CorporationProject) {
@@ -112,11 +121,13 @@ onApiMessage({
 onApiMessageForce({
   CORPORATION_DATA(data: PrunApi.CorporationData, actionId?: string) {
     if (actionId !== undefined && actionId === pendingCorpActionId) {
+      lastForcedCorpActionId = actionId;
       applyCorporationData(data, actionId);
     }
   },
   CORPORATION_PROJECTS_DATA(data: PrunApi.CorporationProjectsData, actionId?: string) {
     if (actionId !== undefined && actionId === pendingProjectsActionId) {
+      lastForcedProjectsActionId = actionId;
       applyCorporationProjectsData(data, actionId);
     }
   },
@@ -126,11 +137,17 @@ onActionAck(ack => {
   if (ack.actionId === undefined) {
     return;
   }
-  if (ack.actionId === pendingCorpActionId && (ack.status !== 0 || ack.message === null)) {
+  if (ack.actionId === pendingCorpActionId && (ack.status !== 0 || ack.message == null)) {
     pendingCorpActionId = undefined;
+    if (ack.message == null) {
+      corporationStore.value = undefined;
+    }
   }
-  if (ack.actionId === pendingProjectsActionId && (ack.status !== 0 || ack.message === null)) {
-    // 玩家未加入集团或服务端返回空回执：标记已完成以免无限等待
+  if (ack.actionId === pendingProjectsActionId && (ack.status !== 0 || ack.message == null)) {
+    // 玩家未加入集团或服务端返回空回执：清空旧集团状态并标记已完成以免无限等待
+    corporationStore.value = undefined;
+    corporationId.value = undefined;
+    projects.value = [];
     fetched.value = true;
     finishProjectsRequest();
   }
@@ -141,7 +158,7 @@ onActionAck(ack => {
  * 协议字段来自真实录包：`CORPORATION_GET_DATA` / `CORPORATION_GET_PROJECTS_DATA`。
  */
 export function requestCorporationData(force = false): boolean {
-  if (!force && (fetched.value || loading.value || requested)) {
+  if (!force && (fetched.value || loading.value)) {
     return false;
   }
   const contextId = companyContextId.value ?? companyStore.value?.id;
@@ -158,7 +175,6 @@ export function requestCorporationData(force = false): boolean {
   if (!sentProjects) {
     return false;
   }
-  requested = true;
   loading.value = true;
   pendingProjectsActionId = projectsActionId;
   if (
@@ -180,7 +196,9 @@ export function requestCorporationData(force = false): boolean {
 
 /** 已建成的集团总部项目（按完成时间取最新一条）。 */
 export const corporationHqProject = computed<PrunApi.CorporationProject | undefined>(() => {
-  const completed = projects.value.filter(p => p.type === 'HQ' && p.completionDate !== null);
+  const completed = projects.value.filter(
+    p => p.type === 'HQ' && p.completionDate != null && Number.isFinite(p.completionDate.timestamp),
+  );
   if (completed.length === 0) {
     return undefined;
   }
