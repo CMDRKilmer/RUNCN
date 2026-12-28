@@ -2181,15 +2181,19 @@ function sameHousingLayout(
   a: readonly { ticker: string; count: number }[],
   b: readonly { ticker: string; count: number }[],
 ): boolean {
-  if (a.length !== b.length) {
-    return false;
-  }
   const mapA = new Map<string, number>();
   for (const h of a) {
     mapA.set(h.ticker, (mapA.get(h.ticker) ?? 0) + h.count);
   }
+  const mapB = new Map<string, number>();
   for (const h of b) {
-    if (mapA.get(h.ticker) !== h.count) {
+    mapB.set(h.ticker, (mapB.get(h.ticker) ?? 0) + h.count);
+  }
+  if (mapA.size !== mapB.size) {
+    return false;
+  }
+  for (const [ticker, count] of mapA) {
+    if (mapB.get(ticker) !== count) {
       return false;
     }
   }
@@ -2217,7 +2221,7 @@ export function adaptBaseToExistingRetrofitSite(
 
   const oldHabArea = base.housing.reduce((sum, h) => sum + h.area, 0);
   const fixedArea = Math.max(0, base.area - oldHabArea - base.stoArea);
-  const areaLimit = Math.max(MAX_BASE_AREA, existing.area);
+  const areaLimit = existing.area > 0 ? existing.area : MAX_BASE_AREA;
 
   let chosenHab: HousingSol | undefined;
   if (!hasManualHousing) {

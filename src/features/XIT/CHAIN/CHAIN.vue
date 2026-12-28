@@ -1356,13 +1356,19 @@ function applySavedChainPlan(rawPlan: UserData.ChainPlan) {
         baseEdits[k] = H.cloneBaseEdit(v as T.ChainBaseManualEdit);
       }
     }
-    pendingAutoPlan.value = restoredRows.length > 0;
+    pendingAutoPlan.value = ui.planMode !== 'retrofit' && restoredRows.length > 0;
   } finally {
     restoringSavedPlan = false;
   }
 
   if (ui.planMode === 'retrofit') {
-    void loadExistingSites();
+    const restoreSeq = planAttemptSeq;
+    const shouldAutoPlan = termRows.value.some(r => r.ticker.trim().length > 0);
+    void loadExistingSites().then(() => {
+      if (!dead && restoreSeq === planAttemptSeq && ui.planMode === 'retrofit') {
+        pendingAutoPlan.value = shouldAutoPlan;
+      }
+    });
   }
   notice.ok = `已读取产业链规划「${saved.name}」`;
 }
@@ -1399,7 +1405,7 @@ watch(
   () => {
     loadFromChainWorkspace();
   },
-  { immediate: true },
+  { immediate: true, flush: 'sync' },
 );
 
 watch(
