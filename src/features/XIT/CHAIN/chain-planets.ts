@@ -30,6 +30,7 @@ import {
   type Jumps,
 } from '@src/features/XIT/PSEARCH/psearch-jumps';
 import {
+  adaptBaseToExistingRetrofitSite,
   addRecipeFlows,
   calcBuildingCogcFactor,
   calcChainEfficiencyBreakdown,
@@ -40,6 +41,7 @@ import {
   collectBaseCogcBonusCodes,
   collectBuildingWorkforceCogcs,
   computeGroupRecipeRatios,
+  createPackerContext,
   isCorporateHqPlanet,
   resolveConfigAddedPermits,
   resolvePlanetBaseCogc,
@@ -2092,6 +2094,36 @@ export function planChainWithPlanets(
       }
     }
     recommendation = runRec(plan.bases, merged);
+  }
+  if (retrofitMode && retrofitSiteById.size > 0 && plan.bases.length > 0) {
+    const packerCtx = createPackerContext(catalog, workforceNeeds, economics, config);
+    let adaptedAny = false;
+    const adaptedBases = plan.bases.map(b => {
+      const picked = recommendation.selectedByBase.get(b.key);
+      const existing = picked ? retrofitSiteById.get(picked.planet.id.toUpperCase()) : undefined;
+      if (!existing) {
+        return b;
+      }
+      const next = adaptBaseToExistingRetrofitSite(packerCtx, b, existing);
+      if (next !== b) {
+        adaptedAny = true;
+      }
+      return next;
+    });
+    if (adaptedAny) {
+      let totalBuildCost = 0;
+      let minStorageCycleDays = Infinity;
+      for (const b of adaptedBases) {
+        totalBuildCost += b.buildCost;
+        minStorageCycleDays = Math.min(minStorageCycleDays, b.storage.cycleDays);
+      }
+      plan = {
+        ...plan,
+        bases: adaptedBases,
+        totalBuildCost,
+        minStorageCycleDays,
+      };
+    }
   }
   return { plan, recommendation };
 }

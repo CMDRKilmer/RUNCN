@@ -10,6 +10,7 @@ import SelectInput from '@src/components/forms/SelectInput.vue';
 import { resolvePlanetCogcState } from '@src/core/cogc-programs';
 import { withOptionalRareExchanges } from '@src/core/exchange-options';
 import { EXPERT_BONUSES } from '@src/core/experts';
+import { useTile } from '@src/hooks/use-tile';
 import { useXitParameters } from '@src/hooks/use-xit-parameters';
 import { cxStore } from '@src/infrastructure/fio/cx';
 import { cogcsStore, requestPlanetCogc } from '@src/infrastructure/prun-api/data/cogcs';
@@ -27,8 +28,10 @@ import { materialsStore } from '@src/infrastructure/prun-api/data/materials';
 import { getEntityNaturalIdFromAddress } from '@src/infrastructure/prun-api/data/addresses';
 import { sitesStore } from '@src/infrastructure/prun-api/data/sites';
 import { showBuffer } from '@src/infrastructure/prun-ui/buffers';
+import { showTileOverlay } from '@src/infrastructure/prun-ui/tile-overlay';
 import { isUserDataReadOnly } from '@src/infrastructure/storage/user-data-serializer';
 import { userData } from '@src/store/user-data';
+import { getTileState } from '@src/store/user-data-tiles';
 import { fixed0, fixed02, fixed1, fixed2, percent0, percent1, percent2 } from '@src/utils/format';
 import {
   fioBuildingsStore,
@@ -36,6 +39,7 @@ import {
   type FioBuilding,
 } from '@src/features/XIT/PLAN/fio-buildings';
 import { ensureSitesLoaded, openBasePlan } from '@src/features/XIT/PLAN/open-plan';
+import SavePlanOverlay from '@src/features/XIT/PLAN/SavePlanOverlay.vue';
 import { loadPlanetEnvironment, type PlanetEnvironment } from '@src/features/XIT/PLAN/plan-planet';
 import { usePlanCompanyHq } from '@src/features/XIT/PLAN/use-plan-hq';
 import {
@@ -84,7 +88,16 @@ import {
 } from './chain-retrofit';
 import * as T from './chain-types';
 import * as H from './chain-ui-helpers';
+import {
+  CHAIN_WORKSPACE_KEY,
+  CHAIN_WORKSPACE_PLAN_KEY,
+  CHAIN_WORKSPACE_REQUEST_ID_KEY,
+  canTileConsumeChainWorkspace,
+  cloneChainPlan,
+} from './chain-workspace';
 import s from './CHAIN.module.css';
+
+const tile = useTile();
 
 const listId = `rp-chain-tickers-${useId()}`;
 const planetListPrefix = `rp-chain-planets-${useId()}`;
@@ -375,7 +388,7 @@ const ui = reactive({
   minDays: T.DEFAULT_MIN_STORAGE_DAYS,
   minSelfShare: Math.round(T.DEFAULT_MIN_SELF_PRODUCE_FULL_BASE_SHARE * 100),
   buildingCondition: 100,
-  fillSto: true,
+  fillSto: false,
   mergeMine: true,
   preferDedicatedBuildings: false,
   useHq: true,
@@ -650,9 +663,14 @@ async function loadExistingSites() {
   }
 }
 
+let restoringSavedPlan = false;
+
 watch(
   () => ui.planMode,
   mode => {
+    if (restoringSavedPlan) {
+      return;
+    }
     planAttemptSeq++;
     notice.ok = notice.warn = notice.err = undefined;
     selRoute.value = undefined;
@@ -667,6 +685,9 @@ watch(
 watch(
   () => selectedRetrofitIds.value.join(','),
   () => {
+    if (restoringSavedPlan) {
+      return;
+    }
     planAttemptSeq++;
     notice.ok = notice.warn = notice.err = undefined;
     selRoute.value = undefined;
@@ -1126,6 +1147,285 @@ async function startPlanning() {
   };
 }
 const commitAll = () => void startPlanning();
+
+const jhChainPlanId = ref<string | undefined>();
+const savedChainPlans = computed(() =>
+  [...userData.chainPlans].sort((a, b) => b.savedAt - a.savedAt),
+);
+const savedChainPlan = computed(() =>
+  jhChainPlanId.value ? userData.chainPlans.find(p => p.id === jhChainPlanId.value) : undefined,
+);
+const restorePlanId = ref('');
+watch(
+  [savedChainPlans, jhChainPlanId],
+  ([list, currentId]) => {
+    if (currentId !== undefined && list.some(p => p.id === currentId)) {
+      restorePlanId.value = currentId;
+      return;
+    }
+    if (!list.some(p => p.id === restorePlanId.value)) {
+      restorePlanId.value = list[0]?.id ?? '';
+    }
+  },
+  { immediate: true },
+);
+const pendingAutoPlan = ref(false);
+
+function buildSavedChainPlan(id: string, name: string): UserData.ChainPlan {
+  const savedTargets: UserData.ChainPlanTarget[] = termRows.value.flatMap(r => {
+    const ticker = r.ticker.trim().toUpperCase();
+    if (!ticker) {
+      return [];
+    }
+    return [
+      {
+        ticker,
+        mode: r.mode,
+        baseCount: H.clampInt(r.baseCount, 1, 64, 1),
+        ...(r.mode === 'output' && r.dailyOutput !== undefined && Number.isFinite(r.dailyOutput)
+          ? { dailyOutput: r.dailyOutput }
+          : {}),
+      },
+    ];
+  });
+  return cloneChainPlan({
+    id,
+    name,
+    savedAt: Date.now(),
+    planMode: ui.planMode,
+    mode: ui.mode,
+    exchange: ui.exchange,
+    priceMode: ui.priceMode,
+    targets: savedTargets,
+    minAvg: deb.minAvg,
+    minSingle: deb.minSingle,
+    mktShare: ui.mktShare,
+    minDays: deb.minDays,
+    minSelfShare: H.clampInt(ui.minSelfShare, 0, 100, 20),
+    buildingCondition: H.clampInt(ui.buildingCondition, 1, 100, 100),
+    fillSto: ui.fillSto,
+    mergeMine: ui.mergeMine,
+    preferDedicatedBuildings: ui.preferDedicatedBuildings,
+    useHq: ui.useHq,
+    useCorpHq: ui.useCorpHq,
+    corpHqPlanet: deb.corpHqPlanet,
+    ...(deb.maxJumps !== undefined ? { maxJumps: deb.maxJumps } : {}),
+    normalOnly: ui.normalOnly,
+    allowGas: ui.allowGas,
+    reqUnemp: ui.reqUnemp,
+    selectedRetrofitIds: [...selectedRetrofitIds.value],
+    ...(selRoute.value ? { selectedRouteId: selRoute.value } : {}),
+    overrides: { ...nodeOv },
+    stoOverrides: { ...stoOv },
+    manualPlanets: { ...manPlanets },
+    baseEdits: Object.fromEntries(
+      Object.entries(baseEdits).map(([k, v]) => [k, H.cloneBaseEdit(v)]),
+    ),
+    ...(plan.value ? { baseCount: plan.value.bases.length } : {}),
+  });
+}
+
+function onSaveChainPlanToJH(ev: Event) {
+  commitInputs();
+  notice.ok = notice.warn = notice.err = undefined;
+  if (targets.value.length === 0) {
+    notice.err = '请先设置至少 1 个终端产物再保存规划';
+    return;
+  }
+  const existing = savedChainPlan.value;
+  const defaultName =
+    existing?.name ?? `${exportTag.value} 产业链${ui.planMode === 'retrofit' ? '（改造）' : ''}`;
+  showTileOverlay(ev, SavePlanOverlay, {
+    title: '保存产业链规划',
+    initialName: defaultName,
+    isExisting: existing !== undefined,
+    onSave(name: string, saveAsNew: boolean) {
+      const id = saveAsNew || !existing ? crypto.randomUUID() : existing.id;
+      const saved = buildSavedChainPlan(id, name);
+      const idx = userData.chainPlans.findIndex(p => p.id === id);
+      if (idx >= 0) {
+        userData.chainPlans[idx] = saved;
+      } else {
+        userData.chainPlans.push(saved);
+      }
+      jhChainPlanId.value = saved.id;
+      if (isUserDataReadOnly()) {
+        notice.warn = `已加入本次会话的 XIT JH 产业链规划（「${saved.name}」），但当前存储处于只读保护模式，刷新后将丢失`;
+      } else {
+        notice.ok = `已保存产业链规划「${saved.name}」至 XIT JH，下次可从 XIT JH 重新打开读取`;
+      }
+    },
+  });
+}
+
+function applySavedChainPlan(rawPlan: UserData.ChainPlan) {
+  const saved = cloneChainPlan(rawPlan);
+  restoringSavedPlan = true;
+  try {
+    planAttemptSeq++;
+    planRequest.value = undefined;
+    notice.ok = notice.warn = notice.err = undefined;
+    clearMicroEdits();
+    for (const timer of rowTimers.values()) {
+      clearTimeout(timer);
+    }
+    rowTimers.clear();
+
+    jhChainPlanId.value = saved.id;
+    ui.planMode = saved.planMode === 'retrofit' ? 'retrofit' : 'new';
+    ui.mode = saved.mode === 'output' ? 'output' : 'profit';
+    if (saved.exchange) {
+      ui.exchange = saved.exchange;
+    }
+    if (saved.priceMode) {
+      ui.priceMode = saved.priceMode as T.ChainPriceMode;
+    }
+    ui.minAvg = H.nonNeg(saved.minAvg ?? T.DEFAULT_MIN_AVG_BASE_PROFIT);
+    ui.minSingle = H.nonNeg(saved.minSingle ?? T.DEFAULT_MIN_SINGLE_BASE_PROFIT);
+    ui.mktShare =
+      typeof saved.mktShare === 'string'
+        ? saved.mktShare
+        : String(T.DEFAULT_MAX_SURPLUS_MARKET_SHARE);
+    ui.minDays = H.nonNeg(saved.minDays ?? T.DEFAULT_MIN_STORAGE_DAYS);
+    ui.minSelfShare = H.clampInt(
+      saved.minSelfShare ?? Math.round(T.DEFAULT_MIN_SELF_PRODUCE_FULL_BASE_SHARE * 100),
+      0,
+      100,
+      20,
+    );
+    ui.buildingCondition = H.clampInt(saved.buildingCondition ?? 100, 1, 100, 100);
+    ui.fillSto = saved.fillSto ?? false;
+    ui.mergeMine = saved.mergeMine ?? true;
+    ui.preferDedicatedBuildings = saved.preferDedicatedBuildings ?? false;
+    ui.useHq = saved.useHq ?? true;
+    ui.useCorpHq = saved.useCorpHq ?? true;
+    ui.corpHqPlanet = typeof saved.corpHqPlanet === 'string' ? saved.corpHqPlanet : '';
+    ui.maxJumps =
+      saved.maxJumps !== undefined && Number.isFinite(saved.maxJumps) && saved.maxJumps >= 0
+        ? saved.maxJumps
+        : undefined;
+    ui.normalOnly = saved.normalOnly ?? false;
+    ui.allowGas = saved.allowGas ?? true;
+    ui.reqUnemp = saved.reqUnemp ?? false;
+    flushDeb();
+
+    const restoredRows: TermRow[] = (saved.targets ?? [])
+      .filter(t => typeof t?.ticker === 'string' && t.ticker.trim().length > 0)
+      .map(t => {
+        const ticker = t.ticker.trim().toUpperCase();
+        const mode: 'bases' | 'output' = t.mode === 'output' ? 'output' : 'bases';
+        return {
+          uid: uidSeq++,
+          draft: ticker,
+          ticker,
+          mode,
+          baseCount: H.clampInt(t.baseCount ?? 1, 1, 64, 1),
+          dailyOutput:
+            mode === 'output' && t.dailyOutput !== undefined && Number.isFinite(t.dailyOutput)
+              ? t.dailyOutput
+              : undefined,
+        };
+      });
+    termRows.value = restoredRows.length > 0 ? restoredRows : [mkRow('')];
+    quickAdd.value = '';
+
+    selectedRetrofitIds.value = Array.isArray(saved.selectedRetrofitIds)
+      ? [...new Set(saved.selectedRetrofitIds.map(id => id.trim().toUpperCase()).filter(Boolean))]
+      : [];
+    selRoute.value = saved.selectedRouteId || undefined;
+
+    for (const [k, v] of Object.entries(saved.overrides ?? {})) {
+      if (v.mode === 'auto' || v.mode === 'buy' || v.mode === 'produce') {
+        nodeOv[k] = { mode: v.mode, ...(v.recipeId ? { recipeId: v.recipeId } : {}) };
+      }
+    }
+    for (const [k, v] of Object.entries(saved.stoOverrides ?? {})) {
+      if (typeof v === 'number' && Number.isFinite(v) && v >= 0) {
+        stoOv[k] = Math.floor(v);
+      }
+    }
+    for (const [k, v] of Object.entries(saved.manualPlanets ?? {})) {
+      if (typeof v === 'string' && v.trim()) {
+        const pid = v.trim();
+        manPlanets[k] = pid;
+        planetDraft[k] = pid;
+      }
+    }
+    for (const [k, v] of Object.entries(saved.baseEdits ?? {})) {
+      if (v && typeof v === 'object') {
+        baseEdits[k] = H.cloneBaseEdit(v as T.ChainBaseManualEdit);
+      }
+    }
+    pendingAutoPlan.value = restoredRows.length > 0;
+  } finally {
+    restoringSavedPlan = false;
+  }
+
+  if (ui.planMode === 'retrofit') {
+    void loadExistingSites();
+  }
+  notice.ok = `已读取产业链规划「${saved.name}」`;
+}
+
+function onRestoreChainPlan() {
+  const target = userData.chainPlans.find(p => p.id === restorePlanId.value);
+  if (!target) {
+    notice.err = '请先选择要恢复的已保存产业链规划';
+    return;
+  }
+  applySavedChainPlan(target);
+}
+
+const chainWorkspace = getTileState(CHAIN_WORKSPACE_KEY) as Record<string, unknown>;
+let chainWorkspaceInitialMount = true;
+
+function loadFromChainWorkspace() {
+  const isInitialMount = chainWorkspaceInitialMount;
+  chainWorkspaceInitialMount = false;
+  if (!canTileConsumeChainWorkspace(chainWorkspace, tile, isInitialMount)) {
+    return;
+  }
+  const incoming = chainWorkspace[CHAIN_WORKSPACE_PLAN_KEY] as UserData.ChainPlan | undefined;
+  for (const key of Object.keys(chainWorkspace)) {
+    delete chainWorkspace[key];
+  }
+  if (incoming && typeof incoming === 'object') {
+    applySavedChainPlan(incoming);
+  }
+}
+
+watch(
+  () => chainWorkspace[CHAIN_WORKSPACE_REQUEST_ID_KEY],
+  () => {
+    loadFromChainWorkspace();
+  },
+  { immediate: true },
+);
+
+watch(
+  [pendingAutoPlan, ready, () => sitesStore.fetched.value, sitesBusy, sitesErr],
+  ([wantPlan, isReady, sitesFetched, isSitesBusy, err]) => {
+    if (!wantPlan || !isReady || dead) {
+      return;
+    }
+    if (ui.planMode === 'retrofit') {
+      if (isSitesBusy) {
+        return;
+      }
+      if (!sitesFetched) {
+        if (err) {
+          pendingAutoPlan.value = false;
+          return;
+        }
+        void loadExistingSites();
+        return;
+      }
+    }
+    pendingAutoPlan.value = false;
+    void startPlanning();
+  },
+  { immediate: true },
+);
 
 function scheduleRefine(ids: readonly string[]) {
   if (dead || !planRequest.value || !plan.value || !rec.value || ids.length === 0) {
@@ -2423,10 +2723,44 @@ const flowSummary = computed(() => {
         /></label>
         <span :class="s.row">
           <PrunButton primary :disabled="!ready" @click="commitAll">规划</PrunButton>
+          <PrunButton
+            dark
+            :disabled="targets.length === 0"
+            title="将整套产业链规划（目标产物、参数、微调与选星）保存至 XIT JH，下次可重新读取"
+            @click="onSaveChainPlanToJH($event)"
+            >保存规划至 JH</PrunButton
+          >
+          <select
+            v-if="savedChainPlans.length > 0"
+            v-model="restorePlanId"
+            :class="s.sel"
+            style="max-width: 180px"
+            title="选择已保存在 XIT JH 中的产业链规划">
+            <option v-for="p in savedChainPlans" :key="p.id" :value="p.id">
+              {{ p.name }}
+            </option>
+          </select>
+          <PrunButton
+            dark
+            :disabled="savedChainPlans.length === 0 || !restorePlanId"
+            :title="
+              savedChainPlans.length === 0
+                ? '尚未保存产业链规划，点击左侧「保存规划至 JH」后即可在此或 XIT JH 中恢复'
+                : '读取选中的已保存产业链规划并恢复全部参数、微调与选星'
+            "
+            @click="onRestoreChainPlan"
+            >恢复规划</PrunButton
+          >
           <PrunButton dark @click="ui.showAdv = !ui.showAdv">{{
             ui.showAdv ? '收起参数' : '高级参数'
           }}</PrunButton>
           <PrunButton v-if="hasAnyOv" dark @click="resetAll">重置微调</PrunButton>
+          <span
+            v-if="savedChainPlan"
+            :class="[s.pill, s.tGood]"
+            :title="`已关联 XIT JH 产业链规划：${savedChainPlan.name}`"
+            >方案：{{ savedChainPlan.name }}</span
+          >
         </span>
       </div>
 
@@ -2843,13 +3177,14 @@ const flowSummary = computed(() => {
               busy.exp ||
               cards.some(c => c.isEd || c.planetShift || c.planetConflict || c.retrofitMissing)
             "
+            title="将拆分后的每座单基地分别导出为 BPLAN 基地计划至 XIT JH（可在 XIT BMAT 汇总建材）"
             @click="
               exportPlans(
                 cards.map(c => c.base),
                 'jh',
               )
             "
-            >{{ busy.exp ? '保存中…' : '全部保存至 XIT JH' }}</PrunButton
+            >{{ busy.exp ? '保存中…' : '导出各基地至 JH' }}</PrunButton
           >
           <PrunButton dark :disabled="busy.idx" @click="ensureIdx(true)">{{
             busy.idx ? '更新星图…' : '刷新星球索引'
