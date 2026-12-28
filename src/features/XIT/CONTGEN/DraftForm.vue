@@ -103,11 +103,13 @@ const loanDuration = useTileState<number | undefined>('loanDuration', 10);
 const loanRepaymentPct = useTileState<number | undefined>('loanRepaymentPct', 12);
 const loanInitialRepaymentPct = useTileState<number | undefined>('loanInitialRepaymentPct', 12);
 
-// 物品清单与导入文本。独立 CONTGEN 面板里这两项由父组件持有（切页签不丢）；
-// 内嵌版没有父组件，自己持有即可——卸载时会随容器一起销毁，重新挂载从 tileState 之外
-// 的默认值开始，与「关掉窗口重开」的预期一致。
-const items = ref<DraftItem[]>([{ ticker: '', amount: 0, price: 0 }]);
-const importText = ref('');
+// 物品清单与导入文本，和其他表单字段一样走 tileState；内嵌生成器重挂时与头部字段
+// 一起恢复。这里仍按当前 CONTD tile 隔离，不与独立 XIT CONTS 的草稿页共用状态。
+const items = useTileState<DraftItem[]>('draftItems', []);
+if (items.value.length === 0) {
+  items.value = [{ ticker: '', amount: 0, price: 0 }];
+}
+const importText = useTileState<string>('draftImportText', '');
 type ImportStatus = { kind: 'ok' | 'warn' | 'err'; message: string };
 const importStatus = ref<ImportStatus | null>(null);
 const previewMode = ref<PreviewMode>('output');

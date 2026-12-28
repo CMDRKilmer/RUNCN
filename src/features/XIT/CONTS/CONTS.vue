@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { useId } from 'vue';
+import { useId, watch } from 'vue';
 import LoadingSpinner from '@src/components/LoadingSpinner.vue';
 import ContsTabs, { type ContsTabItem } from '@src/features/XIT/CONTS/ContsTabs.vue';
 import OverviewTab from '@src/features/XIT/CONTS/tabs/OverviewTab.vue';
@@ -21,6 +21,12 @@ import { contractsStore, isFactionContract } from '@src/infrastructure/prun-api/
 import { useXitParameters } from '@src/hooks/use-xit-parameters';
 import { useTileState } from '@src/store/user-data-tiles';
 import hub from '@src/features/XIT/CONTS/conts-hub.module.css';
+
+interface DraftItem {
+  ticker: string;
+  amount: number;
+  price?: number;
+}
 
 const props = defineProps<{
   initialTab?: ContsTabId;
@@ -55,13 +61,22 @@ const activeTab = computed<ContsTabId>({
   },
 });
 
-// 起草标签在切换时会被卸载，物品清单、导入文本与提交状态提升到这里才能保留。
-const draftItems = ref<{ ticker: string; amount: number; price?: number }[]>([
-  { ticker: '', amount: 0, price: 0 },
-]);
-const draftImportText = ref('');
+// 起草标签在切换时会被卸载。物品清单和导入文本与头部字段一样写入 tile state，
+// 切换游戏顶部标签或刷新浏览器后仍能恢复；提交状态只用于当前表单提示，不持久化。
+const draftItems = useTileState<DraftItem[]>('draftItems', []);
+const draftImportText = useTileState<string>('draftImportText', '');
 const newDraftStatus = ref<string | null>(null);
 const newDraftError = ref<string | null>(null);
+
+watch(
+  activeTab,
+  tab => {
+    if (tab === 'draft' && draftItems.value.length === 0) {
+      draftItems.value = [{ ticker: '', amount: 0, price: 0 }];
+    }
+  },
+  { immediate: true, flush: 'sync' },
+);
 
 const ACTIVE_STATUSES = new Set(['OPEN', 'CLOSED', 'PARTIALLY_FULFILLED', 'DEADLINE_EXCEEDED']);
 
