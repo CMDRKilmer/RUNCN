@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { FioBuilding } from '@src/features/XIT/PLAN/fio-buildings';
+import type { PlanetEnvironment } from '@src/features/XIT/PLAN/plan-planet';
 import type { WorkforceNeed } from '@src/features/XIT/PLAN/workforce-needs';
 import type { SearchPlanet } from '@src/features/XIT/PSEARCH/psearch-index';
 import {
@@ -8,16 +9,24 @@ import {
   computeGroupRecipeRatios,
   createPackerContext,
   isCorporateHqPlanet,
+  packGroupIntoBases,
+  type PackingTask,
 } from './chain-packer';
 import {
   buildBasePlanForExport,
+  createPlanetConstraints,
   evaluateBaseOnPlanet,
   pickRecommendedAgriculturePlanet,
   planChainWithPlanets,
   recommendChainPlanets,
 } from './chain-planets';
 import { planIndustrialChain } from './chain-planner';
-import { inferExtractableResourceTypes } from './chain-recipes';
+import { createExtractionRecipeOption, inferExtractableResourceTypes } from './chain-recipes';
+import {
+  computeBaseRetrofitPlan,
+  normalizeExistingSite,
+  summarizeRetrofitPlans,
+} from './chain-retrofit';
 import { computeBaseStorage } from './chain-storage';
 import {
   DEFAULT_BASE_STORAGE,
@@ -252,6 +261,118 @@ function makeConfig(overrides: Partial<ChainConfig> = {}): ChainConfig {
     overrides: {},
     stoOverrides: {},
     ...overrides,
+  };
+}
+
+const zeroWorkforce = () => ({
+  Pioneers: 0,
+  Settlers: 0,
+  Technicians: 0,
+  Engineers: 0,
+  Scientists: 0,
+});
+
+function makeSearchPlanet(id: string, overrides: Partial<SearchPlanet> = {}): SearchPlanet {
+  return {
+    id,
+    name: id,
+    surface: true,
+    gravity: 'NORMAL',
+    pressure: 'NORMAL',
+    temperature: 'NORMAL',
+    fertility: -1,
+    cogcStatus: null,
+    cogcPrograms: [],
+    hasLocalMarket: false,
+    hasCogc: false,
+    hasWarehouse: false,
+    hasAdm: false,
+    hasShipyard: false,
+    plotsTotal: 50,
+    plotsUsed: 5,
+    ghostSites: 0,
+    resources: [],
+    ...overrides,
+  };
+}
+
+function makePlatform(params: {
+  id: string;
+  type: string;
+  ticker: string;
+  area: number;
+  condition: number;
+  reclaim?: readonly [string, number][];
+}): PrunApi.Platform {
+  return {
+    siteId: 'site',
+    id: params.id,
+    module: {
+      id: `${params.id}-module`,
+      platformId: params.id,
+      reactorId: `${params.id}-reactor`,
+      reactorName: params.ticker,
+      reactorTicker: params.ticker,
+      type: params.type,
+    },
+    area: params.area,
+    creationTime: { timestamp: 0 },
+    reclaimableMaterials: (params.reclaim ?? []).map(([ticker, amount]) => ({
+      material: { ticker, name: ticker },
+      amount,
+    })),
+    repairMaterials: [],
+    repairMaterials24: [],
+    repairMaterials48: [],
+    bookValue: { amount: 0, currency: 'NCC' },
+    condition: params.condition,
+    lastRepair: null,
+  } as unknown as PrunApi.Platform;
+}
+
+function makeSite(params: {
+  planetId: string;
+  area?: number;
+  investedPermits?: number;
+  maximumPermits?: number;
+  platforms: PrunApi.Platform[];
+}): PrunApi.Site {
+  const systemId = params.planetId.slice(0, 6);
+  return {
+    siteId: `site-${params.planetId}`,
+    address: {
+      lines: [
+        { type: 'SYSTEM', entity: { id: systemId, naturalId: systemId, name: systemId } },
+        {
+          type: 'PLANET',
+          entity: { id: `planet-${params.planetId}`, naturalId: params.planetId, name: 'Alpha' },
+        },
+      ],
+    },
+    platforms: params.platforms,
+    buildOptions: { options: [] },
+    area: params.area ?? 500,
+    investedPermits: params.investedPermits ?? 1,
+    maximumPermits: params.maximumPermits ?? 3,
+  } as unknown as PrunApi.Site;
+}
+
+function activeCogcEnv(code: string, extra: Partial<PlanetEnvironment> = {}): PlanetEnvironment {
+  const now = Date.now();
+  return {
+    surface: true,
+    gravity: 1,
+    pressure: 1,
+    temperature: 20,
+    resources: [],
+    cogcPrograms: [
+      {
+        ProgramType: `ADVERTISING_${code}`,
+        StartEpochMs: now - 60_000,
+        EndEpochMs: now + 60_000,
+      },
+    ],
+    ...extra,
   };
 }
 
@@ -4371,7 +4492,10 @@ describe('XIT CHAIN planner core', () => {
     } as unknown as ChainPlannedBase;
     const rec = recommendChainPlanets({
       bases: [base],
-      planets: [planet('VH-331a', 10), planet('AA-001a', 0, ['ADVERTISING_MANUFACTURING'])],
+      planets: [
+        planet('VH-331a', 10, ['ADVERTISING_MANUFACTURING']),
+        planet('AA-001a', 0, ['ADVERTISING_MANUFACTURING']),
+      ],
       details: {},
       popr: {},
       options: {
@@ -4711,5 +4835,1029 @@ describe('XIT CHAIN planner core', () => {
         }
       }
     }
+  });
+
+  it('keeps recommendation candidates strictly matched to active CoGC and respects planet env overrides', () => {
+    const options = {
+      anchorExchange: 'IC1' as const,
+      normalEnvOnly: false,
+      allowGasPlanets: false,
+      requireUnemployedWorkforce: false,
+      includeRealFertility: true,
+    };
+    const planet = (id: string, cogcPrograms: string[] = []): SearchPlanet => ({
+      id,
+      name: id,
+      surface: true,
+      gravity: 'NORMAL',
+      pressure: 'NORMAL',
+      temperature: 'NORMAL',
+      fertility: -1,
+      cogcStatus: cogcPrograms.length > 0 ? 'ACTIVE' : null,
+      cogcPrograms,
+      hasLocalMarket: false,
+      hasCogc: cogcPrograms.length > 0,
+      hasWarehouse: false,
+      hasAdm: false,
+      hasShipyard: false,
+      plotsTotal: 50,
+      plotsUsed: 5,
+      ghostSites: 0,
+      resources: [],
+    });
+    const base = {
+      key: 'k',
+      isTerminal: true,
+      producedTickers: ['OUT'],
+      production: [],
+      extractsResources: [],
+      hasFarming: false,
+      cogcIndustry: 'METALLURGY',
+      requiredWorkforce: { Pioneers: 0, Settlers: 0, Technicians: 0, Engineers: 0, Scientists: 0 },
+    } as unknown as ChainPlannedBase;
+    const metal = planet('BB-002a', ['ADVERTISING_METALLURGY']);
+    const electronics = planet('AA-001a', ['ADVERTISING_ELECTRONICS']);
+    const none = planet('CC-003a');
+
+    const rec = recommendChainPlanets({
+      bases: [base],
+      planets: [metal, electronics, none],
+      details: {},
+      popr: {},
+      options,
+    });
+    expect(rec.candidatesByBase.get('k')?.map(c => c.planet.id)).toEqual(['BB-002a']);
+    expect(rec.selectedByBase.get('k')?.planet.id).toBe('BB-002a');
+
+    const now = Date.now();
+    const env = (programType: string) => ({
+      surface: true,
+      gravity: 1,
+      pressure: 1,
+      temperature: 20,
+      resources: [],
+      cogcPrograms: [
+        { ProgramType: programType, StartEpochMs: now - 1_000, EndEpochMs: now + 60_000 },
+      ],
+    });
+    const recEnv = recommendChainPlanets({
+      bases: [base],
+      planets: [metal, electronics, none],
+      planetEnvs: {
+        'BB-002a': env('ADVERTISING_ELECTRONICS'),
+        'CC-003a': env('ADVERTISING_METALLURGY'),
+      },
+      details: {},
+      popr: {},
+      options,
+    });
+    expect(recEnv.candidatesByBase.get('k')?.map(c => c.planet.id)).toEqual(['CC-003a']);
+    expect(recEnv.selectedByBase.get('k')?.planet.id).toBe('CC-003a');
+
+    const noMatch = recommendChainPlanets({
+      bases: [base],
+      planets: [electronics],
+      details: {},
+      popr: {},
+      options,
+    });
+    expect(noMatch.candidatesByBase.get('k')).toEqual([]);
+    expect(noMatch.selectedByBase.get('k')).toBeUndefined();
+
+    const constraints = createPlanetConstraints({
+      planets: [electronics],
+      planetEnvs: { 'AA-001a': env('WORKFORCE_PIONEERS') },
+      options,
+    });
+    expect(constraints.hasCogcProgram?.('WORKFORCE_PIONEERS')).toBe(true);
+    expect(constraints.hasCogcProgram?.('ADVERTISING_ELECTRONICS')).toBe(false);
+  });
+
+  it('validates recipes during BPLAN export and skips zero-batch production groups', () => {
+    type ExportedBuilding = {
+      ticker: string;
+      count: number;
+      recipes: { recipeIdx: number; count: number }[];
+    };
+    const ext = TEST_CATALOG.find(b => b.Ticker === 'EXT')!;
+    const sme = TEST_CATALOG.find(b => b.Ticker === 'SME')!;
+    const elp = TEST_CATALOG.find(b => b.Ticker === 'ELP')!;
+    const extractionBase = {
+      production: [
+        {
+          building: ext,
+          count: 1,
+          lines: [
+            {
+              option: createExtractionRecipeOption(ext, 'FEO', 'MINERAL', 0.5),
+              dailyBatches: 1,
+            },
+          ],
+        },
+      ],
+      housing: [],
+      stoCount: 0,
+      area: 50,
+      experts: {},
+      cogcIndustry: 'RESOURCE_EXTRACTION',
+    } as unknown as ChainPlannedBase;
+    expect(() =>
+      buildBasePlanForExport({
+        base: extractionBase,
+        planName: 'mine',
+        exchange: 'IC1',
+        planetId: '',
+      }),
+    ).toThrow(/FEO.*未选择/);
+    expect(() =>
+      buildBasePlanForExport({
+        base: extractionBase,
+        planName: 'mine',
+        exchange: 'IC1',
+        planetId: 'AA-001a',
+        planetEnv: {
+          surface: true,
+          gravity: 1,
+          pressure: 1,
+          temperature: 20,
+          resources: [{ ticker: 'H2O', type: 'LIQUID', factor: 0.5 }],
+        },
+      }),
+    ).toThrow(/FEO.*AA-001a/);
+    const mine = buildBasePlanForExport({
+      base: extractionBase,
+      planName: 'mine',
+      exchange: 'IC1',
+      planetId: 'AA-001a',
+      planetEnv: {
+        surface: true,
+        gravity: 1,
+        pressure: 1,
+        temperature: 20,
+        resources: [{ ticker: 'FEO', type: 'MINERAL', factor: 0.5 }],
+      },
+    });
+    const mineBuildings = mine.buildings as ExportedBuilding[];
+    expect(mineBuildings.find(b => b.ticker === 'EXT')?.recipes).toEqual([
+      { recipeIdx: 0, count: 1 },
+    ]);
+
+    const productionBase = {
+      production: [
+        {
+          building: sme,
+          count: 3,
+          lines: [
+            {
+              option: { isExtraction: false, recipeIdx: 0, outputTicker: 'FE' },
+              dailyBatches: 1,
+            },
+          ],
+        },
+        {
+          building: elp,
+          count: 2,
+          lines: [
+            {
+              option: { isExtraction: false, recipeIdx: 1, outputTicker: 'GAD' },
+              dailyBatches: 0,
+            },
+          ],
+        },
+      ],
+      housing: [],
+      stoCount: 0,
+      area: 100,
+      experts: {},
+      cogcIndustry: '',
+    } as unknown as ChainPlannedBase;
+    const exported = buildBasePlanForExport({
+      base: productionBase,
+      planName: 'factory',
+      exchange: 'IC1',
+    });
+    const exportedBuildings = exported.buildings as ExportedBuilding[];
+    expect(exportedBuildings.map(b => b.ticker)).toEqual(['CM', 'SME']);
+    expect(exportedBuildings[1].recipes).toEqual([{ recipeIdx: 0, count: 1 }]);
+
+    const invalidRecipeBase = {
+      ...productionBase,
+      production: [
+        {
+          building: sme,
+          count: 1,
+          lines: [
+            {
+              option: { isExtraction: false, recipeIdx: 99, outputTicker: 'FE' },
+              dailyBatches: 1,
+            },
+          ],
+        },
+      ],
+    } as unknown as ChainPlannedBase;
+    expect(() =>
+      buildBasePlanForExport({
+        base: invalidRecipeBase,
+        planName: 'broken',
+        exchange: 'IC1',
+        planetId: 'AA-001a',
+      }),
+    ).toThrow(/FE.*AA-001a/);
+  });
+
+  it('sizes merged extraction bases to demand instead of filling the base area', () => {
+    const catalog: FioBuilding[] = [
+      ...TEST_CATALOG,
+      makeBuilding({
+        Ticker: 'RIG',
+        AreaCost: 10,
+        Expertise: 'RESOURCE_EXTRACTION',
+        Pioneers: 30,
+        BuildingCosts: [{ CommodityTicker: 'BSE', Amount: 6 }],
+      }),
+    ];
+    const economics = makeEconomics({ BSE: 500, FEO: 200, H2O: 50 });
+    const ctx = createPackerContext(
+      catalog,
+      [],
+      economics,
+      makeConfig({
+        targetTicker: 'FEO',
+        minAvgBaseProfit: 0,
+        minSingleBaseProfit: 0,
+        minStorageDays: 0,
+        fillLeftoverWithSto: false,
+      }),
+    );
+    const ext = catalog.find(b => b.Ticker === 'EXT')!;
+    const rig = catalog.find(b => b.Ticker === 'RIG')!;
+    const tasks: PackingTask[] = [
+      {
+        option: createExtractionRecipeOption(ext, 'FEO', 'MINERAL', 0.5),
+        minDailyOutput: 70,
+        isTarget: false,
+      },
+      {
+        option: createExtractionRecipeOption(rig, 'H2O', 'LIQUID', 0.5),
+        minDailyOutput: 70,
+        isTarget: false,
+      },
+    ];
+    const bases = packGroupIntoBases(ctx, tasks, {
+      groupKey: 'extract',
+      labelPrefix: '开采',
+      industry: 'RESOURCE_EXTRACTION',
+      isHybridMining: false,
+      cogcIndustry: 'RESOURCE_EXTRACTION',
+      experts: {},
+      expandMode: 'output',
+      startIndex: 0,
+    });
+    expect(bases).toHaveLength(1);
+    const counts = new Map(bases[0].production.map(g => [g.building.Ticker, g.count]));
+    expect(counts.get('EXT')).toBe(2);
+    expect(counts.get('RIG')).toBe(2);
+    expect(bases[0].area).toBeLessThan(MAX_BASE_AREA / 2);
+  });
+
+  it('normalizes existing sites with CORE->CM, aggregated buildings and planet metadata', () => {
+    const site = makeSite({
+      planetId: 'AA-001a',
+      area: 500,
+      investedPermits: 1,
+      maximumPermits: 2,
+      platforms: [
+        makePlatform({ id: 'p-core', type: 'CORE', ticker: 'CM', area: 25, condition: 1 }),
+        makePlatform({
+          id: 'p-sme-a',
+          type: 'PRODUCTION',
+          ticker: 'SME',
+          area: 30,
+          condition: 0.9,
+          reclaim: [['BSE', 6]],
+        }),
+        makePlatform({
+          id: 'p-sme-b',
+          type: 'PRODUCTION',
+          ticker: 'SME',
+          area: 30,
+          condition: 0.2,
+          reclaim: [
+            ['BSE', 2],
+            ['FE', 1],
+          ],
+        }),
+        makePlatform({
+          id: 'p-ext',
+          type: 'RESOURCES',
+          ticker: 'EXT',
+          area: 25,
+          condition: 0.7,
+          reclaim: [['BSE', 4]],
+        }),
+        makePlatform({
+          id: 'p-hb',
+          type: 'HABITATION',
+          ticker: 'HB1',
+          area: 10,
+          condition: 0.5,
+          reclaim: [['BSE', 1]],
+        }),
+        makePlatform({ id: 'p-sto', type: 'STORAGE', ticker: 'STO', area: 25, condition: 1 }),
+      ],
+    });
+    const planet = makeSearchPlanet('AA-001a', {
+      fertility: 0.4,
+      cogcStatus: 'ACTIVE',
+      cogcPrograms: ['ADVERTISING_AGRICULTURE'],
+      resources: [{ ticker: 'FEO', type: 'MINERAL', daily: 70, maxDaily: 100 }],
+    });
+    const env = activeCogcEnv('METALLURGY', {
+      fertility: 0.35,
+      resources: [
+        { ticker: 'H2O', type: 'LIQUID', factor: 0.5 },
+        { ticker: 'FEO', type: 'MINERAL', factor: 0.8 },
+      ],
+    });
+    const normalized = normalizeExistingSite(site, planet, env)!;
+    expect(normalized.planetId).toBe('AA-001A');
+    expect(normalized.planetName).toBe('Alpha');
+    expect(normalized.area).toBe(500);
+    expect(normalized.usedArea).toBe(145);
+    expect(normalized.investedPermits).toBe(1);
+    expect(normalized.maximumPermits).toBe(2);
+    expect(normalized.fertility).toBeCloseTo(0.35, 5);
+    expect(normalized.resources).toEqual(['FEO', 'H2O']);
+    expect(normalized.cogcIndustries).toEqual(['METALLURGY']);
+    expect(normalized.buildings.map(b => b.ticker)).toEqual(['CM', 'EXT', 'HB1', 'SME', 'STO']);
+    const cm = normalized.buildings.find(b => b.ticker === 'CM')!;
+    expect(cm.moduleType).toBe('CORE');
+    expect(cm.count).toBe(1);
+    expect(cm.area).toBe(25);
+    const sme = normalized.buildings.find(b => b.ticker === 'SME')!;
+    expect(sme.count).toBe(2);
+    expect(sme.area).toBe(60);
+    expect(sme.avgCondition).toBeCloseTo(0.55, 5);
+    expect(sme.platforms.map(p => p.id)).toEqual(['p-sme-a', 'p-sme-b']);
+    expect(sme.platforms[0].reclaimableMaterials).toEqual({ BSE: 6 });
+    expect(sme.platforms[1].reclaimableMaterials).toEqual({ BSE: 2, FE: 1 });
+
+    const noEnv = normalizeExistingSite(site, planet)!;
+    expect(noEnv.fertility).toBeCloseTo(0.4, 5);
+    expect(noEnv.resources).toEqual(['FEO']);
+    expect(noEnv.cogcIndustries).toEqual(['AGRICULTURE']);
+    expect(
+      normalizeExistingSite({ ...site, address: { lines: [] } } as unknown as PrunApi.Site),
+    ).toBeUndefined();
+  });
+
+  it('computes retrofit demolition, replacement materials and site warnings', () => {
+    const catalogMap = new Map(TEST_CATALOG.map(b => [b.Ticker, b]));
+    const sme = catalogMap.get('SME')!;
+    const env = activeCogcEnv('ELECTRONICS', {
+      surface: true,
+      gravity: 0.1,
+      pressure: 0.2,
+      temperature: -30,
+      fertility: 0.25,
+      resources: [{ ticker: 'H2O', type: 'LIQUID', factor: 0.5 }],
+    });
+    const existing = normalizeExistingSite(
+      makeSite({
+        planetId: 'AA-001a',
+        area: 500,
+        investedPermits: 1,
+        maximumPermits: 3,
+        platforms: [
+          makePlatform({ id: 'p-core', type: 'CORE', ticker: 'CM', area: 25, condition: 1 }),
+          makePlatform({
+            id: 'p-sme-a',
+            type: 'PRODUCTION',
+            ticker: 'SME',
+            area: 30,
+            condition: 0.85,
+            reclaim: [['BSE', 6]],
+          }),
+          makePlatform({
+            id: 'p-sme-b',
+            type: 'PRODUCTION',
+            ticker: 'SME',
+            area: 30,
+            condition: 0.2,
+            reclaim: [
+              ['BSE', 2],
+              ['FE', 1],
+            ],
+          }),
+          makePlatform({
+            id: 'p-ext',
+            type: 'RESOURCES',
+            ticker: 'EXT',
+            area: 25,
+            condition: 0.7,
+            reclaim: [['BSE', 4]],
+          }),
+          makePlatform({
+            id: 'p-hb',
+            type: 'HABITATION',
+            ticker: 'HB1',
+            area: 10,
+            condition: 0.5,
+            reclaim: [['BSE', 1]],
+          }),
+        ],
+      }),
+      undefined,
+      env,
+    )!;
+    const base = {
+      key: 'b1',
+      label: '冶炼',
+      production: [
+        {
+          building: sme,
+          count: 1,
+          lines: [
+            {
+              dailyBatches: 2,
+              option: { isExtraction: false, recipeIdx: 0, outputTicker: 'FE' },
+            },
+          ],
+        },
+      ],
+      housing: [{ ticker: 'HB1', count: 2, area: 20 }],
+      stoCount: 1,
+      extractsResources: ['FEO'],
+      hasFarming: false,
+      area: 100,
+    } as unknown as ChainPlannedBase;
+    const plan = computeBaseRetrofitPlan({
+      base,
+      existing,
+      planetEnv: env,
+      planetId: 'AA-001a',
+      buildingByTicker: catalogMap,
+    });
+    expect(plan.isNewBase).toBe(false);
+    expect(plan.planetId).toBe('AA-001A');
+    const diff = (ticker: string) => plan.buildings.find(b => b.ticker === ticker)!;
+    expect(diff('CM')).toEqual({
+      ticker: 'CM',
+      existingCount: 1,
+      targetCount: 1,
+      keepCount: 1,
+      demolishCount: 0,
+      buildCount: 0,
+    });
+    expect(diff('EXT')).toEqual({
+      ticker: 'EXT',
+      existingCount: 1,
+      targetCount: 0,
+      keepCount: 0,
+      demolishCount: 1,
+      buildCount: 0,
+    });
+    expect(diff('HB1')).toEqual({
+      ticker: 'HB1',
+      existingCount: 1,
+      targetCount: 2,
+      keepCount: 1,
+      demolishCount: 0,
+      buildCount: 1,
+    });
+    expect(diff('SME')).toEqual({
+      ticker: 'SME',
+      existingCount: 2,
+      targetCount: 1,
+      keepCount: 1,
+      demolishCount: 1,
+      buildCount: 0,
+    });
+    expect(diff('STO')).toEqual({
+      ticker: 'STO',
+      existingCount: 0,
+      targetCount: 1,
+      keepCount: 0,
+      demolishCount: 0,
+      buildCount: 1,
+    });
+    // 同类型部分拆除优先拆状况最差的平台，CORE 永不拆除。
+    expect(plan.demolishedPlatformIds).toEqual(['p-ext', 'p-sme-b']);
+    expect(plan.materials.reclaim).toEqual({ BSE: 6, FE: 1 });
+    expect(plan.materials.build).toEqual({ BSE: 10, INS: 350, MCG: 140, MGC: 2, SEA: 35 });
+    expect(plan.materials.net).toEqual({
+      BSE: 4,
+      FE: -1,
+      INS: 350,
+      MCG: 140,
+      MGC: 2,
+      SEA: 35,
+    });
+    expect(plan.existingArea).toBe(500);
+    expect(plan.existingUsedArea).toBe(120);
+    expect(plan.targetArea).toBe(100);
+    expect(plan.existingPermits).toBe(1);
+    expect(plan.targetPermits).toBe(1);
+    expect(plan.addedPermits).toBe(0);
+    expect(plan.warnings.some(w => w.includes('缺少矿藏 FEO'))).toBe(true);
+    expect(plan.warnings.some(w => w.includes('与目标产线不匹配'))).toBe(true);
+    expect(plan.warnings.some(w => w.includes('超过现有基地面积'))).toBe(false);
+
+    const exactSite = normalizeExistingSite(
+      makeSite({
+        planetId: 'AA-001a',
+        area: 25,
+        investedPermits: 1,
+        maximumPermits: 1,
+        platforms: [
+          makePlatform({ id: 'p-core', type: 'CORE', ticker: 'CM', area: 25, condition: 1 }),
+        ],
+      }),
+    )!;
+    const exactBase = {
+      key: 'empty',
+      label: '空',
+      production: [],
+      housing: [],
+      stoCount: 0,
+      extractsResources: [],
+      hasFarming: false,
+      area: 25,
+    } as unknown as ChainPlannedBase;
+    const exact = computeBaseRetrofitPlan({
+      base: exactBase,
+      existing: exactSite,
+      planetId: 'AA-001a',
+      planetEnv: activeCogcEnv('METALLURGY'),
+      buildingByTicker: catalogMap,
+    });
+    expect(exact.buildings).toEqual([
+      {
+        ticker: 'CM',
+        existingCount: 1,
+        targetCount: 1,
+        keepCount: 1,
+        demolishCount: 0,
+        buildCount: 0,
+      },
+    ]);
+    expect(exact.materials.build).toEqual({});
+    expect(exact.materials.reclaim).toEqual({});
+    expect(exact.materials.net).toEqual({});
+    expect(exact.demolishedPlatformIds).toEqual([]);
+    expect(exact.warnings).toEqual([]);
+
+    const crowded = computeBaseRetrofitPlan({
+      base: {
+        key: 'big',
+        label: '大',
+        production: [
+          {
+            building: sme,
+            count: 20,
+            lines: [
+              {
+                dailyBatches: 1,
+                option: { isExtraction: false, recipeIdx: 0, outputTicker: 'FE' },
+              },
+            ],
+          },
+        ],
+        housing: [],
+        stoCount: 0,
+        extractsResources: [],
+        hasFarming: false,
+        area: 625,
+      } as unknown as ChainPlannedBase,
+      existing: exactSite,
+      planetId: 'AA-001a',
+      planetEnv: activeCogcEnv('METALLURGY'),
+      buildingByTicker: catalogMap,
+    });
+    expect(crowded.targetArea).toBe(625);
+    expect(crowded.targetPermits).toBe(2);
+    expect(crowded.addedPermits).toBe(1);
+    expect(crowded.warnings.some(w => w.includes('超过现有基地面积'))).toBe(true);
+    expect(crowded.warnings.some(w => w.includes('超过本星上限'))).toBe(true);
+
+    const summed = summarizeRetrofitPlans([
+      { materials: { build: { BSE: 10 }, reclaim: { BSE: 3 }, net: { BSE: 7 } } },
+      { materials: { build: { BSE: 2, FE: 1 }, reclaim: { FE: 4 }, net: { BSE: 2, FE: -3 } } },
+    ]);
+    expect(summed.build).toEqual({ BSE: 12, FE: 1 });
+    expect(summed.reclaim).toEqual({ BSE: 3, FE: 4 });
+    expect(summed.net).toEqual({ BSE: 9, FE: -3 });
+  });
+
+  it('retrofit recommendations only list selected existing sites and warn on CoGC mismatch', () => {
+    const sme = TEST_CATALOG.find(b => b.Ticker === 'SME')!;
+    const makeBase = (key: string, extracts: string[] = []): ChainPlannedBase =>
+      ({
+        key,
+        label: key,
+        isTerminal: true,
+        producedTickers: ['FE'],
+        production: [
+          {
+            building: sme,
+            count: 1,
+            lines: [
+              {
+                dailyBatches: 1,
+                option: { isExtraction: false, recipeIdx: 0, outputTicker: 'FE' },
+              },
+            ],
+          },
+        ],
+        housing: [],
+        stoCount: 0,
+        extractsResources: extracts,
+        hasFarming: false,
+        cogcIndustry: 'METALLURGY',
+        requiredWorkforce: zeroWorkforce(),
+      }) as unknown as ChainPlannedBase;
+    const mismatch = makeSearchPlanet('AA-001a', {
+      cogcStatus: 'ACTIVE',
+      cogcPrograms: ['ADVERTISING_ELECTRONICS'],
+      hasCogc: true,
+    });
+    const matched = makeSearchPlanet('BB-002a', {
+      cogcStatus: 'ACTIVE',
+      cogcPrograms: ['ADVERTISING_METALLURGY'],
+      hasCogc: true,
+    });
+    const unselected = makeSearchPlanet('CC-003a', {
+      cogcStatus: 'ACTIVE',
+      cogcPrograms: ['ADVERTISING_METALLURGY'],
+      hasCogc: true,
+      fertility: 0.8,
+    });
+    const options = {
+      anchorExchange: 'IC1' as const,
+      normalEnvOnly: false,
+      allowGasPlanets: false,
+      requireUnemployedWorkforce: false,
+      includeRealFertility: true,
+      retrofitPlanetIds: ['AA-001a', 'BB-002a'],
+    };
+    const rec = recommendChainPlanets({
+      bases: [makeBase('b1')],
+      planets: [mismatch, matched, unselected],
+      details: {},
+      popr: {},
+      options,
+    });
+    const cands = rec.candidatesByBase.get('b1') ?? [];
+    expect(cands.map(c => c.planet.id).sort()).toEqual(['AA-001a', 'BB-002a']);
+    expect(cands.every(c => c.isExistingSite)).toBe(true);
+    expect(rec.selectedByBase.get('b1')?.planet.id).toBe('BB-002a');
+    expect(cands.find(c => c.planet.id === 'AA-001a')?.warnings).toContain('无匹配 CoGC');
+    expect(rec.unusedSiteIds).toEqual(['AA-001a']);
+    expect(rec.warnings.some(w => w.includes('未匹配目标基地') && w.includes('AA-001a'))).toBe(
+      true,
+    );
+
+    const noSelection = recommendChainPlanets({
+      bases: [makeBase('b1')],
+      planets: [mismatch, matched, unselected],
+      details: {},
+      popr: {},
+      options: { ...options, retrofitPlanetIds: [] },
+    });
+    expect(noSelection.candidatesByBase.get('b1')).toEqual([]);
+    expect(noSelection.selectedByBase.get('b1')).toBeUndefined();
+    expect(noSelection.warnings[0]).toContain('改造模式需要至少选择 1 座现有基地');
+    expect(noSelection.unusedSiteIds).toEqual([]);
+
+    const overflow = recommendChainPlanets({
+      bases: [makeBase('b1'), makeBase('b2')],
+      planets: [matched, unselected],
+      details: {},
+      popr: {},
+      options: { ...options, retrofitPlanetIds: ['BB-002a'] },
+    });
+    expect(overflow.selectedByBase.get('b1')?.planet.id).toBe('BB-002a');
+    expect(overflow.selectedByBase.get('b2')).toBeUndefined();
+    expect(
+      overflow.warnings.some(
+        w => w.includes('超过所选现有基地数') && w.includes('未自动改用未选星球'),
+      ),
+    ).toBe(true);
+
+    const missingOre = recommendChainPlanets({
+      bases: [makeBase('b1', ['FEO'])],
+      planets: [
+        makeSearchPlanet('AA-001a', { resources: [] }),
+        makeSearchPlanet('BB-002a', {
+          resources: [{ ticker: 'FEO', type: 'MINERAL', daily: 70, maxDaily: 100 }],
+        }),
+      ],
+      details: {},
+      popr: {},
+      options: { ...options, retrofitPlanetIds: ['AA-001a'] },
+    });
+    expect(missingOre.selectedByBase.get('b1')).toBeUndefined();
+    expect(
+      missingOre.warnings.some(w => w.includes('缺少矿藏 FEO') && w.includes('未自动改用未选星球')),
+    ).toBe(true);
+
+    const many = Array.from({ length: 6 }, (_, i) =>
+      makeSearchPlanet(`AA-00${i + 1}a`, {
+        cogcStatus: 'ACTIVE',
+        cogcPrograms: ['ADVERTISING_METALLURGY'],
+        hasCogc: true,
+      }),
+    );
+    const manyRec = recommendChainPlanets({
+      bases: [makeBase('b1')],
+      planets: many,
+      details: {},
+      popr: {},
+      options: { ...options, retrofitPlanetIds: many.map(p => p.id) },
+    });
+    expect(
+      manyRec.candidatesByBase
+        .get('b1')
+        ?.map(c => c.planet.id)
+        .sort(),
+    ).toEqual(many.map(p => p.id).sort());
+  });
+
+  it('prefers the existing site with matching building configuration over a higher-scored mismatched site', () => {
+    const apf = makeBuilding({
+      Ticker: 'APF',
+      AreaCost: 35,
+      Expertise: 'MANUFACTURING',
+      Pioneers: 30,
+      Settlers: 30,
+      Technicians: 20,
+      Engineers: 10,
+    });
+    const target = {
+      key: 'hybrid:MANUFACTURING#1',
+      label: '制造+开采 #1',
+      isTerminal: true,
+      producedTickers: ['AIR'],
+      production: [
+        {
+          building: apf,
+          count: 9,
+          lines: [
+            {
+              dailyBatches: 1,
+              option: { isExtraction: false, recipeIdx: 0, outputTicker: 'AIR' },
+            },
+          ],
+        },
+      ],
+      housing: [
+        { ticker: 'HB3', count: 4, area: 56 },
+        { ticker: 'HB4', count: 1, area: 16 },
+        { ticker: 'HBM', count: 2, area: 32 },
+      ],
+      stoCount: 0,
+      extractsResources: [],
+      hasFarming: false,
+      cogcIndustry: 'MANUFACTURING',
+      requiredWorkforce: zeroWorkforce(),
+    } as unknown as ChainPlannedBase;
+    const platform = (id: string, type: string, ticker: string, area: number) =>
+      makePlatform({ id, type, ticker, area, condition: 0.9 });
+    const cm = (prefix: string) => platform(`${prefix}-cm`, 'CORE', 'CM', 25);
+    const fkPlanet = makeSearchPlanet('AA-001a', {
+      cogcStatus: 'ACTIVE',
+      cogcPrograms: ['ADVERTISING_MANUFACTURING'],
+      hasCogc: true,
+    });
+    const exactPlanet = makeSearchPlanet('BB-002a', {
+      gravity: 'LOW',
+      pressure: 'LOW',
+      temperature: 'LOW',
+      cogcStatus: 'ACTIVE',
+      cogcPrograms: ['ADVERTISING_RESOURCE_EXTRACTION'],
+      hasCogc: true,
+    });
+    const fkSite = normalizeExistingSite(
+      makeSite({
+        planetId: 'AA-001a',
+        platforms: [
+          cm('aa'),
+          ...Array.from({ length: 11 }, (_, i) => platform(`aa-hb1-${i}`, 'HABITATION', 'HB1', 10)),
+          ...Array.from({ length: 35 }, (_, i) => platform(`aa-rig-${i}`, 'RESOURCES', 'RIG', 10)),
+          platform('aa-sto', 'STORAGE', 'STO', 25),
+        ],
+      }),
+      fkPlanet,
+      activeCogcEnv('MANUFACTURING'),
+    )!;
+    const exactSite = normalizeExistingSite(
+      makeSite({
+        planetId: 'BB-002a',
+        platforms: [
+          cm('bb'),
+          ...Array.from({ length: 9 }, (_, i) => platform(`bb-apf-${i}`, 'PRODUCTION', 'APF', 35)),
+          ...Array.from({ length: 4 }, (_, i) => platform(`bb-hb3-${i}`, 'HABITATION', 'HB3', 14)),
+          platform('bb-hb4-0', 'HABITATION', 'HB4', 16),
+          ...Array.from({ length: 2 }, (_, i) => platform(`bb-hbm-${i}`, 'HABITATION', 'HBM', 16)),
+        ],
+      }),
+      exactPlanet,
+      activeCogcEnv('RESOURCE_EXTRACTION', {
+        gravity: 0.1,
+        pressure: 0.2,
+        temperature: -30,
+      }),
+    )!;
+    const rec = recommendChainPlanets({
+      bases: [target],
+      planets: [fkPlanet, exactPlanet],
+      details: {},
+      popr: {},
+      retrofitSites: [fkSite, exactSite],
+      options: {
+        anchorExchange: 'IC1',
+        normalEnvOnly: false,
+        allowGasPlanets: false,
+        requireUnemployedWorkforce: false,
+        includeRealFertility: true,
+        retrofitPlanetIds: ['AA-001a', 'BB-002a'],
+      },
+    });
+    expect(rec.candidatesByBase.get(target.key)?.map(c => c.planet.id)).toEqual([
+      'BB-002a',
+      'AA-001a',
+    ]);
+    expect(rec.selectedByBase.get(target.key)?.planet.id).toBe('BB-002a');
+    expect(rec.unusedSiteIds).toEqual(['AA-001a']);
+  });
+
+  it('plans retrofit chains only on selected existing sites with real site conditions', () => {
+    const planetOptions = {
+      anchorExchange: 'IC1' as const,
+      normalEnvOnly: false,
+      allowGasPlanets: false,
+      requireUnemployedWorkforce: false,
+      includeRealFertility: true,
+    };
+    const lowFert = makeSearchPlanet('AA-001a', {
+      fertility: 0.2,
+      cogcStatus: 'ACTIVE',
+      cogcPrograms: ['ADVERTISING_AGRICULTURE'],
+      hasCogc: true,
+      resources: [{ ticker: 'H2O', type: 'LIQUID', daily: 70, maxDaily: 100 }],
+    });
+    const highFert = makeSearchPlanet('BB-002a', {
+      fertility: 0.9,
+      cogcStatus: 'ACTIVE',
+      cogcPrograms: ['ADVERTISING_AGRICULTURE'],
+      hasCogc: true,
+      resources: [{ ticker: 'H2O', type: 'LIQUID', daily: 70, maxDaily: 100 }],
+    });
+    const farm = planChainWithPlanets({
+      catalog: TEST_CATALOG,
+      workforceNeeds: TEST_WORKFORCE_NEEDS,
+      extractableResources: TEST_RESOURCES,
+      economics: makeEconomics({ BSE: 500, RAT: 100, H2O: 50, GRN: 400 }),
+      config: makeConfig({
+        targetTicker: 'GRN',
+        planMode: 'retrofit',
+        minAvgBaseProfit: 0,
+        minSingleBaseProfit: 0,
+        minStorageDays: 0,
+        fillLeftoverWithSto: false,
+      }),
+      planets: [lowFert, highFert],
+      details: {},
+      planetOptions: { ...planetOptions, retrofitPlanetIds: ['AA-001a'] },
+    });
+    const farmBase = farm.plan.bases.find(b => b.hasFarming);
+    expect(farmBase).toBeDefined();
+    expect(farmBase!.plannedFertility).toBeCloseTo(0.2, 5);
+    expect(farm.recommendation.selectedByBase.get(farmBase!.key)?.planet.id).toBe('AA-001a');
+    expect(
+      [...farm.recommendation.selectedByBase.values()].every(
+        c => !c || c.planet.id.toUpperCase() === 'AA-001A',
+      ),
+    ).toBe(true);
+
+    const chemSelected = makeSearchPlanet('AA-001a', {
+      cogcStatus: 'ACTIVE',
+      cogcPrograms: ['ADVERTISING_ELECTRONICS'],
+      hasCogc: true,
+    });
+    const chemBetter = makeSearchPlanet('BB-002a', {
+      cogcStatus: 'ACTIVE',
+      cogcPrograms: ['ADVERTISING_CHEMISTRY'],
+      hasCogc: true,
+    });
+    const chem = planChainWithPlanets({
+      catalog: TEST_CATALOG,
+      workforceNeeds: TEST_WORKFORCE_NEEDS,
+      extractableResources: new Map(),
+      economics: makeEconomics({ BSE: 500, RAT: 100, BAD: 100, CHM: 60_000 }),
+      config: makeConfig({
+        targetTicker: 'CHM',
+        planMode: 'retrofit',
+        minAvgBaseProfit: 0,
+        minSingleBaseProfit: 0,
+        minStorageDays: 0,
+        fillLeftoverWithSto: false,
+      }),
+      planets: [chemSelected, chemBetter],
+      details: {},
+      planetOptions: { ...planetOptions, retrofitPlanetIds: ['AA-001a'] },
+    });
+    expect(chem.plan.bases.length).toBeGreaterThan(0);
+    const chemBase = chem.plan.bases.find(b => b.producedTickers.includes('CHM'))!;
+    expect(chem.recommendation.selectedByBase.get(chemBase.key)?.planet.id).toBe('AA-001a');
+    expect(chemBase.cogcIndustry).toBe('ELECTRONICS');
+    expect(
+      [...chem.recommendation.selectedByBase.values()].some(c => c?.planet.id === 'BB-002a'),
+    ).toBe(false);
+
+    const multiA = makeSearchPlanet('AA-001a', {
+      fertility: 0.6,
+      cogcStatus: 'ACTIVE',
+      cogcPrograms: ['ADVERTISING_RESOURCE_EXTRACTION', 'ADVERTISING_AGRICULTURE'],
+      hasCogc: true,
+      resources: [
+        { ticker: 'FEO', type: 'MINERAL', daily: 70, maxDaily: 100 },
+        { ticker: 'H2O', type: 'LIQUID', daily: 70, maxDaily: 100 },
+      ],
+    });
+    const multiB = makeSearchPlanet('BB-002a', {
+      fertility: 0.6,
+      cogcStatus: 'ACTIVE',
+      cogcPrograms: ['ADVERTISING_RESOURCE_EXTRACTION', 'ADVERTISING_AGRICULTURE'],
+      hasCogc: true,
+      resources: [{ ticker: 'H2O', type: 'LIQUID', daily: 70, maxDaily: 100 }],
+    });
+    const multiUnselected = makeSearchPlanet('CC-003a', {
+      fertility: 0.95,
+      cogcStatus: 'ACTIVE',
+      cogcPrograms: ['ADVERTISING_RESOURCE_EXTRACTION', 'ADVERTISING_AGRICULTURE'],
+      hasCogc: true,
+      resources: [
+        { ticker: 'FEO', type: 'MINERAL', daily: 70, maxDaily: 100 },
+        { ticker: 'H2O', type: 'LIQUID', daily: 70, maxDaily: 100 },
+      ],
+    });
+    const multi = planChainWithPlanets({
+      catalog: TEST_CATALOG,
+      workforceNeeds: TEST_WORKFORCE_NEEDS,
+      extractableResources: TEST_RESOURCES,
+      economics: makeEconomics({ BSE: 500, RAT: 100, H2O: 50, FEO: 400, GRN: 400 }),
+      config: makeConfig({
+        targetTicker: 'FEO',
+        targets: [
+          { ticker: 'FEO', baseCount: 1 },
+          { ticker: 'GRN', baseCount: 1 },
+        ],
+        planMode: 'retrofit',
+        minAvgBaseProfit: 0,
+        minSingleBaseProfit: 0,
+        minStorageDays: 0,
+        fillLeftoverWithSto: false,
+      }),
+      planets: [multiA, multiB, multiUnselected],
+      details: {},
+      planetOptions: { ...planetOptions, retrofitPlanetIds: ['AA-001a', 'BB-002a'] },
+    });
+    expect(multi.plan.bases.length).toBeGreaterThanOrEqual(2);
+    const assigned = [...multi.recommendation.selectedByBase.values()]
+      .filter((c): c is NonNullable<typeof c> => c !== undefined)
+      .map(c => c.planet.id);
+    expect(new Set(assigned).size).toBe(assigned.length);
+    expect(assigned.every(id => ['AA-001a', 'BB-002a'].includes(id))).toBe(true);
+    expect(assigned).toContain('AA-001a');
+    expect(assigned).toContain('BB-002a');
+
+    const configOnlyRetrofit = planChainWithPlanets({
+      catalog: TEST_CATALOG,
+      workforceNeeds: TEST_WORKFORCE_NEEDS,
+      extractableResources: new Map(),
+      economics: makeEconomics({ BSE: 500, RAT: 100, BAD: 100, CHM: 60_000 }),
+      config: makeConfig({
+        targetTicker: 'CHM',
+        planMode: 'retrofit',
+        minAvgBaseProfit: 0,
+        minSingleBaseProfit: 0,
+        minStorageDays: 0,
+        fillLeftoverWithSto: false,
+      }),
+      planets: [chemBetter],
+      details: {},
+      planetOptions,
+    });
+    expect(
+      [...configOnlyRetrofit.recommendation.selectedByBase.values()].some(
+        c => c?.planet.id === 'BB-002a',
+      ),
+    ).toBe(false);
+    expect(
+      configOnlyRetrofit.recommendation.warnings.some(w =>
+        w.includes('改造模式需要至少选择 1 座现有基地'),
+      ),
+    ).toBe(true);
   });
 });

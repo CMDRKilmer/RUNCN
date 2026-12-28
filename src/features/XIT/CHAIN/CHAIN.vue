@@ -31,7 +31,7 @@ import {
   loadFioBuildings,
   type FioBuilding,
 } from '@src/features/XIT/PLAN/fio-buildings';
-import { openBasePlan } from '@src/features/XIT/PLAN/open-plan';
+import { ensureSitesLoaded, openBasePlan } from '@src/features/XIT/PLAN/open-plan';
 import { loadPlanetEnvironment, type PlanetEnvironment } from '@src/features/XIT/PLAN/plan-planet';
 import { usePlanCompanyHq } from '@src/features/XIT/PLAN/use-plan-hq';
 import {
@@ -67,6 +67,11 @@ import {
   planChainWithPlanets,
 } from './chain-planets';
 import { inferExtractableResourceTypes } from './chain-recipes';
+import {
+  computeBaseRetrofitPlan,
+  normalizeExistingSite,
+  summarizeRetrofitPlans,
+} from './chain-retrofit';
 import * as T from './chain-types';
 import * as H from './chain-ui-helpers';
 import s from './CHAIN.module.css';
@@ -78,11 +83,16 @@ const planets = shallowRef<SearchPlanet[]>([]);
 const details = shallowRef<Record<string, PlanetDetail>>({});
 const popr = shallowRef<Record<string, Workforce>>({});
 const envs = shallowRef<Record<string, PlanetEnvironment>>({});
+const envOf = (id?: string) => (id ? envs.value[id.toUpperCase()] : undefined);
 const ver = reactive({ idx: 0, det: 0, popr: 0, env: 0 });
 const busy = reactive({ idx: false, detCnt: 0, popr: false, exp: false });
 const idxErr = ref<string | undefined>();
 const reqDet = new Set<string>();
 const reqEnv = new Set<string>();
+const selectedRetrofitIds = ref<string[]>([]);
+const sitesBusy = ref(false);
+const sitesErr = ref<string | undefined>();
+const siteEnvInflight = new Map<string, Promise<void>>();
 
 async function ensureIdx(force = false) {
   const c = readCache();
@@ -253,6 +263,7 @@ const exOpts = computed(() =>
   withOptionalRareExchanges(['UNIVERSE', 'IC1', 'AI1', 'NC1', 'CI1', 'NC2', 'CI2']),
 );
 const ui = reactive({
+  planMode: 'new' as T.ChainPlanMode,
   mode: 'profit' as T.ChainOptimizeMode,
   exchange: userData.settings.pricing.exchange || 'IC1',
   priceMode: ((userData.settings.pricing.method as T.ChainPriceMode | undefined) ??
@@ -357,6 +368,153 @@ const clearMicroEdits = () => {
   }
 };
 
+const existingSites = computed<T.ChainExistingSite[]>(() => {
+  const sites = sitesStore.all.value;
+  if (!sites) {
+    return [];
+  }
+  const planetById = new Map(planets.value.map(p => [p.id.toUpperCase(), p]));
+  const out: T.ChainExistingSite[] = [];
+  for (const site of sites) {
+    const planetId = getEntityNaturalIdFromAddress(site.address)?.toUpperCase();
+    if (!planetId) {
+      continue;
+    }
+    const normalized = normalizeExistingSite(site, planetById.get(planetId), envOf(planetId));
+    if (normalized) {
+      out.push(normalized);
+    }
+  }
+  return out.sort((a, b) => a.planetId.localeCompare(b.planetId));
+});
+const selectedRetrofitSites = computed<T.ChainExistingSite[]>(() => {
+  const byPlanet = new Map(existingSites.value.map(site => [site.planetId, site]));
+  return selectedRetrofitIds.value
+    .map(id => byPlanet.get(id.toUpperCase()))
+    .filter((site): site is T.ChainExistingSite => site !== undefined);
+});
+const selectedSiteByPlanet = computed(
+  () => new Map(selectedRetrofitSites.value.map(site => [site.planetId, site])),
+);
+const isRetrofitSelected = (planetId: string) =>
+  selectedRetrofitIds.value.includes(planetId.toUpperCase());
+const toggleRetrofitSite = (planetId: string) => {
+  const key = planetId.toUpperCase();
+  selectedRetrofitIds.value = isRetrofitSelected(key)
+    ? selectedRetrofitIds.value.filter(id => id !== key)
+    : [...selectedRetrofitIds.value, key];
+};
+const siteBuildingsText = (site: T.ChainExistingSite) =>
+  site.buildings.length > 0
+    ? site.buildings.map(b => `${b.ticker}×${b.count}`).join('、')
+    : '无建筑';
+const siteFertilityText = (site: T.ChainExistingSite) => {
+  if (site.fertility === undefined) {
+    return '未知';
+  }
+  return site.fertility <= -1 ? '不可耕' : fixed2(site.fertility);
+};
+const retrofitSig = computed(() =>
+  selectedRetrofitSites.value.map(site => ({
+    siteId: site.siteId,
+    planetId: site.planetId,
+    area: site.area,
+    usedArea: site.usedArea,
+    investedPermits: site.investedPermits,
+    maximumPermits: site.maximumPermits,
+    buildings: site.buildings.map(b => ({
+      ticker: b.ticker,
+      count: b.count,
+      area: b.area,
+      platforms: b.platforms.map(p => [p.id, p.condition, p.reclaimableMaterials]),
+    })),
+  })),
+);
+
+async function ensureSiteEnvs(ids: readonly string[]) {
+  if (!materialsStore.fetched.value) {
+    return;
+  }
+  const need = [...new Set(ids.map(id => id.toUpperCase()))].filter(id => envOf(id) === undefined);
+  const loaded: string[] = [];
+  await Promise.all(
+    need.map(async id => {
+      let loading = siteEnvInflight.get(id);
+      if (!loading) {
+        loading = (async () => {
+          const env = await loadPlanetEnvironment(id).catch(() => undefined);
+          if (!dead && env) {
+            envs.value = { ...envs.value, [id.toUpperCase()]: env };
+            loaded.push(id.toUpperCase());
+          }
+        })().finally(() => siteEnvInflight.delete(id));
+        siteEnvInflight.set(id, loading);
+      }
+      await loading;
+    }),
+  );
+  if (!dead && loaded.length > 0) {
+    scheduleRefine(loaded);
+  }
+}
+
+async function loadExistingSites() {
+  if (sitesBusy.value) {
+    return;
+  }
+  sitesBusy.value = true;
+  sitesErr.value = undefined;
+  try {
+    await ensureSitesLoaded();
+    if (dead) {
+      return;
+    }
+    if (!sitesStore.fetched.value) {
+      sitesErr.value = '未能读取现有基地数据，请重试';
+      return;
+    }
+    const ids = (sitesStore.all.value ?? [])
+      .map(site => getEntityNaturalIdFromAddress(site.address)?.toUpperCase())
+      .filter((id): id is string => Boolean(id));
+    await ensureSiteEnvs(ids);
+  } catch (err) {
+    if (!dead) {
+      sitesErr.value = err instanceof Error ? err.message : '现有基地读取失败';
+    }
+  } finally {
+    if (!dead) {
+      sitesBusy.value = false;
+    }
+  }
+}
+
+watch(
+  () => ui.planMode,
+  mode => {
+    notice.ok = notice.err = undefined;
+    selRoute.value = undefined;
+    planRequest.value = undefined;
+    clearMicroEdits();
+    if (mode === 'retrofit') {
+      void loadExistingSites();
+    }
+  },
+  { flush: 'sync' },
+);
+watch(
+  () => selectedRetrofitIds.value.join(','),
+  () => {
+    notice.ok = notice.err = undefined;
+    selRoute.value = undefined;
+    planRequest.value = undefined;
+    clearMicroEdits();
+    if (ui.planMode === 'retrofit') {
+      void ensureSiteEnvs(selectedRetrofitIds.value);
+    }
+  },
+  { flush: 'sync' },
+);
+
 interface PlanRequest {
   id: number;
   targets: T.ChainTerminalTarget[];
@@ -365,6 +523,7 @@ interface PlanRequest {
   planetOptions: T.PlanetRecommendationOptions;
   planets: SearchPlanet[];
   pool: ReturnType<typeof buildIndexedPlanetPool> | undefined;
+  retrofitSites: readonly T.ChainExistingSite[];
   extractable: T.ExtractableResourceMap;
   catalog: readonly FioBuilding[];
   workforceNeeds: readonly WorkforceNeed[];
@@ -484,6 +643,10 @@ const planetOpts = computed(() => {
     requireUnemployedWorkforce: ui.reqUnemp,
     includeRealFertility: true,
     ownedPlanetIds: ownedPlanetIds.value,
+    retrofitPlanetIds:
+      ui.planMode === 'retrofit'
+        ? selectedRetrofitIds.value.map(id => id.toUpperCase())
+        : undefined,
   };
 });
 const mktShareNum = computed(() => H.nonNeg(Number(ui.mktShare)));
@@ -525,6 +688,7 @@ const cfg = computed<T.ChainConfig>(() => ({
   targetTicker: targets.value[0]?.ticker ?? '',
   targets: targets.value,
   mode: ui.mode,
+  planMode: ui.planMode,
   minAvgBaseProfit: deb.minAvg,
   minSingleBaseProfit: deb.minSingle,
   maxSurplusMarketShare: mktShareNum.value > 0 ? mktShareNum.value : undefined,
@@ -558,6 +722,7 @@ const cloneConfigSnapshot = (c: T.ChainConfig): T.ChainConfig => ({
 });
 
 const activeCfg = computed(() => planRequest.value?.cfg ?? cfg.value);
+const activePlanMode = computed<T.ChainPlanMode>(() => activeCfg.value.planMode ?? 'new');
 const activeEconomics = computed(() => planRequest.value?.economics ?? economics.value);
 const activeTargets = computed(() => planRequest.value?.targets ?? targets.value);
 const activeExchange = computed(() => planRequest.value?.exchange ?? ui.exchange);
@@ -588,6 +753,7 @@ const draftSig = computed(() => {
   return JSON.stringify([
     c.targets,
     c.mode,
+    c.planMode,
     ui.exchange,
     ui.priceMode,
     c.minAvgBaseProfit,
@@ -603,6 +769,7 @@ const draftSig = computed(() => {
     ui.useHq,
     ui.useCorpHq,
     planetOpts.value,
+    retrofitSig.value,
     Object.entries(c.overrides).sort(([a], [b]) => a.localeCompare(b)),
     Object.entries(c.stoOverrides).sort(([a], [b]) => a.localeCompare(b)),
     c.baseEdits ? Object.entries(c.baseEdits).sort(([a], [b]) => a.localeCompare(b)) : null,
@@ -631,6 +798,7 @@ const bundle = computed(() => {
     config: req.cfg,
     planets: req.planets,
     pool: req.pool,
+    retrofitSites: req.retrofitSites,
     details: req.details,
     planetEnvs: req.planetEnvs,
     popr: req.popr,
@@ -645,15 +813,42 @@ const rec = computed(() => bundle.value?.recommendation);
 
 let cachedPoolKey = '';
 let cachedPool: ReturnType<typeof buildIndexedPlanetPool> | undefined;
-function startPlanning() {
+async function startPlanning() {
   commitInputs();
   if (!ready.value) {
     return;
   }
+  notice.ok = notice.err = undefined;
   const t = targets.value;
   if (t.length === 0) {
     planRequest.value = undefined;
     return;
+  }
+  if (ui.planMode === 'retrofit') {
+    if (sitesBusy.value) {
+      notice.err = '正在读取现有基地数据，请稍候';
+      return;
+    }
+    if (!sitesStore.fetched.value) {
+      notice.err = '尚未读取现有基地数据，请先读取现有基地';
+      await loadExistingSites();
+      return;
+    }
+    if (selectedRetrofitIds.value.length === 0) {
+      notice.err = '改造模式请先选择至少 1 座现有基地';
+      planRequest.value = undefined;
+      return;
+    }
+    const knownIds = new Set(existingSites.value.map(site => site.planetId));
+    const missingIds = selectedRetrofitIds.value.filter(id => !knownIds.has(id.toUpperCase()));
+    if (missingIds.length > 0) {
+      notice.err = `选中的现有基地数据不存在：${missingIds.join('、')}`;
+      return;
+    }
+    await ensureSiteEnvs(selectedRetrofitIds.value);
+    if (dead) {
+      return;
+    }
   }
   const inputSig = draftSig.value;
   if (
@@ -689,6 +884,7 @@ function startPlanning() {
     planetOptions: opts,
     planets: p,
     pool,
+    retrofitSites: selectedRetrofitSites.value,
     extractable: new Map(extractable.value),
     catalog: toRaw(fioBuildingsStore.buildings!),
     workforceNeeds: toRaw(workforceNeedsStore.needs!),
@@ -706,25 +902,27 @@ function startPlanning() {
     refinePasses: 0,
   };
 }
-const commitAll = () => startPlanning();
+const commitAll = () => void startPlanning();
 
 function scheduleRefine(ids: readonly string[]) {
   if (dead || !planRequest.value || !plan.value || !rec.value || ids.length === 0) {
     return;
   }
   const req = planRequest.value;
-  if (req.refinePasses >= 1) {
-    return;
-  }
-  const set = new Set(ids);
-  // 只有矿藏丰度/肥力才真正依赖星球详情与环境；纯加工基地的
+  const set = new Set(ids.map(id => id.toUpperCase()));
+  const retrofitRelevant = (req.planetOptions.retrofitPlanetIds ?? []).some(id =>
+    set.has(id.toUpperCase()),
+  );
+  // 只有矿藏丰度/肥力/CoGC 才真正依赖星球详情与环境；纯加工基地的
   // 细节在卡片落地评估里实时计算即可，无需为它重跑整条产业链。
-  const relevant = plan.value.bases.some(b => {
-    const p = rec.value?.selectedByBase.get(b.key);
-    return (
-      p !== undefined && set.has(p.planet.id) && (b.extractsResources.length > 0 || b.hasFarming)
-    );
-  });
+  const relevant =
+    retrofitRelevant ||
+    plan.value.bases.some(b => {
+      const p = rec.value?.selectedByBase.get(b.key);
+      return [p?.planet.id, req.manualSelections?.[b.key]].some(
+        id => id !== undefined && set.has(id.toUpperCase()),
+      );
+    });
   if (!relevant) {
     return;
   }
@@ -739,17 +937,24 @@ function scheduleRefine(ids: readonly string[]) {
       return;
     }
     const nextDetails = { ...cur.details, ...details.value };
-    const nextEnvs = { ...cur.planetEnvs, ...envs.value };
-    if (
-      Object.keys(nextDetails).length === Object.keys(cur.details).length &&
-      Object.keys(nextEnvs).length === Object.keys(cur.planetEnvs).length
-    ) {
+    const nextEnvs = Object.fromEntries(
+      Object.entries({ ...cur.planetEnvs, ...envs.value }).map(([k, v]) => [k.toUpperCase(), v]),
+    );
+    const nextRetrofitSites =
+      cur.planetOptions.retrofitPlanetIds !== undefined
+        ? selectedRetrofitSites.value
+        : cur.retrofitSites;
+    const detailChanged = Object.keys(nextDetails).length !== Object.keys(cur.details).length;
+    const envChanged = Object.keys(nextEnvs).length !== Object.keys(cur.planetEnvs).length;
+    const retrofitChanged = nextRetrofitSites !== cur.retrofitSites;
+    if (!detailChanged && !envChanged && !retrofitChanged) {
       return;
     }
     planRequest.value = {
       ...cur,
       details: nextDetails,
       planetEnvs: nextEnvs,
+      retrofitSites: nextRetrofitSites,
       refinePasses: cur.refinePasses + 1,
     };
   }, 120);
@@ -799,10 +1004,8 @@ watch(
     const uEnv = [
       ...new Set(
         [...r.selectedByBase.values()]
-          .map(c => c?.planet.id)
-          .filter(
-            (id): id is string => Boolean(id) && envs.value[id!] === undefined && !reqEnv.has(id!),
-          ),
+          .map(c => c?.planet.id.toUpperCase())
+          .filter((id): id is string => Boolean(id) && envOf(id) === undefined && !reqEnv.has(id!)),
       ),
     ];
     if (uEnv.length > 0) {
@@ -836,6 +1039,34 @@ watch(
     }
   },
   { immediate: true },
+);
+
+// 材料表就绪后再补拉星球环境，避免启动时 materialsStore 未 ready 导致纯加工基地
+// 一直用索引里的历史/未来 CoGC 选星。
+watch(
+  () => materialsStore.fetched.value,
+  fetched => {
+    if (!fetched || dead) {
+      return;
+    }
+    const ids = new Set<string>();
+    if (ui.planMode === 'retrofit') {
+      for (const id of selectedRetrofitIds.value) {
+        ids.add(id.toUpperCase());
+      }
+    }
+    const r = rec.value;
+    if (r) {
+      for (const c of r.selectedByBase.values()) {
+        if (c) {
+          ids.add(c.planet.id.toUpperCase());
+        }
+      }
+    }
+    if (ids.size > 0) {
+      void ensureSiteEnvs([...ids]);
+    }
+  },
 );
 
 function poprTargetIds() {
@@ -915,7 +1146,7 @@ const evalOn = (base: T.ChainPlannedBase, planet: SearchPlanet) =>
     base,
     planet,
     detail: details.value[planet.id],
-    planetEnv: envs.value[planet.id],
+    planetEnv: envOf(planet.id),
     marketCurrency: exCur.value,
     allowAnyFeeCurrency: activeExchange.value === 'UNIVERSE',
     buildingByTicker: bldMap.value,
@@ -950,6 +1181,12 @@ const nonExtRec = computed(() =>
     activeEconomics.value,
   ),
 );
+const planCatalogMap = computed(
+  () =>
+    new Map(
+      (planRequest.value?.catalog ?? fioBuildingsStore.buildings ?? []).map(b => [b.Ticker, b]),
+    ),
+);
 const recFor = (ticker: string, planet?: SearchPlanet) =>
   ticker in H.BUILDING_TO_EXT_TYPE
     ? H.buildExtRecipes(
@@ -957,7 +1194,7 @@ const recFor = (ticker: string, planet?: SearchPlanet) =>
         extractable.value,
         planet,
         planet ? details.value[planet.id] : undefined,
-        planet ? envs.value[planet.id] : undefined,
+        planet ? envOf(planet.id) : undefined,
       )
     : (nonExtRec.value.get(ticker) ?? []);
 
@@ -974,6 +1211,7 @@ const draftCtx = computed(() => {
         planetEnvs: envs.value,
         popr: popr.value,
         options: req.planetOptions,
+        retrofitSites: req.retrofitSites,
         manualSelections: {
           ...Object.fromEntries(
             [...(rec.value?.selectedByBase ?? [])].flatMap(([k, c]) =>
@@ -1001,6 +1239,10 @@ const cards = computed(() =>
     const pendingId = manPlanets[orig.key];
     const pendingCand = pendingId ? cands.find(c => c.planet.id === pendingId) : undefined;
     const picked = pendingCand ?? rec.value?.selectedByBase.get(orig.key);
+    const retrofitMode = activePlanMode.value === 'retrofit';
+    const matchedExisting = picked
+      ? selectedSiteByPlanet.value.get(picked.planet.id.toUpperCase())
+      : undefined;
     const isEd = editing[orig.key] === true;
     const draft = isEd ? draftEdits[orig.key] : undefined;
     const hasMan =
@@ -1041,6 +1283,20 @@ const cards = computed(() =>
       previewSto !== undefined
         ? T.DEFAULT_BASE_STORAGE.volume + previewSto * T.STO_STORAGE_CAPACITY.volume
         : base.storage.capacityVolume;
+    const retrofit =
+      retrofitMode && matchedExisting
+        ? computeBaseRetrofitPlan({
+            base,
+            existing: matchedExisting,
+            planet: picked?.planet,
+            planetEnv: picked
+              ? (envOf(picked.planet.id) ??
+                planRequest.value?.planetEnvs[picked.planet.id.toUpperCase()])
+              : undefined,
+            planetId: picked?.planet.id ?? matchedExisting.planetId,
+            buildingByTicker: planCatalogMap.value,
+          })
+        : undefined;
     return {
       base,
       draft,
@@ -1085,6 +1341,8 @@ const cards = computed(() =>
       cands,
       picked,
       realEval,
+      retrofit,
+      retrofitMissing: retrofitMode && !matchedExisting,
     };
   }),
 );
@@ -1102,6 +1360,30 @@ const profitOk = computed(() =>
         landed.value.minBaseProfit >= (activeCfg.value.minSingleBaseProfit ?? 0) - 1e-2
       : plan.value.meetsProfitThreshold,
 );
+const retrofitSummary = computed(() => {
+  if (activePlanMode.value !== 'retrofit' || !plan.value) {
+    return undefined;
+  }
+  const matched = cards.value.flatMap(c => (c.retrofit ? [c.retrofit] : []));
+  const materials = summarizeRetrofitPlans(matched);
+  const selectedIds = (
+    planRequest.value?.planetOptions.retrofitPlanetIds ?? selectedRetrofitIds.value
+  ).map(id => id.toUpperCase());
+  const unusedSiteIds =
+    rec.value?.unusedSiteIds ?? selectedIds.filter(id => !selectedSiteByPlanet.value.has(id));
+  return {
+    selectedCount: selectedIds.length,
+    matchedCount: matched.length,
+    unmatchedCount: cards.value.length - matched.length,
+    unusedSiteIds,
+    demolishedPlatforms: matched.reduce((sum, p) => sum + p.demolishedPlatformIds.length, 0),
+    addedPermits: matched.reduce((sum, p) => sum + p.addedPermits, 0),
+    materials,
+    buildText: H.fmtMaterialBag(materials.build),
+    reclaimText: H.fmtMaterialBag(materials.reclaim),
+    netText: H.fmtMaterialBag(materials.net),
+  };
+});
 const banners = computed(() => {
   const p = plan.value;
   if (!p) {
@@ -1109,6 +1391,7 @@ const banners = computed(() => {
   }
   const l = landed.value;
   return [
+    ...(rec.value?.warnings ?? []).map(text => ({ tone: 'warn' as H.Tone, text })),
     ...(finPricingMismatch.value
       ? [
           {
@@ -1159,8 +1442,6 @@ const banners = computed(() => {
           },
         ]
       : []),
-    ...(notice.err ? [{ tone: 'danger' as H.Tone, text: notice.err }] : []),
-    ...(notice.ok ? [{ tone: 'good' as H.Tone, text: notice.ok }] : []),
   ];
 });
 const cogcCounts = computed(() => H.buildCogcCounts(plan.value?.bases ?? []));
@@ -1189,7 +1470,7 @@ const pinRoute = () => {
 const selRouteId = (id: string) => {
   clearMicroEdits();
   selRoute.value = id;
-  startPlanning();
+  void startPlanning();
 };
 const mutEdit = (key: string, fn: (d: T.ChainBaseManualEdit) => T.ChainBaseManualEdit) => {
   if (editing[key]) {
@@ -1399,8 +1680,14 @@ async function exportPlans(bases: readonly T.ChainPlannedBase[], target: 'bplan'
     return;
   }
   busy.exp = true;
-  notice.err = undefined;
+  notice.ok = notice.err = undefined;
   try {
+    const retrofitMode = activePlanMode.value === 'retrofit';
+    const selectedRetrofitSet = new Set(
+      (planRequest.value?.planetOptions.retrofitPlanetIds ?? selectedRetrofitIds.value).map(id =>
+        id.toUpperCase(),
+      ),
+    );
     const selMap = new Map(rec.value?.selectedByBase);
     for (const [k, id] of Object.entries(manPlanets)) {
       const cand = rec.value?.candidatesByBase.get(k)?.find(c => c.planet.id === id);
@@ -1411,11 +1698,20 @@ async function exportPlans(bases: readonly T.ChainPlannedBase[], target: 'bplan'
     const plans = await Promise.all(
       bases.map(async base => {
         const pid = selMap.get(base.key)?.planet.id ?? '';
-        let env = pid ? envs.value[pid] : undefined;
+        if (retrofitMode && !pid) {
+          throw new Error(`目标基地「${base.label}」尚未匹配所选现有基地，导出已取消。`);
+        }
+        if (retrofitMode && !selectedRetrofitSet.has(pid.toUpperCase())) {
+          throw new Error(`目标基地「${base.label}」的落点 ${pid} 不是所选现有基地，导出已取消。`);
+        }
+        if (base.extractsResources.length > 0 && !pid) {
+          throw new Error('开采基地尚未选择星球，导出已取消。');
+        }
+        let env = envOf(pid);
         if (pid && !env) {
           env = await loadPlanetEnvironment(pid).catch(() => undefined);
           if (env && !dead && materialsStore.fetched.value) {
-            envs.value = { ...envs.value, [pid]: env };
+            envs.value = { ...envs.value, [pid.toUpperCase()]: env };
           }
         }
         if (base.extractsResources.length > 0 && pid && !env) {
@@ -1436,12 +1732,16 @@ async function exportPlans(bases: readonly T.ChainPlannedBase[], target: 'bplan'
     }
     if (target === 'bplan') {
       openBasePlan(plans[0]);
+      if (retrofitMode) {
+        notice.ok = '已打开 BPLAN（仅写入竣工目标建筑，不包含拆旧动作）';
+      }
     } else {
       userData.basePlans.push(...plans);
+      const retrofitNote = retrofitMode ? '；仅写入竣工目标建筑，不包含拆旧动作' : '';
       notice.ok =
         plans.length === 1
-          ? `已保存「${plans[0].name}」至 XIT JH`
-          : `已批量保存全部 ${plans.length} 座基地至 XIT JH（可在 XIT BMAT 汇总建材）`;
+          ? `已保存「${plans[0].name}」至 XIT JH${retrofitNote}`
+          : `已批量保存全部 ${plans.length} 座基地至 XIT JH（可在 XIT BMAT 汇总建材）${retrofitNote}`;
     }
   } catch (err) {
     if (!dead) {
@@ -1552,6 +1852,12 @@ const flowSummary = computed(() => {
   <div :class="s.root">
     <section :class="s.deck">
       <div :class="[s.deckRow, s.row]">
+        <label
+          :class="s.field"
+          title="规划模式从零筛选新星球；改造模式只使用所选现有基地，不会自动改用未选星球"
+          ><span :class="s.lbl">规划模式</span
+          ><SelectInput v-model="ui.planMode" :options="H.PLAN_MODE_OPTIONS" :width="170"
+        /></label>
         <label :class="s.field"
           ><span :class="s.lbl">优化策略</span
           ><SelectInput v-model="ui.mode" :options="H.MODE_OPTIONS" :width="134"
@@ -1694,7 +2000,9 @@ const flowSummary = computed(() => {
             percent1(EXPERT_BONUSES[T.DEFAULT_EXPERTS])
           }})</span
         >
-        <span :class="[s.pill, s.tGood]">CoGC 自动匹配 (+25%)</span>
+        <span :class="[s.pill, activePlanMode === 'retrofit' ? s.tWarn : s.tGood]">{{
+          activePlanMode === 'retrofit' ? 'CoGC 按现有基地实际加成' : 'CoGC 自动匹配 (+25%)'
+        }}</span>
         <span :class="s.pill">肥力 / 矿产丰度跟随星球</span>
       </div>
 
@@ -1727,6 +2035,75 @@ const flowSummary = computed(() => {
       </div>
     </section>
 
+    <div v-if="notice.err" :class="[s.banner, s.tDanger]">{{ notice.err }}</div>
+    <div v-if="notice.ok" :class="[s.banner, s.tGood]">{{ notice.ok }}</div>
+
+    <section v-if="ui.planMode === 'retrofit'" :class="[s.deck, s.retrofitDeck]">
+      <div :class="[s.deckRow, s.row, s.between]">
+        <span :class="s.row">
+          <strong>现有基地</strong>
+          <span :class="s.muted">改造模式只使用所选现有基地，不会自动改用未选星球</span>
+        </span>
+        <span :class="s.row">
+          <span :class="[s.pill, selectedRetrofitIds.length > 0 ? s.tGood : s.tWarn]">
+            已选 {{ selectedRetrofitIds.length }} / {{ existingSites.length }}
+          </span>
+          <PrunButton
+            v-if="existingSites.length > 0 && selectedRetrofitIds.length < existingSites.length"
+            dark
+            @click="selectedRetrofitIds = existingSites.map(site => site.planetId)">
+            全选
+          </PrunButton>
+          <PrunButton v-if="selectedRetrofitIds.length > 0" dark @click="selectedRetrofitIds = []">
+            清空
+          </PrunButton>
+          <PrunButton dark :disabled="sitesBusy" @click="loadExistingSites">{{
+            sitesBusy ? '读取中…' : '重新读取现有基地'
+          }}</PrunButton>
+        </span>
+      </div>
+      <div :class="s.deckRow">
+        <div v-if="sitesBusy" :class="s.row">
+          <LoadingSpinner />
+          <span :class="s.muted">正在读取现有基地与星球环境…</span>
+        </div>
+        <div v-else-if="sitesErr" :class="[s.banner, s.tDanger]">{{ sitesErr }}</div>
+        <div v-else-if="existingSites.length === 0" :class="[s.banner, s.tWarn]">
+          未读取到现有基地数据。请确认已登录并打开基地列表后重试；改造模式不会改用新星球。
+        </div>
+        <div v-else :class="s.siteGrid">
+          <button
+            v-for="site in existingSites"
+            :key="site.siteId"
+            type="button"
+            :aria-pressed="isRetrofitSelected(site.planetId)"
+            :class="[s.siteChip, isRetrofitSelected(site.planetId) && s.routeChipActive]"
+            @click="toggleRetrofitSite(site.planetId)">
+            <span :class="[s.siteLine, s.row, s.between]">
+              <span :class="s.row">
+                <strong>{{ site.planetId }}</strong>
+                <span v-if="site.planetName && site.planetName !== site.planetId">{{
+                  site.planetName
+                }}</span>
+              </span>
+              <span :class="[s.pill, isRetrofitSelected(site.planetId) ? s.tGood : '']">
+                {{ isRetrofitSelected(site.planetId) ? '已选' : '可选' }}
+              </span>
+            </span>
+            <span :class="[s.siteLine, s.row]">
+              <span>面积 {{ site.usedArea }}/{{ site.area }}㎡</span>
+              <span>许可 {{ site.investedPermits }}/{{ site.maximumPermits }}</span>
+              <span>建筑 {{ siteBuildingsText(site) }}</span>
+            </span>
+            <span :class="[s.siteLine, s.muted]">
+              CoGC {{ site.cogcIndustries.join('/') || '无' }} · 肥力
+              {{ siteFertilityText(site) }} · 矿藏 {{ site.resources.join('、') || '无' }}
+            </span>
+          </button>
+        </div>
+      </div>
+    </section>
+
     <div v-if="isLoading" :class="s.row"
       ><LoadingSpinner /><span :class="s.muted"
         >正在加载建筑、人口消耗、物料、行情与星球数据…</span
@@ -1750,20 +2127,75 @@ const flowSummary = computed(() => {
       <code>HCB</code
       >、<code>RAT</code>、<code>FE</code>、<code>SF</code>），点击「规划」后将统一规划上游供应链并剪枝低利润基地。</div
     >
+    <div
+      v-else-if="ui.planMode === 'retrofit' && selectedRetrofitIds.length === 0"
+      :class="s.empty">
+      改造模式请先在上方选择至少 1 座现有基地，再点击「规划」。未选择时不会自动改用新星球。
+    </div>
     <div v-else-if="!planRequest" :class="s.empty"
-      >参数已就绪。点击上方「<strong>规划</strong>」按钮开始计算产业链方案（修改配置或微调后也需再次点击「规划」才会重新计算）。</div
+      >参数已就绪。点击上方「<strong>规划</strong>」按钮开始计算产业链方案（修改配置或微调后也需再次点击「规划」才会重新计算）。{{
+        ui.planMode === 'retrofit'
+          ? `当前仅使用已选的 ${selectedRetrofitIds.length} 座现有基地。`
+          : ''
+      }}</div
     >
-    <div v-else-if="!plan || plan.bases.length === 0" :class="[s.banner, s.tWarn]"
-      >未找到
-      <strong>{{ exportTag }}</strong>
-      的可生产方案（可能是无配方、代码有误，或当前星球筛选条件下缺少对应矿藏/可耕星）。
+    <div v-else-if="!plan || plan.bases.length === 0" :class="[s.banner, s.tWarn]">
+      <template v-if="activePlanMode === 'retrofit'">
+        未找到
+        <strong>{{ exportTag }}</strong>
+        的可生产方案，或所选现有基地无法容纳目标基地（可能是无配方、所选基地缺少矿藏/肥力，或现有基地数量不足）。
+      </template>
+      <template v-else>
+        未找到
+        <strong>{{ exportTag }}</strong>
+        的可生产方案（可能是无配方、代码有误，或当前星球筛选条件下缺少对应矿藏/可耕星）。
+      </template>
+      <div v-for="(w, i) in rec?.warnings ?? []" :key="`warn-${i}`">{{ w }}</div>
       <PrunButton v-if="ui.reqUnemp" dark :disabled="busy.popr" @click="loadPopr">{{
         busy.popr ? '查失业人口…' : '拉取候选星失业人口'
-      }}</PrunButton></div
-    >
+      }}</PrunButton>
+    </div>
 
     <template v-else>
       <div v-for="(b, i) in banners" :key="i" :class="[s.banner, tone(b.tone)]">{{ b.text }}</div>
+      <div v-if="retrofitSummary" :class="[s.strip, s.col, s.retrofitSummary]">
+        <div :class="[s.row, s.between]">
+          <span :class="s.row">
+            <strong>改造汇总：</strong>
+            <span :class="s.pill">已选现有基地 {{ retrofitSummary.selectedCount }}</span>
+            <span :class="[s.pill, retrofitSummary.matchedCount > 0 ? s.tGood : s.tWarn]">
+              已匹配目标基地 {{ retrofitSummary.matchedCount }}
+            </span>
+            <span v-if="retrofitSummary.unmatchedCount > 0" :class="[s.pill, s.tDanger]">
+              未匹配 {{ retrofitSummary.unmatchedCount }}
+            </span>
+            <span v-if="retrofitSummary.demolishedPlatforms > 0" :class="[s.pill, s.tWarn]">
+              拆除平台 {{ retrofitSummary.demolishedPlatforms }}
+            </span>
+            <span :class="[s.pill, retrofitSummary.addedPermits > 0 ? s.tWarn : '']">
+              新增许可 {{ retrofitSummary.addedPermits }}
+            </span>
+          </span>
+          <span v-if="retrofitSummary.unusedSiteIds.length > 0" :class="[s.pill, s.tWarn]">
+            未使用现有基地 {{ retrofitSummary.unusedSiteIds.join('、') }}
+          </span>
+        </div>
+        <div :class="s.row">
+          <span><strong>新建建材：</strong>{{ retrofitSummary.buildText }}</span>
+        </div>
+        <div :class="s.row">
+          <span><strong>拆旧回收：</strong>{{ retrofitSummary.reclaimText }}</span>
+        </div>
+        <div :class="s.row">
+          <span>
+            <strong>建材净需求：</strong>{{ retrofitSummary.netText }}
+            <span :class="s.muted">（正数需补充，负数表示回收有余）</span>
+          </span>
+        </div>
+        <div :class="s.muted">
+          BPLAN / JH 只导出竣工目标建筑，不包含拆旧动作；请先按下方各基地清单拆旧。
+        </div>
+      </div>
       <div :class="s.kpiGrid">
         <div v-for="k in kpis" :key="k.title" :class="[s.kpiCard, k.accent && s.kpiAccent]">
           <span :class="s.kpiTitle">{{ k.title }}</span>
@@ -1873,7 +2305,11 @@ const flowSummary = computed(() => {
 
           <div v-if="c.isEd" :class="[s.strip, s.editDrawer, s.row]">
             <span :class="s.muted">编辑中（实时预览单基，完成编辑后点击「规划」同步全链）</span>
-            <span v-if="c.planetShift" :class="[s.pill, s.tWarn]">完成编辑后将重选星球</span>
+            <span v-if="c.planetShift" :class="[s.pill, s.tWarn]">{{
+              activePlanMode === 'retrofit'
+                ? '完成编辑后将重新匹配现有基地'
+                : '完成编辑后将重选星球'
+            }}</span>
             <label :class="s.field">
               <span :class="s.lbl"
                 >CoGC{{
@@ -1889,7 +2325,7 @@ const flowSummary = computed(() => {
                     c.base,
                     bldMap,
                     c.picked?.planet,
-                    c.picked ? envs[c.picked.planet.id] : undefined,
+                    c.picked ? envOf(c.picked.planet.id) : undefined,
                     c.draft,
                   )"
                   :key="o.value"
@@ -2142,7 +2578,7 @@ const flowSummary = computed(() => {
 
             <div :class="[s.pane, s.planetPane]">
               <div :class="s.row">
-                <strong>推荐星球：</strong>
+                <strong>{{ activePlanMode === 'retrofit' ? '改造落点：' : '推荐星球：' }}</strong>
                 <template v-if="c.cands.length > 0">
                   <select
                     :class="s.sel"
@@ -2156,12 +2592,16 @@ const flowSummary = computed(() => {
                     v-if="manPlanets[c.base.key] !== undefined"
                     dark
                     @click="delete manPlanets[c.base.key]"
-                    >自动选星</PrunButton
+                    >{{ activePlanMode === 'retrofit' ? '恢复优先匹配' : '自动选星' }}</PrunButton
                   >
                   <PrunLink v-if="c.picked" inline :command="`PLI ${c.picked.planet.id}`" />
                 </template>
                 <span v-else :class="s.muted">{{
-                  busy.idx ? '加载星图中…' : '当前筛选条件下无匹配星球'
+                  busy.idx
+                    ? '加载星图中…'
+                    : activePlanMode === 'retrofit'
+                      ? '所选现有基地不满足条件'
+                      : '当前筛选条件下无匹配星球'
                 }}</span>
               </div>
 
@@ -2204,6 +2644,91 @@ const flowSummary = computed(() => {
                 >
               </template>
             </div>
+          </div>
+
+          <div v-if="activePlanMode === 'retrofit'" :class="[s.strip, s.col]">
+            <div :class="s.row">
+              <strong>改造方案：</strong>
+              <template v-if="c.retrofit">
+                <span :class="[s.pill, c.retrofit.existing ? s.tGood : s.tWarn]">
+                  {{
+                    c.retrofit.existing
+                      ? `匹配现有基地 ${c.retrofit.planetId}`
+                      : `新建 ${c.retrofit.planetId}`
+                  }}
+                </span>
+                <span>
+                  现有 {{ c.retrofit.existingUsedArea }}/{{ c.retrofit.existingArea }}㎡ → 目标
+                  {{ c.retrofit.targetArea }}㎡
+                </span>
+                <span>
+                  许可 {{ c.retrofit.existingPermits }} → {{ c.retrofit.targetPermits }}
+                  <span v-if="c.retrofit.addedPermits > 0" :class="[s.pill, s.tWarn]">
+                    +{{ c.retrofit.addedPermits }}
+                  </span>
+                </span>
+                <span v-if="c.retrofit.demolishedPlatformIds.length > 0" :class="[s.pill, s.tWarn]">
+                  拆除 {{ c.retrofit.demolishedPlatformIds.length }} 个平台
+                </span>
+              </template>
+              <span v-else :class="[s.pill, s.tDanger]">未匹配现有基地</span>
+            </div>
+            <template v-if="c.retrofit">
+              <div v-if="c.retrofit.warnings.length > 0" :class="s.row">
+                <span v-for="w in c.retrofit.warnings" :key="w" :class="[s.pill, s.tWarn]">
+                  {{ w }}
+                </span>
+              </div>
+              <div :class="s.tableWrap">
+                <table :class="s.tbl">
+                  <thead>
+                    <tr>
+                      <th>建筑</th>
+                      <th :class="s.num">现有</th>
+                      <th :class="s.num">目标</th>
+                      <th :class="s.num">保留</th>
+                      <th :class="s.num">拆除</th>
+                      <th :class="s.num">补建</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr v-for="d in c.retrofit.buildings" :key="d.ticker">
+                      <td>{{ H.bldgLabel(d.ticker) }}</td>
+                      <td :class="s.num">{{ d.existingCount }}</td>
+                      <td :class="s.num">{{ d.targetCount }}</td>
+                      <td :class="s.num">{{ d.keepCount }}</td>
+                      <td :class="s.num">{{ d.demolishCount }}</td>
+                      <td :class="s.num">{{ d.buildCount }}</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+              <div :class="s.row">
+                <span
+                  ><strong>新建建材：</strong
+                  >{{ H.fmtMaterialBag(c.retrofit.materials.build) }}</span
+                >
+              </div>
+              <div :class="s.row">
+                <span
+                  ><strong>拆旧回收：</strong
+                  >{{ H.fmtMaterialBag(c.retrofit.materials.reclaim) }}</span
+                >
+              </div>
+              <div :class="s.row">
+                <span
+                  ><strong>建材净需求：</strong
+                  >{{ H.fmtMaterialBag(c.retrofit.materials.net) }}</span
+                >
+              </div>
+              <div :class="s.muted">
+                BPLAN / JH 只导出竣工目标建筑，不包含拆旧动作；请在游戏内先拆旧再建造。
+              </div>
+            </template>
+            <span v-else :class="s.muted">
+              未能落到所选现有基地，BPLAN / JH
+              导出已禁用；请增加所选基地、调整目标数量或手工降低基地占用。
+            </span>
           </div>
         </article>
       </div>

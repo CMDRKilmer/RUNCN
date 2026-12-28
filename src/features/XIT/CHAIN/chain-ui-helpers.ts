@@ -75,6 +75,10 @@ export const MODE_OPTIONS = toOpts([
   ['profit', '利润最大（默认）'],
   ['output', '产量最大'],
 ]);
+export const PLAN_MODE_OPTIONS = toOpts([
+  ['new', '规划模式（新基地）'],
+  ['retrofit', '改造模式（现有基地）'],
+]);
 export const MARKET_SHARE_OPTIONS = toOpts([
   ['0.2', '20% 日成交'],
   ['0.3', '30% 日成交'],
@@ -122,9 +126,21 @@ export const clampInt = (raw: unknown, min: number, max: number, fb: number) => 
 export const nonNeg = (v: number | undefined) =>
   v !== undefined && Number.isFinite(v) ? Math.max(0, v) : 0;
 export const fmtProfit = (v: number) => `${v > 0 ? '+' : ''}${fixed0(v)}`;
+export const fmtMatQty = (v: number) =>
+  Math.abs(v - Math.round(v)) < 1e-6 ? fixed0(v) : fixed1(v);
+export const fmtMaterialBag = (bag: Readonly<Record<string, number>> | undefined): string => {
+  const items = Object.entries(bag ?? {})
+    .filter(([, v]) => Math.abs(v) >= 1e-6)
+    .sort(([a], [b]) => a.localeCompare(b));
+  return items.length > 0
+    ? items.map(([ticker, amount]) => `${ticker}×${fmtMatQty(amount)}`).join('、')
+    : '无';
+};
 export const fmtDays = (d: number | undefined) =>
   d !== undefined && Number.isFinite(d) ? `${fixed1(d)} 天` : '∞';
 export const expName = (c: string) => EXPERTISE_LABELS[c] ?? (c === 'GENERAL' ? '通用' : c);
+export const cogcShortName = (c: string) =>
+  isWorkforceCogc(c) ? `教育 ${COGC_PROGRAM_LABELS[c] ?? c}` : expName(c);
 export const bldgLabel = (t: string) => (BUILDING_NAMES_ZH[t] ? `${t} ${BUILDING_NAMES_ZH[t]}` : t);
 export const mktTone = (s?: ChainMarketStatus): Tone =>
   s === 'ok' ? 'good' : s === 'tight' ? 'warn' : s === 'overload' ? 'danger' : 'neutral';
@@ -475,7 +491,8 @@ export function cogcOptionsFor(
     return COGC_EDIT_OPTIONS;
   }
   const ex = getPlanetActiveCogcIndustries(planet, env);
-  return [
+  const cur = edit?.cogcIndustry ?? b.cogcIndustry;
+  const opts = [
     { value: '', label: ex.length === 0 ? '无 CoGC（该星无可用 CoGC）' : '无 CoGC' },
     ...ex.map(c => ({
       value: c,
@@ -484,6 +501,13 @@ export function cogcOptionsFor(
         : `${expName(c)} (+25% · 本星现有)`,
     })),
   ];
+  if (cur && cur !== 'GENERAL' && !ex.includes(cur)) {
+    opts.splice(1, 0, {
+      value: cur,
+      label: `${cogcShortName(cur)}（落星无此 CoGC，未生效）`,
+    });
+  }
+  return opts;
 }
 
 export const expertIndsFor = (
@@ -578,10 +602,10 @@ export function buildBonusPills(
       ? `教育：${COGC_PROGRAM_LABELS[base.cogcIndustry] ?? base.cogcIndustry}`
       : expName(base.cogcIndustry);
     pills.push({
-      text: !applies
-        ? `CoGC ${nm}（对本基无加成）`
-        : mis
-          ? `CoGC ${nm}（落星无此CoGC，未生效）`
+      text: mis
+        ? `CoGC ${nm}（落星无此CoGC，未生效）`
+        : !applies
+          ? `CoGC ${nm}（对本基无加成）`
           : `CoGC ${nm} ${wf ? '+10%' : '+25%'}`,
       tone: mis || !applies ? 'warn' : 'good',
     });
@@ -709,6 +733,14 @@ export const buildPlanetPills = (p?: ChainPlanetCandidate): PillItem[] =>
     ? []
     : [
         { text: `环境 ${p.envTags.join(' / ')}`, tone: p.isNormalEnv ? 'good' : 'warn' },
+        {
+          text: `CoGC ${
+            (p.activeCogc ?? []).length > 0
+              ? (p.activeCogc ?? []).map(cogcShortName).join('/')
+              : '无'
+          }${(p.activeCogc ?? []).length > 0 && !p.cogcMatched ? '（不匹配）' : ''}`,
+          tone: p.cogcMatched ? 'good' : 'warn',
+        },
         { text: `空地 ${p.freePlots}` },
         { text: `距 ${p.cxCode} ${p.cxJumps ?? '?'} 跳` },
         ...(p.terminalJumps !== undefined ? [{ text: `距终端 ${p.terminalJumps} 跳` }] : []),
@@ -719,7 +751,9 @@ export const buildPlanetPills = (p?: ChainPlanetCandidate): PillItem[] =>
       ];
 
 export const fmtPlanetOpt = (c: ChainPlanetCandidate) =>
-  `${c.planet.id}${c.planet.name !== c.planet.id ? ` ${c.planet.name}` : ''} · ${c.cxCode} ${c.cxJumps ?? '?'}跳${c.chainAvgJumps !== undefined ? ` · 链均${fixed1(c.chainAvgJumps)}跳` : ''} · ${c.envTags.join('/')}`;
+  `${c.planet.id}${c.planet.name !== c.planet.id ? ` ${c.planet.name}` : ''} · ${c.cxCode} ${c.cxJumps ?? '?'}跳${c.chainAvgJumps !== undefined ? ` · 链均${fixed1(c.chainAvgJumps)}跳` : ''} · ${c.envTags.join('/')} · CoGC ${
+    (c.activeCogc ?? []).length > 0 ? (c.activeCogc ?? []).map(cogcShortName).join('/') : '无'
+  }${(c.activeCogc ?? []).length > 0 && !c.cogcMatched ? '（不匹配）' : ''}`;
 
 export function computeLandedTotals(
   plan: ChainPlanResult,

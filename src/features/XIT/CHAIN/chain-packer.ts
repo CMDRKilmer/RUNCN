@@ -584,6 +584,20 @@ export const collectBuildingWorkforceCogcs = (buildings: readonly FioBuilding[])
   new Set(
     buildings.flatMap(b => wfTiers.filter(t => b[t] > 0).map(t => `WORKFORCE_${t.toUpperCase()}`)),
   );
+export const collectBaseCogcBonusCodes = (
+  base: Pick<ChainPlannedBase, 'production'>,
+): Set<string> => {
+  const buildings = base.production
+    .filter(g => g.count > 0 && g.lines.some(l => l.dailyBatches > 1e-6))
+    .map(g => g.building);
+  const codes = collectBuildingWorkforceCogcs(buildings);
+  for (const b of buildings) {
+    if (b.Expertise && b.Expertise !== 'GENERAL') {
+      codes.add(b.Expertise);
+    }
+  }
+  return codes;
+};
 
 export function calcChainEfficiencyBreakdown(
   expertise: string,
@@ -685,22 +699,52 @@ const applySiteToTasks = (tasks: readonly PackingTask[], site?: ChainBaseSiteSpe
         return hasPos(f) ? { ...t, option: withExtractionFactor(t.option, f) } : t;
       });
 
+export function resolvePlanetBaseCogc(
+  requestedCogc: string,
+  site?: ChainBaseSiteSpec,
+  baseInds?: ReadonlySet<string>,
+  baseWfCogcs?: ReadonlySet<string>,
+  isDual = true,
+  retrofit = false,
+): string {
+  const list = site?.cogcIndustries;
+  if (list === undefined) {
+    return requestedCogc;
+  }
+  if (retrofit) {
+    // 改造模式落点已固定：直接采用该现有基地当前实际生效的 CoGC。
+    // 即使该 CoGC 与产线不匹配，也要如实暴露给评估与 UI，避免把目标 CoGC
+    // 当作实际加成。
+    if (list.length === 0) {
+      return '';
+    }
+    return (
+      (requestedCogc && list.includes(requestedCogc) ? requestedCogc : undefined) ??
+      (baseInds && list.find(c => baseInds.has(c))) ??
+      (baseWfCogcs && list.find(c => isWorkforceCogc(c) && baseWfCogcs.has(c))) ??
+      list[0]
+    );
+  }
+  if (requestedCogc && list.includes(requestedCogc)) {
+    return requestedCogc;
+  }
+  const wf = baseWfCogcs && list.find(c => isWorkforceCogc(c) && baseWfCogcs.has(c));
+  if (!isDual) {
+    // 单行业基地保留目标 CoGC；落星没有该 CoGC 时由落地评估和 UI 提示不生效，
+    // 不能拿星球上无关行业的 CoGC 覆盖，否则会误判效率并导出错误 CoGC。
+    // 若本星有确实作用于该基地人口的教育 CoGC，则采用该实际可生效的加成。
+    return wf ?? requestedCogc;
+  }
+  return (baseInds && list.find(c => baseInds.has(c))) ?? wf ?? '';
+}
+
 export function resolveDualIndustryPlanetCogc(
   requestedCogc: string,
   site?: ChainBaseSiteSpec,
   baseInds?: ReadonlySet<string>,
   baseWfCogcs?: ReadonlySet<string>,
 ): string {
-  const list = site?.cogcIndustries;
-  if (!list || (requestedCogc && list.includes(requestedCogc))) {
-    return requestedCogc;
-  }
-  return (
-    (baseInds && list.find(c => baseInds.has(c))) ??
-    (baseWfCogcs && list.find(c => baseWfCogcs.has(c))) ??
-    list[0] ??
-    ''
-  );
+  return resolvePlanetBaseCogc(requestedCogc, site, baseInds, baseWfCogcs, true);
 }
 
 function summarizeSiteReq(tasks: readonly PackingTask[]) {
@@ -1429,13 +1473,17 @@ function fillBaseWithFixedSto(
     return hab !== null && area + hab.totalArea <= availArea;
   };
 
+  const demandSized =
+    specs.length > 0 &&
+    specs.every(
+      sp =>
+        sp.tasks.length > 0 &&
+        sp.tasks.every(t => t.option.isExtraction && !t.isTarget && !t.verticalBundleId),
+    );
   if (specs.length === 1) {
     const sp = specs[0];
     // 非终端、非垂直束的单配方基地（典型如上游开采）只按需求配置建筑，
     // 不为了吃满 500 面积而盲目扩产造成大量过剩。
-    const demandSized =
-      sp.tasks.length > 0 &&
-      sp.tasks.every(t => t.option.isExtraction && !t.isTarget && !t.verticalBundleId);
     const maxBld = demandSized
       ? sp.count
       : Math.max(sp.count, Math.floor(availArea / Math.max(1, sp.building.AreaCost)));
@@ -1490,6 +1538,9 @@ function fillBaseWithFixedSto(
       }
     }
     return finalizeStorage(ctx, best);
+  }
+  if (demandSized) {
+    return finalizeStorage(ctx, current);
   }
 
   const targetSet = new Set(
@@ -2149,10 +2200,15 @@ export function applyManualBaseEdit(
   const factors: Record<string, number> = { ...base.plannedResourceFactors };
   let fert = base.plannedFertility ?? ctx.config.agricultureFertility;
   const isDual = base.isHybridMining || editedInds.size > 1;
+  const retrofitMode = ctx.config.planMode === 'retrofit';
   let resolvedSite: ChainBaseSiteSpec | undefined;
   if (
     ctx.planetConstraints &&
-    (reqExts.length > 0 || reqFarm || isDual || Boolean(ctx.config.corporateHqPlanetId))
+    (reqExts.length > 0 ||
+      reqFarm ||
+      isDual ||
+      retrofitMode ||
+      Boolean(ctx.config.corporateHqPlanetId))
   ) {
     const resS = (
       exts: string[],
@@ -2170,14 +2226,14 @@ export function applyManualBaseEdit(
     const site = resS(reqExts, reqTypes, reqFarm, cogcIndustry);
     resolvedSite = site;
     if (site) {
-      if (isDual) {
-        cogcIndustry = resolveDualIndustryPlanetCogc(
-          cogcIndustry,
-          site,
-          editedInds,
-          collectBuildingWorkforceCogcs(editedBlds),
-        );
-      }
+      cogcIndustry = resolvePlanetBaseCogc(
+        cogcIndustry,
+        site,
+        editedInds,
+        collectBuildingWorkforceCogcs(editedBlds),
+        isDual,
+        retrofitMode,
+      );
       for (const [r, f] of Object.entries(site.resourceFactors)) {
         if (f > 0) {
           factors[r] = f;
@@ -2444,6 +2500,14 @@ export function packGroupIntoBases(
   };
   const binProf = (bin: readonly PackingTask[], site?: ChainBaseSiteSpec) => {
     const inds = new Set(bin.map(t => t.option.expertise).filter(e => e !== '' && e !== 'GENERAL'));
+    const wfCogcs = collectBuildingWorkforceCogcs(bin.map(t => t.option.building));
+    const retrofitMode = ctx.config.planMode === 'retrofit';
+    // 已解析到具体星球时，改造现有基地按该星球实际可生效的 CoGC 计算；
+    // 普通模式下双行业基地可以在本星现有行业 CoGC 中切换，单行业基地则保留目标 CoGC。
+    const resolveCogc = (requested: string, isDual: boolean) =>
+      site?.cogcIndustries !== undefined
+        ? resolvePlanetBaseCogc(requested, site, inds, wfCogcs, isDual, retrofitMode)
+        : requested;
     const hybrid =
       options.isHybridMining &&
       bin.some(t => t.option.isExtraction) &&
@@ -2455,20 +2519,13 @@ export function packGroupIntoBases(
       return {
         industry: only,
         isHybridMining: false,
-        cogcIndustry: only,
+        cogcIndustry: resolveCogc(only, false),
         experts: exp > 0 ? { [only]: exp } : {},
         labelPrefix: EXPERTISE_LABELS[only] ?? options.labelPrefix,
       };
     }
-    const cogcIndustry =
-      !options.isHybridMining && inds.size <= 1
-        ? options.cogcIndustry
-        : resolveDualIndustryPlanetCogc(
-            options.cogcIndustry,
-            site,
-            inds,
-            collectBuildingWorkforceCogcs(bin.map(t => t.option.building)),
-          );
+    const isDual = options.isHybridMining || inds.size > 1;
+    const cogcIndustry = resolveCogc(options.cogcIndustry, isDual);
     return {
       industry: options.industry,
       isHybridMining: hybrid,
@@ -2700,12 +2757,8 @@ export function packGroupIntoBases(
       a.tasks.reduce((s, t) => s + t.option.building.AreaCost * t.minDailyOutput, 0)
     );
   });
-  const coveredTargetOptions = new Set<string>();
   const residualBins: PackingTask[][] = [];
   for (const u of residuals) {
-    if (u.vertical && u.tasks.some(t => t.isTarget && coveredTargetOptions.has(t.option.id))) {
-      continue;
-    }
     let placed = false;
     for (const bin of residualBins) {
       const comb = [...bin, ...u.tasks];
@@ -2894,11 +2947,6 @@ export function packGroupIntoBases(
         raw = applyEdit(raw);
       }
       bases.push(assignDemand(raw, rem, tSet));
-    }
-    if (targetOptionIds.length > 0 && targetOptionIds.every(id => (rem.get(id) ?? 0) <= EPS)) {
-      for (const id of targetOptionIds) {
-        coveredTargetOptions.add(id);
-      }
     }
   }
 

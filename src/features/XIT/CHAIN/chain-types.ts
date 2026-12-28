@@ -20,6 +20,7 @@ export const MAX_FREE_STO_CYCLE_DAYS = 30;
 export const DEFAULT_CHAIN_QUEUE_SLOTS = 20;
 
 export type ChainOptimizeMode = 'profit' | 'output';
+export type ChainPlanMode = 'new' | 'retrofit';
 export type ChainPriceMode = 'DEFAULT' | 'VWAP7D' | 'VWAP30D' | 'AVG' | 'ASK' | 'BID' | 'ASK_BID';
 export type ExtractableResourceType = 'MINERAL' | 'LIQUID' | 'GASEOUS';
 export type ExtractableResourceMap = ReadonlyMap<
@@ -92,10 +93,12 @@ export interface ChainConfig {
   targetDailyOutput?: number;
   targets?: readonly ChainTerminalTarget[];
   mode: ChainOptimizeMode;
+  /** 规划模式：new = 从零规划（默认），retrofit = 基于选中的现有基地改造 */
+  planMode?: ChainPlanMode;
   minAvgBaseProfit: number;
   minSingleBaseProfit?: number;
   maxSurplusMarketShare?: number;
-  /** 非终端物料需求量低于满编基地日产量的该比例时，直接外购而不建基地 */
+  /** 非终端开采物料需求量低于满编基地日产量的该比例时，直接外购而不建基地 */
   minSelfProduceFullBaseShare?: number;
   baseStorageWeight: number;
   baseStorageVolume: number;
@@ -314,6 +317,8 @@ export interface PlanetRecommendationOptions {
   includeRealFertility: boolean;
   /** 玩家已有基地的星球 ID：即使没有空余地块，也要保留在推荐候选里供选择。 */
   ownedPlanetIds?: readonly string[];
+  /** 改造模式选中的现有基地星球 ID：强制保留在候选池，并在选星时优先匹配现有基地。 */
+  retrofitPlanetIds?: readonly string[];
 }
 export interface ChainPlanetCandidate {
   planet: SearchPlanet;
@@ -326,6 +331,10 @@ export interface ChainPlanetCandidate {
   freePlots: number;
   cogcMatched: boolean;
   cogcActive: boolean;
+  /** 该星当前实际生效的 CoGC 代码（无环境数据时回退到索引时间窗）。 */
+  activeCogc: string[];
+  /** 改造模式：该候选是否为选中的现有基地星球。 */
+  isExistingSite?: boolean;
   envTags: string[];
   isNormalEnv: boolean;
   fertilityPercent: number | undefined;
@@ -333,6 +342,69 @@ export interface ChainPlanetCandidate {
   missingResources: string[];
   warnings: string[];
   score: number;
+}
+
+export interface ChainRetrofitPlatform {
+  id: string;
+  ticker: string;
+  moduleType: string;
+  area: number;
+  condition: number;
+  reclaimableMaterials: Readonly<Record<string, number>>;
+}
+
+export interface ChainRetrofitBuilding {
+  ticker: string;
+  moduleType: string;
+  count: number;
+  area: number;
+  avgCondition: number;
+  platforms: readonly ChainRetrofitPlatform[];
+}
+
+export interface ChainExistingSite {
+  siteId: string;
+  planetId: string;
+  planetName?: string;
+  area: number;
+  usedArea: number;
+  investedPermits: number;
+  maximumPermits: number;
+  buildings: readonly ChainRetrofitBuilding[];
+  cogcIndustries: readonly string[];
+  fertility?: number;
+  resources: readonly string[];
+}
+
+export interface ChainRetrofitBuildingDiff {
+  ticker: string;
+  existingCount: number;
+  targetCount: number;
+  keepCount: number;
+  demolishCount: number;
+  buildCount: number;
+}
+
+export interface ChainRetrofitMaterialSummary {
+  build: Readonly<Record<string, number>>;
+  reclaim: Readonly<Record<string, number>>;
+  net: Readonly<Record<string, number>>;
+}
+
+export interface ChainBaseRetrofitPlan {
+  planetId: string;
+  isNewBase: boolean;
+  existing?: ChainExistingSite;
+  buildings: readonly ChainRetrofitBuildingDiff[];
+  demolishedPlatformIds: readonly string[];
+  materials: ChainRetrofitMaterialSummary;
+  existingArea: number;
+  existingUsedArea: number;
+  targetArea: number;
+  existingPermits: number;
+  targetPermits: number;
+  addedPermits: number;
+  warnings: string[];
 }
 export interface ChainProductionFeeDetail {
   currency: string;

@@ -77,6 +77,9 @@
 .deck {
   border-top: 2px solid var(--rp-cc-accent-line, #f7a600);
 }
+.retrofitDeck {
+  border-top-color: var(--rp-cc-status-warning-border, #d97706);
+}
 .deckRow {
   padding: 6px 9px;
   border-bottom: 1px solid var(--rp-cc-border-subtle, rgba(255, 255, 255, 0.08));
@@ -163,6 +166,39 @@
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(138px, 1fr));
   gap: 6px;
+}
+.siteGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
+  gap: 6px;
+}
+.siteLine,
+.retrofitSummary {
+  font-size: 11px;
+  line-height: 1.4;
+}
+.siteChip {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 4px;
+  padding: 6px 8px;
+  border: 1px solid var(--rp-cc-border-default, rgba(255, 255, 255, 0.15));
+  border-radius: 3px;
+  background: var(--rp-cc-surface, rgba(255, 255, 255, 0.03));
+  color: var(--rp-cc-text-primary, inherit);
+  font: inherit;
+  text-align: left;
+  outline: none;
+  cursor: pointer;
+}
+.siteChip:hover {
+  border-color: var(--rp-cc-border-strong, rgba(255, 255, 255, 0.34));
+  background: var(--rp-cc-table-row-hover, rgba(255, 255, 255, 0.07));
+}
+.siteChip:focus-visible {
+  border-color: var(--rp-cc-control-focus, var(--rp-cc-accent-line, #f7a600));
+  box-shadow: 0 0 0 2px var(--rp-cc-ring-halo, rgba(247, 166, 0, 0.28));
 }
 .kpiCard {
   gap: 2px;
