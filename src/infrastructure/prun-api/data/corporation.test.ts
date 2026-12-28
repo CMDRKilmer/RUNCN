@@ -137,6 +137,22 @@ describe('corporation HQ store', () => {
     expect(corporationHqPlanetId.value).toBeUndefined();
   });
 
+  it('keeps fetched=false and allows retry when server returns a non-empty error ack', () => {
+    expect(requestCorporationData()).toBe(true);
+    const projReq = sentMessages[0] as { payload: { actionId: string } };
+    dispatchActionAck({
+      actionId: projReq.payload.actionId,
+      status: 500,
+      message: { messageType: 'ERROR', payload: { message: 'Temporary failure' } },
+    });
+
+    expect(corporationProjectsStore.loading.value).toBe(false);
+    expect(corporationProjectsStore.fetched.value).toBe(false);
+    // 非空错误回执不锁定为“确认无总部”，服务恢复后可再次请求
+    expect(requestCorporationData()).toBe(true);
+    expect(sentMessages.length).toBe(4);
+  });
+
   it('ignores foreign corporation projects before own corporationId is known and allows retry after timeout', () => {
     vi.useFakeTimers();
     try {

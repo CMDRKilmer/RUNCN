@@ -24,6 +24,7 @@ import {
 } from './plan-housing';
 import { workforceNeedsStore, loadWorkforceNeeds } from '@src/features/XIT/PLAN/workforce-needs';
 import { BUILDING_NAMES_ZH } from '@src/features/XIT/PLAN/building-names-zh';
+import { useTile } from '@src/hooks/use-tile';
 import { useXitParameters } from '@src/hooks/use-xit-parameters';
 import { cxStore } from '@src/infrastructure/fio/cx';
 import { exchangesStore } from '@src/infrastructure/prun-api/data/exchanges';
@@ -64,8 +65,10 @@ import {
   type ProductionFeeLine,
 } from './plan-production';
 import { getPlanAddedPermits, usePlanCompanyHq } from './use-plan-hq';
+import { BPLAN_WORKSPACE_REQUEST_ID_KEY, canTileConsumeBplanWorkspace } from './open-plan';
 
 // 从 XIT 参数中读取初始星球。
+const tile = useTile();
 const parameters = useXitParameters();
 
 const planet = useTileState('planet');
@@ -74,29 +77,50 @@ const exchange = useTileState('exchange');
 const buildings = useTileState('buildings');
 const experts = useTileState('experts');
 const cogcIndustry = useTileState('cogcIndustry');
+const cogcExplicit = useTileState('cogcExplicit');
 const corporateHq = useTileState('corporateHq');
 const customInputPrices = useTileState('customInputPrices');
 const customOutputPrices = useTileState('customOutputPrices');
 const customWfPrices = useTileState('customWfPrices');
 const jhPlanId = useTileState('jhPlanId');
 
-// 从 JH / CHAIN 工作区加载数据（打开或复用已打开的 XIT BPLAN 窗口时都能立即同步）。
+// 从 JH / CHAIN 工作区加载数据（仅由目标窗口消费，不覆盖其它无关 BPLAN 窗口的未保存编辑）。
 const bplanWorkspace = getTileState('bplan-workspace') as Record<string, unknown>;
-let preserveExplicitCogc = false;
-function loadFromWorkspace() {
-  if (Object.keys(bplanWorkspace).length === 0) {
+let skipAutoCogcForNextPlanetRun = false;
+let cogcManualVersion = 0;
+
+function onCogcManualChange(e: Event) {
+  cogcManualVersion++;
+  cogcExplicit.value = true;
+  cogcIndustry.value = (e.target as HTMLSelectElement).value;
+}
+
+function loadFromWorkspace(isInitialMount: boolean) {
+  if (!canTileConsumeBplanWorkspace(bplanWorkspace, tile, isInitialMount)) {
     return;
   }
+  const prevPlanet = planet.value;
+  const nextPlanet = (bplanWorkspace.planet as string) ?? '';
   const hasExplicitPlan =
     'cogcIndustry' in bplanWorkspace &&
     ('buildings' in bplanWorkspace || 'jhPlanId' in bplanWorkspace);
-  preserveExplicitCogc = hasExplicitPlan;
-  planet.value = (bplanWorkspace.planet as string) ?? '';
+  const hasExplicitBlankCogc =
+    !hasExplicitPlan &&
+    typeof bplanWorkspace.cogcIndustry === 'string' &&
+    bplanWorkspace.cogcIndustry.trim() !== '';
+  const shouldPreserveCogc = hasExplicitPlan || hasExplicitBlankCogc;
+  // 仅当本次工作区加载会触发 planet 监听器时才跳过该次自动 CoGC 检测；
+  // 同星球重载不会触发 planet 监听器，绝不让保护状态泄漏到下一次手动换星。
+  skipAutoCogcForNextPlanetRun =
+    shouldPreserveCogc && (isInitialMount || nextPlanet !== prevPlanet);
+  cogcManualVersion++;
+  planet.value = nextPlanet;
   permits.value = (bplanWorkspace.permits as number) ?? 1;
   exchange.value = (bplanWorkspace.exchange as string) ?? 'UNIVERSE';
   buildings.value = JSON.parse(JSON.stringify(bplanWorkspace.buildings ?? []));
   experts.value = { ...((bplanWorkspace.experts as Record<string, number>) ?? {}) };
   cogcIndustry.value = (bplanWorkspace.cogcIndustry as string) ?? '';
+  cogcExplicit.value = shouldPreserveCogc;
   corporateHq.value = (bplanWorkspace.corporateHq as boolean) ?? false;
   customInputPrices.value = {
     ...((bplanWorkspace.customInputPrices as Record<string, number>) ?? {}),
@@ -111,12 +135,12 @@ function loadFromWorkspace() {
     delete bplanWorkspace[key];
   }
 }
-loadFromWorkspace();
+loadFromWorkspace(true);
 watch(
-  () => Object.keys(bplanWorkspace).length,
-  len => {
-    if (len > 0) {
-      loadFromWorkspace();
+  () => [bplanWorkspace[BPLAN_WORKSPACE_REQUEST_ID_KEY], Object.keys(bplanWorkspace).length],
+  ([, len]) => {
+    if ((len as number) > 0) {
+      loadFromWorkspace(false);
     }
   },
 );
@@ -1102,8 +1126,13 @@ watch(
   async (newVal, oldVal, onCleanup) => {
     let active = true;
     onCleanup(() => (active = false));
-    const keepCogc = preserveExplicitCogc;
-    preserveExplicitCogc = false;
+    const keepCogc = skipAutoCogcForNextPlanetRun;
+    skipAutoCogcForNextPlanetRun = false;
+    const isPlanetChanged = oldVal !== undefined;
+    if (isPlanetChanged && !keepCogc) {
+      cogcExplicit.value = false;
+    }
+    const startCogcVersion = cogcManualVersion;
     planetEnv.value = undefined;
     const matched = planetsStore.find(newVal.trim());
     if (matched) {
@@ -1111,11 +1140,15 @@ watch(
       const env = await loadPlanetEnvironment(matched.naturalId);
       if (active) {
         planetEnv.value = env;
-        if (!keepCogc && (oldVal !== undefined || !cogcIndustry.value)) {
+        const canAutoDetect =
+          !keepCogc &&
+          cogcManualVersion === startCogcVersion &&
+          (isPlanetChanged || (!cogcExplicit.value && !cogcIndustry.value));
+        if (canAutoDetect) {
           cogcIndustry.value = detectPlanetActiveCogc(matched.naturalId, env);
         }
       }
-    } else if (oldVal !== undefined && !keepCogc) {
+    } else if (isPlanetChanged && !keepCogc && cogcManualVersion === startCogcVersion) {
       cogcIndustry.value = '';
     }
   },
@@ -1340,7 +1373,7 @@ function wfOk(tier: WfTier): boolean {
       <!-- CoGC 项目与集团总部 -->
       <div :class="$style.section">
         <Active label="CoGC 项目">
-          <select v-model="cogcIndustry" :class="$style.cogcSelect">
+          <select :value="cogcIndustry" :class="$style.cogcSelect" @change="onCogcManualChange">
             <option value="">— 无 —</option>
             <option v-for="cat in EXPERTISE_CATEGORIES" :key="cat" :value="cat">
               {{ EXPERTISE_LABELS[cat] }} (+25%)

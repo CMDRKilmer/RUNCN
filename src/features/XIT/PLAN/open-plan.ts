@@ -6,11 +6,39 @@
 import { computed, ref } from 'vue';
 import { getTileState } from '@src/store/user-data-tiles';
 import { showBuffer } from '@src/infrastructure/prun-ui/buffers';
+import tiles from '@src/infrastructure/prun-ui/tiles';
 import { sitesStore } from '@src/infrastructure/prun-api/data/sites';
 import { userData } from '@src/store/user-data';
 import { sleep } from '@src/utils/sleep';
+import {
+  BPLAN_WORKSPACE_REQUEST_ID_KEY,
+  BPLAN_WORKSPACE_TARGET_CMD_KEY,
+  BPLAN_WORKSPACE_TARGET_EXISTING_KEY,
+  BPLAN_WORKSPACE_TARGET_TILE_ID_KEY,
+  canTileConsumeBplanWorkspace,
+  normalizeBplanCommand,
+} from './plan-workspace';
+
+export {
+  BPLAN_WORKSPACE_REQUEST_ID_KEY,
+  BPLAN_WORKSPACE_TARGET_CMD_KEY,
+  BPLAN_WORKSPACE_TARGET_EXISTING_KEY,
+  BPLAN_WORKSPACE_TARGET_TILE_ID_KEY,
+  canTileConsumeBplanWorkspace,
+  normalizeBplanCommand,
+};
+
+function writeWorkspaceTarget(ws: Record<string, unknown>, command: string) {
+  const normalized = normalizeBplanCommand(command);
+  const existing = tiles.find(command, true).find(x => !x.docked && x.container.contains(x.frame));
+  ws[BPLAN_WORKSPACE_TARGET_CMD_KEY] = normalized;
+  ws[BPLAN_WORKSPACE_TARGET_TILE_ID_KEY] = existing?.id ?? '';
+  ws[BPLAN_WORKSPACE_TARGET_EXISTING_KEY] = existing !== undefined;
+  ws[BPLAN_WORKSPACE_REQUEST_ID_KEY] = crypto.randomUUID();
+}
 
 export function openBasePlan(plan: UserData.BasePlan) {
+  const command = 'XIT BPLAN';
   const ws = getTileState('bplan-workspace') as Record<string, unknown>;
   for (const key of Object.keys(ws)) {
     delete ws[key];
@@ -26,7 +54,8 @@ export function openBasePlan(plan: UserData.BasePlan) {
   ws.customOutputPrices = plan.customOutputPrices;
   ws.customWfPrices = plan.customWfPrices;
   ws.jhPlanId = plan.id;
-  showBuffer('XIT BPLAN');
+  writeWorkspaceTarget(ws, command);
+  showBuffer(command);
 }
 
 /**
@@ -34,15 +63,21 @@ export function openBasePlan(plan: UserData.BasePlan) {
  * `cogcIndustry` 是星球当前 COGC 行业（如 AGRICULTURE），传了就作为下拉的默认值。
  */
 export function openBlankPlan(planet?: string, cogcIndustry?: string) {
+  const targetPlanet = planet?.trim();
+  const command = targetPlanet ? `XIT BPLAN ${targetPlanet}` : 'XIT BPLAN';
   const ws = getTileState('bplan-workspace') as Record<string, unknown>;
   for (const key of Object.keys(ws)) {
     delete ws[key];
+  }
+  if (targetPlanet) {
+    ws.planet = targetPlanet;
   }
   const industry = cogcIndustry?.trim();
   if (industry !== undefined && industry !== '') {
     ws.cogcIndustry = industry;
   }
-  showBuffer(planet ? `XIT BPLAN ${planet}` : 'XIT BPLAN');
+  writeWorkspaceTarget(ws, command);
+  showBuffer(command);
 }
 
 /**

@@ -3,6 +3,7 @@ import type { FioBuilding } from '@src/features/XIT/PLAN/fio-buildings';
 import type { WorkforceNeed } from '@src/features/XIT/PLAN/workforce-needs';
 import {
   benchmarkSingleRecipe,
+  calcBasesAddedPermits,
   collectBuildingWorkforceCogcs,
   createPackerContext,
   enumerateExpertSplits,
@@ -11,9 +12,11 @@ import {
   isBaseVerticalLineProduction,
   packAndFillSingleBase,
   packGroupIntoBases,
+  resolveConfigAddedPermits,
   resolvePlanetBaseCogc,
   resolveSiteCorporateHq,
   stripCoveredTerminalTargets,
+  withAddedPermits,
   type PackerContext,
   type PackingTask,
 } from './chain-packer';
@@ -80,6 +83,7 @@ interface EvaluatedChain {
   meetsProfitThreshold: boolean;
   totalBuildCost: number;
   minStorageCycleDays: number;
+  plannedAddedPermits: number;
   verticalIntermediateCount: number;
 }
 interface VerticalBundle {
@@ -956,7 +960,7 @@ const packMineGroup = (
     startIndex,
   });
 
-function evaluateChainAssignment(
+function evaluateChainAssignmentCore(
   ctx: PackerContext,
   terminals: readonly NormTarget[],
   targetSet: ReadonlySet<string>,
@@ -982,6 +986,7 @@ function evaluateChainAssignment(
       meetsProfitThreshold: false,
       totalBuildCost: 0,
       minStorageCycleDays: Infinity,
+      plannedAddedPermits: 0,
       verticalIntermediateCount: 0,
     };
   }
@@ -1057,7 +1062,15 @@ function evaluateChainAssignment(
     } else if (canMergeRaw) {
       initDemands.set(term.ticker, 0);
     } else {
-      let fullOut = verticalOut ?? benchmarksById.get(opt.id)?.fullBaseDailyOutput ?? 1;
+      const hqPermitChanged =
+        ctx.config.companyHq !== undefined &&
+        resolveConfigAddedPermits(ctx.config) !== (ctx.config.planMode === 'retrofit' ? 0 : 1);
+      let fullOut =
+        verticalOut ??
+        (hqPermitChanged
+          ? benchmarkSingleRecipe(ctx, opt).fullBaseDailyOutput
+          : benchmarksById.get(opt.id)?.fullBaseDailyOutput) ??
+        1;
       if (
         verticalOut === undefined &&
         ctx.planetConstraints &&
@@ -1819,8 +1832,59 @@ function evaluateChainAssignment(
     meetsProfitThreshold: meetsAvg && meetsSingle,
     totalBuildCost,
     minStorageCycleDays,
+    plannedAddedPermits:
+      ctx.config.companyHqAddedPermits !== undefined
+        ? resolveConfigAddedPermits(ctx.config)
+        : calcBasesAddedPermits(finalBases, ctx.config.planMode),
     verticalIntermediateCount: collectVerticalTerminalIntermediates(finalBases, targetSet).size,
   };
+}
+
+function evaluateChainAssignment(
+  ctx: PackerContext,
+  terminals: readonly NormTarget[],
+  targetSet: ReadonlySet<string>,
+  activeRecipes: ReadonlyMap<string, ChainRecipeOption>,
+  topoOrder: readonly string[],
+  benchmarksById: ReadonlyMap<string, ChainRecipeBenchmark>,
+  selfSet: ReadonlySet<string>,
+): EvaluatedChain {
+  let activeCtx = ctx;
+  let result = evaluateChainAssignmentCore(
+    activeCtx,
+    terminals,
+    targetSet,
+    activeRecipes,
+    topoOrder,
+    benchmarksById,
+    selfSet,
+  );
+  // 公司总部效率按全公司已用许可证总数计算：新基地多于 1 张许可时，
+  // 用整套方案的新增许可总数重新收敛效率与产出，避免按单基地 +1 高估加成。
+  if (
+    ctx.config.companyHq !== undefined &&
+    ctx.config.companyHqAddedPermits === undefined &&
+    ctx.config.planMode !== 'retrofit'
+  ) {
+    for (let iter = 0; iter < 2; iter++) {
+      const neededPermits = calcBasesAddedPermits(result.bases, ctx.config.planMode);
+      const assumedPermits = resolveConfigAddedPermits(activeCtx.config);
+      if (neededPermits <= 0 || neededPermits === assumedPermits) {
+        break;
+      }
+      activeCtx = withAddedPermits(ctx, neededPermits);
+      result = evaluateChainAssignmentCore(
+        activeCtx,
+        terminals,
+        targetSet,
+        activeRecipes,
+        topoOrder,
+        benchmarksById,
+        selfSet,
+      );
+    }
+  }
+  return result;
 }
 
 /**
@@ -2905,6 +2969,7 @@ export function planIndustrialChain(params: {
         ? plan.totalBuildCost / plan.totalDailyProfit
         : undefined,
     minStorageCycleDays: plan.minStorageCycleDays,
+    plannedAddedPermits: plan.plannedAddedPermits,
     netPurchases,
     workforcePurchases,
     netSales,

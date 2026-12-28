@@ -8,7 +8,7 @@ import { showBuffer } from '@src/infrastructure/prun-ui/buffers';
 import { materialsStore } from '@src/infrastructure/prun-api/data/materials';
 import { fixed02 } from '@src/utils/format';
 import { breakDownRecipe, indexRecipes } from './recipe-breakdown';
-import { RECIPE_QUOTE_PARAM, recipeQuoteRef } from './recipe-quote';
+import { RECIPE_QUOTE_PARAM, setRecipeQuote } from './recipe-quote';
 
 const input = ref(useXitParameters()[0] ?? '');
 const ticker = computed(() => input.value.trim().toUpperCase());
@@ -38,14 +38,14 @@ function quote() {
   if (!canQuote.value || !result.value) {
     return;
   }
-  recipeQuoteRef.value = {
+  setRecipeQuote({
     ticker: ticker.value,
     items: result.value.purchases.map(([material, amount]) => ({
       ticker: material,
       name: material,
       amount,
     })),
-  };
+  });
   void showBuffer(`XIT CBUY ${RECIPE_QUOTE_PARAM}`);
 }
 </script>

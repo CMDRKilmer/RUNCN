@@ -109,6 +109,8 @@ export interface ChainConfig {
   buildingCondition?: number;
   agricultureFertility?: number;
   companyHq?: PlanCompanyHq;
+  /** 全链方案新增许可证总数覆盖（未指定时新基地模式默认 1、改造模式默认 0；规划器会自动按整套方案新增许可收敛）。 */
+  companyHqAddedPermits?: number;
   corporateHq?: boolean;
   corporateHqPlanetId?: string;
   defaultExperts: number;
@@ -303,6 +305,8 @@ export interface ChainPlanResult {
   totalBuildCost: number;
   paybackDays: number | undefined;
   minStorageCycleDays: number;
+  /** 规划器计算公司总部加成时采用的整套方案新增许可证总数。 */
+  plannedAddedPermits?: number;
   netPurchases: ChainFlowEntry[];
   workforcePurchases: ChainFlowEntry[];
   netSales: ChainFlowEntry[];

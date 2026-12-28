@@ -20,6 +20,7 @@ import {
 } from './chain-packer';
 import {
   buildBasePlanForExport,
+  buildIndexedPlanetPool,
   buildManualPlanetCandidate,
   createPlanetConstraints,
   evaluateBaseOnPlanet,
@@ -7214,5 +7215,470 @@ describe('XIT CHAIN planner core', () => {
     for (const b of nonAirMfgBases) {
       expect(b.producedTickers).not.toContain('AIR');
     }
+  });
+
+  it('scales global companyHq bonus by total added permits across all bases in the plan', () => {
+    const cm = makeBuilding({ Ticker: 'CM', AreaCost: 25 });
+    const hb1 = makeBuilding({ Ticker: 'HB1', AreaCost: 10 });
+    const sto = makeBuilding({ Ticker: 'STO', AreaCost: 25 });
+    const ext = makeBuilding({
+      Ticker: 'EXT',
+      Expertise: 'RESOURCE_EXTRACTION',
+      AreaCost: 25,
+      Pioneers: 60,
+    });
+    const mfg = makeBuilding({
+      Ticker: 'PP1',
+      Expertise: 'MANUFACTURING',
+      AreaCost: 25,
+      Pioneers: 50,
+      Recipes: [
+        {
+          RecipeName: 'FE',
+          DurationMs: 12 * HOUR_MS,
+          Inputs: [{ CommodityTicker: 'FEO', Amount: 6 }],
+          Outputs: [{ CommodityTicker: 'FE', Amount: 3 }],
+        },
+      ],
+    });
+    const catalog = [cm, hb1, sto, ext, mfg];
+    const econ = makeEconomics({ BSE: 10, FEO: 10, FE: 500 });
+    // 公司已用 1/4 张许可，CI 派系对 MANUFACTURING 提供 +10% 基准总部奖励：
+    // 仅加 1 许可 (2/4) -> 1 + 0.1 * (3 - 1) = 1.20；
+    // 方案共新建 2 座基地 (3/4) -> 1 + 0.1 * (3 - 1.5) = 1.15。
+    const plan = planIndustrialChain({
+      catalog,
+      workforceNeeds: [],
+      extractableResources: new Map([['FEO', 'MINERAL']]),
+      economics: econ,
+      config: makeConfig({
+        targetTicker: 'FE',
+        targets: [{ ticker: 'FE', baseCount: 1 }],
+        allowMiningMerge: false,
+        defaultExperts: 0,
+        minAvgBaseProfit: 0,
+        minSingleBaseProfit: 0,
+        minStorageDays: 0,
+        fillLeftoverWithSto: false,
+        companyHq: { faction: 'CI', usedPermits: 1, totalPermits: 4 },
+      }),
+    });
+
+    expect(plan.bases).toHaveLength(2);
+    expect(plan.plannedAddedPermits).toBe(2);
+    const mfgBase = plan.bases.find(b => b.producedTickers.includes('FE'))!;
+    const mfgGroup = mfgBase.production.find(g => g.building.Ticker === 'PP1')!;
+    // CoGC (+25%) × Company HQ (1.15, 非单基地错误的 1.20)
+    expect(mfgGroup.efficiency).toBeCloseTo(1.25 * 1.15, 5);
+  });
+
+  it('enforces preferDedicatedBuildings on hybrid mining groups without merging unrelated factories', () => {
+    const cm = makeBuilding({ Ticker: 'CM', AreaCost: 25 });
+    const hb1 = makeBuilding({ Ticker: 'HB1', AreaCost: 10 });
+    const sto = makeBuilding({ Ticker: 'STO', AreaCost: 25 });
+    const ext = makeBuilding({
+      Ticker: 'EXT',
+      Expertise: 'RESOURCE_EXTRACTION',
+      AreaCost: 25,
+      Pioneers: 60,
+    });
+    const facA = makeBuilding({
+      Ticker: 'FACA',
+      Expertise: 'METALLURGY',
+      AreaCost: 25,
+      Pioneers: 50,
+      Recipes: [
+        {
+          RecipeName: 'A_OUT',
+          DurationMs: 12 * HOUR_MS,
+          Inputs: [{ CommodityTicker: 'FEO', Amount: 4 }],
+          Outputs: [{ CommodityTicker: 'A_OUT', Amount: 2 }],
+        },
+      ],
+    });
+    const facB = makeBuilding({
+      Ticker: 'FACB',
+      Expertise: 'METALLURGY',
+      AreaCost: 25,
+      Pioneers: 50,
+      Recipes: [
+        {
+          RecipeName: 'B_OUT',
+          DurationMs: 12 * HOUR_MS,
+          Inputs: [{ CommodityTicker: 'EXT_BUY', Amount: 2 }],
+          Outputs: [{ CommodityTicker: 'B_OUT', Amount: 2 }],
+        },
+      ],
+    });
+    const catalog = [cm, hb1, sto, ext, facA, facB];
+    const econ = makeEconomics({ BSE: 10, FEO: 10, EXT_BUY: 10, A_OUT: 300, B_OUT: 300 });
+    const ctx = createPackerContext(
+      catalog,
+      [],
+      econ,
+      makeConfig({
+        targetTicker: 'A_OUT',
+        preferDedicatedBuildings: true,
+        minStorageDays: 0,
+        fillLeftoverWithSto: false,
+      }),
+    );
+    const extOpt = createExtractionRecipeOption(ext, 'FEO', 'MINERAL', 0.5);
+    const aOpt = {
+      id: 'FACA#0:A_OUT',
+      outputTicker: 'A_OUT',
+      building: facA,
+      recipe: facA.Recipes[0],
+      recipeIdx: 0,
+      isExtraction: false,
+      expertise: 'METALLURGY',
+      netOutput: 2,
+      isMultiOutput: false,
+      isByproduct: false,
+      primaryOutputTicker: 'A_OUT',
+      outputValueShare: 1,
+      consumesRawResources: ['FEO'],
+    };
+    const bOpt = {
+      id: 'FACB#0:B_OUT',
+      outputTicker: 'B_OUT',
+      building: facB,
+      recipe: facB.Recipes[0],
+      recipeIdx: 0,
+      isExtraction: false,
+      expertise: 'METALLURGY',
+      netOutput: 2,
+      isMultiOutput: false,
+      isByproduct: false,
+      primaryOutputTicker: 'B_OUT',
+      outputValueShare: 1,
+      consumesRawResources: [],
+    };
+    const tasks: PackingTask[] = [
+      { option: aOpt, minDailyOutput: 4, isTarget: true },
+      { option: extOpt, minDailyOutput: 8, isTarget: false },
+      { option: bOpt, minDailyOutput: 4, isTarget: false },
+    ];
+    const bases = packGroupIntoBases(ctx, tasks, {
+      groupKey: 'ind:METALLURGY',
+      labelPrefix: '冶金',
+      industry: 'METALLURGY',
+      isHybridMining: true,
+      cogcIndustry: 'METALLURGY',
+      experts: {},
+      expandMode: 'profit',
+      startIndex: 0,
+    });
+
+    expect(bases).toHaveLength(2);
+    const bldSets = bases.map(b => b.production.map(g => g.building.Ticker).sort());
+    expect(bldSets).toContainEqual(['EXT', 'FACA']);
+    expect(bldSets).toContainEqual(['FACB']);
+  });
+
+  it('does not double requiredDailyOutput on single-base manual edit fast path', () => {
+    const cm = makeBuilding({ Ticker: 'CM', AreaCost: 25 });
+    const hb1 = makeBuilding({ Ticker: 'HB1', AreaCost: 10 });
+    const sto = makeBuilding({ Ticker: 'STO', AreaCost: 25 });
+    const pp1 = makeBuilding({
+      Ticker: 'PP1',
+      Expertise: 'MANUFACTURING',
+      AreaCost: 20,
+      Pioneers: 40,
+      Recipes: [
+        {
+          RecipeName: 'BSE',
+          DurationMs: 24 * HOUR_MS,
+          Inputs: [{ CommodityTicker: 'PE', Amount: 1 }],
+          Outputs: [{ CommodityTicker: 'BSE', Amount: 1 }],
+        },
+      ],
+    });
+    const catalog = [cm, hb1, sto, pp1];
+    const econ = makeEconomics({ PE: 10, BSE: 200 });
+    const ctx = createPackerContext(
+      catalog,
+      [],
+      econ,
+      makeConfig({
+        targetTicker: 'BSE',
+        defaultExperts: 0,
+        minStorageDays: 0,
+        fillLeftoverWithSto: false,
+        baseEdits: { 'ind:MANUFACTURING#1': { buildingCounts: { PP1: 10 } } },
+      }),
+    );
+    const opt = {
+      id: 'PP1#0:BSE',
+      outputTicker: 'BSE',
+      building: pp1,
+      recipe: pp1.Recipes[0],
+      recipeIdx: 0,
+      isExtraction: false,
+      expertise: 'MANUFACTURING',
+      netOutput: 1,
+      isMultiOutput: false,
+      isByproduct: false,
+      primaryOutputTicker: 'BSE',
+      outputValueShare: 1,
+      consumesRawResources: [],
+    };
+    const bases = packGroupIntoBases(ctx, [{ option: opt, minDailyOutput: 10, isTarget: true }], {
+      groupKey: 'ind:MANUFACTURING',
+      labelPrefix: '制造',
+      industry: 'MANUFACTURING',
+      isHybridMining: false,
+      cogcIndustry: 'MANUFACTURING',
+      experts: {},
+      expandMode: 'profit',
+      startIndex: 0,
+    });
+    expect(bases).toHaveLength(1);
+    const line = bases[0].production[0].lines[0];
+    expect(line.requiredDailyOutput).toBeCloseTo(10, 6);
+  });
+
+  it('reused IndexedPlanetPool discovers newly active CoGC planets after program rotation', () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(1000);
+      const rotatingPlanet: SearchPlanet = makeSearchPlanet('AA-001a', {
+        name: 'Rotating',
+        cogcStatus: 'ACTIVE',
+        cogcPrograms: ['ADVERTISING_CHEMISTRY', 'ADVERTISING_METALLURGY'],
+        cogcProgramWindows: [
+          { programType: 'ADVERTISING_CHEMISTRY', startEpochMs: 0, endEpochMs: 2000 },
+          { programType: 'ADVERTISING_METALLURGY', startEpochMs: 2000, endEpochMs: 4000 },
+        ],
+      });
+      const opts = {
+        anchorExchange: 'UNIVERSE' as const,
+        normalEnvOnly: false,
+        allowGasPlanets: false,
+        requireUnemployedWorkforce: false,
+        includeRealFertility: false,
+      };
+      const pool = buildIndexedPlanetPool([rotatingPlanet], opts);
+
+      vi.setSystemTime(3000);
+      const cm = makeBuilding({ Ticker: 'CM', AreaCost: 25 });
+      const hb1 = makeBuilding({ Ticker: 'HB1', AreaCost: 10 });
+      const sto = makeBuilding({ Ticker: 'STO', AreaCost: 25 });
+      const smt = makeBuilding({
+        Ticker: 'SME',
+        Expertise: 'METALLURGY',
+        AreaCost: 25,
+        Pioneers: 50,
+        Recipes: [
+          {
+            RecipeName: 'FE',
+            DurationMs: 12 * HOUR_MS,
+            Inputs: [{ CommodityTicker: 'FEO', Amount: 6 }],
+            Outputs: [{ CommodityTicker: 'FE', Amount: 3 }],
+          },
+        ],
+      });
+      const catalog = [cm, hb1, sto, smt];
+      const econ = makeEconomics({ BSE: 10, FEO: 10, FE: 500 });
+      const { recommendation } = planChainWithPlanets({
+        catalog,
+        workforceNeeds: [],
+        extractableResources: new Map(),
+        economics: econ,
+        planets: [rotatingPlanet],
+        pool,
+        planetOptions: opts,
+        config: makeConfig({
+          targetTicker: 'FE',
+          minAvgBaseProfit: 0,
+          minSingleBaseProfit: 0,
+          minStorageDays: 0,
+          fillLeftoverWithSto: false,
+        }),
+      });
+      const picked = [...recommendation.selectedByBase.values()][0];
+      expect(picked?.planet.id).toBe('AA-001a');
+      expect(picked?.cogcMatched).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('computes whole-chain retrofit cost and payback from aggregated net materials', () => {
+    const econ = makeEconomics({ BSE: 50, RAT: 100 });
+    const planA = {
+      materials: { build: {}, reclaim: { BSE: 10 }, net: { BSE: -10 } },
+    };
+    const planB = {
+      materials: { build: { BSE: 10 }, reclaim: {}, net: { BSE: 10 } },
+    };
+    const summary = summarizeRetrofitPlans([planA, planB]);
+    expect(summary.net).toEqual({});
+    const wholeChainCost = calcRetrofitNetMaterialCost(summary.net, econ);
+    expect(wholeChainCost).toBe(0);
+
+    const dummyBase = {
+      key: 'b1',
+      index: 0,
+      label: 'B1',
+      industry: 'MANUFACTURING',
+      industries: ['MANUFACTURING'],
+      isHybridMining: false,
+      cogcIndustry: '',
+      experts: {},
+      area: 100,
+      maxArea: 500,
+      production: [],
+      housing: [],
+      stoCount: 0,
+      stoArea: 0,
+      requiredWorkforce: zeroWorkforce(),
+      providedWorkforce: zeroWorkforce(),
+      billedWorkforce: { PIONEER: 0, SETTLER: 0, TECHNICIAN: 0, ENGINEER: 0, SCIENTIST: 0 },
+      workforceConsumption: {},
+      revenue: 1000,
+      materialCost: 0,
+      workforceCost: 0,
+      dailyRepairs: 0,
+      dailyProfit: 1000,
+      buildCost: 500,
+      paybackDays: 0.5,
+      netFlows: new Map([['RAT', 10]]),
+      storage: {
+        capacityWeight: 1500,
+        capacityVolume: 1500,
+        importWeight: 0,
+        importVolume: 0,
+        exportWeight: 1,
+        exportVolume: 1,
+        cycleDays: 100,
+        fillDays: 100,
+        cycleLimiting: 't' as const,
+        fillLimiting: 't' as const,
+        stoCount: 0,
+        meetsTargetCycle: true,
+      },
+      extractsResources: [],
+      plannedResourceFactors: {},
+      hasFarming: false,
+      producedTickers: ['RAT'],
+    };
+    const totals = computeLandedTotals(
+      {
+        targetTicker: 'RAT',
+        targetTickers: ['RAT'],
+        targetDailyOutputs: { RAT: 10 },
+        bases: [dummyBase],
+        nodes: [],
+        alternatives: [],
+        selectedRouteId: 'r1',
+        targetDailyOutput: 10,
+        totalDailyProfit: 1000,
+        avgBaseProfit: 1000,
+        minBaseProfit: 1000,
+        meetsProfitThreshold: true,
+        meetsSingleBaseProfitThreshold: true,
+        totalBuildCost: 500,
+        paybackDays: 0.5,
+        minStorageCycleDays: 100,
+        netPurchases: [],
+        workforcePurchases: [],
+        netSales: [],
+        marketWarnings: [],
+        unpricedTickers: [],
+        cyclesDetected: [],
+      },
+      new Map([
+        [
+          'b1',
+          {
+            planetId: 'AA-001a',
+            revenue: 1000,
+            materialCost: 0,
+            workforceCost: 0,
+            dailyProfit: 1000,
+            effectiveDailyProfit: 1000,
+            margin: 1,
+            profitPerArea: 10,
+            profitDelta: 0,
+            dailyProductionFee: 0,
+            productionFees: [],
+            dailyRepairs: 0,
+            buildCost: 500,
+            buildCostDelta: 0,
+            paybackDays: 0.5,
+            netFlows: new Map([['RAT', 10]]),
+            storage: dummyBase.storage,
+            resourceFactors: {},
+            usedRealFactors: false,
+            fertilityFactor: 1,
+            cogcMatched: true,
+          },
+        ],
+      ]),
+      econ,
+      makeConfig({ planMode: 'retrofit', targetTicker: 'RAT' }),
+      wholeChainCost,
+    );
+    expect(totals?.buildCost).toBe(0);
+    expect(totals?.paybackDays).toBe(0);
+  });
+
+  it('includes planetConstraints site factors in packGroupIntoBases cache key', () => {
+    const cm = makeBuilding({ Ticker: 'CM', AreaCost: 25 });
+    const hb1 = makeBuilding({ Ticker: 'HB1', AreaCost: 10 });
+    const sto = makeBuilding({ Ticker: 'STO', AreaCost: 25 });
+    const ext = makeBuilding({
+      Ticker: 'EXT',
+      Expertise: 'RESOURCE_EXTRACTION',
+      AreaCost: 25,
+      Pioneers: 60,
+    });
+    const catalog = [cm, hb1, sto, ext];
+    const econ = makeEconomics({ BSE: 10, FEO: 100 });
+    let activeFactor = 0.8;
+    let activePlanetId = 'AA-001a';
+    const ctx = createPackerContext(
+      catalog,
+      [],
+      econ,
+      makeConfig({
+        targetTicker: 'FEO',
+        defaultExperts: 0,
+        minStorageDays: 0,
+        fillLeftoverWithSto: false,
+      }),
+      {
+        resolveSite: () => ({
+          planetId: activePlanetId,
+          resourceFactors: { FEO: activeFactor },
+          cogcIndustries: ['RESOURCE_EXTRACTION'],
+        }),
+      },
+    );
+    const task: PackingTask = {
+      option: createExtractionRecipeOption(ext, 'FEO', 'MINERAL', 0.5),
+      minDailyOutput: 10,
+      isTarget: true,
+    };
+    const opts = {
+      groupKey: 'ext:FEO',
+      labelPrefix: '开采',
+      industry: 'RESOURCE_EXTRACTION',
+      isHybridMining: false,
+      cogcIndustry: 'RESOURCE_EXTRACTION',
+      experts: {},
+      expandMode: 'profit' as const,
+      startIndex: 0,
+    };
+    const highBases = packGroupIntoBases(ctx, [task], opts);
+    const highOut = highBases[0].production[0].lines[0].dailyNetOutput;
+
+    activeFactor = 0.25;
+    activePlanetId = 'BB-002b';
+    const lowBases = packGroupIntoBases(ctx, [task], opts);
+    const lowOut = lowBases[0].production[0].lines[0].dailyNetOutput;
+
+    expect(highOut).toBeGreaterThan(lowOut * 2);
   });
 });

@@ -41,6 +41,7 @@ import {
   collectBuildingWorkforceCogcs,
   computeGroupRecipeRatios,
   isCorporateHqPlanet,
+  resolveConfigAddedPermits,
   resolvePlanetBaseCogc,
   resolveSiteCorporateHq,
   STANDARD_ROCKY_ENV,
@@ -669,7 +670,13 @@ export function buildIndexedPlanetPool(
       fertile.push(p);
     }
     if (p.cogcStatus === 'ACTIVE') {
-      for (const prog of getPlanetActiveCogcProgramTypes(p)) {
+      // 索引时间窗内全部可能生效的项目类型，避免 CoGC 轮换后复用候选池漏掉新生效星球；
+      // 查询时 cogcCandidatePlanets 仍会调用 isCogcMatched(planet, programType) 按当前时刻校验。
+      const indexablePrograms =
+        p.cogcProgramWindows !== undefined
+          ? [...new Set(p.cogcProgramWindows.map(w => w.programType).filter(Boolean))]
+          : [...new Set(p.cogcPrograms.filter(Boolean))];
+      for (const prog of indexablePrograms) {
         pushMap(byProgram, prog, p);
       }
     }
@@ -1950,13 +1957,17 @@ export function planChainWithPlanets(
     pinned?: ReadonlyMap<string, ChainBaseSiteSpec>,
     routeId?: string,
     pinOnly?: string,
+    addedPermitsOverride?: number,
   ) =>
     planIndustrialChain({
       catalog,
       workforceNeeds,
       extractableResources,
       economics,
-      config,
+      config:
+        addedPermitsOverride !== undefined
+          ? { ...config, companyHqAddedPermits: addedPermitsOverride }
+          : config,
       planetConstraints: createPlanetConstraints({
         ...common,
         options: normalizedOptions,
@@ -2037,9 +2048,33 @@ export function planChainWithPlanets(
     }
   }
 
+  const retrofitSiteById = new Map(
+    (params.retrofitSites ?? []).map(site => [site.planetId.toUpperCase(), site]),
+  );
+  let retrofitAddedPermits: number | undefined;
+  if (
+    retrofitMode &&
+    config.companyHq !== undefined &&
+    config.companyHqAddedPermits === undefined &&
+    retrofitSiteById.size > 0
+  ) {
+    let totalAdded = 0;
+    for (const b of plan.bases) {
+      const picked = recommendation.selectedByBase.get(b.key);
+      const existing = picked ? retrofitSiteById.get(picked.planet.id.toUpperCase()) : undefined;
+      if (existing) {
+        totalAdded += Math.max(0, calcRequiredPermits(b.area) - existing.investedPermits);
+      }
+    }
+    if (totalAdded !== (plan.plannedAddedPermits ?? 0)) {
+      retrofitAddedPermits = totalAdded;
+      needsSync = true;
+    }
+  }
+
   if (needsSync && pinned.size > 0) {
     const routeId = selectedRouteId ?? plan.selectedRouteId;
-    const synced = runPlan(pinned, routeId, routeId);
+    const synced = runPlan(pinned, routeId, routeId, retrofitAddedPermits);
     plan = {
       ...synced,
       alternatives: plan.alternatives.length > 0 ? plan.alternatives : synced.alternatives,
@@ -2072,6 +2107,7 @@ export function evaluateBaseOnPlanet(params: {
   buildingByTicker: ReadonlyMap<string, FioBuilding>;
   economics: ChainEconomics;
   config: ChainConfig;
+  addedPermits?: number;
   includeRealFertility: boolean;
 }): ChainBaseRealEvaluation {
   const {
@@ -2083,10 +2119,15 @@ export function evaluateBaseOnPlanet(params: {
     buildingByTicker,
     economics,
     config,
+    addedPermits,
     marketCurrency,
     allowAnyFeeCurrency = false,
     includeRealFertility,
   } = params;
+  const effectiveAddedPermits =
+    addedPermits !== undefined && Number.isFinite(addedPermits)
+      ? Math.max(0, Math.floor(addedPermits))
+      : resolveConfigAddedPermits(config);
   const env: PlanetEnv = planetEnv ?? planetToSyntheticEnv(planet);
   const envDelta = (area: number) => {
     const r = envMaterials(area, env);
@@ -2158,7 +2199,7 @@ export function evaluateBaseOnPlanet(params: {
             config.companyHq,
             corporateHqActive,
             config.buildingCondition ?? 1,
-            config.planMode === 'retrofit' ? 0 : 1,
+            effectiveAddedPermits,
           ).total * actual
         : 0;
     const fallbackShare = g.lines.length > 0 ? 1 / g.lines.length : 0;

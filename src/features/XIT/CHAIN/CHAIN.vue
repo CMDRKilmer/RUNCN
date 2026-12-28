@@ -27,6 +27,7 @@ import { materialsStore } from '@src/infrastructure/prun-api/data/materials';
 import { getEntityNaturalIdFromAddress } from '@src/infrastructure/prun-api/data/addresses';
 import { sitesStore } from '@src/infrastructure/prun-api/data/sites';
 import { showBuffer } from '@src/infrastructure/prun-ui/buffers';
+import { isUserDataReadOnly } from '@src/infrastructure/storage/user-data-serializer';
 import { userData } from '@src/store/user-data';
 import { fixed0, fixed02, fixed1, fixed2, percent0, percent1, percent2 } from '@src/utils/format';
 import {
@@ -55,12 +56,13 @@ import {
   type Workforce,
 } from '@src/features/XIT/PSEARCH/psearch-index';
 import { CX_SYSTEMS, type ExchangeCode } from '@src/features/XIT/PSEARCH/psearch-jumps';
-import { RECIPE_QUOTE_PARAM, recipeQuoteRef } from '@src/features/XIT/RECIPE/recipe-quote';
+import { RECIPE_QUOTE_PARAM, setRecipeQuote } from '@src/features/XIT/RECIPE/recipe-quote';
 import {
   applyManualBaseEdit,
   createPackerContext,
   hasManualBaseEdit,
   isCorporateHqPlanet,
+  resolveConfigAddedPermits,
 } from './chain-packer';
 import {
   buildBasePlanForExport,
@@ -186,11 +188,62 @@ onMounted(() => {
   }, 0);
 });
 
+let corpRetryT: ReturnType<typeof setTimeout> | undefined;
+let corpAutoRetryCount = 0;
+const MAX_CORP_AUTO_RETRIES = 2;
+const CORP_RETRY_DELAYS_MS = [5_000, 15_000] as const;
+
+function clearCorpRetryTimer() {
+  if (corpRetryT !== undefined) {
+    clearTimeout(corpRetryT);
+    corpRetryT = undefined;
+  }
+}
+
+function retryCorpHq() {
+  clearCorpRetryTimer();
+  corpAutoRetryCount = 0;
+  requestCorporationData(true);
+}
+
 watch(
   () => [companyStore.value?.id, corporationProjectsStore.fetched.value] as const,
-  ([companyId, fetched]) => {
-    if (!dead && companyId && !fetched) {
+  ([companyId, fetched], [prevCompanyId]) => {
+    if (companyId !== prevCompanyId) {
+      clearCorpRetryTimer();
+      corpAutoRetryCount = 0;
+    }
+    if (fetched) {
+      clearCorpRetryTimer();
+      corpAutoRetryCount = 0;
+      return;
+    }
+    if (!dead && companyId) {
       requestCorporationData();
+    }
+  },
+);
+
+watch(
+  () => corporationProjectsStore.loading.value,
+  (isLoading, wasLoading) => {
+    if (
+      !dead &&
+      wasLoading === true &&
+      !isLoading &&
+      !corporationProjectsStore.fetched.value &&
+      companyStore.value?.id &&
+      corpAutoRetryCount < MAX_CORP_AUTO_RETRIES
+    ) {
+      const delay = CORP_RETRY_DELAYS_MS[corpAutoRetryCount] ?? 15_000;
+      corpAutoRetryCount++;
+      clearCorpRetryTimer();
+      corpRetryT = setTimeout(() => {
+        corpRetryT = undefined;
+        if (!dead && !corporationProjectsStore.fetched.value && companyStore.value?.id) {
+          requestCorporationData();
+        }
+      }, delay);
     }
   },
 );
@@ -411,6 +464,7 @@ const commitInputs = () => {
 };
 onBeforeUnmount(() => {
   dead = true;
+  clearCorpRetryTimer();
   for (const t of [hydrateT, numT, bgT, ...rowTimers.values()]) {
     clearTimeout(t);
   }
@@ -430,6 +484,7 @@ const addPick = reactive<Record<string, string>>({});
 const tab = ref<'bases' | 'tree' | 'flows'>('bases');
 const notice = reactive({
   ok: undefined as string | undefined,
+  warn: undefined as string | undefined,
   err: undefined as string | undefined,
 });
 const clearObj = (o: Record<string, unknown>) => {
@@ -576,7 +631,14 @@ async function loadExistingSites() {
     const ids = (sitesStore.all.value ?? [])
       .map(site => getEntityNaturalIdFromAddress(site.address)?.toUpperCase())
       .filter((id): id is string => Boolean(id));
-    await ensureSiteEnvs(ids);
+    // 仅请求游戏服务端实时 CoGC 以展示现有基地列表；不向外部 FNAR 批量查询尚未选中的基地环境，
+    // 待用户选中基地或点击「规划」时再按需补载对应星球环境。
+    for (const id of new Set(ids)) {
+      requestPlanetCogc(id);
+    }
+    if (selectedRetrofitIds.value.length > 0) {
+      await ensureSiteEnvs(selectedRetrofitIds.value);
+    }
   } catch (err) {
     if (!dead) {
       sitesErr.value = err instanceof Error ? err.message : '现有基地读取失败';
@@ -592,7 +654,7 @@ watch(
   () => ui.planMode,
   mode => {
     planAttemptSeq++;
-    notice.ok = notice.err = undefined;
+    notice.ok = notice.warn = notice.err = undefined;
     selRoute.value = undefined;
     planRequest.value = undefined;
     clearMicroEdits();
@@ -606,7 +668,7 @@ watch(
   () => selectedRetrofitIds.value.join(','),
   () => {
     planAttemptSeq++;
-    notice.ok = notice.err = undefined;
+    notice.ok = notice.warn = notice.err = undefined;
     selRoute.value = undefined;
     if (selectedRetrofitIds.value.length === 0) {
       planRequest.value = undefined;
@@ -954,7 +1016,7 @@ async function startPlanning() {
   if (!ready.value) {
     return;
   }
-  notice.ok = notice.err = undefined;
+  notice.ok = notice.warn = notice.err = undefined;
   const initT = targets.value;
   if (initT.length === 0) {
     planRequest.value = undefined;
@@ -1353,6 +1415,7 @@ const evalOn = (base: T.ChainPlannedBase, planet: SearchPlanet) =>
     buildingByTicker: bldMap.value,
     economics: activeEconomics.value,
     config: activeCfg.value,
+    addedPermits: plan.value?.plannedAddedPermits,
     includeRealFertility: true,
   });
 
@@ -1462,7 +1525,11 @@ const draftCtx = computed(() => {
     req.catalog,
     req.workforceNeeds,
     req.economics,
-    { ...req.cfg, stoOverrides: effectiveStoOv },
+    {
+      ...req.cfg,
+      stoOverrides: effectiveStoOv,
+      companyHqAddedPermits: plan.value?.plannedAddedPermits ?? req.cfg.companyHqAddedPermits,
+    },
     constraints,
   );
 });
@@ -1583,6 +1650,7 @@ const cards = computed(() => {
         activeCompanyHq.value,
         planetShift ? undefined : picked,
         realEval,
+        plan.value?.plannedAddedPermits,
       ),
       planetPills: [
         ...H.buildPlanetPills(picked),
@@ -1620,41 +1688,15 @@ const cards = computed(() => {
   });
 });
 
-const landed = computed(() => {
-  if (!plan.value) {
-    return undefined;
-  }
-  const retrofitBuildCosts =
-    activePlanMode.value === 'retrofit'
-      ? new Map(
-          cards.value.flatMap(c =>
-            c.retrofitNetCost !== undefined ? [[c.base.key, c.retrofitNetCost] as const] : [],
-          ),
-        )
-      : undefined;
-  return H.computeLandedTotals(
-    plan.value,
-    realEvals.value,
-    activeEconomics.value,
-    activeCfg.value,
-    retrofitBuildCosts,
-  );
-});
-const profitOk = computed(() =>
-  !plan.value
-    ? true
-    : landed.value
-      ? landed.value.avgBaseProfit >= activeCfg.value.minAvgBaseProfit - 1e-2 &&
-        landed.value.minBaseProfit >= (activeCfg.value.minSingleBaseProfit ?? 0) - 1e-2
-      : plan.value.meetsProfitThreshold,
-);
 const retrofitSummary = computed(() => {
   if (activePlanMode.value !== 'retrofit' || !plan.value) {
     return undefined;
   }
   const matched = cards.value.flatMap(c => (c.retrofit ? [c.retrofit] : []));
   const materials = summarizeRetrofitPlans(matched);
-  const netCost = cards.value.reduce((sum, c) => sum + (c.retrofitNetCost ?? 0), 0);
+  // 全链改造成本按汇总后的净需求建材计算，允许一座基地回收的建材抵扣另一座基地的新建需求；
+  // 单基地卡片仍保留各自的 retrofitNetCost。
+  const netCost = calcRetrofitNetMaterialCost(materials.net, activeEconomics.value);
   const selectedIds = (
     planRequest.value?.planetOptions.retrofitPlanetIds ?? selectedRetrofitIds.value
   ).map(id => id.toUpperCase());
@@ -1676,6 +1718,26 @@ const retrofitSummary = computed(() => {
     netText: H.fmtMaterialBag(materials.net),
   };
 });
+const landed = computed(() => {
+  if (!plan.value) {
+    return undefined;
+  }
+  return H.computeLandedTotals(
+    plan.value,
+    realEvals.value,
+    activeEconomics.value,
+    activeCfg.value,
+    activePlanMode.value === 'retrofit' ? (retrofitSummary.value?.netCost ?? 0) : undefined,
+  );
+});
+const profitOk = computed(() =>
+  !plan.value
+    ? true
+    : landed.value
+      ? landed.value.avgBaseProfit >= activeCfg.value.minAvgBaseProfit - 1e-2 &&
+        landed.value.minBaseProfit >= (activeCfg.value.minSingleBaseProfit ?? 0) - 1e-2
+      : plan.value.meetsProfitThreshold,
+);
 const banners = computed(() => {
   const p = plan.value;
   if (!p) {
@@ -2112,9 +2174,13 @@ async function exportPlans(bases: readonly T.ChainPlannedBase[], target: 'bplan'
     return;
   }
   busy.exp = true;
-  notice.ok = notice.err = undefined;
+  notice.ok = notice.warn = notice.err = undefined;
   try {
     const retrofitMode = activePlanMode.value === 'retrofit';
+    // 在首次 await 前固定整批导出的名称、交易所与集团总部快照，防止拉取环境期间用户改参导致同批配置漂移。
+    const exportTag = planExportTag.value;
+    const exportExchange = activeExchange.value;
+    const exportCorpHqPlanetId = activeCfg.value.corporateHqPlanetId;
     const selectedRetrofitSet = new Set(
       (planRequest.value?.planetOptions.retrofitPlanetIds ?? selectedRetrofitIds.value).map(id =>
         id.toUpperCase(),
@@ -2169,11 +2235,11 @@ async function exportPlans(bases: readonly T.ChainPlannedBase[], target: 'bplan'
         }
         return buildBasePlanForExport({
           base,
-          planName: `[${planExportTag.value}链] ${base.label}${target === 'jh' && pid ? ` · ${pid}` : ''}`,
-          exchange: activeExchange.value,
+          planName: `[${exportTag}链] ${base.label}${target === 'jh' && pid ? ` · ${pid}` : ''}`,
+          exchange: exportExchange,
           planetId: pid,
           planetEnv: env,
-          corporateHq: isCorporateHqPlanet(pid, activeCfg.value.corporateHqPlanetId),
+          corporateHq: isCorporateHqPlanet(pid, exportCorpHqPlanetId),
         });
       }),
     );
@@ -2188,10 +2254,17 @@ async function exportPlans(bases: readonly T.ChainPlannedBase[], target: 'bplan'
     } else {
       userData.basePlans.push(...plans);
       const retrofitNote = retrofitMode ? '；仅写入竣工目标建筑，不包含拆旧动作' : '';
-      notice.ok =
-        plans.length === 1
-          ? `已保存「${plans[0].name}」至 XIT JH${retrofitNote}`
-          : `已批量保存全部 ${plans.length} 座基地至 XIT JH（可在 XIT BMAT 汇总建材）${retrofitNote}`;
+      if (isUserDataReadOnly()) {
+        notice.warn =
+          plans.length === 1
+            ? `已加入本次会话的 XIT JH（「${plans[0].name}」），但当前存储处于只读保护模式，未写入本地持久化存储，刷新后将丢失${retrofitNote}`
+            : `已将全部 ${plans.length} 座基地加入本次会话的 XIT JH（可在 XIT BMAT 汇总建材），但当前存储处于只读保护模式，未写入本地持久化存储，刷新后将丢失${retrofitNote}`;
+      } else {
+        notice.ok =
+          plans.length === 1
+            ? `已保存「${plans[0].name}」至 XIT JH${retrofitNote}`
+            : `已批量保存全部 ${plans.length} 座基地至 XIT JH（可在 XIT BMAT 汇总建材）${retrofitNote}`;
+      }
     }
   } catch (err) {
     if (!dead) {
@@ -2202,6 +2275,22 @@ async function exportPlans(bases: readonly T.ChainPlannedBase[], target: 'bplan'
       busy.exp = false;
     }
   }
+}
+
+function hashCbuyQuote(
+  items: readonly { ticker: string; amount: number }[],
+  tag: string,
+  days: number,
+): string {
+  const sig = `${tag}|${days}|${items
+    .map(x => `${x.ticker}:${x.amount}`)
+    .sort()
+    .join(',')}`;
+  let h = 2166136261;
+  for (let i = 0; i < sig.length; i++) {
+    h = Math.imul(h ^ sig.charCodeAt(i), 16777619);
+  }
+  return (h >>> 0).toString(36).slice(0, 6).toUpperCase();
 }
 
 function sendCbuy(days: number) {
@@ -2216,10 +2305,12 @@ function sendCbuy(days: number) {
     .map(([ticker, a]) => ({ ticker, name: ticker, amount: Math.max(1, Math.ceil(a)) }))
     .filter(x => x.amount > 0);
   if (items.length > 0) {
-    recipeQuoteRef.value = { ticker: `${planExportTag.value}×${days}d`, items };
+    // 附带按采购项生成的短 ASCII 指纹，避免同终产物/同天数但不同产量或方案在 CBUY 生成同名 ACT 包互相覆盖。
+    const fingerprint = hashCbuyQuote(items, planExportTag.value, days);
+    setRecipeQuote({ ticker: `${planExportTag.value}×${days}d ${fingerprint}`, items });
     void showBuffer(`XIT CBUY ${RECIPE_QUOTE_PARAM}`);
   } else {
-    notice.err = undefined;
+    notice.warn = notice.err = undefined;
     notice.ok = '当前方案无需外部采购原料或人口消耗品';
   }
 }
@@ -2414,7 +2505,12 @@ const flowSummary = computed(() => {
           ><input v-model="ui.useHq" type="checkbox" />公司总部（全链）<span
             v-if="ui.useHq"
             :class="[s.pill, companyHq ? s.tGood : '']"
-            >{{ H.fmtHqSummary(companyHq) }}</span
+            >{{
+              H.fmtHqSummary(
+                companyHq,
+                plan?.plannedAddedPermits ?? resolveConfigAddedPermits(activeCfg),
+              )
+            }}</span
           ></label
         >
         <label
@@ -2441,6 +2537,17 @@ const flowSummary = computed(() => {
             title="留空自动跟随玩家所在集团的总部星球；填写星球ID可临时覆写试算"
             @keydown.enter="flushDeb"
             @change="flushDeb" />
+          <PrunButton
+            v-if="
+              deb.corpHqPlanet.length === 0 &&
+              !corporationProjectsStore.loading.value &&
+              !corporationProjectsStore.fetched.value
+            "
+            dark
+            title="重新向游戏服务端请求集团总部星球"
+            @click="retryCorpHq"
+            >重试</PrunButton
+          >
           <PrunButton
             v-if="ui.corpHqPlanet.trim().length > 0"
             dark
@@ -2493,6 +2600,7 @@ const flowSummary = computed(() => {
     </section>
 
     <div v-if="notice.err" :class="[s.banner, s.tDanger]">{{ notice.err }}</div>
+    <div v-if="notice.warn" :class="[s.banner, s.tWarn]">{{ notice.warn }}</div>
     <div v-if="notice.ok" :class="[s.banner, s.tGood]">{{ notice.ok }}</div>
 
     <section v-if="ui.planMode === 'retrofit'" :class="[s.deck, s.retrofitDeck]">

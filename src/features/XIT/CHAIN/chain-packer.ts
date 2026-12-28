@@ -2,6 +2,7 @@ import { EXPERTISE_LABELS } from '@src/core/experts';
 import {
   BUILDING_DEGRADATION_DAYS,
   calcFertilityFactor,
+  calcRequiredPermits,
   planEfficiencyBreakdown,
   type PlanCompanyHq,
   type PlanEfficiencyBreakdown,
@@ -31,6 +32,7 @@ import {
   type ChainBaseSiteSpec,
   type ChainConfig,
   type ChainEconomics,
+  type ChainPlanMode,
   type ChainPlanetConstraints,
   type ChainPlannedBase,
   type ChainRecipeBenchmark,
@@ -558,6 +560,44 @@ export function createPackerContext(
 }
 
 export const isWorkforceCogc = (code: string) => code.startsWith('WORKFORCE_');
+
+export function resolveConfigAddedPermits(
+  config: Pick<ChainConfig, 'planMode' | 'companyHqAddedPermits'>,
+): number {
+  if (config.companyHqAddedPermits !== undefined && Number.isFinite(config.companyHqAddedPermits)) {
+    return Math.max(0, Math.floor(config.companyHqAddedPermits));
+  }
+  return config.planMode === 'retrofit' ? 0 : 1;
+}
+
+export function calcBasesAddedPermits(
+  bases: readonly Pick<ChainPlannedBase, 'area'>[],
+  planMode?: ChainPlanMode,
+): number {
+  if (planMode === 'retrofit') {
+    return 0;
+  }
+  return bases.reduce((sum, b) => sum + calcRequiredPermits(b.area), 0);
+}
+
+export function withAddedPermits(ctx: PackerContext, addedPermits: number): PackerContext {
+  const safe = Math.max(0, Math.floor(addedPermits));
+  return {
+    ...ctx,
+    config: { ...ctx.config, companyHqAddedPermits: safe },
+    verticalProbeCache: new Map(),
+    c: {
+      bc: ctx.c.bc,
+      rm: ctx.c.rm,
+      hab: ctx.c.hab,
+      wf: ctx.c.wf,
+      fit: ctx.c.fit,
+      probe: new Map(),
+      grp: new Map(),
+      eff: new Map(),
+    },
+  };
+}
 export const cogcCodeToProgramType = (code?: string) =>
   !code || code === 'GENERAL'
     ? undefined
@@ -670,7 +710,7 @@ const effOf = (
         : String(fert)
     : '';
   const condition = ctx.config.buildingCondition ?? 1;
-  const addedPermits = ctx.config.planMode === 'retrofit' ? 0 : 1;
+  const addedPermits = resolveConfigAddedPermits(ctx.config);
   return getOr(
     ctx.c.eff,
     `${exp}|${cogc}|${experts[exp] ?? 0}|${fKey}|${isWorkforceCogc(cogc) ? b.Ticker : ''}|${hasCorpHq ? 1 : 0}|${condition}|${addedPermits}`,
@@ -2505,6 +2545,24 @@ export function packGroupIntoBases(
     }
     return s;
   };
+  const resolveSite = (key: string, bin: readonly PackingTask[]) => {
+    const req = summarizeSiteReq(bin);
+    if (!ctx.planetConstraints) {
+      return { req, site: options.siteSpec, missing: false };
+    }
+    const s = ctx.planetConstraints.resolveSite({
+      extractsResources: req.extractsResources,
+      resourceTypes: Object.keys(req.resourceTypes).length > 0 ? req.resourceTypes : undefined,
+      hasFarming: req.hasFarming,
+      cogcIndustry: options.cogcIndustry,
+      baseKey: key || undefined,
+    });
+    const needs = req.extractsResources.length > 0 || req.hasFarming;
+    const site = s ?? (needs ? undefined : options.siteSpec);
+    return { req, site, missing: needs && !site };
+  };
+  const firstSeq = nextSeq(0);
+  const singleKey = `${pfx}${firstSeq}`;
   const hasManual =
     hasReserved ||
     options.siteSpec !== undefined ||
@@ -2515,6 +2573,7 @@ export function packGroupIntoBases(
     Object.keys(ctx.config.stoOverrides).some(k => k.startsWith(pfx));
   let cacheKey: string | undefined;
   if (!hasManual) {
+    const previewSite = ctx.planetConstraints ? resolveSite(singleKey, tasks).site : undefined;
     cacheKey = JSON.stringify([
       options.groupKey,
       options.labelPrefix,
@@ -2523,6 +2582,16 @@ export function packGroupIntoBases(
       options.expandMode,
       options.isHybridMining,
       ctx.config.preferDedicatedBuildings === true ? 1 : 0,
+      resolveConfigAddedPermits(ctx.config),
+      previewSite
+        ? [
+            previewSite.planetId,
+            previewSite.fertility ?? '',
+            Object.entries(previewSite.resourceFactors).sort(([a], [b]) => a.localeCompare(b)),
+            previewSite.cogcIndustries ?? '',
+            previewSite.hasCorporateHq ? 1 : 0,
+          ]
+        : 0,
       Object.entries(options.experts)
         .filter(([, v]) => v > 0)
         .sort(([a], [b]) => a.localeCompare(b)),
@@ -2548,22 +2617,6 @@ export function packGroupIntoBases(
   const applyEdit = (b: ChainPlannedBase) => {
     const e = ctx.config.baseEdits?.[b.key];
     return hasManualBaseEdit(e) ? applyManualBaseEdit(ctx, b, e!) : b;
-  };
-  const resolveSite = (key: string, bin: readonly PackingTask[]) => {
-    const req = summarizeSiteReq(bin);
-    if (!ctx.planetConstraints) {
-      return { req, site: options.siteSpec, missing: false };
-    }
-    const s = ctx.planetConstraints.resolveSite({
-      extractsResources: req.extractsResources,
-      resourceTypes: Object.keys(req.resourceTypes).length > 0 ? req.resourceTypes : undefined,
-      hasFarming: req.hasFarming,
-      cogcIndustry: options.cogcIndustry,
-      baseKey: key || undefined,
-    });
-    const needs = req.extractsResources.length > 0 || req.hasFarming;
-    const site = s ?? (needs ? undefined : options.siteSpec);
-    return { req, site, missing: needs && !site };
   };
   const binProf = (bin: readonly PackingTask[], site?: ChainBaseSiteSpec) => {
     const inds = new Set(bin.map(t => t.option.expertise).filter(e => e !== '' && e !== 'GENERAL'));
@@ -2672,16 +2725,14 @@ export function packGroupIntoBases(
     }
     return false;
   };
-  const preferDedicated = ctx.config.preferDedicatedBuildings === true && !options.isHybridMining;
+  const preferDedicated = ctx.config.preferDedicatedBuildings === true;
 
   // 单基地快速路径
-  const firstSeq = nextSeq(0);
-  const singleKey = `${pfx}${firstSeq}`;
   const singleEdit = ctx.config.baseEdits?.[singleKey];
+  const hasOtherGroupEdit = Object.entries(ctx.config.baseEdits ?? {}).some(
+    ([k, v]) => k.startsWith(pfx) && k !== singleKey && hasManualBaseEdit(v),
+  );
   const allowSingleBaseFastPath = (() => {
-    if (hasManualBaseEdit(singleEdit)) {
-      return true;
-    }
     const baseCountTargets = tasks.filter(t => t.isTarget && hasPos(t.targetBaseCount));
     if (baseCountTargets.length > 0) {
       if (baseCountTargets.length > 1) {
@@ -2699,6 +2750,12 @@ export function packGroupIntoBases(
           return false;
         }
       }
+    }
+    if (hasOtherGroupEdit) {
+      return false;
+    }
+    if (hasManualBaseEdit(singleEdit)) {
+      return true;
     }
     if (!preferDedicated) {
       return true;
@@ -2795,9 +2852,7 @@ export function packGroupIntoBases(
               return ng;
             });
             const ex = g.lines.find(l => l.option.id === o.option.id);
-            if (ex) {
-              ex.requiredDailyOutput += o.minDailyOutput;
-            } else {
+            if (!ex) {
               g.lines.push({
                 option: o.option,
                 dailyBatches: 0,
@@ -2885,6 +2940,7 @@ export function packGroupIntoBases(
       prof.experts,
       rs.req.hasFarming ? (rs.site?.fertility ?? ctx.config.agricultureFertility ?? '') : '',
       resolveSiteCorporateHq(ctx.config, rs.site) ? 1 : 0,
+      resolveConfigAddedPermits(ctx.config),
     ]);
     const probe = getOr(
       ctx.c.probe,
@@ -3096,6 +3152,7 @@ export function packGroupIntoBases(
     b: ChainPlannedBase,
     rem: Map<string, number>,
     tSet: ReadonlySet<string>,
+    tplIntraTickers?: ReadonlySet<string>,
   ) => {
     const c = cloneBase(b, b.index);
     const ext = new Map<string, number>();
@@ -3103,19 +3160,42 @@ export function packGroupIntoBases(
     const ins = new Map<string, number>();
     for (const g of c.production) {
       for (const l of g.lines) {
-        const alloc = Math.min(rem.get(l.option.id) ?? 0, l.dailyNetOutput);
-        rem.set(l.option.id, Math.max(0, (rem.get(l.option.id) ?? 0) - alloc));
-        l.requiredDailyOutput = alloc;
-        if (l.requiredDailyOutput > EPS) {
-          addMap(ext, l.option.outputTicker, l.requiredDailyOutput);
-        }
         if (l.dailyBatches > EPS) {
           addRecipeFlows(l.option.recipe, l.dailyBatches, outs, ins);
         }
       }
     }
+    const intraRem = c.isManuallyEdited ? new Map(ins) : undefined;
+    for (const g of c.production) {
+      for (const l of g.lines) {
+        const alloc = Math.min(rem.get(l.option.id) ?? 0, l.dailyNetOutput);
+        rem.set(l.option.id, Math.max(0, (rem.get(l.option.id) ?? 0) - alloc));
+        if (c.isManuallyEdited) {
+          const ticker = l.option.outputTicker;
+          const intra = intraRem?.get(ticker) ?? 0;
+          if (intra > EPS) {
+            intraRem!.set(ticker, 0);
+          }
+          // 模板需求本身仅对模板内互相消耗的物料包含站内消耗；其它产线的 alloc 是纯外部需求，
+          // 不能再减一次手动编辑新增的站内消耗，同时保留站内需求展示。
+          const extAlloc =
+            tplIntraTickers?.has(ticker) === true ? Math.max(0, alloc - intra) : alloc;
+          l.requiredDailyOutput = extAlloc + intra;
+          if (extAlloc > EPS) {
+            addMap(ext, ticker, extAlloc);
+          }
+        } else {
+          l.requiredDailyOutput = alloc;
+          if (l.requiredDailyOutput > EPS) {
+            addMap(ext, l.option.outputTicker, l.requiredDailyOutput);
+          }
+        }
+      }
+    }
     if (hasPos(ctx.config.maxSurplusMarketShare)) {
-      subtractIntra(ext, ins);
+      if (!c.isManuallyEdited) {
+        subtractIntra(ext, ins);
+      }
       Object.assign(
         c,
         calcFinancials(
@@ -3137,10 +3217,20 @@ export function packGroupIntoBases(
   for (const tpl of templates) {
     const rem = new Map<string, number>();
     const tSet = new Set(cfgTargets);
+    const tplOutputs = new Set<string>();
+    const tplIntraTickers = new Set<string>();
     for (const t of tpl.tasks) {
       addMap(rem, t.option.id, t.minDailyOutput);
+      tplOutputs.add(t.option.outputTicker);
       if (t.isTarget) {
         tSet.add(t.option.outputTicker);
+      }
+    }
+    for (const t of tpl.tasks) {
+      for (const inp of t.option.recipe.Inputs) {
+        if (inp.CommodityTicker && inp.Amount > 0 && tplOutputs.has(inp.CommodityTicker)) {
+          tplIntraTickers.add(inp.CommodityTicker);
+        }
       }
     }
     const targetOptionIds = tpl.tasks.filter(t => t.isTarget).map(t => t.option.id);
@@ -3231,7 +3321,7 @@ export function packGroupIntoBases(
         raw = applyEdit(raw);
         templateEdited.add(key);
       }
-      bases.push(assignDemand(raw, rem, tSet));
+      bases.push(assignDemand(raw, rem, tSet, tplIntraTickers));
     }
   }
 

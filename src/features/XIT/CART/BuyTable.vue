@@ -780,14 +780,44 @@ onMounted(() => {
     },
     { immediate: true },
   );
-  // 临时清单比价（BURN 消耗品 / REPD 维修材料）默认按整份清单计算。
+  // 临时清单比价（BURN 消耗品 / REPD 维修材料 / RECIPE & CHAIN 采购单）默认按整份清单计算。
   // 原组件的勾选框默认全空，而「最优混合总价 / 最便宜单交易所 / 生成 ACT」
-  // 都只算已选物品，不初始化就恒为 0。按清单内容初始化一次：之后用户手动
-  // 取消勾选（哪怕清空）都不会被强行拉回；换成另一份清单才重新全选。
+  // 都只算已选物品，不初始化就恒为 0。按清单实例初始化一次：之后用户手动
+  // 取消勾选（哪怕清空）都不会被强行拉回；收到新清单实例（哪怕物料代码相同但数量不同）才重新全选。
   // 直接输 XIT CBUY 的购物车模式完全不参与。
   let initializedFor = '';
+  let nextQuoteInstanceSeq = 1;
+  const quoteObjectIds = new WeakMap<object, number>();
+  const getQuoteInstanceKey = () => {
+    if (!recipeMode) {
+      return '';
+    }
+    const q = recipeQuoteRef.value;
+    if (!q) {
+      return '';
+    }
+    if (q.quoteId !== undefined) {
+      return `q:${q.quoteId}`;
+    }
+    let id = quoteObjectIds.get(q);
+    if (id === undefined) {
+      id = nextQuoteInstanceSeq++;
+      quoteObjectIds.set(q, id);
+    }
+    return `o:${id}`;
+  };
   watch(
-    () => (tempMode.value ? components.value.map(c => c.ticker).join('|') : ''),
+    () => {
+      if (!tempMode.value) {
+        return '';
+      }
+      const tickersKey = components.value.map(c => c.ticker).join('|');
+      if (!tickersKey) {
+        return '';
+      }
+      const instanceKey = getQuoteInstanceKey();
+      return instanceKey ? `${instanceKey}#${tickersKey}` : tickersKey;
+    },
     key => {
       if (!tempMode.value || !key || initializedFor === key) {
         return;

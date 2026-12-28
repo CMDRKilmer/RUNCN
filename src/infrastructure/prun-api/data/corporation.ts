@@ -144,11 +144,14 @@ onActionAck(ack => {
     }
   }
   if (ack.actionId === pendingProjectsActionId && (ack.status !== 0 || ack.message == null)) {
-    // 玩家未加入集团或服务端返回空回执：清空旧集团状态并标记已完成以免无限等待
-    corporationStore.value = undefined;
-    corporationId.value = undefined;
-    projects.value = [];
-    fetched.value = true;
+    if (ack.message == null) {
+      // 玩家未加入集团或服务端返回明确空回执：清空旧集团状态并标记已完成以免无限等待
+      corporationStore.value = undefined;
+      corporationId.value = undefined;
+      projects.value = [];
+      fetched.value = true;
+    }
+    // 非空错误回执（status !== 0 且 message != null）视为请求失败：不标为已确认无总部，允许后续重试恢复
     finishProjectsRequest();
   }
 });

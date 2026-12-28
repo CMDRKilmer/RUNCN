@@ -16,6 +16,7 @@ import {
   calcChainEfficiencyBreakdown,
   computeGroupRecipeRatios,
   isWorkforceCogc,
+  resolveConfigAddedPermits,
   WORKFORCE_COGC_CODES,
 } from './chain-packer';
 import { calcNetFlowProfits } from './chain-planner';
@@ -156,18 +157,19 @@ export const bldgLabel = (t: string) => (BUILDING_NAMES_ZH[t] ? `${t} ${BUILDING
 export const mktTone = (s?: ChainMarketStatus): Tone =>
   s === 'ok' ? 'good' : s === 'tight' ? 'warn' : s === 'overload' ? 'danger' : 'neutral';
 
-export function fmtHqSummary(hq: ChainConfig['companyHq']): string {
+export function fmtHqSummary(hq: ChainConfig['companyHq'], addedPermits = 1): string {
   if (!hq) {
     return '未检测到总部';
   }
   const f = hq.faction ?? 'OUT';
+  const safeAdded = Math.max(0, Math.floor(addedPermits));
   const parts = Object.entries(HQ_BONUSES[f] ?? {})
     .filter(([, r]) => r !== undefined && r > 0)
     .map(
       ([i]) =>
         [
           i,
-          planEfficiencyBreakdown(i, {}, '', { companyHq: hq, addedPermits: 1 }).companyHq,
+          planEfficiencyBreakdown(i, {}, '', { companyHq: hq, addedPermits: safeAdded }).companyHq,
         ] as const,
     )
     .filter(([, e]) => e > 1 + 1e-6)
@@ -595,6 +597,7 @@ export function buildBonusPills(
   hq: ChainConfig['companyHq'],
   picked?: { resourceFactors: Record<string, number> },
   realEval?: ChainBaseRealEvaluation,
+  addedPermitsOverride?: number,
 ): PillItem[] {
   const realActiveCogc = realEval?.activeCogc;
   const effCogcForBuilding = (b?: ChainBaseProductionGroup['building']) => {
@@ -651,7 +654,10 @@ export function buildBonusPills(
   }
   const realFert = realEval ? Math.max(0, realEval.fertilityFactor) : null;
   const corpHqActive = realEval?.corporateHqActive ?? base.hasCorporateHq === true;
-  const addedPermits = config.planMode === 'retrofit' ? 0 : 1;
+  const addedPermits =
+    addedPermitsOverride !== undefined && Number.isFinite(addedPermitsOverride)
+      ? Math.max(0, Math.floor(addedPermitsOverride))
+      : resolveConfigAddedPermits(config);
   const bds = slots.map(s => {
     const useRealFert = s.farm && realFert !== null;
     const bd = calcChainEfficiencyBreakdown(
@@ -866,7 +872,7 @@ export function computeLandedTotals(
   evalMap: ReadonlyMap<string, ChainBaseRealEvaluation>,
   econ: ChainEconomics,
   cfg: ChainConfig,
-  retrofitBuildCosts?: ReadonlyMap<string, number>,
+  retrofitBuildCosts?: number | ReadonlyMap<string, number>,
 ) {
   if (evalMap.size === 0) {
     return undefined;
@@ -878,15 +884,22 @@ export function computeLandedTotals(
   let minBaseProfit = Infinity;
   let minStorageCycleDays = Infinity;
   const useRetrofitCost = cfg.planMode === 'retrofit' && retrofitBuildCosts !== undefined;
+  const useAggregatedRetrofitCost = useRetrofitCost && typeof retrofitBuildCosts === 'number';
+  if (useAggregatedRetrofitCost) {
+    buildCost = Math.max(0, retrofitBuildCosts);
+  }
   for (const b of plan.bases) {
     const ev = evalMap.get(b.key);
     for (const [t, n] of ev?.netFlows ?? b.netFlows) {
       netMap.set(t, (netMap.get(t) ?? 0) + n);
     }
     repairs += ev?.dailyRepairs ?? b.dailyRepairs;
-    buildCost += useRetrofitCost
-      ? (retrofitBuildCosts!.get(b.key) ?? 0)
-      : (ev?.buildCost ?? b.buildCost);
+    if (!useAggregatedRetrofitCost) {
+      buildCost +=
+        useRetrofitCost && typeof retrofitBuildCosts !== 'number'
+          ? (retrofitBuildCosts.get(b.key) ?? 0)
+          : (ev?.buildCost ?? b.buildCost);
+    }
     // 门槛判定使用有效利润口径（扣不可消化余量），与规划器剪枝口径一致。
     minBaseProfit = Math.min(minBaseProfit, ev?.effectiveDailyProfit ?? b.dailyProfit);
     minStorageCycleDays = Math.min(

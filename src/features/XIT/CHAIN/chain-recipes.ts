@@ -20,6 +20,16 @@ export const EXTRACTION_BASE_DAILY: Record<ExtractableResourceType, number> = {
   LIQUID: 70,
   GASEOUS: 60,
 };
+/**
+ * 规划器启发式阈值（非游戏机制）：多产物配方中，单批产值低于主产物该比例的次要产出
+ * 归类为副产物，不作为主产配方优先展开。
+ */
+const BYPRODUCT_PRIMARY_VALUE_RATIO = 0.5;
+/**
+ * 规划器启发式阈值（非游戏机制）：候选配方展开预筛时，产值至少达到原料成本该比例的
+ * 配方视为可行候选（避免在多配方物料上展开明显严重倒挂的方案）。
+ */
+const MIN_VIABLE_RECIPE_REVENUE_COST_RATIO = 0.5;
 export const RESOURCE_TYPE_TO_BUILDING: Record<ExtractableResourceType, string> = {
   MINERAL: 'EXT',
   LIQUID: 'RIG',
@@ -192,7 +202,9 @@ export function buildProductionRecipeOptions(
     netOutput: e.net,
     isMultiOutput: multi,
     isByproduct:
-      multi && e.ticker !== primary.ticker && (totVal > 0 ? e.value < primary.value * 0.5 : true),
+      multi &&
+      e.ticker !== primary.ticker &&
+      (totVal > 0 ? e.value < primary.value * BYPRODUCT_PRIMARY_VALUE_RATIO : true),
     primaryOutputTicker: primary.ticker,
     outputValueShare: multi ? (totVal > 0 ? e.value / totVal : 1 / nets.length) : 1,
     consumesRawResources: rawInputs,
@@ -371,7 +383,7 @@ export function selectOptionsToExpand(
   );
   const priced = scored.filter(s => !s.unpriced);
   const viable = priced
-    .filter(s => s.cost <= 0 || s.rev >= s.cost * 0.5)
+    .filter(s => s.cost <= 0 || s.rev >= s.cost * MIN_VIABLE_RECIPE_REVENUE_COST_RATIO)
     .sort((a, b) => b.mph - a.mph);
   for (const s of [
     ...viable.slice(0, 6),
