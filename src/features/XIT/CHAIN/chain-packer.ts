@@ -88,6 +88,8 @@ export interface PackingTask {
   option: ChainRecipeOption;
   minDailyOutput: number;
   isTarget: boolean;
+  /** 纯“按基地数”终端产物（且未被链内其它产线消耗）的精确目标基地数。 */
+  targetBaseCount?: number;
   verticalBundleId?: string;
   verticalBatchPerUnit?: number;
 }
@@ -2488,13 +2490,23 @@ export function packGroupIntoBases(
     expandMode: 'profit' | 'output';
     startIndex: number;
     siteSpec?: ChainBaseSiteSpec;
+    reservedKeys?: ReadonlySet<string>;
   },
 ): ChainPlannedBase[] {
   if (tasks.length === 0) {
     return [];
   }
   const pfx = `${options.groupKey}#`;
+  const hasReserved = (options.reservedKeys?.size ?? 0) > 0;
+  const nextSeq = (from: number) => {
+    let s = from + 1;
+    while (options.reservedKeys?.has(`${pfx}${s}`)) {
+      s++;
+    }
+    return s;
+  };
   const hasManual =
+    hasReserved ||
     options.siteSpec !== undefined ||
     Boolean(ctx.config.corporateHqPlanetId) ||
     Object.entries(ctx.config.baseEdits ?? {}).some(
@@ -2519,6 +2531,7 @@ export function packGroupIntoBases(
         t.option.isExtraction ? [t.option.recipe.DurationMs, t.option.netOutput] : 0,
         t.minDailyOutput.toPrecision(8),
         t.isTarget ? 1 : 0,
+        t.targetBaseCount ?? 0,
         t.verticalBundleId ?? '',
         t.verticalBatchPerUnit?.toPrecision(6) ?? '',
       ]),
@@ -2662,10 +2675,32 @@ export function packGroupIntoBases(
   const preferDedicated = ctx.config.preferDedicatedBuildings === true && !options.isHybridMining;
 
   // 单基地快速路径
-  const singleKey = `${pfx}1`;
+  const firstSeq = nextSeq(0);
+  const singleKey = `${pfx}${firstSeq}`;
   const singleEdit = ctx.config.baseEdits?.[singleKey];
   const allowSingleBaseFastPath = (() => {
-    if (!preferDedicated || hasManualBaseEdit(singleEdit)) {
+    if (hasManualBaseEdit(singleEdit)) {
+      return true;
+    }
+    const baseCountTargets = tasks.filter(t => t.isTarget && hasPos(t.targetBaseCount));
+    if (baseCountTargets.length > 0) {
+      if (baseCountTargets.length > 1) {
+        return false;
+      }
+      const bt = baseCountTargets[0];
+      if (Math.floor(bt.targetBaseCount!) !== 1) {
+        return false;
+      }
+      if (!options.isHybridMining) {
+        const hasOtherUnit = bt.verticalBundleId
+          ? tasks.some(t => t.verticalBundleId !== bt.verticalBundleId)
+          : tasks.some(t => t.option.id !== bt.option.id);
+        if (hasOtherUnit) {
+          return false;
+        }
+      }
+    }
+    if (!preferDedicated) {
       return true;
     }
     const bldSet = new Set(tasks.map(t => t.option.building.Ticker));
@@ -2739,7 +2774,7 @@ export function packGroupIntoBases(
         tasks,
         rs.site,
         options.expandMode,
-        1,
+        firstSeq,
       );
       if (single) {
         if (
@@ -2813,9 +2848,20 @@ export function packGroupIntoBases(
   for (const u of units) {
     const anchor = u.tasks.find(t => t.isTarget) ?? u.tasks[0];
     const pLabel = u.id ?? anchor.option.id;
-    let rs = resolveSite(`probe:${pLabel}`, u.tasks);
+    const targetCountInUnit = u.tasks.filter(t => t.isTarget).length;
+    const exactTargetBases =
+      targetCountInUnit === 1 && anchor.isTarget && hasPos(anchor.targetBaseCount)
+        ? Math.min(64, Math.max(1, Math.floor(anchor.targetBaseCount)))
+        : undefined;
+    let rs =
+      exactTargetBases === 1
+        ? resolveSite(singleKey, u.tasks)
+        : resolveSite(`probe:${pLabel}`, u.tasks);
     if (rs.missing) {
-      rs = resolveSite(singleKey, u.tasks);
+      rs =
+        exactTargetBases === 1
+          ? resolveSite(`probe:${pLabel}`, u.tasks)
+          : resolveSite(singleKey, u.tasks);
     }
     if (rs.missing) {
       continue;
@@ -2860,6 +2906,19 @@ export function packGroupIntoBases(
     const maxOut =
       probe?.production.flatMap(p => p.lines).find(l => l.option.id === aAnchor.option.id)
         ?.dailyNetOutput ?? 0;
+    // 纯“按基地数”终端产物严格按设定座数创建模板基地，避免因集团总部/CoGC/STO 探针差异把 1 座拆成 2 座。
+    if (exactTargetBases !== undefined && probe && maxOut > EPS) {
+      templates.push({
+        tasks: adapted,
+        count: exactTargetBases,
+        base: probe,
+        site: rs.site,
+        mode: pMode,
+        vertical: u.vertical,
+        anchorId: aAnchor.option.id,
+      });
+      continue;
+    }
     const reqOut = aAnchor.minDailyOutput;
     if (
       !probe ||
@@ -3027,7 +3086,10 @@ export function packGroupIntoBases(
   }
 
   const bases: ChainPlannedBase[] = [];
-  const totalCnt = templates.reduce((s, x) => s + x.count, 0) + residualBins.length;
+  const totalCnt =
+    templates.reduce((s, x) => s + x.count, 0) +
+    residualBins.length +
+    (options.reservedKeys?.size ?? 0);
   let seq = 0;
   const cfgTargets = configTargets(ctx.config);
   const assignDemand = (
@@ -3086,12 +3148,13 @@ export function packGroupIntoBases(
       // 手动编辑过的终端基地已能覆盖目标需求时，不再额外补建终端基地。
       if (
         k > 0 &&
+        templateEdited.size > 0 &&
         targetOptionIds.length > 0 &&
         targetOptionIds.every(id => (rem.get(id) ?? 0) <= EPS)
       ) {
         break;
       }
-      const nSeq = seq + 1;
+      const nSeq = nextSeq(seq);
       const key = `${pfx}${nSeq}`;
       const rs = resolveSite(key, tpl.tasks);
       if (rs.missing) {
@@ -3138,6 +3201,7 @@ export function packGroupIntoBases(
         if (
           isVerticalBundle &&
           anchorTask &&
+          !hasPos(anchorTask.targetBaseCount) &&
           fullTargetOut > EPS &&
           remTarget > EPS &&
           remTarget < fullTargetOut * (1 - 1e-4) &&
@@ -3172,7 +3236,7 @@ export function packGroupIntoBases(
   }
 
   for (const bin of residualBins) {
-    const nSeq = seq + 1;
+    const nSeq = nextSeq(seq);
     const key = `${pfx}${nSeq}`;
     const rs = resolveSite(key, bin);
     if (rs.missing) {
@@ -3184,7 +3248,7 @@ export function packGroupIntoBases(
       bin,
       rs.site,
       options.expandMode,
-      totalCnt === 1 && seq === 0 ? 0 : nSeq,
+      totalCnt === 1 && seq === 0 && !hasReserved ? 0 : nSeq,
     ).base;
     if (packed) {
       seq = nSeq;
@@ -3196,7 +3260,7 @@ export function packGroupIntoBases(
       const keepZeroOnce =
         task.isTarget || ctx.config.overrides[task.option.outputTicker]?.mode === 'produce';
       for (let g = 0; g < 16 && (rem > EPS || (g === 0 && keepZeroOnce)); g++) {
-        const oSeq = seq + 1;
+        const oSeq = nextSeq(seq);
         const oKey = `${pfx}${oSeq}`;
         const cur = { ...task, minDailyOutput: rem };
         const ors = resolveSite(oKey, [cur]);

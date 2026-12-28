@@ -1108,6 +1108,20 @@ function evaluateChainAssignment(
       Math.min(...(procByInd.get(b) ?? []).map(x => topoRank.get(x.outputTicker) ?? 999)),
   );
 
+  const consumedBySelf = new Set<string>();
+  for (const t of selfSet) {
+    const opt = activeRecipes.get(t);
+    if (opt) {
+      eachIo(opt.recipe.Inputs, k => consumedBySelf.add(k), t);
+    }
+  }
+  const pureBaseCountTerms = new Map<string, number>();
+  for (const term of activeTerms) {
+    if (term.baseCount > 0 && term.explicitDailyOutput === 0 && !consumedBySelf.has(term.ticker)) {
+      pureBaseCountTerms.set(term.ticker, term.baseCount);
+    }
+  }
+
   let minFloor = new Map(initDemands);
   let finalBases: ChainPlannedBase[] = [];
   let finalDemands = new Map<string, number>();
@@ -1160,36 +1174,185 @@ function evaluateChainAssignment(
       }
     };
 
-    const commitBases = (groupBases: readonly ChainPlannedBase[], covered: readonly string[]) => {
-      for (const t of covered) {
-        packed.add(t);
-      }
-      // 手动编辑的终端基地已经满足目标需求时，自动基地不再保留/补建终端配方，
-      // 只保留其上游客供基地。
-      const manualTargetOut = new Map<string, number>();
-      for (const base of groupBases) {
-        if (!base.isManuallyEdited) {
-          continue;
-        }
-        for (const g of base.production) {
+    const keyOrderNum = (k: string) => {
+      const i = k.lastIndexOf('#');
+      const n = i >= 0 ? Number.parseInt(k.slice(i + 1), 10) : Number.NaN;
+      return Number.isFinite(n) ? n : Number.MAX_SAFE_INTEGER;
+    };
+    const computeRemainingGroupNeed = (
+      coveredSet: ReadonlySet<string>,
+      supplyBases: readonly ChainPlannedBase[],
+    ) => {
+      const supIn = new Map<string, number>();
+      const supOut = new Map<string, number>();
+      for (const b of supplyBases) {
+        for (const g of b.production) {
           for (const l of g.lines) {
-            if (targetSet.has(l.option.outputTicker) && l.dailyNetOutput > EPS) {
-              addMap(manualTargetOut, l.option.outputTicker, l.dailyNetOutput);
+            if (l.dailyBatches > EPS) {
+              eachIo(l.option.recipe.Inputs, (k, a) => addMap(supIn, k, a * l.dailyBatches));
+              eachIo(l.option.recipe.Outputs, (k, a) => addMap(supOut, k, a * l.dailyBatches));
             }
           }
         }
       }
-      const manualCovered = new Set<string>();
-      for (const t of targetSet) {
-        const need = initDemands.get(t) ?? 0;
-        if (need > EPS && (manualTargetOut.get(t) ?? 0) >= need - EPS) {
-          manualCovered.add(t);
+      const gross = new Map<string, number>();
+      for (const t of coveredSet) {
+        const ext = Math.max(
+          0,
+          (initDemands.get(t) ?? 0) + (consumedPacked.get(t) ?? 0) - (byproducts.get(t) ?? 0),
+        );
+        if (ext > EPS) {
+          gross.set(t, ext);
         }
       }
-      const basesToCommit =
-        manualCovered.size > 0
-          ? stripCoveredTerminalTargets(ctx, groupBases, manualCovered)
-          : groupBases;
+      const rem = new Map<string, number>();
+      for (const t of topoOrder) {
+        if (!coveredSet.has(t)) {
+          continue;
+        }
+        const netSup = (supOut.get(t) ?? 0) - (supIn.get(t) ?? 0);
+        const need = Math.max(0, (gross.get(t) ?? 0) - netSup);
+        if (need > EPS) {
+          rem.set(t, need);
+          const opt = activeRecipes.get(t);
+          if (opt && opt.netOutput > EPS) {
+            eachIo(
+              opt.recipe.Inputs,
+              (k, a) => coveredSet.has(k) && addMap(gross, k, (a * need) / opt.netOutput),
+              t,
+            );
+          }
+        }
+      }
+      return { rem, supOut };
+    };
+
+    const reconcileManualProcGroup = (
+      groupBases: ChainPlannedBase[],
+      industry: string,
+      procOpts: readonly ChainRecipeOption[],
+      expandMode: 'profit' | 'output',
+    ): ChainPlannedBase[] => {
+      const manualBases = groupBases.filter(b => b.isManuallyEdited);
+      const autoBases = groupBases.filter(b => !b.isManuallyEdited);
+      if (manualBases.length === 0) {
+        return groupBases;
+      }
+      const coveredSet = new Set(procOpts.map(o => o.outputTicker));
+      const { rem, supOut } = computeRemainingGroupNeed(coveredSet, manualBases);
+      if (autoBases.length === 0) {
+        // 全部基地均为手动编辑时，不为已被手动缩容的物料补建新基地；
+        // 仅当存在未被任何手动基地生产、但仍有需求的同行业物料时才补建自动基地。
+        for (const t of [...rem.keys()]) {
+          if ((supOut.get(t) ?? 0) > EPS) {
+            rem.delete(t);
+          }
+        }
+        if (rem.size === 0) {
+          return groupBases;
+        }
+      }
+      const remTasks: PackingTask[] = [];
+      const bundledTerms = new Set<string>();
+      const vertInterm = new Set<string>();
+      const coveredByVert = new Map<string, number>();
+      for (const b of bundlesByInd.get(industry) ?? []) {
+        const tNeed = rem.get(b.terminalTicker) ?? 0;
+        if (tNeed <= EPS) {
+          bundledTerms.add(b.terminalTicker);
+          continue;
+        }
+        bundledTerms.add(b.terminalTicker);
+        for (const m of b.members) {
+          const mNeed = tNeed * m.batchPerUnit * m.option.netOutput;
+          remTasks.push({
+            option: m.option,
+            minDailyOutput: mNeed,
+            isTarget: m.isTarget,
+            verticalBundleId: b.bundleId,
+            verticalBatchPerUnit: m.batchPerUnit,
+          });
+          if (!m.isTarget) {
+            vertInterm.add(m.option.outputTicker);
+          }
+          addMap(coveredByVert, m.option.outputTicker, mNeed);
+        }
+      }
+      for (const opt of procOpts) {
+        const t = opt.outputTicker;
+        if (bundledTerms.has(t)) {
+          continue;
+        }
+        const need = Math.max(0, (rem.get(t) ?? 0) - (coveredByVert.get(t) ?? 0));
+        const forceKeep =
+          ctx.config.overrides[t]?.mode === 'produce' && (supOut.get(t) ?? 0) <= EPS;
+        if (need > EPS || (!vertInterm.has(t) && forceKeep)) {
+          remTasks.push({ option: opt, minDailyOutput: need, isTarget: targetSet.has(t) });
+        }
+      }
+      if (remTasks.length === 0) {
+        return manualBases;
+      }
+      const reservedKeys = new Set(manualBases.map(b => b.key));
+      const repackedAuto = packGroupIntoBases(
+        ctx,
+        bundleVerticalComponents(remTasks, `ind:${industry}`),
+        {
+          groupKey: `ind:${industry}`,
+          labelPrefix: indLabel(industry),
+          industry,
+          isHybridMining: false,
+          cogcIndustry: industry,
+          experts: ctx.config.defaultExperts > 0 ? { [industry]: ctx.config.defaultExperts } : {},
+          expandMode,
+          startIndex: bases.length,
+          reservedKeys,
+        },
+      );
+      if (autoBases.length > 0 && repackedAuto.length > autoBases.length) {
+        return groupBases;
+      }
+      return [...manualBases, ...repackedAuto].sort(
+        (a, b) => keyOrderNum(a.key) - keyOrderNum(b.key),
+      );
+    };
+
+    const commitBases = (groupBases: readonly ChainPlannedBase[], covered: readonly string[]) => {
+      for (const t of covered) {
+        packed.add(t);
+      }
+      let basesToCommit: readonly ChainPlannedBase[] = groupBases;
+      if (groupBases.some(b => b.isManuallyEdited) && groupBases.some(b => !b.isManuallyEdited)) {
+        const coveredSet = new Set(covered);
+        const keptSup: ChainPlannedBase[] = groupBases.filter(b => b.isManuallyEdited);
+        const prunedBases: ChainPlannedBase[] = [];
+        for (const base of groupBases) {
+          if (base.isManuallyEdited) {
+            prunedBases.push(base);
+            continue;
+          }
+          const { rem, supOut } = computeRemainingGroupNeed(coveredSet, keptSup);
+          const alreadyCovered = new Set<string>();
+          for (const t of coveredSet) {
+            const forceKeep =
+              ctx.config.overrides[t]?.mode === 'produce' && (supOut.get(t) ?? 0) <= EPS;
+            if ((rem.get(t) ?? 0) <= EPS && !forceKeep) {
+              alreadyCovered.add(t);
+            }
+          }
+          if (alreadyCovered.size > 0 && base.producedTickers.some(t => alreadyCovered.has(t))) {
+            const stripped = stripCoveredTerminalTargets(ctx, [base], alreadyCovered);
+            for (const sBase of stripped) {
+              prunedBases.push(sBase);
+              keptSup.push(sBase);
+            }
+          } else {
+            prunedBases.push(base);
+            keptSup.push(base);
+          }
+        }
+        basesToCommit = prunedBases;
+      }
       for (const base of basesToCommit) {
         bases.push(base);
         const iIn = new Map<string, number>();
@@ -1244,8 +1407,9 @@ function evaluateChainAssignment(
       const t = opt.outputTicker;
       const minOut = Math.max(0, rawDem - (byproducts.get(t) ?? 0));
       const isTarget = targetSet.has(t);
+      const targetBaseCount = pureBaseCountTerms.get(t);
       return keepZero || isTarget || ctx.config.overrides[t]?.mode === 'produce' || minOut > EPS
-        ? { option: opt, minDailyOutput: minOut, isTarget }
+        ? { option: opt, minDailyOutput: minOut, isTarget, targetBaseCount }
         : undefined;
     };
 
@@ -1272,6 +1436,7 @@ function evaluateChainAssignment(
             option: m.option,
             minDailyOutput: mNeed,
             isTarget: m.isTarget,
+            targetBaseCount: m.isTarget ? pureBaseCountTerms.get(m.option.outputTicker) : undefined,
             verticalBundleId: b.bundleId,
             verticalBatchPerUnit: m.batchPerUnit,
           });
@@ -1303,16 +1468,21 @@ function evaluateChainAssignment(
       }
 
       const splitTasks = bundleVerticalComponents(procTasks, `ind:${industry}`);
-      const splitProc = packGroupIntoBases(ctx, splitTasks, {
-        groupKey: `ind:${industry}`,
-        labelPrefix: indLabel(industry),
+      const splitProc = reconcileManualProcGroup(
+        packGroupIntoBases(ctx, splitTasks, {
+          groupKey: `ind:${industry}`,
+          labelPrefix: indLabel(industry),
+          industry,
+          isHybridMining: false,
+          cogcIndustry: industry,
+          experts: ctx.config.defaultExperts > 0 ? { [industry]: ctx.config.defaultExperts } : {},
+          expandMode,
+          startIndex: bases.length,
+        }),
         industry,
-        isHybridMining: false,
-        cogcIndustry: industry,
-        experts: ctx.config.defaultExperts > 0 ? { [industry]: ctx.config.defaultExperts } : {},
+        procOpts,
         expandMode,
-        startIndex: bases.length,
-      });
+      );
       if (attachedMines.length === 0) {
         commitBases(
           splitProc,
@@ -1585,7 +1755,8 @@ function evaluateChainAssignment(
     const nextFloor = new Map(minFloor);
     for (const ticker of selfSet) {
       if (!editedTickers.has(ticker)) {
-        const req = (initDemands.get(ticker) ?? 0) + (externalConsumed.get(ticker) ?? 0);
+        const initReq = pureBaseCountTerms.has(ticker) ? 0 : (initDemands.get(ticker) ?? 0);
+        const req = initReq + (externalConsumed.get(ticker) ?? 0);
         const deficit = req - (externalSupply.get(ticker) ?? 0);
         if (deficit > 1e-3) {
           converged = false;
@@ -1668,6 +1839,7 @@ function bundleVerticalComponents(tasks: readonly PackingTask[], groupKey: strin
     if (prev) {
       prev.minDailyOutput += t.minDailyOutput;
       prev.isTarget = prev.isTarget || t.isTarget;
+      prev.targetBaseCount = prev.targetBaseCount ?? t.targetBaseCount;
     } else {
       merged.set(key, { ...t });
     }
@@ -1763,6 +1935,7 @@ function bundleVerticalComponents(tasks: readonly PackingTask[], groupKey: strin
       if (prev) {
         prev.minDailyOutput += m.minDailyOutput;
         prev.isTarget = prev.isTarget || m.isTarget;
+        prev.targetBaseCount = prev.targetBaseCount ?? m.targetBaseCount;
       } else {
         dedup.set(m.option.id, { ...m });
       }

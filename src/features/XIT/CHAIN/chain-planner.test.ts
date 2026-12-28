@@ -6733,4 +6733,486 @@ describe('XIT CHAIN planner core', () => {
       'SCA',
     ]);
   });
+
+  it('does not add redundant automatic upstream bases when manually edited bases already cover demand', () => {
+    const catalog: FioBuilding[] = [
+      ...TEST_CATALOG,
+      makeBuilding({
+        Ticker: 'HB5',
+        AreaCost: 18,
+        Expertise: null,
+        BuildingCosts: [{ CommodityTicker: 'BSE', Amount: 20 }],
+      }),
+      makeBuilding({
+        Ticker: 'SD',
+        AreaCost: 20,
+        Expertise: 'ELECTRONICS',
+        Scientists: 10,
+        BuildingCosts: [{ CommodityTicker: 'BSE', Amount: 16 }],
+        Recipes: [
+          {
+            RecipeName: '=>1xBAI',
+            DurationMs: 24 * HOUR_MS,
+            Inputs: [],
+            Outputs: [{ CommodityTicker: 'BAI', Amount: 1 }],
+          },
+          {
+            RecipeName: '=>1xMLI',
+            DurationMs: 24 * HOUR_MS,
+            Inputs: [],
+            Outputs: [{ CommodityTicker: 'MLI', Amount: 1 }],
+          },
+        ],
+      }),
+      makeBuilding({
+        Ticker: 'SE',
+        AreaCost: 20,
+        Expertise: 'ELECTRONICS',
+        Scientists: 10,
+        BuildingCosts: [{ CommodityTicker: 'BSE', Amount: 18 }],
+        Recipes: [
+          {
+            RecipeName: '1xBAI 1xMLI=>1xNN',
+            DurationMs: 24 * HOUR_MS,
+            Inputs: [
+              { CommodityTicker: 'BAI', Amount: 1 },
+              { CommodityTicker: 'MLI', Amount: 1 },
+            ],
+            Outputs: [{ CommodityTicker: 'NN', Amount: 1 }],
+          },
+        ],
+      }),
+      makeBuilding({
+        Ticker: 'SL',
+        AreaCost: 20,
+        Expertise: 'ELECTRONICS',
+        Scientists: 10,
+        BuildingCosts: [{ CommodityTicker: 'BSE', Amount: 20 }],
+        Recipes: [
+          {
+            RecipeName: '1xNN=>1xWAI',
+            DurationMs: 24 * HOUR_MS,
+            Inputs: [{ CommodityTicker: 'NN', Amount: 1 }],
+            Outputs: [{ CommodityTicker: 'WAI', Amount: 1 }],
+          },
+        ],
+      }),
+      makeBuilding({
+        Ticker: 'CLR',
+        AreaCost: 20,
+        Expertise: 'ELECTRONICS',
+        Pioneers: 10,
+        BuildingCosts: [{ CommodityTicker: 'BSE', Amount: 15 }],
+        Recipes: [
+          {
+            RecipeName: '=>20xTRN',
+            DurationMs: 24 * HOUR_MS,
+            Inputs: [],
+            Outputs: [{ CommodityTicker: 'TRN', Amount: 20 }],
+          },
+        ],
+      }),
+      makeBuilding({
+        Ticker: 'APF',
+        AreaCost: 35,
+        Expertise: 'MANUFACTURING',
+        Pioneers: 10,
+        BuildingCosts: [{ CommodityTicker: 'BSE', Amount: 20 }],
+        Recipes: [
+          {
+            RecipeName: '1xWAI 5xTRN=>1xAIR',
+            DurationMs: 24 * HOUR_MS,
+            Inputs: [
+              { CommodityTicker: 'WAI', Amount: 1 },
+              { CommodityTicker: 'TRN', Amount: 5 },
+            ],
+            Outputs: [{ CommodityTicker: 'AIR', Amount: 1 }],
+          },
+        ],
+      }),
+    ];
+    const econ = makeEconomics({
+      BSE: 500,
+      RAT: 50,
+      BAI: 3_000,
+      MLI: 3_000,
+      NN: 10_000,
+      WAI: 20_000,
+      TRN: 400,
+      AIR: 60_000,
+    });
+    const baseCfg = makeConfig({
+      targetTicker: 'AIR',
+      targets: [{ ticker: 'AIR', dailyOutput: 10 }],
+      defaultExperts: 0,
+      minAvgBaseProfit: 0,
+      minSingleBaseProfit: 0,
+    });
+    const initial = planIndustrialChain({
+      catalog,
+      workforceNeeds: [],
+      extractableResources: new Map(),
+      economics: econ,
+      config: baseCfg,
+    });
+    const initMfg = initial.bases.find(b => b.industry === 'MANUFACTURING')!;
+    const initElec = initial.bases.filter(b => b.industry === 'ELECTRONICS');
+    expect(initElec.length).toBeGreaterThanOrEqual(2);
+    const apfEdit = {
+      productionGroups: [
+        { buildingTicker: 'APF', count: 8, lines: [{ optionId: 'APF#0:AIR', ratio: 1 }] },
+      ],
+    };
+    const waiEdit = {
+      productionGroups: [
+        { buildingTicker: 'SL', count: 5, lines: [{ optionId: 'SL#0:WAI', ratio: 1 }] },
+        { buildingTicker: 'SE', count: 5, lines: [{ optionId: 'SE#0:NN', ratio: 1 }] },
+        {
+          buildingTicker: 'SD',
+          count: 10,
+          lines: [
+            { optionId: 'SD#0:BAI', ratio: 1 },
+            { optionId: 'SD#1:MLI', ratio: 1 },
+          ],
+        },
+      ],
+    };
+
+    // 手动编辑终端 8 APF（消耗 10 WAI/天）与 2 座电子基地（每座 5 SL 产 6.25 WAI，2 座合计 12.5 WAI >= 10 WAI 需求）：
+    // 自动规划不得再补建多余的 SL/SE/SD 基地，仅保留所需的 CLR 基地。
+    const editedTwo = planIndustrialChain({
+      catalog,
+      workforceNeeds: [],
+      extractableResources: new Map(),
+      economics: econ,
+      config: {
+        ...baseCfg,
+        baseEdits: {
+          [initMfg.key]: apfEdit,
+          [initElec[0].key]: waiEdit,
+          [initElec[1].key]: waiEdit,
+        },
+      },
+      selectedRouteId: initial.selectedRouteId,
+      onlyRouteId: initial.selectedRouteId,
+    });
+    const waiBasesAfter = editedTwo.bases.filter(b => b.producedTickers.includes('WAI'));
+    expect(waiBasesAfter).toHaveLength(2);
+    expect(waiBasesAfter.every(b => b.isManuallyEdited)).toBe(true);
+    const autoElecAfter = editedTwo.bases.filter(
+      b => b.industry === 'ELECTRONICS' && !b.isManuallyEdited,
+    );
+    for (const b of autoElecAfter) {
+      expect(b.producedTickers).not.toContain('WAI');
+      expect(b.producedTickers).not.toContain('NN');
+      expect(b.producedTickers).not.toContain('BAI');
+      expect(b.producedTickers).not.toContain('MLI');
+    }
+    expect(editedTwo.bases.some(b => b.producedTickers.includes('TRN'))).toBe(true);
+
+    // 仅手动编辑第 2 座电子基地（6.25 WAI）时，自动规划只需 1 座补足剩余 3.75 WAI，总共 2 座 WAI 基地而非 3 座。
+    const editedOne = planIndustrialChain({
+      catalog,
+      workforceNeeds: [],
+      extractableResources: new Map(),
+      economics: econ,
+      config: {
+        ...baseCfg,
+        baseEdits: {
+          [initMfg.key]: apfEdit,
+          [initElec[1].key]: waiEdit,
+        },
+      },
+      selectedRouteId: initial.selectedRouteId,
+      onlyRouteId: initial.selectedRouteId,
+    });
+    expect(editedOne.bases.filter(b => b.producedTickers.includes('WAI'))).toHaveLength(2);
+
+    // 若外购 TRN（电子行业仅剩 WAI 垂直链），2 座手动基地已完全覆盖需求，总电子基地数严格为 2，不再多出第 3 座。
+    const editedPureWai = planIndustrialChain({
+      catalog,
+      workforceNeeds: [],
+      extractableResources: new Map(),
+      economics: econ,
+      config: {
+        ...baseCfg,
+        overrides: { TRN: { mode: 'buy' } },
+        baseEdits: {
+          [initMfg.key]: apfEdit,
+          [initElec[0].key]: waiEdit,
+          [initElec[1].key]: waiEdit,
+        },
+      },
+      selectedRouteId: initial.selectedRouteId,
+      onlyRouteId: initial.selectedRouteId,
+    });
+    expect(editedPureWai.bases.filter(b => b.industry === 'ELECTRONICS')).toHaveLength(2);
+  });
+
+  it('keeps exact base-count terminal bases when corporate HQ and retrofit sites differ in efficiency', () => {
+    const catalog: FioBuilding[] = [
+      ...TEST_CATALOG.filter(b => ['CM', 'HB1', 'STO'].includes(b.Ticker)),
+      makeBuilding({
+        Ticker: 'HB2',
+        AreaCost: 10,
+        Settlers: 100,
+        BuildingCosts: [{ CommodityTicker: 'BSE', Amount: 2 }],
+      }),
+      makeBuilding({
+        Ticker: 'HB3',
+        AreaCost: 10,
+        Technicians: 100,
+        BuildingCosts: [{ CommodityTicker: 'BSE', Amount: 2 }],
+      }),
+      makeBuilding({
+        Ticker: 'APF',
+        AreaCost: 35,
+        Expertise: 'MANUFACTURING',
+        Technicians: 40,
+        BuildingCosts: [{ CommodityTicker: 'BSE', Amount: 10 }],
+        Recipes: [
+          {
+            RecipeName: '1xPCB 1xHCP=>1xAIR',
+            DurationMs: 24 * HOUR_MS,
+            Inputs: [
+              { CommodityTicker: 'PCB', Amount: 1 },
+              { CommodityTicker: 'HCP', Amount: 1 },
+            ],
+            Outputs: [{ CommodityTicker: 'AIR', Amount: 1 }],
+          },
+        ],
+      }),
+      makeBuilding({
+        Ticker: 'SCA',
+        AreaCost: 14,
+        Expertise: 'MANUFACTURING',
+        Settlers: 20,
+        BuildingCosts: [{ CommodityTicker: 'BSE', Amount: 4 }],
+        Recipes: [
+          {
+            RecipeName: '10xPE 1xSWF=>2xPCB',
+            DurationMs: 24 * HOUR_MS,
+            Inputs: [
+              { CommodityTicker: 'PE', Amount: 10 },
+              { CommodityTicker: 'SWF', Amount: 1 },
+            ],
+            Outputs: [{ CommodityTicker: 'PCB', Amount: 2 }],
+          },
+          {
+            RecipeName: '2xSWF=>2xMPC',
+            DurationMs: 24 * HOUR_MS,
+            Inputs: [{ CommodityTicker: 'SWF', Amount: 2 }],
+            Outputs: [{ CommodityTicker: 'MPC', Amount: 2 }],
+          },
+        ],
+      }),
+      makeBuilding({
+        Ticker: 'BMP',
+        AreaCost: 18,
+        Expertise: 'MANUFACTURING',
+        Pioneers: 20,
+        BuildingCosts: [{ CommodityTicker: 'BSE', Amount: 4 }],
+        Recipes: [
+          {
+            RecipeName: '1xC=>20xPE',
+            DurationMs: 24 * HOUR_MS,
+            Inputs: [{ CommodityTicker: 'C', Amount: 1 }],
+            Outputs: [{ CommodityTicker: 'PE', Amount: 20 }],
+          },
+          {
+            RecipeName: '1xMGS=>4xMG',
+            DurationMs: 24 * HOUR_MS,
+            Inputs: [{ CommodityTicker: 'MGS', Amount: 1 }],
+            Outputs: [{ CommodityTicker: 'MG', Amount: 4 }],
+          },
+        ],
+      }),
+      makeBuilding({
+        Ticker: 'DRS',
+        AreaCost: 22,
+        Expertise: 'ELECTRONICS',
+        Technicians: 30,
+        BuildingCosts: [{ CommodityTicker: 'BSE', Amount: 6 }],
+        Recipes: [
+          {
+            RecipeName: '1xMPC 1xMG=>1xCCD',
+            DurationMs: 24 * HOUR_MS,
+            Inputs: [
+              { CommodityTicker: 'MPC', Amount: 1 },
+              { CommodityTicker: 'MG', Amount: 1 },
+            ],
+            Outputs: [{ CommodityTicker: 'CCD', Amount: 1 }],
+          },
+        ],
+      }),
+    ];
+    const econ = makeEconomics({
+      BSE: 500,
+      HCP: 50,
+      SWF: 40,
+      C: 10,
+      MGS: 20,
+      PE: 200,
+      PCB: 1_200,
+      MPC: 1_500,
+      MG: 1_000,
+      AIR: 25_000,
+      CCD: 20_000,
+    });
+    const planets = [
+      makeSearchPlanet('AW-844A', {
+        cogcPrograms: ['ADVERTISING_MANUFACTURING'],
+        cogcStatus: 'ACTIVE',
+        hasCogc: true,
+      }),
+      makeSearchPlanet('ZV-307C', {
+        cogcPrograms: ['ADVERTISING_MANUFACTURING'],
+        cogcStatus: 'ACTIVE',
+        hasCogc: true,
+      }),
+      makeSearchPlanet('BS-788C', {
+        cogcPrograms: ['ADVERTISING_MANUFACTURING'],
+        cogcStatus: 'ACTIVE',
+        hasCogc: true,
+      }),
+      makeSearchPlanet('VH-192D', {
+        cogcPrograms: ['ADVERTISING_ELECTRONICS'],
+        cogcStatus: 'ACTIVE',
+        hasCogc: true,
+      }),
+      makeSearchPlanet('VH-192A', {
+        cogcPrograms: ['ADVERTISING_ELECTRONICS'],
+        cogcStatus: 'ACTIVE',
+        hasCogc: true,
+      }),
+    ];
+    const existingSites = [
+      normalizeExistingSite(
+        makeSite({
+          planetId: 'ZV-307C',
+          platforms: [
+            makePlatform({ id: 'zv-cm', type: 'CORE', ticker: 'CM', area: 25, condition: 1 }),
+            ...Array.from({ length: 6 }, (_, i) =>
+              makePlatform({
+                id: `zv-apf-${i}`,
+                type: 'PRODUCTION',
+                ticker: 'APF',
+                area: 35,
+                condition: 1,
+              }),
+            ),
+          ],
+        }),
+        planets[1],
+      )!,
+      normalizeExistingSite(
+        makeSite({
+          planetId: 'AW-844A',
+          platforms: [
+            makePlatform({ id: 'aw-cm', type: 'CORE', ticker: 'CM', area: 25, condition: 1 }),
+          ],
+        }),
+        planets[0],
+      )!,
+      normalizeExistingSite(
+        makeSite({
+          planetId: 'BS-788C',
+          platforms: [
+            makePlatform({ id: 'bs-cm', type: 'CORE', ticker: 'CM', area: 25, condition: 1 }),
+            ...Array.from({ length: 4 }, (_, i) =>
+              makePlatform({
+                id: `bs-sca-${i}`,
+                type: 'PRODUCTION',
+                ticker: 'SCA',
+                area: 14,
+                condition: 1,
+              }),
+            ),
+          ],
+        }),
+        planets[2],
+      )!,
+      normalizeExistingSite(
+        makeSite({
+          planetId: 'VH-192D',
+          platforms: [
+            makePlatform({ id: 'vh1-cm', type: 'CORE', ticker: 'CM', area: 25, condition: 1 }),
+            ...Array.from({ length: 8 }, (_, i) =>
+              makePlatform({
+                id: `vh1-drs-${i}`,
+                type: 'PRODUCTION',
+                ticker: 'DRS',
+                area: 22,
+                condition: 1,
+              }),
+            ),
+          ],
+        }),
+        planets[3],
+      )!,
+      normalizeExistingSite(
+        makeSite({
+          planetId: 'VH-192A',
+          platforms: [
+            makePlatform({ id: 'vh2-cm', type: 'CORE', ticker: 'CM', area: 25, condition: 1 }),
+            ...Array.from({ length: 8 }, (_, i) =>
+              makePlatform({
+                id: `vh2-drs-${i}`,
+                type: 'PRODUCTION',
+                ticker: 'DRS',
+                area: 22,
+                condition: 1,
+              }),
+            ),
+          ],
+        }),
+        planets[4],
+      )!,
+    ];
+
+    const { plan, recommendation } = planChainWithPlanets({
+      catalog,
+      workforceNeeds: [],
+      extractableResources: new Map(),
+      economics: econ,
+      planets,
+      details: {},
+      retrofitSites: existingSites,
+      planetOptions: {
+        anchorExchange: 'IC1',
+        normalEnvOnly: false,
+        allowGasPlanets: false,
+        requireUnemployedWorkforce: false,
+        includeRealFertility: true,
+        retrofitPlanetIds: planets.map(p => p.id),
+      },
+      config: makeConfig({
+        planMode: 'retrofit',
+        targetTicker: 'AIR',
+        targets: [
+          { ticker: 'AIR', baseCount: 1 },
+          { ticker: 'CCD', baseCount: 2 },
+        ],
+        corporateHqPlanetId: 'AW-844A',
+        minAvgBaseProfit: 0,
+        minSingleBaseProfit: 0,
+        minStorageDays: 0,
+        fillLeftoverWithSto: false,
+      }),
+    });
+
+    const airBases = plan.bases.filter(b => b.producedTickers.includes('AIR'));
+    const ccdBases = plan.bases.filter(b => b.producedTickers.includes('CCD'));
+    expect(airBases).toHaveLength(1);
+    expect(airBases[0].isVerticalLine).toBe(true);
+    expect(recommendation.selectedByBase.get(airBases[0].key)?.planet.id).toBe('ZV-307C');
+    expect(ccdBases).toHaveLength(2);
+    const nonAirMfgBases = plan.bases.filter(
+      b => b.industry === 'MANUFACTURING' && !b.producedTickers.includes('AIR'),
+    );
+    expect(nonAirMfgBases.length).toBeGreaterThanOrEqual(1);
+    for (const b of nonAirMfgBases) {
+      expect(b.producedTickers).not.toContain('AIR');
+    }
+  });
 });
