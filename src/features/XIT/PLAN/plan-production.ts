@@ -7,8 +7,23 @@ import type { WorkforceNeed } from './workforce-needs';
 
 const DAY_MS = 86_400_000;
 export const BUILDING_DEGRADATION_DAYS = 180;
+/** 同一基地第 1 张许可给 500㎡，第 2/3 张每张追加 +250㎡（500 / 750 / 1000）。 */
+export const BASE_FIRST_PERMIT_AREA = 500;
+export const BASE_EXTRA_PERMIT_AREA = 250;
 const RESOURCE_BUILDINGS = new Set(['EXT', 'RIG', 'COL']);
 const FARM_BUILDINGS = new Set(['FRM', 'ORC']);
+
+export function calcPermitsArea(permits: number): number {
+  const safe = Number.isFinite(permits) ? Math.max(1, Math.floor(permits)) : 1;
+  return BASE_FIRST_PERMIT_AREA + (safe - 1) * BASE_EXTRA_PERMIT_AREA;
+}
+
+export function calcRequiredPermits(area: number): number {
+  if (!Number.isFinite(area) || area <= BASE_FIRST_PERMIT_AREA + 1e-6) {
+    return 1;
+  }
+  return 1 + Math.ceil((area - BASE_FIRST_PERMIT_AREA - 1e-6) / BASE_EXTRA_PERMIT_AREA);
+}
 
 export const HQ_BONUSES: Record<string, Partial<Record<string, number>>> = {
   AI: { ELECTRONICS: 0.1 },
@@ -25,6 +40,7 @@ export interface PlanCompanyHq {
 }
 
 export interface PlanEfficiencyOptions {
+  building?: FioBuilding;
   buildingTicker?: string;
   fertility?: number;
   companyHq?: PlanCompanyHq;
@@ -90,19 +106,30 @@ export function planEfficiencyBreakdown(
 ): PlanEfficiencyBreakdown {
   const fertility = calcFertilityFactor(options.buildingTicker, options.fertility);
   const corporateHq = options.corporateHq === true ? 1.1 : 1;
+  let cogc = 1;
+  if (cogcIndustry.startsWith('WORKFORCE_')) {
+    const b = options.building;
+    if (
+      b !== undefined &&
+      wfTiers.some(t => b[t] > 0 && cogcIndustry === `WORKFORCE_${t.toUpperCase()}`)
+    ) {
+      cogc = 1.1;
+    }
+  } else if (expertise && cogcIndustry === expertise) {
+    cogc = 1.25;
+  }
   if (!expertise) {
     return {
-      total: fertility * corporateHq,
+      total: fertility * corporateHq * cogc,
       fertility,
       companyHq: 1,
       corporateHq,
       experts: 1,
-      cogc: 1,
+      cogc,
     };
   }
   const expertCount = Math.min(5, Math.max(0, experts[expertise] ?? 0));
   const expertsFactor = 1 + EXPERT_BONUSES[expertCount];
-  const cogc = 1 + (cogcIndustry === expertise ? 0.25 : 0);
   let companyHq = 1;
   const hq = options.companyHq;
   if (hq !== undefined) {
@@ -153,17 +180,14 @@ export function planBatchRuns(
     : { batchRuns: (86400000 * buildingCount) / totalBatchTime, eff: efficiency };
 }
 
-// 闲置住房人口同样消耗物资；未配置住房前按生产需求人数估算。
-export function getPlanWorkforceCounts(
-  needed: Record<WfTier, number>,
-  provided: Record<WfTier, number>,
-): Record<string, number> {
+// 按生产建筑实际需求人口计费（闲置住房空床位不消耗物资，与游戏内 BURN / SiteProfitDetail 一致）。
+export function getPlanWorkforceCounts(needed: Record<WfTier, number>): Record<string, number> {
   return {
-    PIONEER: Math.max(needed.Pioneers, provided.Pioneers),
-    SETTLER: Math.max(needed.Settlers, provided.Settlers),
-    TECHNICIAN: Math.max(needed.Technicians, provided.Technicians),
-    ENGINEER: Math.max(needed.Engineers, provided.Engineers),
-    SCIENTIST: Math.max(needed.Scientists, provided.Scientists),
+    PIONEER: Math.max(0, needed.Pioneers),
+    SETTLER: Math.max(0, needed.Settlers),
+    TECHNICIAN: Math.max(0, needed.Technicians),
+    ENGINEER: Math.max(0, needed.Engineers),
+    SCIENTIST: Math.max(0, needed.Scientists),
   };
 }
 
@@ -181,9 +205,6 @@ export function planWorkforceConsumption(
       const ticker = need.MaterialTicker;
       result[ticker] = (result[ticker] ?? 0) + (need.Amount * count) / 100;
     }
-  }
-  for (const ticker of Object.keys(result)) {
-    result[ticker] = Math.max(1, Math.ceil(result[ticker]));
   }
   return result;
 }

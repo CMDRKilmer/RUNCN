@@ -30,67 +30,107 @@ const RESOURCE_TYPE_BUILDING: Record<string, string> = {
 };
 
 const planetEnvCache = new Map<string, PlanetEnvironment>();
+const planetEnvInflight = new Map<string, Promise<PlanetEnvironment | undefined>>();
 export async function loadPlanetEnvironment(naturalId: string, refresh = false) {
-  const cached = planetEnvCache.get(naturalId);
+  const key = naturalId.trim().toUpperCase();
+  if (!key) {
+    return undefined;
+  }
+  const cached = planetEnvCache.get(key);
   if (!refresh && cached !== undefined) {
     return cached;
   }
-  try {
-    const resp = await fetch(`https://rest.fnar.net/planet/${encodeURIComponent(naturalId)}`);
-    if (!resp.ok) {
-      return undefined;
+  if (!refresh) {
+    const inflight = planetEnvInflight.get(key);
+    if (inflight !== undefined) {
+      return inflight;
     }
-    const data = await resp.json();
-    if (
-      !Number.isFinite(data.Gravity) ||
-      !Number.isFinite(data.Temperature) ||
-      !Number.isFinite(data.Pressure) ||
-      typeof data.Surface !== 'boolean'
-    ) {
-      return undefined;
-    }
-    const resources: PlanetResource[] = [];
-    for (const r of (data.Resources ?? []) as {
-      MaterialId: string;
-      ResourceType: string;
-      Factor: number;
-    }[]) {
-      const mat = materialsStore.getById(r.MaterialId);
-      if (mat && Number.isFinite(r.Factor) && r.Factor > 0) {
-        resources.push({
-          ticker: mat.ticker,
-          type: r.ResourceType as PlanetResource['type'],
-          factor: r.Factor,
-        });
-      }
-    }
-    const env: PlanetEnvironment = {
-      fertility: data.Fertility ?? undefined,
-      factionCode: data.FactionCode as string | null | undefined,
-      cogcPrograms: data.COGCProgramStatus === 'ACTIVE' ? data.COGCPrograms : undefined,
-      productionFees:
-        Array.isArray(data.ProductionFees) &&
-        data.ProductionFees.every((x: unknown) => typeof x === 'object' && x !== null)
-          ? data.ProductionFees
-          : undefined,
-      gravity: data.Gravity as number,
-      temperature: data.Temperature as number,
-      pressure: data.Pressure as number,
-      surface: data.Surface as boolean,
-      resources,
-    };
-    if (materialsStore.fetched.value) {
-      planetEnvCache.set(naturalId, env);
-    }
-    return env;
-  } catch {
-    return undefined;
   }
+  const task = (async () => {
+    try {
+      const resp = await fetch(`https://rest.fnar.net/planet/${encodeURIComponent(naturalId)}`);
+      if (!resp.ok) {
+        return undefined;
+      }
+      const data = await resp.json();
+      if (
+        !Number.isFinite(data.Gravity) ||
+        !Number.isFinite(data.Temperature) ||
+        !Number.isFinite(data.Pressure) ||
+        typeof data.Surface !== 'boolean'
+      ) {
+        return undefined;
+      }
+      const resources: PlanetResource[] = [];
+      for (const r of (data.Resources ?? []) as {
+        MaterialId: string;
+        ResourceType: string;
+        Factor: number;
+      }[]) {
+        const mat = materialsStore.getById(r.MaterialId);
+        if (mat && Number.isFinite(r.Factor) && r.Factor > 0) {
+          resources.push({
+            ticker: mat.ticker,
+            type: r.ResourceType as PlanetResource['type'],
+            factor: r.Factor,
+          });
+        }
+      }
+      const env: PlanetEnvironment = {
+        fertility: data.Fertility ?? undefined,
+        factionCode: data.FactionCode as string | null | undefined,
+        cogcPrograms: data.COGCProgramStatus === 'ACTIVE' ? data.COGCPrograms : undefined,
+        productionFees:
+          Array.isArray(data.ProductionFees) &&
+          data.ProductionFees.every((x: unknown) => typeof x === 'object' && x !== null)
+            ? data.ProductionFees
+            : undefined,
+        gravity: data.Gravity as number,
+        temperature: data.Temperature as number,
+        pressure: data.Pressure as number,
+        surface: data.Surface as boolean,
+        resources,
+      };
+      if (materialsStore.fetched.value) {
+        planetEnvCache.set(key, env);
+      }
+      return env;
+    } catch {
+      return undefined;
+    }
+  })().finally(() => {
+    if (planetEnvInflight.get(key) === task) {
+      planetEnvInflight.delete(key);
+    }
+  });
+  planetEnvInflight.set(key, task);
+  return task;
 }
 
 export function getActiveCogcProgram(env: PlanetEnvironment, timestamp: number) {
   return env.cogcPrograms?.find(x => x.StartEpochMs <= timestamp && timestamp < x.EndEpochMs)
     ?.ProgramType;
+}
+
+/** 将星球的 CoGC 项目类型（ADVERTISING_* / WORKFORCE_*）转为 BPLAN 下拉代码。 */
+export function cogcProgramToPlanCode(programType?: string | null): string {
+  if (!programType) {
+    return '';
+  }
+  if (programType.startsWith('ADVERTISING_')) {
+    return programType.slice('ADVERTISING_'.length);
+  }
+  if (programType.startsWith('WORKFORCE_')) {
+    return programType;
+  }
+  return '';
+}
+
+export function getActiveCogcCode(env: PlanetEnvironment | undefined, timestamp = Date.now()) {
+  if (env === undefined) {
+    return '';
+  }
+  return cogcProgramToPlanCode(getActiveCogcProgram(env, timestamp));
 }
 
 // 开采产量计算常量（来源：PRUNplanner）。
@@ -125,7 +165,7 @@ export function getPlanetRecipes(fb: FioBuilding, env: PlanetEnvironment | undef
     const timeMs =
       amount > 0 ? Math.round(amount * (TOTAL_MS_DAY / dailyExtraction)) : TOTAL_MS_DAY;
     return {
-      RecipeName: `=>${amount}x${r.ticker} (${(r.factor * 100).toFixed(1)}%)`,
+      RecipeName: `=>${amount}x${r.ticker} (${Math.round(dailyExtraction)}/天 · ${(r.factor * 100).toFixed(1)}%)`,
       DurationMs: timeMs,
       Inputs: [],
       Outputs: [{ CommodityTicker: r.ticker, Amount: amount }],

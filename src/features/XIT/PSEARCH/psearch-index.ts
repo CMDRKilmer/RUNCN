@@ -35,6 +35,8 @@ export interface SearchPlanet {
   cogcStatus: string | null;
   /** COGC 正在/即将执行的项目类型（ADVERTISING_* / WORKFORCE_*） */
   cogcPrograms: string[];
+  /** COGC 项目的完整时间窗（含历史与未来轮换），用于判断当前真正生效的项目。 */
+  cogcProgramWindows?: CogcProgramWindow[];
   hasLocalMarket: boolean;
   hasCogc: boolean;
   hasWarehouse: boolean;
@@ -44,6 +46,12 @@ export interface SearchPlanet {
   plotsUsed: number;
   ghostSites: number;
   resources: PlanetResource[];
+}
+
+export interface CogcProgramWindow {
+  programType: string;
+  startEpochMs: number;
+  endEpochMs: number;
 }
 
 export type PlanetTrait = 'LOW' | 'NORMAL' | 'HIGH';
@@ -64,7 +72,13 @@ interface RawPlanet {
   temperature_type: PlanetTrait;
   fertility: number;
   cogc_program_status: string | null;
-  cogc_programs: { program_type?: string | null }[] | null;
+  cogc_programs:
+    | {
+        program_type?: string | null;
+        start_epochms?: number | null;
+        end_epochms?: number | null;
+      }[]
+    | null;
   has_localmarket: boolean;
   has_chamberofcommerce: boolean;
   has_warehouse: boolean;
@@ -77,8 +91,8 @@ interface RawPlanet {
 }
 
 const ENDPOINT = 'https://api.prunplanner.org/data/planets/search-index/';
-// v3：跳跃筛选上线时升过一次结构；跳数现在直接由星球 ID 推所属星系，索引本身不再存额外字段。
-const STORAGE_KEY = 'rp-psearch-index-v3';
+// v4：保留 COGC 项目时间窗，避免把未来/过期项目当作当前生效项目。
+const STORAGE_KEY = 'rp-psearch-index-v4';
 const TTL_MS = 12 * 60 * 60 * 1000;
 
 interface CachedIndex {
@@ -89,6 +103,23 @@ interface CachedIndex {
 let memory: CachedIndex | undefined;
 
 function toSearchPlanet(raw: RawPlanet): SearchPlanet {
+  const cogcProgramWindows: CogcProgramWindow[] = [];
+  for (const p of raw.cogc_programs ?? []) {
+    if (
+      typeof p.program_type === 'string' &&
+      p.program_type !== '' &&
+      typeof p.start_epochms === 'number' &&
+      Number.isFinite(p.start_epochms) &&
+      typeof p.end_epochms === 'number' &&
+      Number.isFinite(p.end_epochms)
+    ) {
+      cogcProgramWindows.push({
+        programType: p.program_type,
+        startEpochMs: p.start_epochms,
+        endEpochMs: p.end_epochms,
+      });
+    }
+  }
   return {
     id: raw.planet_natural_id,
     name: raw.planet_name || raw.planet_natural_id,
@@ -106,6 +137,7 @@ function toSearchPlanet(raw: RawPlanet): SearchPlanet {
           .filter((p): p is string => typeof p === 'string' && p !== ''),
       ),
     ],
+    cogcProgramWindows,
     hasLocalMarket: raw.has_localmarket,
     hasCogc: raw.has_chamberofcommerce,
     hasWarehouse: raw.has_warehouse,
@@ -165,6 +197,10 @@ export async function refreshIndex(): Promise<CachedIndex> {
   const cache: CachedIndex = { savedAt: Date.now(), planets };
   memory = cache;
   try {
+    // 清理旧版本索引键，避免约 2.5MB 旧缓存长期占用 localStorage 导致新版本写入超出 5MB 配额。
+    for (const oldKey of ['rp-psearch-index-v1', 'rp-psearch-index-v2', 'rp-psearch-index-v3']) {
+      window.localStorage.removeItem(oldKey);
+    }
     window.localStorage.setItem(STORAGE_KEY, JSON.stringify(cache));
   } catch {
     // 超出配额就只留内存：下次打开重新拉，不影响本次使用。

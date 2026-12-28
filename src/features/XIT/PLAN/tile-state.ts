@@ -22,6 +22,7 @@ export const useTileState = createTileStateHook({
   buildings: [] as PlannedBuilding[],
   experts: {} as Record<string, number>,
   cogcIndustry: '',
+  cogcExplicit: false,
   corporateHq: false,
   customInputPrices: {} as Record<string, number>,
   customOutputPrices: {} as Record<string, number>,
