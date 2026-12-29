@@ -2121,6 +2121,10 @@ export function planChainWithPlanets(
         ...plan,
         bases: adaptedBases,
         totalBuildCost,
+        paybackDays:
+          plan.totalDailyProfit > 0 && totalBuildCost > 0
+            ? totalBuildCost / plan.totalDailyProfit
+            : undefined,
         minStorageCycleDays,
       };
     }

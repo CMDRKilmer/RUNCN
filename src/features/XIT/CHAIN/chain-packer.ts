@@ -2310,6 +2310,7 @@ export function adaptBaseToExistingRetrofitSite(
     stoCount: finalStoCount,
     stoArea: newStoArea,
     area: newArea,
+    maxArea: areaLimit,
     buildCost: newBuildCost,
     paybackDays:
       base.dailyProfit > 0 && newBuildCost > 0 ? newBuildCost / base.dailyProfit : undefined,

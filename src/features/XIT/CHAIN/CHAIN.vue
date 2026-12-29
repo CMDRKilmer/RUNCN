@@ -766,8 +766,12 @@ watch(
     ui.reqUnemp,
   ],
   () => {
+    if (restoringSavedPlan) {
+      return;
+    }
     selRoute.value = undefined;
   },
+  { flush: 'sync' },
 );
 
 const knownTickers = computed(() =>
