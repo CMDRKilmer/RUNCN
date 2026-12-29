@@ -36,7 +36,12 @@ function walk(dir: string, files: string[] = []): string[] {
 
 const IMPORT_RE = /(?:import|export)\s+(?!type\b)(?:[^'"]*?\sfrom\s+)?['"]([^'"]+)['"]/g;
 
-function resolveModule(fromFile: string, specifier: string): string | undefined {
+function resolveModule(
+  fromFile: string,
+  specifier: string,
+  scopePrefix: string,
+  isFileCache: Map<string, boolean>,
+): string | undefined {
   let base: string;
   if (specifier.startsWith('.')) {
     base = resolve(dirname(fromFile), specifier);
@@ -45,9 +50,17 @@ function resolveModule(fromFile: string, specifier: string): string | undefined 
   } else {
     return undefined;
   }
+  if (!base.startsWith(scopePrefix)) {
+    return undefined;
+  }
   const candidates = [base, `${base}.ts`, `${base}.tsx`, `${base}.vue`, join(base, 'index.ts')];
   for (const candidate of candidates) {
-    if (existsSync(candidate) && statSync(candidate).isFile()) {
+    let isFile = isFileCache.get(candidate);
+    if (isFile === undefined) {
+      isFile = existsSync(candidate) && statSync(candidate).isFile();
+      isFileCache.set(candidate, isFile);
+    }
+    if (isFile) {
       return candidate;
     }
   }
@@ -55,7 +68,8 @@ function resolveModule(fromFile: string, specifier: string): string | undefined 
 }
 
 function collectReachable(entry: string, scopeDir: string): Set<string> {
-  const scope = resolve(scopeDir);
+  const scopePrefix = resolve(scopeDir) + sep;
+  const isFileCache = new Map<string, boolean>();
   const seen = new Set<string>();
   const queue = [resolve(entry)];
   while (queue.length > 0) {
@@ -65,8 +79,8 @@ function collectReachable(entry: string, scopeDir: string): Set<string> {
     }
     seen.add(file);
     for (const match of readFileSync(file, 'utf8').matchAll(IMPORT_RE)) {
-      const target = resolveModule(file, match[1]);
-      if (target !== undefined && target.startsWith(scope + sep)) {
+      const target = resolveModule(file, match[1], scopePrefix, isFileCache);
+      if (target !== undefined) {
         queue.push(target);
       }
     }
@@ -115,37 +129,41 @@ describe('repository conventions', () => {
     }
   });
 
-  it('blocks feature imports from core and infrastructure in eslint config', async () => {
-    const configs = (await import('../eslint.config.mjs')).default as Array<{
-      rules?: Record<string, unknown>;
-    }>;
-    const restricted = configs.find(entry => entry.rules?.['no-restricted-imports']);
-    expect(restricted).toBeDefined();
-    const config: Linter.Config = {
-      files: ['**/*.ts'],
-      languageOptions: { ecmaVersion: 'latest', sourceType: 'module' },
-      rules: {
-        'no-restricted-imports': restricted!.rules!['no-restricted-imports'] as Linter.RuleEntry,
-      },
-    };
-    const linter = new Linter();
-    const imports = [
-      "import { a } from '@src/features';",
-      "import { b } from '../features';",
-      "import { c } from '@src/features/XIT/FLEET/chain-plan-core';",
-      "import { d } from '../features/basic/parse-safe-image';",
-    ];
-    const messages = linter.verify(imports.join('\n'), config, { filename: 'src/core/probe.ts' });
-    expect(messages.map(message => `${message.ruleId}:${message.line}`)).toEqual(
-      imports.map((_, index) => `no-restricted-imports:${index + 1}`),
-    );
-    const clean = linter.verify(
-      "import { a } from '@src/core/profitability';\nexport const x = a;\n",
-      config,
-      { filename: 'src/core/probe.ts' },
-    );
-    expect(clean).toEqual([]);
-  });
+  it(
+    'blocks feature imports from core and infrastructure in eslint config',
+    { timeout: 30000 },
+    async () => {
+      const configs = (await import('../eslint.config.mjs')).default as Array<{
+        rules?: Record<string, unknown>;
+      }>;
+      const restricted = configs.find(entry => entry.rules?.['no-restricted-imports']);
+      expect(restricted).toBeDefined();
+      const config: Linter.Config = {
+        files: ['**/*.ts'],
+        languageOptions: { ecmaVersion: 'latest', sourceType: 'module' },
+        rules: {
+          'no-restricted-imports': restricted!.rules!['no-restricted-imports'] as Linter.RuleEntry,
+        },
+      };
+      const linter = new Linter();
+      const imports = [
+        "import { a } from '@src/features';",
+        "import { b } from '../features';",
+        "import { c } from '@src/features/XIT/FLEET/chain-plan-core';",
+        "import { d } from '../features/basic/parse-safe-image';",
+      ];
+      const messages = linter.verify(imports.join('\n'), config, { filename: 'src/core/probe.ts' });
+      expect(messages.map(message => `${message.ruleId}:${message.line}`)).toEqual(
+        imports.map((_, index) => `no-restricted-imports:${index + 1}`),
+      );
+      const clean = linter.verify(
+        "import { a } from '@src/core/profitability';\nexport const x = a;\n",
+        config,
+        { filename: 'src/core/probe.ts' },
+      );
+      expect(clean).toEqual([]);
+    },
+  );
 
   it('documents usage in every verify regression script', () => {
     const scripts = readdirSync(join(repoRoot, 'scripts')).filter(

@@ -12,11 +12,11 @@ import {
 import { formatBaseKey } from '../domain/base-key';
 import {
   addRecipeFlows,
-  aggregateProductionFlows,
   calcBuildingBuildCost,
   calcPaybackDays,
   calcProductionCashflow,
   calcRecipeBatchMargin,
+  calcUnabsorbableSurplusValue,
   getMarketSellCap,
 } from '../domain/economics';
 import {
@@ -254,6 +254,19 @@ const cachedWfCost = (ctx: PackerContext, billed: Record<string, number>) =>
     `${billed.PIONEER ?? 0},${billed.SETTLER ?? 0},${billed.TECHNICIAN ?? 0},${billed.ENGINEER ?? 0},${billed.SCIENTIST ?? 0}`,
     () => calcWorkforceConsumption(billed, ctx.workforceNeeds, ctx.economics),
   );
+const cachedWfCostFromWf = (ctx: PackerContext, reqWf: Readonly<Record<WfTier, number>>) => {
+  const key = `${reqWf.Pioneers},${reqWf.Settlers},${reqWf.Technicians},${reqWf.Engineers},${reqWf.Scientists}`;
+  let hit = ctx.c.wf.get(key);
+  if (hit === undefined) {
+    hit = calcWorkforceConsumption(
+      workforceToBilledCounts(reqWf),
+      ctx.workforceNeeds,
+      ctx.economics,
+    );
+    ctx.c.wf.set(key, hit);
+  }
+  return hit;
+};
 
 const unitHabCost = (ctx: PackerContext) => (ticker: string) => {
   const fb = ctx.buildingByTicker.get(ticker);
@@ -670,27 +683,6 @@ export function buildPlannedBase(
   };
 }
 
-function finalizeStorage(ctx: PackerContext, base: ChainPlannedBase): ChainPlannedBase {
-  if (base.storage !== EMPTY_STORAGE) {
-    return base;
-  }
-  const { netFlows: net } = aggregateProductionFlows(base.production, base.workforceConsumption);
-  base.netFlows = net;
-  base.storage = calcStorage(ctx, net, base.stoCount);
-  return base;
-}
-
-const sumTargetOut = (base: ChainPlannedBase, targets: ReadonlySet<string>) =>
-  base.production.reduce(
-    (s, g) =>
-      s +
-      g.lines.reduce(
-        (ls, l) => ls + (targets.has(l.option.outputTicker) ? l.dailyNetOutput : 0),
-        0,
-      ),
-    0,
-  );
-
 export function evaluateBaseLayout(
   ctx: PackerContext,
   specs: readonly BuildingSpec[],
@@ -1011,13 +1003,65 @@ export function minBuildingSpecs(
   }));
 }
 
-export function fillBaseWithFixedSto(
+interface VecScore {
+  areaNoSto: number;
+  dailyProfit: number;
+  targetOut: number;
+}
+
+interface ScoredVecResult {
+  area: number;
+  dailyProfit: number;
+  targetOut: number;
+}
+
+interface PreparedSpec {
+  spec: BuildingSpec;
+  areaCost: number;
+  unitBuildCost: number;
+  wf0: number;
+  wf1: number;
+  wf2: number;
+  wf3: number;
+  wf4: number;
+  eff: number;
+  minTotal: number;
+  metrics: { task: PackingTask; bpb: number; minB: number; marginPb: number }[];
+  winIdx: number;
+  multiBestIdx: number;
+  multiBestCap: number;
+  metricToMerged: number[];
+  mMetrics: { task: PackingTask; bpb: number }[];
+  mReq: number[];
+  mIsTargetOut: boolean[];
+  fertilityFactor: number;
+  needsQuantize: boolean;
+}
+
+interface PreparedBundle {
+  entries: { s: number; t: number; w: number }[];
+  loads: [number, number][];
+}
+
+interface FixedStoScorer {
+  specs: BuildingSpec[];
+  evalMeta: BaseEvalMeta;
+  maxArea: number;
+  fert: number | undefined;
+  hasCorpHq: boolean;
+  targetSet: Set<string>;
+  demandSized: boolean;
+  upstreamSpecIdxs: number[][];
+  scoreVec: (vec: readonly number[], stoAreaUsed: number) => ScoredVecResult | undefined;
+  materialize: (vec: readonly number[], sto: number) => ChainPlannedBase | undefined;
+}
+
+function createFixedStoScorer(
   ctx: PackerContext,
   tasks: readonly PackingTask[],
   meta: BaseEvalMeta,
-  sto: number,
   mode: 'profit' | 'output',
-): ChainPlannedBase | undefined {
+): FixedStoScorer | undefined {
   const maxArea = resolvePackingMaxArea(meta.maxArea);
   const evalMeta = maxArea === meta.maxArea ? meta : { ...meta, maxArea };
   const fert = evalMeta.fertilityOverride ?? ctx.config.agricultureFertility;
@@ -1030,28 +1074,643 @@ export function fillBaseWithFixedSto(
     fert,
     hasCorpHq,
   );
-  const layoutCache = new Map<string, ChainPlannedBase | undefined>();
-  const evalVec = (vec: readonly number[]) => {
-    const key = vec.join(',');
-    if (layoutCache.has(key)) {
-      return layoutCache.get(key);
+  if (specs.length === 0) {
+    return undefined;
+  }
+
+  // Fast fail when even minimum required buildings + housing cannot fit within maxArea (sto = 0).
+  let initProdArea = 0;
+  const initWf = createEmptyWorkforce();
+  for (let i = 0; i < specs.length; i++) {
+    const s = specs[i];
+    initProdArea += s.building.AreaCost * s.count;
+    initWf.Pioneers += s.building.Pioneers * s.count;
+    initWf.Settlers += s.building.Settlers * s.count;
+    initWf.Technicians += s.building.Technicians * s.count;
+    initWf.Engineers += s.building.Engineers * s.count;
+    initWf.Scientists += s.building.Scientists * s.count;
+  }
+  if (ctx.coreArea + initProdArea > maxArea) {
+    return undefined;
+  }
+  const initHab = solveMinAreaHousing(ctx, initWf, maxArea);
+  if (!initHab || ctx.coreArea + initProdArea + initHab.totalArea > maxArea) {
+    return undefined;
+  }
+
+  const targetSet = new Set<string>();
+  for (const s of specs) {
+    for (const t of s.tasks) {
+      if (t.isTarget) {
+        targetSet.add(t.option.outputTicker);
+      }
     }
-    const res = evaluateBaseLayout(
+  }
+
+  // Precompute all vec-invariant spec metrics, vertical bundles, spare expansion targets, and line merges.
+  const rawPreps = specs.map(spec => {
+    const eff = getBuildingEfficiency(
       ctx,
-      specs.map((s, i) => ({ ...s, count: vec[i] })),
-      evalMeta,
-      sto,
-      mode,
-      true,
+      spec.building,
+      evalMeta.cogcIndustry,
+      evalMeta.experts,
+      fert,
+      undefined,
+      hasCorpHq,
     );
-    layoutCache.set(key, res);
-    return res;
+    let minTotal = 0;
+    const metrics = spec.tasks.map(task => {
+      const bpb = (DAY_MS * eff) / task.option.recipe.DurationMs;
+      const minB = task.minDailyOutput > 0 ? task.minDailyOutput / task.option.netOutput : 0;
+      minTotal += bpb > 0 ? minB / bpb : Infinity;
+      return { task, bpb, minB, marginPb: cachedRecipeMargin(ctx, task.option).margin * bpb };
+    });
+    return { spec, eff, minTotal, metrics };
+  });
+
+  const bMap = new Map<string, { s: number; t: number; w: number }[]>();
+  for (let s = 0; s < rawPreps.length; s++) {
+    const metrics = rawPreps[s].metrics;
+    for (let t = 0; t < metrics.length; t++) {
+      const { verticalBundleId: id, verticalBatchPerUnit: w } = metrics[t].task;
+      if (id && hasPos(w)) {
+        getOr(bMap, id, () => []).push({ s, t, w });
+      }
+    }
+  }
+  const bundled = new Set<string>();
+  const multiSpecs = new Set<number>();
+  const rawBundles: {
+    entries: { s: number; t: number; w: number }[];
+    loads: Map<number, number>;
+    marginPb: number;
+    hasTarget: boolean;
+    idleTarget: boolean;
+  }[] = [];
+  for (const entries of bMap.values()) {
+    if (entries.length < 2) {
+      continue;
+    }
+    const loads = new Map<number, number>();
+    const netUnit = new Map<string, number>();
+    let hasTarget = false;
+    let idleTarget = false;
+    let ok = true;
+    for (const e of entries) {
+      const m = rawPreps[e.s].metrics[e.t];
+      if (m.bpb <= EPS) {
+        ok = false;
+        break;
+      }
+      loads.set(e.s, (loads.get(e.s) ?? 0) + e.w / m.bpb);
+      if (m.task.isTarget) {
+        hasTarget = true;
+        idleTarget = idleTarget || m.minB <= EPS;
+      }
+      addRecipeFlows(m.task.option.recipe, e.w, new Map(), new Map(), netUnit);
+    }
+    const totLoad = [...loads.values()].reduce((a, b) => a + b, 0);
+    if (!ok || totLoad <= EPS) {
+      continue;
+    }
+    for (const e of entries) {
+      bundled.add(`${e.s}:${e.t}`);
+      if (loads.size > 1) {
+        multiSpecs.add(e.s);
+      }
+    }
+    const netM = [...netUnit].reduce(
+      (s, [t, n]) =>
+        s + n * ((n > 0 ? ctx.economics.getSellPrice(t) : ctx.economics.getBuyPrice(t)) ?? 0),
+      0,
+    );
+    rawBundles.push({ entries, loads, marginPb: netM / totLoad, hasTarget, idleTarget });
+  }
+  rawBundles.sort((a, b) =>
+    mode === 'output' && a.hasTarget !== b.hasTarget
+      ? a.hasTarget
+        ? -1
+        : 1
+      : b.marginPb - a.marginPb,
+  );
+  const activeBundles: PreparedBundle[] = [];
+  for (const b of rawBundles) {
+    if ((mode === 'output' && b.hasTarget) || b.marginPb > 0 || b.idleTarget) {
+      activeBundles.push({ entries: b.entries, loads: [...b.loads.entries()] });
+    }
+  }
+
+  const baseTargets = new Set<string>();
+  const baseExtDemand = new Map<string, number>();
+  const prepared: PreparedSpec[] = rawPreps.map((p, sIdx) => {
+    let winIdx = -1;
+    if (mode === 'output') {
+      for (let idx = 0; idx < p.metrics.length; idx++) {
+        const m = p.metrics[idx];
+        if (!bundled.has(`${sIdx}:${idx}`) && m.bpb > EPS && m.task.isTarget) {
+          winIdx = idx;
+          break;
+        }
+      }
+    }
+    if (winIdx < 0) {
+      let bestM = 0;
+      for (let idx = 0; idx < p.metrics.length; idx++) {
+        const m = p.metrics[idx];
+        if (!bundled.has(`${sIdx}:${idx}`) && m.bpb > EPS && m.marginPb > bestM) {
+          bestM = m.marginPb;
+          winIdx = idx;
+        }
+      }
+    }
+    if (winIdx < 0) {
+      for (let idx = 0; idx < p.metrics.length; idx++) {
+        const m = p.metrics[idx];
+        if (!bundled.has(`${sIdx}:${idx}`) && m.bpb > EPS && m.task.isTarget && m.minB <= EPS) {
+          winIdx = idx;
+          break;
+        }
+      }
+    }
+    let multiBestIdx = -1;
+    let multiBestCap = Infinity;
+    if (winIdx < 0 && multiSpecs.has(sIdx)) {
+      let bestM = 0;
+      for (let i = 0; i < p.metrics.length; i++) {
+        const m = p.metrics[i];
+        const isComponentBundle =
+          m.task.verticalBundleKind === 'component' ||
+          m.task.verticalBundleId?.startsWith('vcomp:') === true;
+        if (m.task.isTarget || m.bpb <= EPS || m.marginPb <= 0 || isComponentBundle) {
+          continue;
+        }
+        const cap = getMarketSellCap(
+          m.task.option.outputTicker,
+          ctx.economics,
+          ctx.config.maxSurplusMarketShare,
+        );
+        const capB =
+          cap !== undefined && m.task.option.netOutput > EPS
+            ? cap / m.task.option.netOutput
+            : Infinity;
+        if (capB > EPS && m.marginPb > bestM) {
+          bestM = m.marginPb;
+          multiBestIdx = i;
+          multiBestCap = capB;
+        }
+      }
+    }
+
+    const mergedIndices = new Map<string, number>();
+    const metricToMerged: number[] = [];
+    const mMetrics: { task: PackingTask; bpb: number }[] = [];
+    const mReq: number[] = [];
+    for (let i = 0; i < p.metrics.length; i++) {
+      const m = p.metrics[i];
+      const prev = mergedIndices.get(m.task.option.id);
+      if (prev !== undefined) {
+        metricToMerged.push(prev);
+        mReq[prev] += m.task.minDailyOutput;
+        if (m.task.isTarget) {
+          mMetrics[prev] = {
+            ...mMetrics[prev],
+            task: { ...mMetrics[prev].task, isTarget: true },
+          };
+        }
+      } else {
+        const ni = mMetrics.length;
+        mergedIndices.set(m.task.option.id, ni);
+        metricToMerged.push(ni);
+        mMetrics.push(m);
+        mReq.push(m.task.minDailyOutput);
+      }
+    }
+    const mIsTargetOut = mMetrics.map(m => targetSet.has(m.task.option.outputTicker));
+    for (let i = 0; i < mMetrics.length; i++) {
+      if (mMetrics[i].task.isTarget) {
+        baseTargets.add(mMetrics[i].task.option.outputTicker);
+      }
+      if (mReq[i] > EPS) {
+        addMap(baseExtDemand, mMetrics[i].task.option.outputTicker, mReq[i]);
+      }
+    }
+
+    const b = p.spec.building;
+    return {
+      spec: p.spec,
+      areaCost: b.AreaCost,
+      unitBuildCost: cachedBuildCost(ctx, b).cost,
+      wf0: b.Pioneers,
+      wf1: b.Settlers,
+      wf2: b.Technicians,
+      wf3: b.Engineers,
+      wf4: b.Scientists,
+      eff: p.eff,
+      minTotal: p.minTotal,
+      metrics: p.metrics,
+      winIdx,
+      multiBestIdx,
+      multiBestCap,
+      metricToMerged,
+      mMetrics,
+      mReq,
+      mIsTargetOut,
+      fertilityFactor: calcFertilityFactor(b.Ticker, fert),
+      needsQuantize: mMetrics.length >= 2,
+    };
+  });
+
+  const demandSized =
+    specs.length > 0 &&
+    specs.every(
+      sp =>
+        sp.tasks.length > 0 &&
+        sp.tasks.every(t => t.option.isExtraction && !t.isTarget && !t.verticalBundleId),
+    );
+  const outIdx = new Map<string, number>();
+  for (let i = 0; i < specs.length; i++) {
+    for (const t of specs[i].tasks) {
+      outIdx.set(t.option.outputTicker, i);
+    }
+  }
+  const upstreamSpecIdxs: number[][] = specs.map((sp, i) => {
+    const seen = new Set<number>();
+    const list: number[] = [];
+    for (const t of sp.tasks) {
+      for (const inp of t.option.recipe.Inputs) {
+        const si = outIdx.get(inp.CommodityTicker);
+        if (si !== undefined && si !== i && !seen.has(si)) {
+          seen.add(si);
+          list.push(si);
+        }
+      }
+    }
+    return list;
+  });
+
+  const hasMarketCap = hasPos(ctx.config.maxSurplusMarketShare);
+  const scoreCache = new Map<string, VecScore | null>();
+  const specCount = prepared.length;
+  const reqWfScratch: Record<WfTier, number> = createEmptyWorkforce();
+  const sparesScratch = new Array<number>(specCount);
+  const extraScratch = prepared.map(p => new Array<number>(p.metrics.length));
+  const bundleExtraScratch = prepared.map(p => new Array<number>(p.metrics.length));
+
+  const solveSparesForVec = (vec: readonly number[]) => {
+    for (let s = 0; s < specCount; s++) {
+      const pre = prepared[s];
+      sparesScratch[s] = vec[s] > pre.minTotal ? vec[s] - pre.minTotal : 0;
+      const ex = extraScratch[s];
+      const bex = bundleExtraScratch[s];
+      for (let t = 0; t < pre.metrics.length; t++) {
+        ex[t] = 0;
+        bex[t] = 0;
+      }
+    }
+    for (let bi = 0; bi < activeBundles.length; bi++) {
+      const b = activeBundles[bi];
+      let avail = Infinity;
+      for (let li = 0; li < b.loads.length; li++) {
+        const [s, l] = b.loads[li];
+        if (l > EPS) {
+          const r = sparesScratch[s] / l;
+          if (r < avail) {
+            avail = r;
+          }
+        }
+      }
+      if (Number.isFinite(avail) && avail > EPS) {
+        for (let ei = 0; ei < b.entries.length; ei++) {
+          const e = b.entries[ei];
+          const delta = avail * e.w;
+          extraScratch[e.s][e.t] += delta;
+          bundleExtraScratch[e.s][e.t] += delta;
+        }
+        for (let li = 0; li < b.loads.length; li++) {
+          const [s, l] = b.loads[li];
+          const rem = sparesScratch[s] - avail * l;
+          sparesScratch[s] = rem > 0 ? rem : 0;
+        }
+      }
+    }
+    for (let s = 0; s < specCount; s++) {
+      const sp = sparesScratch[s];
+      if (sp <= EPS) {
+        continue;
+      }
+      const pre = prepared[s];
+      if (pre.winIdx >= 0) {
+        extraScratch[s][pre.winIdx] += sp * pre.metrics[pre.winIdx].bpb;
+        sparesScratch[s] = 0;
+      } else if (pre.multiBestIdx >= 0) {
+        const bpb = pre.metrics[pre.multiBestIdx].bpb;
+        const added = Math.min(sp * bpb, pre.multiBestCap);
+        extraScratch[s][pre.multiBestIdx] += added;
+        const rem = sp - added / bpb;
+        sparesScratch[s] = rem > 0 ? rem : 0;
+      }
+    }
   };
-  let current = evalVec(specs.map(s => s.count));
+
+  const scoreVec = (vec: readonly number[], stoAreaUsed: number): ScoredVecResult | undefined => {
+    if (specCount === 0) {
+      return undefined;
+    }
+    const key = vec.join(',');
+    const cached = scoreCache.get(key);
+    if (cached !== undefined) {
+      if (cached === null) {
+        return undefined;
+      }
+      const area = cached.areaNoSto + stoAreaUsed;
+      return area <= maxArea
+        ? { area, dailyProfit: cached.dailyProfit, targetOut: cached.targetOut }
+        : undefined;
+    }
+
+    let prodArea = 0;
+    let wf0 = 0;
+    let wf1 = 0;
+    let wf2 = 0;
+    let wf3 = 0;
+    let wf4 = 0;
+    let dailyRepairs = 0;
+    for (let s = 0; s < specCount; s++) {
+      const cnt = vec[s];
+      const pre = prepared[s];
+      if (cnt <= 0 || pre.minTotal > cnt + 1e-6) {
+        scoreCache.set(key, null);
+        return undefined;
+      }
+      prodArea += pre.areaCost * cnt;
+      wf0 += pre.wf0 * cnt;
+      wf1 += pre.wf1 * cnt;
+      wf2 += pre.wf2 * cnt;
+      wf3 += pre.wf3 * cnt;
+      wf4 += pre.wf4 * cnt;
+      dailyRepairs += (pre.unitBuildCost * cnt) / BUILDING_DEGRADATION_DAYS;
+    }
+    if (ctx.coreArea + prodArea > maxArea) {
+      scoreCache.set(key, null);
+      return undefined;
+    }
+    reqWfScratch.Pioneers = wf0;
+    reqWfScratch.Settlers = wf1;
+    reqWfScratch.Technicians = wf2;
+    reqWfScratch.Engineers = wf3;
+    reqWfScratch.Scientists = wf4;
+    const hab = solveMinAreaHousing(ctx, reqWfScratch, maxArea);
+    if (!hab) {
+      scoreCache.set(key, null);
+      return undefined;
+    }
+    const areaNoSto = ctx.coreArea + prodArea + hab.totalArea;
+    if (areaNoSto > maxArea) {
+      scoreCache.set(key, null);
+      return undefined;
+    }
+
+    solveSparesForVec(vec);
+
+    const outs = new Map<string, number>();
+    const ins = new Map<string, number>();
+    let targetOut = 0;
+    for (let s = 0; s < specCount; s++) {
+      const pre = prepared[s];
+      if (!pre.needsQuantize) {
+        let batches = 0;
+        for (let i = 0; i < pre.metrics.length; i++) {
+          batches += pre.metrics[i].minB + extraScratch[s][i];
+        }
+        if (batches > EPS) {
+          const opt = pre.mMetrics[0].task.option;
+          addRecipeFlows(opt.recipe, batches, outs, ins);
+          if (pre.mIsTargetOut[0]) {
+            targetOut += batches * opt.netOutput;
+          }
+        }
+      } else {
+        const mLen = pre.mMetrics.length;
+        const mRaw = new Array<number>(mLen).fill(0);
+        const mFloors = new Array<number>(mLen).fill(0);
+        for (let i = 0; i < pre.metrics.length; i++) {
+          const mi = pre.metricToMerged[i];
+          mRaw[mi] += pre.metrics[i].minB + extraScratch[s][i];
+          mFloors[mi] += pre.metrics[i].minB + bundleExtraScratch[s][i];
+        }
+        const finalBatches = quantizeGroupBatches(
+          pre.mMetrics,
+          mRaw,
+          mFloors,
+          vec[s],
+          pre.eff,
+          sparesScratch[s],
+          ctx.config.queueSlots,
+        );
+        for (let i = 0; i < mLen; i++) {
+          const batches = finalBatches[i];
+          if (batches > EPS) {
+            const opt = pre.mMetrics[i].task.option;
+            addRecipeFlows(opt.recipe, batches, outs, ins);
+            if (pre.mIsTargetOut[i]) {
+              targetOut += batches * opt.netOutput;
+            }
+          }
+        }
+      }
+    }
+
+    const wf = cachedWfCostFromWf(ctx, reqWfScratch);
+    const cash = calcProductionCashflow(outs, ins, wf.consumption, ctx.economics);
+    let unabs = 0;
+    if (hasMarketCap) {
+      const extDemand = new Map(baseExtDemand);
+      subtractIntraDemand(extDemand, ins);
+      unabs = calcUnabsorbableSurplusValue(
+        outs,
+        ins,
+        extDemand,
+        baseTargets,
+        ctx.economics,
+        ctx.config.maxSurplusMarketShare,
+        wf.consumption,
+      );
+    }
+    const revenue = cash.revenue > unabs ? cash.revenue - unabs : 0;
+    const dailyProfit = revenue - cash.materialCost - cash.workforceCost - dailyRepairs;
+    const entry: VecScore = { areaNoSto, dailyProfit, targetOut };
+    scoreCache.set(key, entry);
+    const area = areaNoSto + stoAreaUsed;
+    return area <= maxArea ? { area, dailyProfit, targetOut } : undefined;
+  };
+
+  const materializedCache = new Map<string, ChainPlannedBase>();
+  const materialize = (vec: readonly number[], sto: number): ChainPlannedBase | undefined => {
+    const safeSto = safeInt(sto);
+    const key = vec.join(',');
+    const prev = materializedCache.get(key);
+    if (prev) {
+      const deltaSto = safeSto - prev.stoCount;
+      if (deltaSto === 0) {
+        return cloneBase(prev, prev.index);
+      }
+      const nextArea = prev.area + deltaSto * ctx.stoArea;
+      if (nextArea > maxArea) {
+        return undefined;
+      }
+      const cloned = cloneBase(prev, prev.index);
+      cloned.stoCount = safeSto;
+      cloned.stoArea = safeSto * ctx.stoArea;
+      cloned.area = nextArea;
+      cloned.buildCost = prev.buildCost + deltaSto * ctx.stoBuildCost;
+      cloned.paybackDays = calcPaybackDays(cloned.buildCost, cloned.dailyProfit);
+      cloned.storage = calcStorage(ctx, cloned.netFlows, safeSto);
+      return cloned;
+    }
+
+    let prodArea = 0;
+    reqWfScratch.Pioneers = 0;
+    reqWfScratch.Settlers = 0;
+    reqWfScratch.Technicians = 0;
+    reqWfScratch.Engineers = 0;
+    reqWfScratch.Scientists = 0;
+    for (let s = 0; s < specCount; s++) {
+      const cnt = vec[s];
+      const pre = prepared[s];
+      if (cnt <= 0 || pre.minTotal > cnt + 1e-6) {
+        return undefined;
+      }
+      prodArea += pre.areaCost * cnt;
+      reqWfScratch.Pioneers += pre.wf0 * cnt;
+      reqWfScratch.Settlers += pre.wf1 * cnt;
+      reqWfScratch.Technicians += pre.wf2 * cnt;
+      reqWfScratch.Engineers += pre.wf3 * cnt;
+      reqWfScratch.Scientists += pre.wf4 * cnt;
+    }
+    const remForHab = maxArea - ctx.coreArea - prodArea - safeSto * ctx.stoArea;
+    const hab = remForHab >= 0 ? solveMinAreaHousing(ctx, reqWfScratch, maxArea) : null;
+    if (!hab || hab.totalArea > remForHab) {
+      return undefined;
+    }
+
+    solveSparesForVec(vec);
+
+    const built: BuiltGroupInput[] = new Array(specCount);
+    for (let s = 0; s < specCount; s++) {
+      const pre = prepared[s];
+      const cnt = vec[s];
+      if (!pre.needsQuantize) {
+        let batches = 0;
+        for (let i = 0; i < pre.metrics.length; i++) {
+          batches += pre.metrics[i].minB + extraScratch[s][i];
+        }
+        const m = pre.mMetrics[0];
+        built[s] = {
+          building: pre.spec.building,
+          count: cnt,
+          efficiency: pre.eff,
+          fertilityFactor: pre.fertilityFactor,
+          lines: [
+            {
+              option: m.task.option,
+              batches,
+              req: pre.mReq[0],
+              share: cnt > 0 ? batches / m.bpb / cnt : 0,
+            },
+          ],
+        };
+      } else {
+        const mLen = pre.mMetrics.length;
+        const mRaw = new Array<number>(mLen).fill(0);
+        const mFloors = new Array<number>(mLen).fill(0);
+        for (let i = 0; i < pre.metrics.length; i++) {
+          const mi = pre.metricToMerged[i];
+          mRaw[mi] += pre.metrics[i].minB + extraScratch[s][i];
+          mFloors[mi] += pre.metrics[i].minB + bundleExtraScratch[s][i];
+        }
+        const finalBatches = quantizeGroupBatches(
+          pre.mMetrics,
+          mRaw,
+          mFloors,
+          cnt,
+          pre.eff,
+          sparesScratch[s],
+          ctx.config.queueSlots,
+        );
+        const lines = new Array<{
+          option: ChainRecipeOption;
+          batches: number;
+          req: number;
+          share: number;
+        }>(mLen);
+        for (let i = 0; i < mLen; i++) {
+          const m = pre.mMetrics[i];
+          const batches = finalBatches[i];
+          lines[i] = {
+            option: m.task.option,
+            batches,
+            req: pre.mReq[i],
+            share: cnt > 0 ? batches / m.bpb / cnt : 0,
+          };
+        }
+        built[s] = {
+          building: pre.spec.building,
+          count: cnt,
+          efficiency: pre.eff,
+          fertilityFactor: pre.fertilityFactor,
+          lines,
+        };
+      }
+    }
+
+    const base = buildPlannedBase(ctx, evalMeta, built, {
+      experts: evalMeta.experts,
+      isHybridMining: evalMeta.isHybridMining,
+      targets: baseTargets,
+      extDemandInit: new Map(baseExtDemand),
+      habOverride: hab,
+      stoOverride: safeSto,
+      factors: evalMeta.plannedResourceFactors,
+      fert,
+      hasCorporateHq: hasCorpHq,
+      maxArea,
+      skipStorage: false,
+    });
+    materializedCache.set(key, base);
+    return base;
+  };
+
+  return {
+    specs,
+    evalMeta,
+    maxArea,
+    fert,
+    hasCorpHq,
+    targetSet,
+    demandSized,
+    upstreamSpecIdxs,
+    scoreVec,
+    materialize,
+  };
+}
+
+function fillBaseWithFixedStoUsingScorer(
+  ctx: PackerContext,
+  tasks: readonly PackingTask[],
+  scorer: FixedStoScorer,
+  sto: number,
+  mode: 'profit' | 'output',
+): ChainPlannedBase | undefined {
+  const { specs, evalMeta, maxArea, fert, hasCorpHq, targetSet, demandSized, upstreamSpecIdxs } =
+    scorer;
+  const stoAreaUsed = safeInt(sto) * ctx.stoArea;
+  const evalVec = (vec: readonly number[]) => scorer.scoreVec(vec, stoAreaUsed);
+  const initVec = specs.map(s => s.count);
+  let current = evalVec(initVec);
   if (!current) {
     return undefined;
   }
-  const availArea = maxArea - ctx.coreArea - sto * ctx.stoArea;
+  const availArea = maxArea - ctx.coreArea - stoAreaUsed;
   const fitsVec = (vec: readonly number[]) => {
     let area = 0;
     const wf = createEmptyWorkforce();
@@ -1065,13 +1724,6 @@ export function fillBaseWithFixedSto(
     return hab !== null && area + hab.totalArea <= availArea;
   };
 
-  const demandSized =
-    specs.length > 0 &&
-    specs.every(
-      sp =>
-        sp.tasks.length > 0 &&
-        sp.tasks.every(t => t.option.isExtraction && !t.isTarget && !t.verticalBundleId),
-    );
   if (specs.length === 1) {
     const sp = specs[0];
     // 非终端、非垂直束的单配方基地（典型如上游开采）只按需求配置建筑，
@@ -1081,11 +1733,12 @@ export function fillBaseWithFixedSto(
       : Math.max(sp.count, Math.floor(availArea / Math.max(1, sp.building.AreaCost)));
     const maxR = bisectMax(sp.count, maxBld, n => evalVec([n]));
     const maxFit = maxR.val ? maxR.n : sp.count;
-    const maxBase = maxR.val ?? current;
+    const maxScore = maxR.val ?? current;
     if (mode === 'output') {
-      return finalizeStorage(ctx, maxBase);
+      return scorer.materialize([maxFit], sto);
     }
-    let best = maxBase.dailyProfit > current.dailyProfit + 1e-4 ? maxBase : current;
+    let bestCount = maxScore.dailyProfit > current.dailyProfit + 1e-4 ? maxFit : sp.count;
+    let bestScore = maxScore.dailyProfit > current.dailyProfit + 1e-4 ? maxScore : current;
     const cands = new Set<number>();
     for (let c = maxFit - 1; c >= Math.max(sp.count, maxFit - 4); c--) {
       cands.add(c);
@@ -1125,19 +1778,14 @@ export function fillBaseWithFixedSto(
     }
     for (const c of cands) {
       const p = evalVec([c]);
-      if (p && p.dailyProfit > best.dailyProfit + 1e-4) {
-        best = p;
+      if (p && p.dailyProfit > bestScore.dailyProfit + 1e-4) {
+        bestScore = p;
+        bestCount = c;
       }
     }
-    return finalizeStorage(ctx, best);
+    return scorer.materialize([bestCount], sto);
   }
 
-  const targetSet = new Set(
-    specs
-      .flatMap(s => s.tasks)
-      .filter(t => t.isTarget)
-      .map(t => t.option.outputTicker),
-  );
   const bId = tasks[0]?.verticalBundleId;
   if (bId && tasks.every(t => t.verticalBundleId === bId && hasPos(t.verticalBatchPerUnit))) {
     const loads: number[] = [];
@@ -1173,7 +1821,7 @@ export function fillBaseWithFixedSto(
     }
     if (valid) {
       if (maxArea - current.area < Math.min(...specs.map(s => s.building.AreaCost))) {
-        return finalizeStorage(ctx, current);
+        return scorer.materialize(initVec, sto);
       }
       const apu = specs.reduce((s, sp, i) => s + loads[i] * sp.building.AreaCost, 0);
       const upper = apu > EPS ? availArea / apu : 0;
@@ -1208,58 +1856,56 @@ export function fillBaseWithFixedSto(
         }
       }
       const seen = new Set<string>();
-      const evs: { base: ChainPlannedBase; out: number }[] = [];
-      for (const vec of [specs.map(s => s.count), ...scales.map(vecOf)]) {
+      const evs: { vec: number[]; score: ScoredVecResult; out: number }[] = [];
+      for (const vec of [initVec, ...scales.map(vecOf)]) {
         const sig = vec.join(',');
         if (!seen.has(sig) && fitsVec(vec)) {
           seen.add(sig);
           const p = evalVec(vec);
           if (p) {
-            evs.push({ base: p, out: sumTargetOut(p, targetSet) });
+            evs.push({ vec, score: p, out: p.targetOut });
           }
         }
       }
       if (evs.length > 0) {
-        const byP = mode === 'profit' && evs.some(e => e.base.dailyProfit > EPS);
+        const byP = mode === 'profit' && evs.some(e => e.score.dailyProfit > EPS);
         evs.sort((a, b) => {
-          const pd = b.base.dailyProfit - a.base.dailyProfit;
+          const pd = b.score.dailyProfit - a.score.dailyProfit;
           const od = b.out - a.out;
           const f = byP ? pd : od;
           const s = byP ? od : pd;
-          return Math.abs(f) > 1e-3 ? f : Math.abs(s) > 1e-4 ? s : b.base.area - a.base.area;
+          return Math.abs(f) > 1e-3 ? f : Math.abs(s) > 1e-4 ? s : b.score.area - a.score.area;
         });
-        return finalizeStorage(ctx, evs[0].base);
+        return scorer.materialize(evs[0].vec, sto);
       }
-      return finalizeStorage(ctx, current);
+      return scorer.materialize(initVec, sto);
     }
   }
   if (demandSized) {
-    return finalizeStorage(ctx, current);
+    return scorer.materialize(initVec, sto);
   }
 
-  const counts = specs.map(s => s.count);
-  const outIdx = new Map(
-    specs.flatMap((s, i) => s.tasks.map(t => [t.option.outputTicker, i] as const)),
-  );
+  const counts = [...initVec];
+  const trialVec = [...initVec];
   const minArea = Math.min(...specs.map(s => s.building.AreaCost));
+  const trackOut = mode === 'output' && targetSet.size > 0;
   for (let iter = 0; iter < (specs.length >= 4 ? 25 : 40); iter++) {
     const rem = maxArea - current.area;
     if (rem < minArea) {
       break;
     }
-    let bestNext: ChainPlannedBase | undefined;
+    let bestNext: ScoredVecResult | undefined;
     let bestCounts: number[] | undefined;
     let bestKey: [number, number, number] = [-1, -Infinity, -Infinity];
-    const curOut = mode === 'output' && targetSet.size > 0 ? sumTargetOut(current, targetSet) : 0;
-    const tryStep = (nc: number[]) => {
+    const curOut = trackOut ? current.targetOut : 0;
+    const tryStep = (nc: readonly number[]) => {
       const next = evalVec(nc);
       if (!next) {
         return undefined;
       }
       const dP = next.dailyProfit - current!.dailyProfit;
       const dA = Math.max(1, next.area - current!.area);
-      const dO =
-        mode === 'output' && targetSet.size > 0 ? sumTargetOut(next, targetSet) - curOut : 0;
+      const dO = trackOut ? next.targetOut - curOut : 0;
       const k: [number, number, number] | undefined =
         dO > EPS ? [1, dO / dA, dP] : dP > 1e-4 ? [0, dP / dA, dP] : undefined;
       if (
@@ -1272,7 +1918,7 @@ export function fillBaseWithFixedSto(
       ) {
         bestKey = k;
         bestNext = next;
-        bestCounts = nc;
+        bestCounts = [...nc];
       }
       return next;
     };
@@ -1281,34 +1927,52 @@ export function fillBaseWithFixedSto(
       if (uArea > rem) {
         continue;
       }
-      const e1 = tryStep(counts.map((c, idx) => (idx === i ? c + 1 : c)));
+      trialVec[i] = counts[i] + 1;
+      const e1 = tryStep(trialVec);
       if (
         specs.length <= 3 &&
         e1 &&
         e1.dailyProfit <= current.dailyProfit + 1e-4 &&
         uArea * 2 <= rem
       ) {
-        tryStep(counts.map((c, idx) => (idx === i ? c + 2 : c)));
+        trialVec[i] = counts[i] + 2;
+        tryStep(trialVec);
       }
-      for (const si of new Set(
-        specs[i].tasks.flatMap(t =>
-          t.option.recipe.Inputs.map(inp => outIdx.get(inp.CommodityTicker)).filter(
-            (x): x is number => x !== undefined && x !== i,
-          ),
-        ),
-      )) {
-        if (uArea + specs[si].building.AreaCost <= rem) {
-          tryStep(counts.map((c, idx) => (idx === i || idx === si ? c + 1 : c)));
+      const upstreams = upstreamSpecIdxs[i];
+      if (upstreams.length > 0) {
+        trialVec[i] = counts[i] + 1;
+        for (let ui = 0; ui < upstreams.length; ui++) {
+          const si = upstreams[ui];
+          if (uArea + specs[si].building.AreaCost <= rem) {
+            trialVec[si] = counts[si] + 1;
+            tryStep(trialVec);
+            trialVec[si] = counts[si];
+          }
         }
       }
+      trialVec[i] = counts[i];
     }
     if (!bestNext || !bestCounts) {
       break;
     }
     current = bestNext;
-    counts.splice(0, counts.length, ...bestCounts);
+    for (let i = 0; i < counts.length; i++) {
+      counts[i] = bestCounts[i];
+      trialVec[i] = bestCounts[i];
+    }
   }
-  return finalizeStorage(ctx, current);
+  return scorer.materialize(counts, sto);
+}
+
+export function fillBaseWithFixedSto(
+  ctx: PackerContext,
+  tasks: readonly PackingTask[],
+  meta: BaseEvalMeta,
+  sto: number,
+  mode: 'profit' | 'output',
+): ChainPlannedBase | undefined {
+  const scorer = createFixedStoScorer(ctx, tasks, meta, mode);
+  return scorer ? fillBaseWithFixedStoUsingScorer(ctx, tasks, scorer, sto, mode) : undefined;
 }
 
 export function packAndFillSingleBase(
@@ -1330,24 +1994,28 @@ export function packAndFillSingleBase(
     maxArea !== meta.maxArea || cogcIndustry !== meta.cogcIndustry
       ? { ...meta, maxArea, cogcIndustry }
       : meta;
+  const scorer = createFixedStoScorer(ctx, tasks, evalMeta, expandMode);
+  if (!scorer) {
+    return undefined;
+  }
   const manualSto = ctx.config.stoOverrides[evalMeta.key];
   if (manualSto !== undefined && Number.isFinite(manualSto) && manualSto >= 0) {
     for (let sto = Math.floor(manualSto); sto >= 0; sto--) {
-      const fitted = fillBaseWithFixedSto(ctx, tasks, evalMeta, sto, expandMode);
+      const fitted = fillBaseWithFixedStoUsingScorer(ctx, tasks, scorer, sto, expandMode);
       if (fitted) {
         return fitted;
       }
     }
     return undefined;
   }
-  const base0 = fillBaseWithFixedSto(ctx, tasks, evalMeta, 0, expandMode);
+  const base0 = fillBaseWithFixedStoUsingScorer(ctx, tasks, scorer, 0, expandMode);
   if (!base0) {
     return undefined;
   }
   let chosen: ChainPlannedBase | undefined = base0.storage.meetsTargetCycle ? base0 : undefined;
   const evals = [base0];
   if (!chosen) {
-    const c1 = fillBaseWithFixedSto(ctx, tasks, evalMeta, 1, expandMode);
+    const c1 = fillBaseWithFixedStoUsingScorer(ctx, tasks, scorer, 1, expandMode);
     if (c1) {
       evals.push(c1);
       if (c1.storage.meetsTargetCycle) {
@@ -1355,7 +2023,7 @@ export function packAndFillSingleBase(
       } else {
         for (let lo = 2, hi = MAX_AUTO_STO; lo <= hi;) {
           const mid = (lo + hi) >> 1;
-          const cand = fillBaseWithFixedSto(ctx, tasks, evalMeta, mid, expandMode);
+          const cand = fillBaseWithFixedStoUsingScorer(ctx, tasks, scorer, mid, expandMode);
           if (!cand) {
             hi = mid - 1;
             continue;

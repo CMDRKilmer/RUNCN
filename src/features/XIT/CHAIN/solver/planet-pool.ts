@@ -54,6 +54,9 @@ const DAY_MS = 86_400_000;
 const BASE_DAILY: Record<string, number> = { MINERAL: 70, LIQUID: 70, GASEOUS: 60 };
 const CX_CODES = Object.keys(CX_SYSTEMS) as ExchangeCode[];
 const ZERO_WF = { Pioneers: 0, Settlers: 0, Technicians: 0, Engineers: 0, Scientists: 0 };
+const EMPTY_STRINGS: readonly string[] = [];
+const EMPTY_FACTOR_MAP = new Map<string, number>();
+const ENV_TAGS_CACHE = new Map<number, string[]>();
 const RELAXED = {
   maxCxJumps: undefined,
   normalEnvOnly: false,
@@ -62,6 +65,7 @@ const RELAXED = {
 } as const;
 
 export interface CachedPlanetMeta {
+  upperId: string;
   system: string;
   plots: number;
   isNormalEnv: boolean;
@@ -69,6 +73,7 @@ export interface CachedPlanetMeta {
   envPenaltyGas: number;
   envTags: string[];
   cxJumps: Jumps | undefined;
+  staticCogcIndustries: readonly string[] | undefined;
   resourceFactorByTicker: Map<string, number>;
   resourceFactorByTyped: Map<string, number>;
 }
@@ -272,13 +277,37 @@ export const planetToSyntheticEnv = (planet: SearchPlanet): PlanetEnv => ({
 });
 
 export const getPlanetEnvTags = (planet: SearchPlanet): string[] => {
-  const tags = [
-    !planet.surface ? '气态' : '',
-    planet.gravity === 'LOW' ? '低重' : planet.gravity === 'HIGH' ? '高重' : '',
-    planet.pressure === 'LOW' ? '低压' : planet.pressure === 'HIGH' ? '高压' : '',
-    planet.temperature === 'LOW' ? '低温' : planet.temperature === 'HIGH' ? '高温' : '',
-  ].filter(Boolean);
-  return tags.length > 0 ? tags : ['三正常'];
+  const key =
+    (planet.surface ? 1 : 0) |
+    ((planet.gravity === 'LOW' ? 1 : planet.gravity === 'HIGH' ? 2 : 0) << 1) |
+    ((planet.pressure === 'LOW' ? 1 : planet.pressure === 'HIGH' ? 2 : 0) << 3) |
+    ((planet.temperature === 'LOW' ? 1 : planet.temperature === 'HIGH' ? 2 : 0) << 5);
+  const hit = ENV_TAGS_CACHE.get(key);
+  if (hit) {
+    return hit;
+  }
+  const tags: string[] = [];
+  if (!planet.surface) {
+    tags.push('气态');
+  }
+  if (planet.gravity === 'LOW') {
+    tags.push('低重');
+  } else if (planet.gravity === 'HIGH') {
+    tags.push('高重');
+  }
+  if (planet.pressure === 'LOW') {
+    tags.push('低压');
+  } else if (planet.pressure === 'HIGH') {
+    tags.push('高压');
+  }
+  if (planet.temperature === 'LOW') {
+    tags.push('低温');
+  } else if (planet.temperature === 'HIGH') {
+    tags.push('高温');
+  }
+  const res = tags.length > 0 ? tags : ['三正常'];
+  ENV_TAGS_CACHE.set(key, res);
+  return res;
 };
 
 export const isNormalPlanetEnv = (planet: SearchPlanet): boolean =>
@@ -391,6 +420,42 @@ export function isCogcMatched(
   return reqProg === undefined
     ? true
     : getPlanetActiveCogcProgramTypes(planet, env, now, livePrograms).includes(reqProg);
+}
+
+function fastActiveCogcIndustries(
+  planet: SearchPlanet,
+  meta: CachedPlanetMeta | undefined,
+  env: PlanetEnvironment | undefined,
+  livePrograms: readonly string[] | undefined,
+  now: number,
+): readonly string[] {
+  if (livePrograms === undefined && env === undefined && meta?.staticCogcIndustries !== undefined) {
+    return meta.staticCogcIndustries;
+  }
+  return getPlanetActiveCogcIndustries(planet, env, livePrograms, now);
+}
+
+function matchesActiveCogcReq(
+  activeCogc: readonly string[],
+  req: Pick<PlanetSiteRequirement, 'cogcIndustry' | 'cogcBonusCodes'>,
+): boolean {
+  if (req.cogcBonusCodes !== undefined) {
+    if (req.cogcBonusCodes.size === 0) {
+      return true;
+    }
+    for (let i = 0; i < activeCogc.length; i++) {
+      if (req.cogcBonusCodes.has(activeCogc[i])) {
+        return true;
+      }
+    }
+    return false;
+  }
+  const reqProg = cogcCodeToProgramType(req.cogcIndustry);
+  if (reqProg === undefined) {
+    return true;
+  }
+  const reqCode = cogcProgramTypeToCode(reqProg);
+  return reqCode !== undefined && activeCogc.includes(reqCode);
 }
 
 export function isReqCogcMatched(
@@ -672,9 +737,28 @@ export function buildIndexedPlanetPool(
     const plots = freePlots(planet);
     const isNormalEnv = isNormalPlanetEnv(planet);
     const cxJumps = jumpsFor(planet.id);
-    const byT = new Map<string, number>();
-    const byTy = new Map<string, number>();
+    const hasResources = planet.resources.length > 0;
+    const byT = hasResources ? new Map<string, number>() : EMPTY_FACTOR_MAP;
+    const byTy = hasResources ? new Map<string, number>() : EMPTY_FACTOR_MAP;
+    let staticCogcIndustries: readonly string[] | undefined;
+    if (planet.cogcStatus !== 'ACTIVE') {
+      staticCogcIndustries = EMPTY_STRINGS;
+    } else if (planet.cogcProgramWindows === undefined) {
+      if (planet.cogcPrograms.length === 0) {
+        staticCogcIndustries = EMPTY_STRINGS;
+      } else {
+        const codes: string[] = [];
+        for (let i = 0; i < planet.cogcPrograms.length; i++) {
+          const code = cogcProgramTypeToCode(planet.cogcPrograms[i]);
+          if (code && !codes.includes(code)) {
+            codes.push(code);
+          }
+        }
+        staticCogcIndustries = codes.length > 0 ? codes : EMPTY_STRINGS;
+      }
+    }
     const meta: CachedPlanetMeta = {
+      upperId,
       system: systemOfPlanet(planet.id),
       plots,
       isNormalEnv,
@@ -682,26 +766,29 @@ export function buildIndexedPlanetPool(
       envPenaltyGas: envPenalty(planet, true),
       envTags: getPlanetEnvTags(planet),
       cxJumps,
+      staticCogcIndustries,
       resourceFactorByTicker: byT,
       resourceFactorByTyped: byTy,
     };
     if (!isPlanetEligible(planet, meta, undefined, staticFilter)) {
       continue;
     }
-    for (const r of planet.resources) {
-      if (r.maxDaily <= 0 && r.daily <= 0) {
-        continue;
-      }
-      const factor = indexFactor(r.type, r.daily, r.maxDaily);
-      if (!byT.has(r.ticker)) {
-        byT.set(r.ticker, factor);
-        pushMap(byResource, r.ticker, planet);
-      }
-      if (r.type === 'MINERAL' || r.type === 'LIQUID' || r.type === 'GASEOUS') {
-        const key = `${r.ticker}:${r.type}`;
-        if (!byTy.has(key)) {
-          byTy.set(key, factor);
-          pushMap(byTypedResource, key, planet);
+    if (hasResources) {
+      for (const r of planet.resources) {
+        if (r.maxDaily <= 0 && r.daily <= 0) {
+          continue;
+        }
+        const factor = indexFactor(r.type, r.daily, r.maxDaily);
+        if (!byT.has(r.ticker)) {
+          byT.set(r.ticker, factor);
+          pushMap(byResource, r.ticker, planet);
+        }
+        if (r.type === 'MINERAL' || r.type === 'LIQUID' || r.type === 'GASEOUS') {
+          const key = `${r.ticker}:${r.type}`;
+          if (!byTy.has(key)) {
+            byTy.set(key, factor);
+            pushMap(byTypedResource, key, planet);
+          }
         }
       }
     }
@@ -711,12 +798,29 @@ export function buildIndexedPlanetPool(
       fertile.push(planet);
     }
     if (planet.cogcStatus === 'ACTIVE') {
-      const indexablePrograms =
-        planet.cogcProgramWindows !== undefined
-          ? [...new Set(planet.cogcProgramWindows.map(w => w.programType).filter(Boolean))]
-          : [...new Set(planet.cogcPrograms.filter(Boolean))];
-      for (const prog of indexablePrograms) {
-        pushMap(byProgram, prog, planet);
+      if (planet.cogcProgramWindows !== undefined) {
+        const seen = new Set<string>();
+        for (let i = 0; i < planet.cogcProgramWindows.length; i++) {
+          const prog = planet.cogcProgramWindows[i].programType;
+          if (prog && !seen.has(prog)) {
+            seen.add(prog);
+            pushMap(byProgram, prog, planet);
+          }
+        }
+      } else if (planet.cogcPrograms.length === 1) {
+        const prog = planet.cogcPrograms[0];
+        if (prog) {
+          pushMap(byProgram, prog, planet);
+        }
+      } else if (planet.cogcPrograms.length > 1) {
+        const seen = new Set<string>();
+        for (let i = 0; i < planet.cogcPrograms.length; i++) {
+          const prog = planet.cogcPrograms[i];
+          if (prog && !seen.has(prog)) {
+            seen.add(prog);
+            pushMap(byProgram, prog, planet);
+          }
+        }
       }
     }
   }
@@ -936,6 +1040,231 @@ export function selectPlanetSubset(
   );
 }
 
+export interface PreScoredShortlistEntry {
+  planet: SearchPlanet;
+  baseScore: number;
+  cxJumpsMap: Jumps | undefined;
+  cogcMatched: boolean;
+  cogcActive: boolean;
+  isExistingSite: boolean;
+  owned: boolean;
+}
+
+export interface PreScoredShortlist {
+  entries: PreScoredShortlistEntry[];
+  preferMatched: boolean;
+}
+
+/**
+ * Precomputes all CX-independent eligibility and score components once for a planet subset
+ * so multi-CX UNIVERSE recommendations only subtract `cxJumps * 8.5` per anchor CX.
+ */
+export function preScorePlanetsForCxShortlist(
+  req: PlanetSiteRequirement,
+  planets: readonly SearchPlanet[],
+  ctx: PlanetEvalContext,
+  opts: {
+    used?: ReadonlySet<string>;
+    preferCogc?: boolean;
+    requireCogcMatch?: boolean;
+  } = {},
+): PreScoredShortlist {
+  const { pool, lookup, options } = ctx;
+  const { used, preferCogc = true, requireCogcMatch = false } = opts;
+  const retrofitMode = pool
+    ? pool.retrofitMode
+    : resolvePoolExistingConfig(options).strictExistingOnly;
+  const existingSiteIds = pool ? pool.retrofitIds : resolvePoolExistingConfig(options).existingIds;
+  const ownedIds = pool
+    ? pool.ownedIds
+    : new Set((options.ownedPlanetIds ?? []).map(id => id.toUpperCase()));
+  const upperUsed = normalizeUsedSet(used);
+  const extLen = req.extracts.length;
+  const hasGasReq =
+    req.hasGasExtraction === true ||
+    (req.extractTypes !== undefined && req.extracts.some(r => req.extractTypes![r] === 'GASEOUS'));
+  const enforceCogc = requireCogcMatch && !retrofitMode && reqHasCogc(req);
+  const checkPopr = lookup.popr.size > 0;
+  const checkEnvs = lookup.planetEnvs.size > 0;
+  const checkLive = lookup.liveCogcByPlanet.size > 0;
+  const checkDetails = lookup.details.size > 0;
+  const corpHqId = ctx.corporateHqPlanetId;
+
+  const evaluated: PreScoredShortlistEntry[] = [];
+  let anyCogcMatched = false;
+
+  for (let i = 0; i < planets.length; i++) {
+    const planet = planets[i];
+    const pid = planet.id;
+    const meta = pool?.metaById.get(pid);
+    const upperId = meta ? meta.upperId : pid.toUpperCase();
+    if (upperUsed !== undefined && upperUsed.has(upperId)) {
+      continue;
+    }
+    const existingSite = existingSiteIds.size > 0 && existingSiteIds.has(upperId);
+    const owned = ownedIds.size > 0 && ownedIds.has(upperId);
+    const plots = meta ? meta.plots : freePlots(planet);
+
+    if (!existingSite) {
+      if (plots < 1 && !owned) {
+        continue;
+      }
+      if (options.allowGasPlanets === false && !planet.surface) {
+        continue;
+      }
+      if (
+        options.normalEnvOnly === true &&
+        !(meta ? meta.isNormalEnv : isNormalPlanetEnv(planet))
+      ) {
+        continue;
+      }
+      if (options.requireUnemployedWorkforce === true) {
+        const wfCheck = checkPopr ? lookup.popr.get(upperId) : undefined;
+        if (!wfCheck || (req.wf !== undefined && !hasWorkforceAvailable(req.wf, wfCheck))) {
+          continue;
+        }
+      }
+    }
+
+    const env = checkEnvs ? lookup.planetEnvs.get(upperId) : undefined;
+    if (req.hasFarming && !isFertilePlanet(planet, env)) {
+      continue;
+    }
+    let avgF = 0;
+    let missingRes = false;
+    for (let rIdx = 0; rIdx < extLen; rIdx++) {
+      const r = req.extracts[rIdx];
+      const f = fastResourceFactor(planet, meta, r, lookup, req.extractTypes?.[r]);
+      if (f === undefined || f <= 0) {
+        missingRes = true;
+        break;
+      }
+      avgF += f;
+    }
+    if (missingRes) {
+      continue;
+    }
+    if (extLen > 0) {
+      avgF /= extLen;
+    }
+
+    const liveCogc = checkLive ? lookup.liveCogcByPlanet.get(upperId) : undefined;
+    const activeCogc = fastActiveCogcIndustries(planet, meta, env, liveCogc, lookup.now);
+    const cogcMatched = matchesActiveCogcReq(activeCogc, req);
+    if (enforceCogc && !existingSite && !cogcMatched) {
+      continue;
+    }
+    if (cogcMatched) {
+      anyCogcMatched = true;
+    }
+
+    const cogcActive = cogcMatched && activeCogc.length > 0;
+    const hasGas =
+      hasGasReq ||
+      (req.inferGas === true &&
+        extLen > 0 &&
+        req.extracts.some(r =>
+          planet.resources.some(pr => pr.ticker === r && pr.type === 'GASEOUS'),
+        ));
+    const det = checkDetails ? lookup.details.get(upperId) : undefined;
+    const wf = checkPopr ? lookup.popr.get(upperId) : undefined;
+    const baseScore =
+      100 +
+      (cogcMatched ? (cogcActive ? 60 : 45) : -80) +
+      (extLen > 0 ? avgF * 60 : 0) +
+      (req.hasFarming && isFertilePlanet(planet, env)
+        ? (env?.fertility ?? planet.fertility) * 50
+        : 0) -
+      (meta ? (hasGas ? meta.envPenaltyGas : meta.envPenaltyRocky) : envPenalty(planet, hasGas)) +
+      ((det?.facilities.hasLocalMarket ?? planet.hasLocalMarket) ? 6 : 0) +
+      ((det?.facilities.hasWarehouse ?? planet.hasWarehouse) ? 4 : 0) +
+      (corpHqId && isCorporateHqPlanet(pid, corpHqId) ? 15 : 0) +
+      Math.min(10, plots * 0.5) -
+      (plots < 1 && !existingSite ? 30 : 0) +
+      (wf && req.wf ? (hasWorkforceAvailable(req.wf, wf) ? 8 : -10) : 0);
+
+    evaluated.push({
+      planet,
+      baseScore,
+      cxJumpsMap: meta ? meta.cxJumps : jumpsFor(pid),
+      cogcMatched,
+      cogcActive,
+      isExistingSite: existingSite,
+      owned,
+    });
+  }
+
+  const hasCogcMatch = !retrofitMode && preferCogc && reqHasCogc(req) && anyCogcMatched;
+  const entries = hasCogcMatch
+    ? evaluated.filter(e => e.cogcMatched || e.isExistingSite)
+    : evaluated;
+  return { entries, preferMatched: !retrofitMode && preferCogc && hasCogcMatch };
+}
+
+export function rankPreScoredShortlistForCx(
+  pre: PreScoredShortlist,
+  anchorCx: ExchangeCode,
+  limit: number,
+): ScoredPlanet[] {
+  const { entries, preferMatched } = pre;
+  if (entries.length === 0) {
+    return [];
+  }
+  const cap = Math.max(1, limit);
+  const scored: ScoredPlanet[] = new Array(entries.length);
+  let hasMustKeep = false;
+  for (let i = 0; i < entries.length; i++) {
+    const e = entries[i];
+    const cxJumps = e.cxJumpsMap ? e.cxJumpsMap[anchorCx] : undefined;
+    if (e.owned || e.isExistingSite) {
+      hasMustKeep = true;
+    }
+    scored[i] = {
+      planet: e.planet,
+      score: e.baseScore - (cxJumps !== undefined ? cxJumps * 8.5 : 80),
+      scoreBonus: 0,
+      cxJumps,
+      chainAvgJumps: undefined,
+      terminalJumps: undefined,
+      cogcMatched: e.cogcMatched,
+      cogcActive: e.cogcActive,
+      isExistingSite: e.isExistingSite,
+    };
+  }
+  if (!hasMustKeep && !preferMatched && scored.length > cap) {
+    scored.sort((a, b) => b.score - a.score);
+    return scored.slice(0, cap);
+  }
+  const ranked = [...scored].sort((a, b) => b.score - a.score);
+  const topK = ranked.slice(0, cap);
+  if (!hasMustKeep) {
+    if (!preferMatched) {
+      return topK;
+    }
+    return topK.sort((a, b) => {
+      if (a.cogcMatched !== b.cogcMatched) {
+        return a.cogcMatched ? -1 : 1;
+      }
+      return b.score - a.score;
+    });
+  }
+  const combined = new Map<string, ScoredPlanet>();
+  for (let i = 0; i < entries.length; i++) {
+    if (entries[i].owned || entries[i].isExistingSite) {
+      combined.set(scored[i].planet.id, scored[i]);
+    }
+  }
+  for (const item of topK) {
+    combined.set(item.planet.id, item);
+  }
+  return [...combined.values()].sort((a, b) => {
+    if (preferMatched && a.cogcMatched !== b.cogcMatched) {
+      return a.cogcMatched ? -1 : 1;
+    }
+    return b.score - a.score;
+  });
+}
+
 export function scoreTopPlanets(
   req: PlanetSiteRequirement,
   planets: readonly SearchPlanet[],
@@ -976,6 +1305,7 @@ export function scoreTopPlanets(
     (req.extractTypes !== undefined && req.extracts.some(r => req.extractTypes![r] === 'GASEOUS'));
   const cap = Math.max(1, limit);
   const evaluated: { item: ScoredPlanet; owned: boolean }[] = [];
+  const enforceCogc = requireCogcMatch && !retrofitMode && reqHasCogc(req);
 
   const filter: PlanetEligibilityFilter = {
     lookup,
@@ -984,7 +1314,7 @@ export function scoreTopPlanets(
     normalEnvOnly: options.normalEnvOnly,
     allowGasPlanets: options.allowGasPlanets,
     requireUnemployedWorkforce: options.requireUnemployedWorkforce,
-    requireCogcMatch: requireCogcMatch && !retrofitMode,
+    requireCogcMatch: false,
     ownedIds,
     existingSiteIds,
     usedIds: upperUsed,
@@ -993,8 +1323,8 @@ export function scoreTopPlanets(
 
   for (const planet of planets) {
     const pid = planet.id;
-    const upperId = pid.toUpperCase();
     const meta = pool?.metaById.get(pid);
+    const upperId = meta ? meta.upperId : pid.toUpperCase();
     if (!isPlanetEligible(planet, meta, req, filter)) {
       continue;
     }
@@ -1004,10 +1334,13 @@ export function scoreTopPlanets(
     const existingSite = existingSiteIds.has(upperId);
     const env = lookup.planetEnvs.get(upperId);
     const liveCogc = lookup.liveCogcByPlanet.get(upperId);
+    const activeCogc = fastActiveCogcIndustries(planet, meta, env, liveCogc, lookup.now);
+    const cogcMatched = matchesActiveCogcReq(activeCogc, req);
+    if (enforceCogc && !existingSite && !cogcMatched) {
+      continue;
+    }
     const wf = lookup.popr.get(upperId);
     const cxJumps = minCxJump(meta ? meta.cxJumps : jumpsFor(pid), cxs);
-    const activeCogc = getPlanetActiveCogcIndustries(planet, env, liveCogc, lookup.now);
-    const cogcMatched = isReqCogcMatched(planet, req, env, liveCogc, lookup.now);
 
     let avgF = 0;
     for (const r of req.extracts) {

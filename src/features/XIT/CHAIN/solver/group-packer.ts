@@ -14,6 +14,7 @@ import {
   summarizeSiteReq,
   type SiteReqSummary,
 } from '../domain/evaluator';
+import { createEmptyWorkforce } from '../domain/housing';
 import type {
   BasePackingConstraints,
   ChainBaseManualEdit,
@@ -25,12 +26,12 @@ import {
   applySiteToTasks,
   calcFinancials,
   cloneBase,
-  evaluateBaseLayout,
   fitsQueueSlots,
   getBuildingEfficiency,
   minBuildingSpecs,
   packAndFillSingleBase,
   resolvePackingMaxArea,
+  solveMinAreaHousing,
   type PackerContext,
   type PackingTask,
 } from './base-packer';
@@ -655,7 +656,7 @@ function packResidualUnitsIntoBins(
   rt: GroupPackRuntime,
   residuals: readonly PackingUnit[],
 ): PackingTask[][] {
-  const { ctx, options, preferDedicated } = rt;
+  const { ctx, preferDedicated } = rt;
   const sorted = [...residuals];
   const residualAreas = new Map(sorted.map(u => [u, estimateUnitArea(rt, u)]));
   sorted.sort((a, b) => {
@@ -707,40 +708,56 @@ function packResidualUnitsIntoBins(
         hasCorpHq,
       );
       let quickArea = ctx.coreArea;
+      const reqWf = createEmptyWorkforce();
+      let feasible = trialSpecs.length > 0;
       for (const sp of trialSpecs) {
+        if (sp.count <= 0) {
+          continue;
+        }
         quickArea += sp.count * sp.building.AreaCost;
+        reqWf.Pioneers += sp.building.Pioneers * sp.count;
+        reqWf.Settlers += sp.building.Settlers * sp.count;
+        reqWf.Technicians += sp.building.Technicians * sp.count;
+        reqWf.Engineers += sp.building.Engineers * sp.count;
+        reqWf.Scientists += sp.building.Scientists * sp.count;
       }
-      if (quickArea > trialMaxArea) {
+      if (!feasible || quickArea > trialMaxArea) {
         continue;
       }
-      const trialBase = evaluateBaseLayout(
-        ctx,
-        trialSpecs,
-        {
-          key: formatBaseKey({ kind: 'trial', scope: options.groupKey }),
-          index: 0,
-          label: prof.labelPrefix,
-          industry: prof.industry,
-          isHybridMining: prof.isHybridMining,
-          cogcIndustry: prof.cogcIndustry,
-          experts: prof.experts,
-          fertilityOverride: rs.req.hasFarming ? rs.site?.fertility : undefined,
-          plannedResourceFactors: rs.site?.resourceFactors,
-          hasCorporateHq: hasCorpHq,
-          maxArea: trialMaxArea,
-        },
-        0,
-        options.expandMode,
-        true,
-      );
-      if (!trialBase) {
+      const trialHab = solveMinAreaHousing(ctx, reqWf, trialMaxArea);
+      const trialArea = trialHab ? quickArea + trialHab.totalArea : Infinity;
+      if (trialArea > trialMaxArea) {
+        continue;
+      }
+      for (const sp of trialSpecs) {
+        const eff = getBuildingEfficiency(
+          ctx,
+          sp.building,
+          prof.cogcIndustry,
+          prof.experts,
+          fert,
+          undefined,
+          hasCorpHq,
+        );
+        let minTotal = 0;
+        for (const task of sp.tasks) {
+          const bpb = (DAY_MS * eff) / task.option.recipe.DurationMs;
+          const minB = task.minDailyOutput > 0 ? task.minDailyOutput / task.option.netOutput : 0;
+          minTotal += bpb > 0 ? minB / bpb : Infinity;
+        }
+        if (minTotal > sp.count + 1e-6) {
+          feasible = false;
+          break;
+        }
+      }
+      if (!feasible) {
         continue;
       }
       const affinity =
         (vertical ? 10_000 : 0) +
         (sharedBld ? (addedNewBld ? 1_500 : 3_000) : 0) -
         (addedNewBld ? 500 : 0) +
-        trialBase.area * 0.1;
+        trialArea * 0.1;
       if (affinity > bestAffinity) {
         bestAffinity = affinity;
         bestBinIdx = bi;

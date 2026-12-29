@@ -53,6 +53,8 @@ import {
   minCxJump,
   planetToSyntheticEnv,
   poolMatchesOptions,
+  preScorePlanetsForCxShortlist,
+  rankPreScoredShortlistForCx,
   reqHasCogc,
   scoreTopPlanets,
   selectPlanetSubset,
@@ -62,6 +64,7 @@ import {
   type PlanetEvalContext,
   type PlanetPoolOptions,
   type PlanetSiteRequirement,
+  type PreScoredShortlist,
 } from './planet-pool';
 
 const EPS = 1e-6;
@@ -880,7 +883,20 @@ export function createPlanetConstraints(
     corporateHqPlanetId,
   };
   const cxs = cxListFor(poolOptions.anchorExchange);
-  const allPlanetsByUpper = new Map(planets.map(p => [p.id.toUpperCase(), p]));
+  let allPlanetsByUpperCache: Map<string, SearchPlanet> | undefined;
+  const getAnyPlanetByUpper = (upper: string): SearchPlanet | undefined => {
+    const hit = pool.planetById.get(upper);
+    if (hit || strictExistingOnly) {
+      return hit;
+    }
+    if (!allPlanetsByUpperCache) {
+      allPlanetsByUpperCache = new Map();
+      for (let i = 0; i < planets.length; i++) {
+        allPlanetsByUpperCache.set(planets[i].id.toUpperCase(), planets[i]);
+      }
+    }
+    return allPlanetsByUpperCache.get(upper);
+  };
   const cache = new Map<string, ChainBaseSiteSpec | null>();
 
   const hasPopr = (list?: readonly SearchPlanet[]) =>
@@ -924,10 +940,7 @@ export function createPlanetConstraints(
           return pin;
         }
         const mPid = manual[baseKey];
-        const mp = mPid
-          ? (pool.planetById.get(mPid.toUpperCase()) ??
-            (strictExistingOnly ? undefined : allPlanetsByUpper.get(mPid.toUpperCase())))
-          : undefined;
+        const mp = mPid ? getAnyPlanetByUpper(mPid.toUpperCase()) : undefined;
         const ms = mp
           ? buildSiteSpec(
               mp,
@@ -1081,7 +1094,20 @@ export function recommendChainPlanetsUnified(
     options: poolOptions,
     corporateHqPlanetId,
   };
-  const allPlanetsByUpper = new Map(planets.map(p => [p.id.toUpperCase(), p]));
+  let allPlanetsByUpperCache: Map<string, SearchPlanet> | undefined;
+  const getAnyPlanetByUpper = (upper: string): SearchPlanet | undefined => {
+    const hit = pool.planetById.get(upper);
+    if (hit || strictExistingOnly) {
+      return hit;
+    }
+    if (!allPlanetsByUpperCache) {
+      allPlanetsByUpperCache = new Map();
+      for (let i = 0; i < planets.length; i++) {
+        allPlanetsByUpperCache.set(planets[i].id.toUpperCase(), planets[i]);
+      }
+    }
+    return allPlanetsByUpperCache.get(upper);
+  };
   const { links, consumers, terminalKeys } = buildSupplyGraph(bases);
 
   const reqByBase = new Map<string, PlanetSiteRequirement>(
@@ -1128,13 +1154,36 @@ export function recommendChainPlanetsUnified(
     .map(id => pool.planetById.get(id))
     .filter((p): p is SearchPlanet => p !== undefined && pool.metaById.has(p.id));
   const sharedSubsetCache = new Map<string, readonly SearchPlanet[]>();
+  const sharedPreScoredCache = new Map<string, PreScoredShortlist>();
   const canShareSubsetAcrossCx =
     poolOptions.maxCxJumps === undefined && !poolOptions.requireUnemployedWorkforce;
+  const hasPoprLookup = lookup.popr.size > 0;
+
+  const manualAssigned = new Map<string, SearchPlanet>();
+  const manualUsed = new Set<string>();
+  for (const base of bases) {
+    const rawPid = manual[base.key];
+    if (!rawPid) {
+      continue;
+    }
+    const upper = rawPid.trim().toUpperCase();
+    if (!upper || manualUsed.has(upper)) {
+      continue;
+    }
+    const planet = getAnyPlanetByUpper(upper);
+    if (!planet) {
+      continue;
+    }
+    if (strictExistingOnly && !pool.retrofitIds.has(planet.id.toUpperCase())) {
+      continue;
+    }
+    manualAssigned.set(base.key, planet);
+    manualUsed.add(planet.id.toUpperCase());
+  }
 
   let bestTrial:
     | {
         anchorCx: ExchangeCode;
-        manualAssigned: Map<string, SearchPlanet>;
         shortlistByBase: Map<string, Map<string, SearchPlanet>>;
         finalAssigned: Map<string, string>;
         finalTermDist: Map<string, number> | undefined;
@@ -1143,44 +1192,27 @@ export function recommendChainPlanetsUnified(
       }
     | undefined;
 
-  for (const anchorCx of cxListFor(poolOptions.anchorExchange)) {
-    const manualAssigned = new Map<string, SearchPlanet>();
-    const manualUsed = new Set<string>();
+  const cxTrials = cxListFor(poolOptions.anchorExchange);
+  const usePreScoredAcrossCx = canShareSubsetAcrossCx && cxTrials.length > 1;
+  const reqCacheKey = (prefix: string, r: PlanetSiteRequirement) => {
+    const wfPart =
+      hasPoprLookup && r.wf
+        ? `|${r.wf.Pioneers},${r.wf.Settlers},${r.wf.Technicians},${r.wf.Engineers},${r.wf.Scientists}`
+        : '';
+    return `${prefix}|${r.cogcIndustry ?? ''}|${r.cogcBonusCodes ? [...r.cogcBonusCodes].sort().join(',') : ''}|${r.hasFarming ? '1' : '0'}|${r.hasGasExtraction ? '1' : '0'}|${r.extracts.join(',')}|${
+      r.extractTypes
+        ? Object.entries(r.extractTypes)
+            .map(([k, v]) => `${k}:${v}`)
+            .join(',')
+        : ''
+    }${wfPart}`;
+  };
 
-    for (const base of bases) {
-      const rawPid = manual[base.key];
-      if (!rawPid) {
-        continue;
-      }
-      const upper = rawPid.trim().toUpperCase();
-      if (!upper || manualUsed.has(upper)) {
-        continue;
-      }
-      const planet =
-        pool.planetById.get(upper) ??
-        (strictExistingOnly ? undefined : allPlanetsByUpper.get(upper));
-      if (!planet) {
-        continue;
-      }
-      if (strictExistingOnly && !pool.retrofitIds.has(planet.id.toUpperCase())) {
-        continue;
-      }
-      manualAssigned.set(base.key, planet);
-      manualUsed.add(planet.id.toUpperCase());
-    }
-
+  for (const anchorCx of cxTrials) {
     // Build per-base candidate shortlists (all physically eligible existing sites + top new planets).
     const shortlistByBase = new Map<string, Map<string, SearchPlanet>>();
     const rightNodeByUpper = new Map<string, SearchPlanet>();
     const scoredShortlistCache = new Map<string, readonly { planet: SearchPlanet }[]>();
-    const reqCacheKey = (prefix: string, r: PlanetSiteRequirement) =>
-      `${prefix}|${r.cogcIndustry ?? ''}|${r.cogcBonusCodes ? [...r.cogcBonusCodes].sort().join(',') : ''}|${r.hasFarming ? '1' : '0'}|${r.hasGasExtraction ? '1' : '0'}|${r.extracts.join(',')}|${
-        r.extractTypes
-          ? Object.entries(r.extractTypes)
-              .map(([k, v]) => `${k}:${v}`)
-              .join(',')
-          : ''
-      }`;
 
     const physicalFilterBase = {
       lookup,
@@ -1245,6 +1277,23 @@ export function recommendChainPlanetsUnified(
             if (hit) {
               return hit;
             }
+          }
+          if (canCache && usePreScoredAcrossCx) {
+            let pre = sharedPreScoredCache.get(ck);
+            if (!pre) {
+              const subset = onlyNew(
+                selectPlanetSubset(pool, r, evalCtx, manualUsed, [anchorCx], filterCogc),
+              );
+              pre = preScorePlanetsForCxShortlist(r, subset, evalCtx, {
+                used: manualUsed,
+                preferCogc,
+                requireCogcMatch,
+              });
+              sharedPreScoredCache.set(ck, pre);
+            }
+            const scored = rankPreScoredShortlistForCx(pre, anchorCx, shortlistLimit);
+            scoredShortlistCache.set(ck, scored);
+            return scored;
           }
           let subset: readonly SearchPlanet[];
           if (canCache && canShareSubsetAcrossCx && manualUsed.size === 0) {
@@ -1423,7 +1472,7 @@ export function recommendChainPlanetsUnified(
         manualAssigned.get(base.key) ??
         shortlistByBase.get(base.key)?.get(upper) ??
         pool.planetById.get(upper) ??
-        allPlanetsByUpper.get(upper);
+        getAnyPlanetByUpper(upper);
       if (!planet) {
         continue;
       }
@@ -1452,7 +1501,6 @@ export function recommendChainPlanetsUnified(
     ) {
       bestTrial = {
         anchorCx,
-        manualAssigned,
         shortlistByBase,
         finalAssigned,
         finalTermDist,
@@ -1463,7 +1511,7 @@ export function recommendChainPlanetsUnified(
   }
 
   const winning = bestTrial!;
-  const { anchorCx, manualAssigned, shortlistByBase, finalAssigned, finalTermDist } = winning;
+  const { anchorCx, shortlistByBase, finalAssigned, finalTermDist } = winning;
 
   // Materialize final sorted candidate lists once for the winning anchor CX.
   const candidatesByBase = new Map<string, UnifiedPlanetCandidate[]>();

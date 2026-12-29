@@ -195,7 +195,8 @@ export function calcProductionCashflow(
       materialCost += net * (econ.getBuyPrice(t) ?? 0);
     }
   }
-  for (const [t, wfAmt] of Object.entries(wfCons)) {
+  for (const t in wfCons) {
+    const wfAmt = wfCons[t];
     const remOut = Math.max(0, Math.max(0, outs.get(t) ?? 0) - Math.max(0, ins.get(t) ?? 0));
     const net = wfAmt - Math.min(remOut, wfAmt);
     if (net > EPS) {
