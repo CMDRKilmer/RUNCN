@@ -1086,7 +1086,11 @@ export function planChainWithPlanets(params: PlanChainWithPlanetsParams): {
       pass1Reuse,
     );
 
-  const runRec = (bases: readonly ChainPlannedBase[], man: Readonly<Record<string, string>>) =>
+  const runRec = (
+    bases: readonly ChainPlannedBase[],
+    man: Readonly<Record<string, string>>,
+    pref?: Readonly<Record<string, string>>,
+  ) =>
     recommendChainPlanetsUnified({
       ...common,
       bases,
@@ -1098,6 +1102,7 @@ export function planChainWithPlanets(params: PlanChainWithPlanetsParams): {
       marketCurrency,
       allowAnyFeeCurrency,
       manualSelections: man,
+      preferredSelections: pref,
       corporateHqPlanetId: effectiveConfig.corporateHqPlanetId,
       topN,
       siteScoreWeights,
@@ -1227,19 +1232,20 @@ export function planChainWithPlanets(params: PlanChainWithPlanetsParams): {
       ...synced,
       alternatives: plan.alternatives.length > 0 ? plan.alternatives : synced.alternatives,
     };
-    const merged: Record<string, string> = {};
-    const claimed = new Set<string>();
-    for (const [k, pid] of [
-      ...Object.entries(manual),
-      ...[...pinned].map(([k, s]): [string, string] => [k, s.planetId]),
-    ]) {
-      const upper = pid?.toUpperCase();
-      if (pid && upper && merged[k] === undefined && !claimed.has(upper)) {
-        merged[k] = pid;
+    const preferred: Record<string, string> = {};
+    const claimed = new Set(
+      Object.values(manual)
+        .filter(Boolean)
+        .map(pid => pid.toUpperCase()),
+    );
+    for (const [k, s] of pinned) {
+      const upper = s.planetId?.toUpperCase();
+      if (manual[k] === undefined && s.planetId && upper && !claimed.has(upper)) {
+        preferred[k] = s.planetId;
         claimed.add(upper);
       }
     }
-    recommendation = runRec(plan.bases, merged);
+    recommendation = runRec(plan.bases, manual, preferred);
   }
 
   // Adapt housing & STO ONLY for bases whose matched planet is an existing site

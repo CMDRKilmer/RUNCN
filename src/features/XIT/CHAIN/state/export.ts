@@ -1,3 +1,4 @@
+import { configurableValue } from '@src/features/XIT/ACT/shared-types';
 import type { FioRecipe } from '@src/features/XIT/PLAN/fio-buildings';
 import { getPlanetRecipes, type PlanetEnvironment } from '@src/features/XIT/PLAN/plan-planet';
 import { calcRequiredPermits } from '@src/features/XIT/PLAN/plan-production';
@@ -164,5 +165,206 @@ export function buildCbuyQuotePayload(
   return {
     ticker: `${tag}×${days}d ${fingerprint}`,
     items,
+  };
+}
+
+export const EXCHANGE_STATION_MAP: Readonly<Record<string, string>> = {
+  AI1: 'Antares Station',
+  CI1: 'Benten Station',
+  IC1: 'Hortus Station',
+  NC1: 'Moria Station',
+  CI2: 'Arclight Station',
+  NC2: 'Hubur Station',
+};
+
+export interface ChainBaseConstructionMaterialEntry {
+  baseKey: string;
+  baseLabel: string;
+  planetId?: string;
+  isRetrofit: boolean;
+  hasEnv: boolean;
+  /** Raw net construction materials (`build - reclaim`; retrofit bases may have negative surplus). */
+  netMaterials: Readonly<Record<string, number>>;
+}
+
+export type ChainMaterialsActScope = 'all' | 'retrofit_only';
+
+export interface AggregatedChainNetMaterials {
+  materials: Record<string, number>;
+  baseCount: number;
+  retrofitBaseCount: number;
+  newBaseCount: number;
+  hasCrossBaseSurplus: boolean;
+  missingEnvLabels: string[];
+}
+
+export interface BuildConstructionActPackageParams {
+  packageName: string;
+  exchange: string;
+  useCXInv: boolean;
+  materials: Readonly<Record<string, number>>;
+  includeTransfer?: boolean;
+}
+
+const NET_MAT_EPS = 1e-6;
+
+/** Normalizes an ACT package name so `XIT ACT_<name>` opens reliably without whitespace. */
+export function sanitizeActPackageName(raw: string, fallback = 'GOUCAI_CHAIN'): string {
+  const cleaned = raw
+    .trim()
+    .replace(/[\s/\\:?*"<>|]+/g, '_')
+    .replace(/_+/g, '_')
+    .replace(/^_+|_+$/g, '');
+  return cleaned || fallback;
+}
+
+/**
+ * Extracts positive integer purchase quantities (`Math.ceil`) from a raw net-material bag
+ * (`build - reclaim`), filtering out zero or reclaimed surplus (`<= 0`) entries.
+ */
+export function extractPositiveNetMaterials(
+  net: Readonly<Record<string, number>> | undefined,
+): Record<string, number> {
+  const out: Record<string, number> = {};
+  if (!net) {
+    return out;
+  }
+  const entries = Object.entries(net)
+    .filter(([, amount]) => Number.isFinite(amount) && amount > NET_MAT_EPS)
+    .sort(([a], [b]) => a.localeCompare(b));
+  for (const [ticker, amount] of entries) {
+    out[ticker] = Math.max(1, Math.ceil(amount - NET_MAT_EPS));
+  }
+  return out;
+}
+
+/**
+ * Aggregates net construction material demand across multiple bases.
+ * - `scope: 'all'` includes both existing-site retrofit net demand and new-base build materials.
+ * - `scope: 'retrofit_only'` includes only matched existing-site retrofit bases.
+ * - `offsetAcrossBases: false` (default) sums per-base positive net demand (`sum_i max(0, net_i)`),
+ *   matching PrUn logistics where reclaimed materials remain in each base's local storage.
+ * - `offsetAcrossBases: true` offsets negative reclaimed surplus from one base against another
+ *   base's demand (`max(0, sum_i net_i)`).
+ */
+export function aggregateChainNetConstructionMaterials(
+  entries: readonly ChainBaseConstructionMaterialEntry[],
+  options: { scope?: ChainMaterialsActScope; offsetAcrossBases?: boolean } = {},
+): AggregatedChainNetMaterials {
+  const scope = options.scope ?? 'all';
+  const offsetAcrossBases = options.offsetAcrossBases === true;
+
+  const scoped =
+    scope === 'retrofit_only' ? entries.filter(entry => entry.isRetrofit) : [...entries];
+
+  let retrofitBaseCount = 0;
+  let newBaseCount = 0;
+  const missingEnvLabels: string[] = [];
+  const positiveTickers = new Set<string>();
+  const negativeTickers = new Set<string>();
+
+  for (const entry of scoped) {
+    if (entry.isRetrofit) {
+      retrofitBaseCount++;
+    } else {
+      newBaseCount++;
+    }
+    let hasPositive = false;
+    for (const [ticker, amount] of Object.entries(entry.netMaterials)) {
+      if (!Number.isFinite(amount)) {
+        continue;
+      }
+      if (amount > NET_MAT_EPS) {
+        hasPositive = true;
+        positiveTickers.add(ticker);
+      } else if (amount < -NET_MAT_EPS) {
+        negativeTickers.add(ticker);
+      }
+    }
+    if (!entry.hasEnv && hasPositive) {
+      missingEnvLabels.push(
+        entry.planetId ? `${entry.baseLabel} (${entry.planetId})` : entry.baseLabel,
+      );
+    }
+  }
+
+  let hasCrossBaseSurplus = false;
+  for (const ticker of negativeTickers) {
+    if (positiveTickers.has(ticker)) {
+      hasCrossBaseSurplus = true;
+      break;
+    }
+  }
+
+  const summed: Record<string, number> = {};
+  if (offsetAcrossBases) {
+    for (const entry of scoped) {
+      for (const [ticker, amount] of Object.entries(entry.netMaterials)) {
+        if (!Number.isFinite(amount) || Math.abs(amount) <= NET_MAT_EPS) {
+          continue;
+        }
+        summed[ticker] = (summed[ticker] ?? 0) + amount;
+      }
+    }
+  } else {
+    for (const entry of scoped) {
+      const perBasePos = extractPositiveNetMaterials(entry.netMaterials);
+      for (const [ticker, amount] of Object.entries(perBasePos)) {
+        summed[ticker] = (summed[ticker] ?? 0) + amount;
+      }
+    }
+  }
+
+  return {
+    materials: extractPositiveNetMaterials(summed),
+    baseCount: scoped.length,
+    retrofitBaseCount,
+    newBaseCount,
+    hasCrossBaseSurplus,
+    missingEnvLabels,
+  };
+}
+
+/** Builds a `UserData.ActionPackageData` for purchasing net construction materials on CX. */
+export function buildConstructionActPackage(
+  params: BuildConstructionActPackageParams,
+): UserData.ActionPackageData {
+  const packageName = sanitizeActPackageName(params.packageName);
+  const exchange = params.exchange in EXCHANGE_STATION_MAP ? params.exchange : 'IC1';
+  const station = EXCHANGE_STATION_MAP[exchange] ?? EXCHANGE_STATION_MAP.IC1;
+  const groupName = 'Construction';
+  const materials = extractPositiveNetMaterials(params.materials);
+
+  const actions: UserData.ActionData[] = [
+    {
+      type: 'CX Buy',
+      name: 'CX Buy',
+      group: groupName,
+      exchange,
+      buyPartial: false,
+      allowUnfilled: false,
+      useCXInv: params.useCXInv,
+    },
+  ];
+  if (params.includeTransfer !== false) {
+    actions.push({
+      type: 'MTRA',
+      name: 'Transfer to Base',
+      group: groupName,
+      origin: `${station} Warehouse`,
+      dest: configurableValue,
+    });
+  }
+
+  return {
+    global: { name: packageName },
+    groups: [
+      {
+        type: 'Manual',
+        name: groupName,
+        materials,
+      },
+    ],
+    actions,
   };
 }

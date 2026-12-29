@@ -174,6 +174,12 @@ export interface RecommendChainPlanetsUnifiedParams {
   marketCurrency?: string;
   allowAnyFeeCurrency?: boolean;
   manualSelections?: Readonly<Record<string, string>>;
+  /**
+   * Soft preference hints (e.g. Pass-1 auto-matched planets during Pass-2 sync).
+   * Included in candidate shortlists with a tiny tie-break bonus, but NEVER marked
+   * `isManualSelection: true` and NEVER exempt from MCMF re-matching or hybrid eviction.
+   */
+  preferredSelections?: Readonly<Record<string, string>>;
   corporateHqPlanetId?: string;
   topN?: number;
   siteScoreWeights?: Partial<SiteScoreWeights>;
@@ -1270,6 +1276,7 @@ export function recommendChainPlanetsUnified(
   const defaultAnchorCx: ExchangeCode =
     poolOptions.anchorExchange === 'UNIVERSE' ? 'IC1' : poolOptions.anchorExchange;
   const manual = params.manualSelections ?? {};
+  const preferred = params.preferredSelections ?? {};
 
   if (bases.length === 0 || planets.length === 0) {
     const warnings: string[] = [];
@@ -1448,6 +1455,25 @@ export function recommendChainPlanetsUnified(
   const freeBases = bases
     .filter(b => !manualAssigned.has(b.key))
     .sort((a, b) => Number(Boolean(b.isTerminal)) - Number(Boolean(a.isTerminal)));
+  const preferredByBase = new Map<string, SearchPlanet>();
+  for (const base of freeBases) {
+    const rawPid = preferred[base.key];
+    if (!rawPid) {
+      continue;
+    }
+    const upper = rawPid.trim().toUpperCase();
+    if (!upper || manualUsed.has(upper)) {
+      continue;
+    }
+    const planet = pool.planetById.get(upper);
+    if (!planet || !pool.metaById.has(planet.id)) {
+      continue;
+    }
+    if (strictExistingOnly && !pool.retrofitIds.has(upper)) {
+      continue;
+    }
+    preferredByBase.set(base.key, planet);
+  }
   const manualOnlyMap = new Map<string, string>([...manualAssigned].map(([k, p]) => [k, p.id]));
   const hasSupplyLinks =
     freeBases.length > 0 &&
@@ -1767,6 +1793,29 @@ export function recommendChainPlanetsUnified(
             basePool.set(corpHqUpper, cp);
           }
         }
+
+        // 2e. Include soft-preferred planet (e.g. Pass-1 auto match) if eligible so Pass 2
+        // evaluates it alongside fresh candidates without forcing manual lock-in.
+        const prefPlanet = preferredByBase.get(base.key);
+        if (prefPlanet) {
+          const prefUpper =
+            pool.metaById.get(prefPlanet.id)?.upperId ?? prefPlanet.id.toUpperCase();
+          if (
+            !basePool.has(prefUpper) &&
+            !manualUsed.has(prefUpper) &&
+            isPlanetEligible(prefPlanet, pool.metaById.get(prefPlanet.id), req, {
+              ...physicalFilterBase,
+              cxs: [anchorCx],
+              maxCxJumps: poolOptions.maxCxJumps,
+              normalEnvOnly: poolOptions.normalEnvOnly,
+              allowGasPlanets: poolOptions.allowGasPlanets,
+              requireUnemployedWorkforce: poolOptions.requireUnemployedWorkforce,
+              checkPhysicalReq: true,
+            })
+          ) {
+            basePool.set(prefUpper, prefPlanet);
+          }
+        }
       }
 
       shortlistByBase.set(base.key, basePool);
@@ -1819,7 +1868,9 @@ export function recommendChainPlanetsUnified(
           if (!baseShortlist || baseShortlist.size === 0) {
             continue;
           }
-          const prevId = preferProvisionalTieBreak ? provisionalAssigned.get(base.key) : undefined;
+          const prevId = preferProvisionalTieBreak
+            ? provisionalAssigned.get(base.key)
+            : preferredByBase.get(base.key)?.id;
           const neighborDistMaps =
             provisionalAssigned.size > 0
               ? collectNeighborDistMaps(base.key, provisionalAssigned, proximityLinks, pool)

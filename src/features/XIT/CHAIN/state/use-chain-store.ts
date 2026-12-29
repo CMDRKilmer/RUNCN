@@ -59,6 +59,7 @@ import {
   type IndexedPlanetPool,
   type PlanetPoolOptions,
 } from '../solver/planet-pool';
+import { computeBaseRetrofitPlan } from '../solver/retrofit';
 import {
   areChainDraftsEqual,
   createDefaultChainUiConfig,
@@ -68,7 +69,12 @@ import {
   type ChainPlanV2,
   type ChainUiConfig,
 } from './config-schema';
-import { buildBasePlanForExport, buildCbuyQuotePayload } from './export';
+import {
+  aggregateChainNetConstructionMaterials,
+  buildBasePlanForExport,
+  buildCbuyQuotePayload,
+  type ChainBaseConstructionMaterialEntry,
+} from './export';
 import { clampInt, cloneBaseEdit, nonNeg } from './selectors';
 import { hasMaterialPlanetChanges, usePlanetData } from './use-planet-data';
 import {
@@ -143,7 +149,7 @@ export interface ChainPlanRequest {
   refinePasses: number;
 }
 
-const MAX_REFINE_PASSES = 6;
+const MAX_REFINE_PASSES = 1;
 
 const csvSet = (v: string) =>
   new Set(
@@ -770,6 +776,25 @@ export function useChainStore() {
               bundle.value = result;
             }
             settledPlanRequest.value = req;
+            // After an explicit user-triggered solve (initial pass), fetch FIO details & FIO envs
+            // for matched/candidate planets (no PrUn game-server WS calls) and allow at most 1 refinement pass.
+            if (req.refinePasses === 0) {
+              const r = result.recommendation;
+              const detailIds = [...r.candidatesByBase.values()].flatMap(l =>
+                l.map(c => c.planet.id),
+              );
+              planetData.fetchPlanetDetails(detailIds, ids => scheduleRefine(ids));
+
+              const envIds = [
+                ...[...r.selectedByBase.values()]
+                  .map(c => c?.planet.id.toUpperCase())
+                  .filter((id): id is string => Boolean(id)),
+                ...[...r.candidatesByBase.values()].flatMap(l =>
+                  l.map(c => c.planet.id.toUpperCase()),
+                ),
+              ];
+              planetData.fetchCandidateEnvs(envIds, ids => scheduleRefine(ids));
+            }
           }
           planningBusy.value = false;
         })
@@ -996,7 +1021,7 @@ export function useChainStore() {
       clearNotice();
       selectedRouteId.value = undefined;
       if (existingSiteIds.value.length > 0) {
-        void planetData.ensureSiteEnvs(existingSiteIds.value, ids => scheduleRefine(ids));
+        void planetData.ensureSiteEnvs(existingSiteIds.value);
       }
       if (isPureRetrofit.value) {
         const keep = new Set(existingSiteIds.value.map(id => id.toUpperCase()));
@@ -1073,62 +1098,6 @@ export function useChainStore() {
       });
     }, 120);
   }
-
-  watch(planetData.liveCogcByPlanet, map => {
-    const ids = Object.keys(map);
-    if (ids.length > 0) {
-      scheduleRefine(ids);
-    }
-  });
-
-  watch(
-    rec,
-    r => {
-      if (!r) {
-        return;
-      }
-      const detailIds = [...r.candidatesByBase.values()].flatMap(l => l.map(c => c.planet.id));
-      planetData.fetchPlanetDetails(detailIds, ids => scheduleRefine(ids));
-
-      const envIds = [
-        ...[...r.candidatesByBase.values()].flatMap(l => l.map(c => c.planet.id.toUpperCase())),
-        ...[...r.selectedByBase.values()]
-          .map(c => c?.planet.id.toUpperCase())
-          .filter((id): id is string => Boolean(id)),
-      ];
-      planetData.fetchCandidateEnvs(envIds, ids => scheduleRefine(ids));
-    },
-    { immediate: true },
-  );
-
-  watch(
-    () => materialsStore.fetched.value,
-    fetched => {
-      if (!fetched || dead) {
-        return;
-      }
-      const ids = new Set<string>(existingSiteIds.value.map(id => id.toUpperCase()));
-      const r = rec.value;
-      if (r) {
-        for (const list of r.candidatesByBase.values()) {
-          for (const c of list) {
-            ids.add(c.planet.id.toUpperCase());
-          }
-        }
-        for (const c of r.selectedByBase.values()) {
-          if (c) {
-            ids.add(c.planet.id.toUpperCase());
-          }
-        }
-      }
-      for (const pid of Object.values(manualPlanetsMap.value)) {
-        ids.add(pid.toUpperCase());
-      }
-      if (ids.size > 0) {
-        void planetData.ensureSiteEnvs([...ids], loaded => scheduleRefine(loaded));
-      }
-    },
-  );
 
   // Editing & override actions
   const pinRoute = () => {
@@ -1275,8 +1244,8 @@ export function useChainStore() {
     st.manualPlanetId = planetId;
     st.planetDraft = planetId;
     delete st.planetError;
-    void planetData.ensureSiteEnvs([planetId], ids => scheduleRefine(ids));
-    planetData.fetchPlanetDetails([planetId], ids => scheduleRefine(ids));
+    void planetData.ensureSiteEnvs([planetId], undefined, { requestLiveCogc: true });
+    planetData.fetchPlanetDetails([planetId]);
   };
 
   const clearManualPlanet = (baseKey: string) => {
@@ -1436,7 +1405,7 @@ export function useChainStore() {
         notice.err = `选中的现有基地数据不存在：${missingIds.join('、')}`;
         return;
       }
-      await planetData.ensureSiteEnvs(existingSiteIds.value, ids => scheduleRefine(ids));
+      await planetData.ensureSiteEnvs(existingSiteIds.value, undefined, { requestLiveCogc: true });
       if (dead || attempt !== planAttemptSeq || !ready.value) {
         return;
       }
@@ -1525,7 +1494,6 @@ export function useChainStore() {
     jhChainPlanId.value ? userData.chainPlans.find(p => p.id === jhChainPlanId.value) : undefined,
   );
   const restorePlanId = ref('');
-  const pendingAutoPlan = ref(false);
 
   watch(
     [savedChainPlans, jhChainPlanId],
@@ -1582,6 +1550,11 @@ export function useChainStore() {
       initialName: defaultName,
       isExisting: existing !== undefined,
       onSave(name: string, saveAsNew: boolean) {
+        if (isUserDataReadOnly()) {
+          notice.warn =
+            '当前存储处于只读保护模式，未写入用户数据；请解除只读保护后再保存产业链规划';
+          return;
+        }
         const id = saveAsNew || !existing ? crypto.randomUUID() : existing.id;
         const saved = buildSavedChainPlanV2(id, name);
         const idx = userData.chainPlans.findIndex(p => p.id === id);
@@ -1591,11 +1564,7 @@ export function useChainStore() {
           userData.chainPlans.push(saved as UserData.ChainPlan);
         }
         jhChainPlanId.value = saved.id;
-        if (isUserDataReadOnly()) {
-          notice.warn = `已加入本次会话的 XIT JH 产业链规划（「${saved.name}」），但当前存储处于只读保护模式，刷新后将丢失`;
-        } else {
-          notice.ok = `已保存产业链规划「${saved.name}」至 XIT JH，下次可从 XIT JH 重新打开读取`;
-        }
+        notice.ok = `已保存产业链规划「${saved.name}」至 XIT JH，下次可从 XIT JH 重新打开读取`;
       },
     });
   }
@@ -1664,22 +1633,11 @@ export function useChainStore() {
           baseOverrides[k] = entry;
         }
       }
-
-      pendingAutoPlan.value = saved.existingSiteIds.length === 0 && restoredRows.length > 0;
     } finally {
       restoringSavedPlan = false;
     }
 
-    if (saved.existingSiteIds.length > 0) {
-      const restoreSeq = planAttemptSeq;
-      const shouldAutoPlan = termRows.value.some(r => r.ticker.trim().length > 0);
-      void planetData.loadExistingSites(saved.existingSiteIds).then(() => {
-        if (!dead && restoreSeq === planAttemptSeq) {
-          pendingAutoPlan.value = shouldAutoPlan;
-        }
-      });
-    }
-    notice.ok = `已读取产业链规划「${saved.name}」`;
+    notice.ok = `已读取产业链规划「${saved.name}」，点击上方「规划」开始计算`;
   }
 
   function resetToBlank() {
@@ -1687,7 +1645,6 @@ export function useChainStore() {
     try {
       planAttemptSeq++;
       planRequest.value = undefined;
-      pendingAutoPlan.value = false;
       jhChainPlanId.value = undefined;
       clearNotice();
       clearMicroEdits();
@@ -1749,37 +1706,6 @@ export function useChainStore() {
       loadFromChainWorkspace();
     },
     { immediate: true, flush: 'sync' },
-  );
-
-  watch(
-    [
-      pendingAutoPlan,
-      ready,
-      () => sitesStore.fetched.value,
-      planetData.sitesBusy,
-      planetData.sitesErr,
-    ],
-    ([wantPlan, isReady, sitesFetched, isSitesBusy, err]) => {
-      if (!wantPlan || !isReady || dead) {
-        return;
-      }
-      if (existingSiteIds.value.length > 0) {
-        if (isSitesBusy) {
-          return;
-        }
-        if (!sitesFetched) {
-          if (err) {
-            pendingAutoPlan.value = false;
-            return;
-          }
-          void planetData.loadExistingSites(existingSiteIds.value);
-          return;
-        }
-      }
-      pendingAutoPlan.value = false;
-      void startPlanning();
-    },
-    { immediate: true },
   );
 
   // ── BPLAN / JH / CBUY Exports ──
@@ -1876,19 +1802,16 @@ export function useChainStore() {
           notice.ok = '已打开 BPLAN（仅写入竣工目标建筑，不包含拆旧动作）';
         }
       } else {
+        if (isUserDataReadOnly()) {
+          notice.warn = '当前存储处于只读保护模式，未写入 XIT JH 用户数据；请解除只读保护后再导出';
+          return;
+        }
         userData.basePlans.push(...exportedPlans);
         const retrofitNote = hasRetrofitExport ? '；仅写入竣工目标建筑，不包含拆旧动作' : '';
-        if (isUserDataReadOnly()) {
-          notice.warn =
-            exportedPlans.length === 1
-              ? `已加入本次会话的 XIT JH（「${exportedPlans[0].name}」），但当前存储处于只读保护模式，未写入本地持久化存储，刷新后将丢失${retrofitNote}`
-              : `已将全部 ${exportedPlans.length} 座基地加入本次会话的 XIT JH（可在 XIT BMAT 汇总建材），但当前存储处于只读保护模式，未写入本地持久化存储，刷新后将丢失${retrofitNote}`;
-        } else {
-          notice.ok =
-            exportedPlans.length === 1
-              ? `已保存「${exportedPlans[0].name}」至 XIT JH${retrofitNote}`
-              : `已批量保存全部 ${exportedPlans.length} 座基地至 XIT JH（可在 XIT BMAT 汇总建材）${retrofitNote}`;
-        }
+        notice.ok =
+          exportedPlans.length === 1
+            ? `已保存「${exportedPlans[0].name}」至 XIT JH${retrofitNote}`
+            : `已批量保存全部 ${exportedPlans.length} 座基地至 XIT JH（可在 XIT BMAT 汇总建材）${retrofitNote}`;
       }
     } catch (err) {
       if (!dead) {
@@ -1950,6 +1873,65 @@ export function useChainStore() {
     }
     await exportPlansToBplanOrJh(effectiveBases, 'jh');
   }
+
+  const globalConstructionMaterialEntries = computed<ChainBaseConstructionMaterialEntry[]>(() => {
+    const currentPlan = plan.value;
+    if (!currentPlan || currentPlan.bases.length === 0) {
+      return [];
+    }
+    const ctx = draftCtx.value;
+    const byId = planetData.planetByIdUpper.value;
+    const reqEnvs = settledPlanRequest.value?.planetEnvs;
+    const catalogMap = planCatalogMap.value;
+    const out: ChainBaseConstructionMaterialEntry[] = [];
+    for (const orig of currentPlan.bases) {
+      const st = baseOverrides[orig.key];
+      const manEdit = st?.edit;
+      const hasSto = st?.stoCount !== undefined;
+      const wantsPreview =
+        hasManualBaseEdit(manEdit) || manEdit?.housingCounts !== undefined || hasSto;
+      const effectiveBase =
+        wantsPreview && ctx
+          ? applyManualBaseEdit(
+              ctx,
+              orig,
+              hasSto ? { ...(manEdit ?? {}), stoCount: st.stoCount } : (manEdit ?? {}),
+            )
+          : orig;
+      const pid = committedBasePlanetMap.value.get(orig.key);
+      const upper = pid?.toUpperCase();
+      const existing = upper ? existingSiteByPlanet.value.get(upper) : undefined;
+      const planet = upper ? byId.get(upper) : undefined;
+      const planetEnv = planet
+        ? (planetData.envOf(planet.id) ?? (upper ? reqEnvs?.[upper] : undefined))
+        : undefined;
+      const retrofit = computeBaseRetrofitPlan({
+        base: effectiveBase,
+        existing,
+        planet,
+        planetEnv,
+        liveCogcPrograms: planet ? planetData.liveCogcOf(planet.id) : undefined,
+        planetId: planet?.id ?? existing?.planetId,
+        buildingByTicker: catalogMap,
+      });
+      out.push({
+        baseKey: orig.key,
+        baseLabel: effectiveBase.label,
+        planetId: planet?.id ?? existing?.planetId,
+        isRetrofit: existing !== undefined,
+        hasEnv: planetEnv !== undefined || planet !== undefined,
+        netMaterials: retrofit.materials.net,
+      });
+    }
+    return out;
+  });
+
+  const hasAnyGlobalNetMaterials = computed(
+    () =>
+      Object.keys(
+        aggregateChainNetConstructionMaterials(globalConstructionMaterialEntries.value).materials,
+      ).length > 0,
+  );
 
   function openCbuyQuote(days: number) {
     if (!plan.value) {
@@ -2108,6 +2090,8 @@ export function useChainStore() {
     restoreFromJH,
     resetToBlank,
     // Exports
+    globalConstructionMaterialEntries,
+    hasAnyGlobalNetMaterials,
     exportPlansToBplanOrJh,
     exportAllToJh,
     openCbuyQuote,

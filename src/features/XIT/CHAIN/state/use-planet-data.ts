@@ -279,10 +279,13 @@ export function usePlanetData() {
   async function ensureSiteEnvs(
     ids: readonly string[],
     onLoaded?: (loadedIds: string[]) => void,
+    options?: { requestLiveCogc?: boolean },
   ): Promise<string[]> {
     const uniq = [...new Set(ids.map(id => id.toUpperCase()).filter(Boolean))];
-    for (const id of uniq) {
-      requestPlanetCogc(id);
+    if (options?.requestLiveCogc) {
+      for (const id of uniq) {
+        requestPlanetCogc(id);
+      }
     }
     if (!materialsStore.fetched.value) {
       return [];
@@ -337,7 +340,7 @@ export function usePlanetData() {
         requestPlanetCogc(id);
       }
       if (selectedIds.length > 0) {
-        await ensureSiteEnvs(selectedIds, onEnvLoaded);
+        await ensureSiteEnvs(selectedIds, onEnvLoaded, { requestLiveCogc: true });
       }
     } catch (err) {
       if (!dead) {
@@ -393,9 +396,6 @@ export function usePlanetData() {
 
   function fetchCandidateEnvs(ids: readonly string[], onLoaded?: (loadedIds: string[]) => void) {
     const uniq = [...new Set(ids.map(id => id.toUpperCase()).filter(Boolean))];
-    for (const id of uniq) {
-      requestPlanetCogc(id);
-    }
     const pending = uniq.filter(id => envOf(id) === undefined && !reqEnv.has(id));
     if (pending.length === 0) {
       return;

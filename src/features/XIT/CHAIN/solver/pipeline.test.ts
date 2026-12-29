@@ -930,5 +930,96 @@ describe('solver/pipeline', () => {
       expect(extBase).toBeDefined();
       expect(res.recommendation.selectedByBase.get(extBase.key)?.planet.id).toBe('AA-001c');
     });
+
+    it('keeps Pass-2 auto-matched planets non-manual and enforces hybrid baseline guard after Pass-2', () => {
+      const { catalog, resources, economics, planets, existingSite } = buildHybridFixtures();
+      const companyHq = { faction: 'IC' as const, level: 3, usedPermits: 2, totalPermits: 5 };
+
+      // 1) Auto-matched bases that undergo Pass-2 sync (AA-001a 260m² existing + AA-001c new)
+      //    must NOT be tagged `isManualSelection: true`.
+      const autoSync = planChainWithPlanets({
+        catalog,
+        workforceNeeds: BASE_WF_NEEDS,
+        extractableResources: resources,
+        economics,
+        planets: [planets[0], planets[2]],
+        existingSites: [existingSite],
+        planetOptions: DEFAULT_PLANET_OPTIONS,
+        config: makeConfig({
+          targetTicker: 'STL',
+          existingSiteIds: ['AA-001a'],
+          allowNewBases: true,
+          allowExpandExisting: false,
+          companyHq,
+          minAvgBaseProfit: 10_000,
+          minSingleBaseProfit: 10_000,
+          minStorageDays: 1,
+        }),
+      });
+      for (const b of autoSync.plan.bases) {
+        const picked = autoSync.recommendation.selectedByBase.get(b.key);
+        expect(picked).toBeDefined();
+        expect(Boolean(picked?.isManualSelection)).toBe(false);
+      }
+
+      // 2) Explicitly manually pinned planet stays `isManualSelection: true`, while sibling auto base stays false.
+      const extKey = autoSync.plan.bases.find(b => b.industry === 'RESOURCE_EXTRACTION')!.key;
+      const mfgKey = autoSync.plan.bases.find(b => b.industry === 'MANUFACTURING')!.key;
+      const manualSync = planChainWithPlanets({
+        catalog,
+        workforceNeeds: BASE_WF_NEEDS,
+        extractableResources: resources,
+        economics,
+        planets: [planets[0], planets[2]],
+        existingSites: [existingSite],
+        planetOptions: DEFAULT_PLANET_OPTIONS,
+        manualSelections: { [extKey]: 'AA-001c' },
+        config: makeConfig({
+          targetTicker: 'STL',
+          existingSiteIds: ['AA-001a'],
+          allowNewBases: true,
+          allowExpandExisting: false,
+          companyHq,
+          minAvgBaseProfit: 10_000,
+          minSingleBaseProfit: 10_000,
+          minStorageDays: 1,
+        }),
+      });
+      expect(manualSync.recommendation.selectedByBase.get(extKey)?.isManualSelection).toBe(true);
+      expect(Boolean(manualSync.recommendation.selectedByBase.get(mfgKey)?.isManualSelection)).toBe(
+        false,
+      );
+
+      // 3) If an existing site has an unbeatable pre-retrofit profit baseline, Pass-2 must NOT
+      //    bypass hybrid eviction by treating the Pass-1 auto-match as manual.
+      const highBaselineSite: ChainExistingSite = {
+        ...existingSite,
+        currentDailyProfit: 9_999_999,
+      };
+      const evicted = planChainWithPlanets({
+        catalog,
+        workforceNeeds: BASE_WF_NEEDS,
+        extractableResources: resources,
+        economics,
+        planets,
+        existingSites: [highBaselineSite],
+        planetOptions: DEFAULT_PLANET_OPTIONS,
+        config: makeConfig({
+          targetTicker: 'STL',
+          existingSiteIds: ['AA-001a'],
+          allowNewBases: true,
+          allowExpandExisting: true,
+          companyHq,
+          minAvgBaseProfit: 10_000,
+          minSingleBaseProfit: 10_000,
+          minStorageDays: 1,
+        }),
+      });
+      const mfgEvicted = evicted.plan.bases.find(b => b.industry === 'MANUFACTURING')!;
+      expect(evicted.recommendation.selectedByBase.get(mfgEvicted.key)?.planet.id).toBe('AA-001b');
+      expect(
+        Boolean(evicted.recommendation.selectedByBase.get(mfgEvicted.key)?.isManualSelection),
+      ).toBe(false);
+    });
   });
 });

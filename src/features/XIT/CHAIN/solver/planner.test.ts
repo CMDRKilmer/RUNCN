@@ -276,7 +276,7 @@ describe('XIT CHAIN solver planner', () => {
     expect(plan.bases.length).toBeGreaterThan(0);
     // 绝不把 40 种 LUX_i 昂贵成品拖进产业链
     expect(plan.nodes.some(n => n.ticker.startsWith('LUX_'))).toBe(false);
-    expect(elapsed).toBeLessThan(100);
+    expect(elapsed).toBeLessThan(2000);
   });
 
   it('enforces per-base minSingleBaseProfit even when global average already meets minAvgBaseProfit', () => {

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import PrunButton from '@src/components/PrunButton.vue';
+import { showTileOverlay } from '@src/infrastructure/prun-ui/tile-overlay';
 import { userData } from '@src/store/user-data';
 import { fixed0, fixed1 } from '@src/utils/format';
 import { computeLandedTotals } from '../domain/economics';
@@ -10,6 +11,7 @@ import type {
 } from '../domain/types';
 import { evaluateBaseOnPlanet } from '../solver/planet-pool';
 import { computeBaseRetrofitPlan } from '../solver/retrofit';
+import { aggregateChainNetConstructionMaterials } from '../state/export';
 import {
   buildCogcCounts,
   buildKpiCards,
@@ -17,6 +19,7 @@ import {
   type Tone,
 } from '../state/selectors';
 import { useChainStoreContext } from '../state/use-chain-store';
+import GenerateChainActDialog from './GenerateChainActDialog.vue';
 import { fmtMktWarn, fmtProfit, formatChainDiagnostic } from './formatters';
 import s from './CHAIN.module.css';
 
@@ -46,7 +49,34 @@ const {
   bldMap,
   planCatalogMap,
   planetData,
+  planExportTag,
+  hasAnyEditing,
+  globalConstructionMaterialEntries,
 } = store;
+
+const hasRetrofitNetMaterials = computed(
+  () =>
+    Object.keys(
+      aggregateChainNetConstructionMaterials(globalConstructionMaterialEntries.value, {
+        scope: 'retrofit_only',
+      }).materials,
+    ).length > 0,
+);
+
+function openRetrofitMaterialsAct(ev: Event) {
+  const entries = globalConstructionMaterialEntries.value;
+  const retrofitCount = entries.filter(e => e.isRetrofit).length;
+  const newCount = entries.length - retrofitCount;
+  showTileOverlay(ev, GenerateChainActDialog, {
+    title: '生成建材净需求 ACT 包',
+    summaryLabel: `${planExportTag.value} 产业链（${retrofitCount} 改造${newCount > 0 ? ` / ${newCount} 新建` : ''}）`,
+    defaultPackageName: `GOUCAI_CHAIN_${planExportTag.value}`,
+    defaultExchange: activeExchange.value,
+    entries,
+    initialScope: newCount > 0 ? 'retrofit_only' : 'all',
+    isGlobal: true,
+  });
+}
 
 const toneClass = (t?: Tone) =>
   t === 'good'
@@ -445,6 +475,19 @@ const kpis = computed(() =>
             新建基地投入 {{ fixed0(deployment.newBuildCost) }} · 总净投入
             {{ fixed0(deployment.totalNetCapex) }}
           </span>
+          <PrunButton
+            dark
+            :disabled="hasAnyEditing || !hasRetrofitNetMaterials"
+            :title="
+              hasAnyEditing
+                ? '请先完成或取消正在编辑的基地配置'
+                : !hasRetrofitNetMaterials
+                  ? '当前改造基地无正净需求建材'
+                  : '按改造建材净需求生成 XIT ACT 采购包（弹窗内可切换全链范围或跨基地抵扣余料）'
+            "
+            @click="openRetrofitMaterialsAct($event)">
+            购材 ACT
+          </PrunButton>
         </div>
         <div :class="s.muted">
           BPLAN / JH 只导出竣工目标建筑，不包含拆旧动作；请先按下方各基地清单拆旧。

@@ -4,6 +4,7 @@ import MaterialIcon from '@src/components/MaterialIcon.vue';
 import PrunButton from '@src/components/PrunButton.vue';
 import PrunLink from '@src/components/PrunLink.vue';
 import { getBaseAlias } from '@src/core/base-aliases';
+import { showTileOverlay } from '@src/infrastructure/prun-ui/tile-overlay';
 import { fixed0, fixed02, fixed1, fixed2, percent2 } from '@src/utils/format';
 import type { SearchPlanet } from '@src/features/XIT/PSEARCH/psearch-index';
 import { calcRetrofitNetMaterialCost } from '../domain/economics';
@@ -24,8 +25,10 @@ import {
   isFertilePlanet,
 } from '../solver/planet-pool';
 import { computeBaseRetrofitPlan, getChangedRetrofitBuildings } from '../solver/retrofit';
+import { extractPositiveNetMaterials } from '../state/export';
 import { useChainStoreContext, type BaseUiState } from '../state/use-chain-store';
 import BaseInlineEditor from './BaseInlineEditor.vue';
+import GenerateChainActDialog from './GenerateChainActDialog.vue';
 import {
   bldgLabel,
   buildBonusPills,
@@ -320,6 +323,63 @@ const retrofitNetCost = computed(() =>
     ? calcRetrofitNetMaterialCost(retrofitPlan.value.materials.net, activeEconomics.value)
     : undefined,
 );
+
+const constructionPlan = computed(() => {
+  if (retrofitPlan.value) {
+    return retrofitPlan.value;
+  }
+  const curPicked = picked.value;
+  const upper = curPicked?.planet.id.toUpperCase();
+  return computeBaseRetrofitPlan({
+    base: liveBase.value,
+    existing: undefined,
+    planet: curPicked?.planet,
+    planetEnv: curPicked
+      ? (planetData.envOf(curPicked.planet.id) ??
+        (upper ? settledPlanRequest.value?.planetEnvs[upper] : undefined))
+      : undefined,
+    liveCogcPrograms: curPicked ? planetData.liveCogcOf(curPicked.planet.id) : undefined,
+    planetId: curPicked?.planet.id,
+    buildingByTicker: planCatalogMap.value,
+  });
+});
+
+const positiveNetMaterials = computed(() =>
+  extractPositiveNetMaterials(constructionPlan.value.materials.net),
+);
+
+const hasPositiveNetMaterials = computed(() => Object.keys(positiveNetMaterials.value).length > 0);
+
+function openBaseMaterialsAct(ev: Event) {
+  const curPicked = picked.value;
+  const existing = matchedExistingSite.value;
+  const planetId = curPicked?.planet.id ?? existing?.planetId;
+  const upper = planetId?.toUpperCase();
+  const planetEnv = curPicked
+    ? (planetData.envOf(curPicked.planet.id) ??
+      (upper ? settledPlanRequest.value?.planetEnvs[upper] : undefined))
+    : undefined;
+  const alias = matchedSiteAlias.value;
+  const summaryLabel = `${liveBase.value.label}${planetId ? ` · ${planetId}` : ''}${alias ? `（${alias}）` : ''}${existing ? ' [改造净需求]' : ' [新建基地]'}`;
+  showTileOverlay(ev, GenerateChainActDialog, {
+    title: '生成单基地建材净需求 ACT 包',
+    summaryLabel,
+    defaultPackageName: `GOUCAI_${planetId || liveBase.value.label}`,
+    defaultExchange: activeExchange.value,
+    entries: [
+      {
+        baseKey: props.base.key,
+        baseLabel: liveBase.value.label,
+        planetId,
+        isRetrofit: existing !== undefined,
+        hasEnv: planetEnv !== undefined || curPicked?.planet !== undefined,
+        netMaterials: constructionPlan.value.materials.net,
+      },
+    ],
+    initialScope: 'all',
+    isGlobal: false,
+  });
+}
 
 const pv = computed(() => buildProfitView(liveBase.value, realEval.value, retrofitNetCost.value));
 const storage = computed(() => realEval.value?.storage ?? liveBase.value.storage);
@@ -617,6 +677,19 @@ const onToggleHousing = (on: boolean) =>
           @click="store.exportPlansToBplanOrJh([liveBase], 'jh')">
           存至 JH
         </PrunButton>
+        <PrunButton
+          dark
+          :disabled="isEd || !hasPositiveNetMaterials"
+          :title="
+            isEd
+              ? '请先完成或取消当前基地编辑'
+              : !hasPositiveNetMaterials
+                ? '当前基地无建材净需求（无需采购）'
+                : '按当前基地的建材净需求生成 XIT ACT 采购包'
+          "
+          @click="openBaseMaterialsAct($event)">
+          购材 ACT
+        </PrunButton>
       </div>
     </header>
 
@@ -900,6 +973,14 @@ const onToggleHousing = (on: boolean) =>
           <span>
             <strong>建材净需求：</strong>{{ fmtMaterialBag(retrofitPlan.materials.net) }}
           </span>
+          <PrunButton
+            v-if="hasPositiveNetMaterials"
+            dark
+            :disabled="isEd"
+            title="按当前基地的改造建材净需求生成 XIT ACT 采购包"
+            @click="openBaseMaterialsAct($event)">
+            购材 ACT
+          </PrunButton>
         </div>
         <div :class="s.muted">
           BPLAN / JH 只导出竣工目标建筑，不包含拆旧动作；请在游戏内先拆旧再建造。

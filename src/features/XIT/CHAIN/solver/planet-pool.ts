@@ -360,12 +360,7 @@ export function estimateResourceFactor(
 ): number | undefined {
   if (env) {
     const hit = env.resources.find(r => r.ticker === ticker && (!reqType || r.type === reqType));
-    if (hit) {
-      return Number.isFinite(hit.factor) && hit.factor > 0 ? hit.factor : undefined;
-    }
-    if (reqType) {
-      return undefined;
-    }
+    return hit && Number.isFinite(hit.factor) && hit.factor > 0 ? hit.factor : undefined;
   }
   const idxHit = planet.resources.find(
     r => r.ticker === ticker && (r.maxDaily > 0 || r.daily > 0) && (!reqType || r.type === reqType),

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import LoadingSpinner from '@src/components/LoadingSpinner.vue';
 import PrunButton from '@src/components/PrunButton.vue';
+import { showTileOverlay } from '@src/infrastructure/prun-ui/tile-overlay';
 import { fioBuildingsStore, loadFioBuildings } from '@src/features/XIT/PLAN/fio-buildings';
 import { loadWorkforceNeeds, workforceNeedsStore } from '@src/features/XIT/PLAN/workforce-needs';
 import { BUILDING_TO_EXT_TYPE } from '../domain/recipes';
@@ -10,6 +11,7 @@ import BaseCard from './BaseCard.vue';
 import ControlDeck from './ControlDeck.vue';
 import ExistingSitesBar from './ExistingSitesBar.vue';
 import FlowsTab from './FlowsTab.vue';
+import GenerateChainActDialog from './GenerateChainActDialog.vue';
 import NodeTreeTab from './NodeTreeTab.vue';
 import PlanSummaryHeader from './PlanSummaryHeader.vue';
 import { bldgLabel } from './formatters';
@@ -42,6 +44,9 @@ const {
   plan,
   rec,
   activeExchange,
+  planExportTag,
+  globalConstructionMaterialEntries,
+  hasAnyGlobalNetMaterials,
 } = store;
 
 const tabs = computed(() => [
@@ -94,6 +99,23 @@ const batchExportDisabled = computed(
     hasAnyPlanetConflict.value ||
     hasAnyRetrofitMissing.value,
 );
+
+const globalActDisabled = computed(() => hasAnyEditing.value || !hasAnyGlobalNetMaterials.value);
+
+function openGlobalMaterialsAct(ev: Event) {
+  const entries = globalConstructionMaterialEntries.value;
+  const retrofitCount = entries.filter(e => e.isRetrofit).length;
+  const newCount = entries.length - retrofitCount;
+  showTileOverlay(ev, GenerateChainActDialog, {
+    title: '生成全链建材净需求 ACT 包',
+    summaryLabel: `${planExportTag.value} 产业链（共 ${entries.length} 座基地：${retrofitCount} 改造 / ${newCount} 新建）`,
+    defaultPackageName: `GOUCAI_CHAIN_${planExportTag.value}`,
+    defaultExchange: activeExchange.value,
+    entries,
+    initialScope: 'all',
+    isGlobal: true,
+  });
+}
 </script>
 
 <template>
@@ -196,6 +218,19 @@ const batchExportDisabled = computed(
             title="将拆分后的每座单基地分别导出为 BPLAN 基地计划至 XIT JH（可在 XIT BMAT 汇总建材）"
             @click="store.exportAllToJh()">
             {{ busyExport ? '保存中…' : '导出各基地至 JH' }}
+          </PrunButton>
+          <PrunButton
+            dark
+            :disabled="globalActDisabled"
+            :title="
+              hasAnyEditing
+                ? '请先完成或取消正在编辑的基地配置'
+                : !hasAnyGlobalNetMaterials
+                  ? '当前方案没有需要采购的正净需求建材'
+                  : '按全链各基地建材净需求（含改造净需求与新建基地建材）生成 XIT ACT 采购包'
+            "
+            @click="openGlobalMaterialsAct($event)">
+            全链购材 ACT
           </PrunButton>
           <PrunButton dark :disabled="planetData.busy.idx" @click="planetData.ensureIdx(true)">
             {{ planetData.busy.idx ? '更新星图…' : '刷新星球索引' }}

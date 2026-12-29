@@ -13,10 +13,15 @@ import type {
   PlanetRecommendationOptions,
 } from '../domain/types';
 import {
+  aggregateChainNetConstructionMaterials,
   buildBasePlanForExport,
   buildCbuyQuoteItems,
   buildCbuyQuotePayload,
+  buildConstructionActPackage,
+  extractPositiveNetMaterials,
   hashCbuyQuote,
+  sanitizeActPackageName,
+  type ChainBaseConstructionMaterialEntry,
 } from '../state/export';
 import {
   createPlanetConstraints,
@@ -26,6 +31,7 @@ import {
 import {
   buildIndexedPlanetPool,
   createNormalizedPlanetLookup,
+  estimateResourceFactor,
   evaluateBaseOnPlanet,
   lookupLiveCogc,
   lookupPlanetEnv,
@@ -1602,6 +1608,165 @@ describe('solver/planet-matcher', () => {
       const payload = buildCbuyQuotePayload([{ ticker: 'FEO', dailyAmount: 10 }], [], 'STL', 14);
       expect(payload?.ticker).toMatch(/^STL×14d [0-9A-Z]{1,6}$/);
       expect(buildCbuyQuotePayload([], [], 'STL', 7)).toBeUndefined();
+    });
+
+    it('treats PlanetEnvironment.resources as authoritative in estimateResourceFactor with or without reqType', () => {
+      const planet = makePlanet('AA-001a', {
+        resources: [{ ticker: 'FEO', type: 'MINERAL', daily: 50, maxDaily: 70 }],
+      });
+      const detail = {
+        factors: { FEO: 0.7 },
+        facilities: {
+          hasLocalMarket: false,
+          hasCogc: false,
+          hasWarehouse: false,
+          hasAdm: false,
+          hasShipyard: false,
+        },
+        savedAt: Date.now(),
+      };
+      const envWithoutFeo: PlanetEnvironment = {
+        surface: true,
+        gravity: 1,
+        pressure: 1,
+        temperature: 20,
+        fertility: -1,
+        resources: [{ ticker: 'ALO', factor: 0.5, type: 'MINERAL' }],
+      };
+
+      expect(estimateResourceFactor(planet, 'FEO', detail, undefined)).toBeCloseTo(0.7, 6);
+      expect(estimateResourceFactor(planet, 'FEO', detail, envWithoutFeo)).toBeUndefined();
+      expect(
+        estimateResourceFactor(planet, 'FEO', detail, envWithoutFeo, 'MINERAL'),
+      ).toBeUndefined();
+      expect(estimateResourceFactor(planet, 'ALO', detail, envWithoutFeo)).toBeCloseTo(0.5, 6);
+    });
+
+    it('extracts positive net construction materials and aggregates global & per-base ACT packages', () => {
+      expect(sanitizeActPackageName('  GOUCAI / AIR + CCD  ')).toBe('GOUCAI_AIR_+_CCD');
+      expect(sanitizeActPackageName('   ', 'FALLBACK')).toBe('FALLBACK');
+
+      expect(
+        extractPositiveNetMaterials({
+          BSE: 6,
+          RDE: -48,
+          INS: 0,
+          MCG: 10.2,
+          TRU: 6.0000001,
+        }),
+      ).toEqual({
+        BSE: 6,
+        MCG: 11,
+        TRU: 6,
+      });
+
+      const entries: ChainBaseConstructionMaterialEntry[] = [
+        {
+          baseKey: 'base1',
+          baseLabel: '制造 #1',
+          planetId: 'ZV-307c',
+          isRetrofit: true,
+          hasEnv: true,
+          netMaterials: { RDE: -48, BSE: 12, MCG: 100 },
+        },
+        {
+          baseKey: 'base2',
+          baseLabel: '电子 #1',
+          planetId: 'ZV-307a',
+          isRetrofit: true,
+          hasEnv: true,
+          netMaterials: { RDE: 30, BSE: -5, INS: 200 },
+        },
+        {
+          baseKey: 'base3',
+          baseLabel: '化工 #1',
+          planetId: undefined,
+          isRetrofit: false,
+          hasEnv: false,
+          netMaterials: { RDE: 20, MCG: 50 },
+        },
+      ];
+
+      // Default: scope='all', per-base positive sum (no teleportation of reclaimed surplus across planets)
+      const allPerBase = aggregateChainNetConstructionMaterials(entries);
+      expect(allPerBase.baseCount).toBe(3);
+      expect(allPerBase.retrofitBaseCount).toBe(2);
+      expect(allPerBase.newBaseCount).toBe(1);
+      expect(allPerBase.hasCrossBaseSurplus).toBe(true);
+      expect(allPerBase.missingEnvLabels).toEqual(['化工 #1']);
+      expect(allPerBase.materials).toEqual({
+        BSE: 12,
+        INS: 200,
+        MCG: 150,
+        RDE: 50,
+      });
+
+      // Cross-base surplus offset enabled: RDE = -48 + 30 + 20 = 2, BSE = 12 - 5 = 7
+      const allOffset = aggregateChainNetConstructionMaterials(entries, {
+        scope: 'all',
+        offsetAcrossBases: true,
+      });
+      expect(allOffset.materials).toEqual({
+        BSE: 7,
+        INS: 200,
+        MCG: 150,
+        RDE: 2,
+      });
+
+      // Retrofit-only scope with cross-base offset: RDE = -48 + 30 = -18 (filtered out!), BSE = 7
+      const retrofitOnlyOffset = aggregateChainNetConstructionMaterials(entries, {
+        scope: 'retrofit_only',
+        offsetAcrossBases: true,
+      });
+      expect(retrofitOnlyOffset.baseCount).toBe(2);
+      expect(retrofitOnlyOffset.newBaseCount).toBe(0);
+      expect(retrofitOnlyOffset.missingEnvLabels).toEqual([]);
+      expect(retrofitOnlyOffset.materials).toEqual({
+        BSE: 7,
+        INS: 200,
+        MCG: 100,
+      });
+
+      // ACT package payload (with transfer & fallback exchange for UNIVERSE)
+      const pkg = buildConstructionActPackage({
+        packageName: 'GOUCAI_CHAIN_AIR',
+        exchange: 'UNIVERSE',
+        useCXInv: true,
+        materials: { BSE: 12, RDE: -5 },
+      });
+      expect(pkg.global.name).toBe('GOUCAI_CHAIN_AIR');
+      expect(pkg.groups).toEqual([
+        {
+          type: 'Manual',
+          name: 'Construction',
+          materials: { BSE: 12 },
+        },
+      ]);
+      expect(pkg.actions).toHaveLength(2);
+      expect(pkg.actions[0]).toMatchObject({
+        type: 'CX Buy',
+        exchange: 'IC1',
+        useCXInv: true,
+      });
+      expect(pkg.actions[1]).toMatchObject({
+        type: 'MTRA',
+        origin: 'Hortus Station Warehouse',
+      });
+
+      // ACT package without transfer step
+      const pkgBuyOnly = buildConstructionActPackage({
+        packageName: 'GOUCAI_ZV-307c',
+        exchange: 'AI1',
+        useCXInv: false,
+        includeTransfer: false,
+        materials: { MCG: 100 },
+      });
+      expect(pkgBuyOnly.actions).toHaveLength(1);
+      expect(pkgBuyOnly.actions[0]).toMatchObject({
+        type: 'CX Buy',
+        exchange: 'AI1',
+        useCXInv: false,
+      });
     });
   });
 });
