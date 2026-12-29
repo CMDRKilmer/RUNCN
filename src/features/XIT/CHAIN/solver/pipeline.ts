@@ -533,17 +533,29 @@ export function planIndustrialChain(params: PlanIndustrialChainParams): ChainPla
   if (maxBaseBudget !== undefined && plan.bases.length > maxBaseBudget) {
     diagnostics.push({
       code: 'base_limit_exceeded',
-      params: { baseCount: plan.bases.length, maxBaseBudget },
+      params: { baseCount: plan.bases.length, siteCount: maxBaseBudget, maxBaseBudget },
     });
   }
   if (cyclesDetected.length > 0) {
-    diagnostics.push({ code: 'cycle_detected', params: { count: cyclesDetected.length } });
+    diagnostics.push({
+      code: 'cycle_detected',
+      params: { count: cyclesDetected.length, cycles: cyclesDetected.join('、') },
+    });
   }
   if (unpricedTickers.length > 0) {
-    diagnostics.push({ code: 'unpriced_materials', params: { count: unpricedTickers.length } });
+    diagnostics.push({
+      code: 'unpriced_materials',
+      params: { count: unpricedTickers.length, tickers: unpricedTickers.join('、') },
+    });
   }
   if (marketWarnings.length > 0) {
-    diagnostics.push({ code: 'market_overload', params: { count: marketWarnings.length } });
+    diagnostics.push({
+      code: 'market_overload',
+      params: {
+        count: marketWarnings.length,
+        tickers: marketWarnings.map(w => w.ticker).join('、'),
+      },
+    });
   }
 
   const topAlts = evalRoutes.slice(0, 5).map(x => x.summary);

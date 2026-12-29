@@ -568,7 +568,12 @@ describe('solver/pipeline', () => {
 
       // Both terminals (FIN in MANUFACTURING + CHM in CHEMISTRY) cannot be pruned away, so 2 > 1.
       expect(overBudget.bases.length).toBe(2);
-      expect(overBudget.diagnostics?.some(d => d.code === 'base_limit_exceeded')).toBe(true);
+      const exceededDiag = overBudget.diagnostics?.find(d => d.code === 'base_limit_exceeded');
+      expect(exceededDiag?.params).toMatchObject({
+        baseCount: 2,
+        siteCount: 1,
+        maxBaseBudget: 1,
+      });
     });
   });
 
@@ -762,6 +767,38 @@ describe('solver/pipeline', () => {
       expect(mfgCompeteExp.maxArea).toBe(500);
       expect(mfgCompeteExp.area).toBeGreaterThan(260);
       expect(expandCompete.plan.plannedAddedPermits).toBe(1);
+    });
+
+    it('still evaluates non-CoGC high-ore planets for mining bases while keeping pure processing strictly CoGC-matched', () => {
+      const { catalog, resources, economics } = buildHybridFixtures();
+      const nonCogcHighOre = makePlanet('AA-001c', {
+        cogcStatus: null,
+        cogcPrograms: [],
+        resources: [{ ticker: 'FEO', type: 'MINERAL', daily: 60, maxDaily: 70 }],
+      });
+      const mfgCogc = makePlanet('AA-001b', {
+        cogcStatus: 'ACTIVE',
+        cogcPrograms: ['ADVERTISING_MANUFACTURING'],
+        hasCogc: true,
+      });
+
+      const res = planChainWithPlanets({
+        catalog,
+        workforceNeeds: BASE_WF_NEEDS,
+        extractableResources: resources,
+        economics,
+        planets: [mfgCogc, nonCogcHighOre],
+        planetOptions: DEFAULT_PLANET_OPTIONS,
+        config: makeConfig({
+          targetTicker: 'STL',
+          minAvgBaseProfit: 10_000,
+          minSingleBaseProfit: 10_000,
+          minStorageDays: 1,
+        }),
+      });
+      const extBase = res.plan.bases.find(b => b.industry === 'RESOURCE_EXTRACTION')!;
+      expect(extBase).toBeDefined();
+      expect(res.recommendation.selectedByBase.get(extBase.key)?.planet.id).toBe('AA-001c');
     });
   });
 });
