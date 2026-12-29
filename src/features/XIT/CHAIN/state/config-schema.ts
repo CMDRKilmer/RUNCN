@@ -56,6 +56,53 @@ export interface ChainPlanV2 {
   summary?: string;
 }
 
+/**
+ * Legacy v1 flat ChainPlan shape accepted only during defensive normalization / migration tests.
+ */
+export interface LegacyChainPlanV1 {
+  version?: undefined;
+  id: string;
+  name: string;
+  savedAt: number;
+  targets: UserData.ChainPlanTarget[];
+  config?: Partial<UserData.ChainSavedConfig>;
+  existingSiteIds?: string[];
+  allowNewBases?: boolean;
+  allowExpandExisting?: boolean;
+  selectedRouteId?: string;
+  nodeOverrides?: Record<string, UserData.ChainSavedNodeOverride>;
+  baseOverrides?: Record<string, UserData.ChainSavedBaseOverride>;
+  baseCount?: number;
+  summary?: string;
+  planMode?: 'new' | 'retrofit';
+  mode?: 'profit' | 'output';
+  exchange?: string;
+  priceMode?: string;
+  minAvg?: number;
+  minSingle?: number;
+  mktShare?: string;
+  minDays?: number;
+  minSelfShare?: number;
+  buildingCondition?: number;
+  fillSto?: boolean;
+  mergeMine?: boolean;
+  preferDedicatedBuildings?: boolean;
+  useHq?: boolean;
+  useCorpHq?: boolean;
+  corpHqPlanet?: string;
+  maxJumps?: number;
+  normalOnly?: boolean;
+  allowGas?: boolean;
+  reqUnemp?: boolean;
+  selectedRetrofitIds?: string[];
+  overrides?: Record<string, UserData.ChainSavedNodeOverride>;
+  stoOverrides?: Record<string, number>;
+  manualPlanets?: Record<string, string>;
+  baseEdits?: Record<string, unknown>;
+}
+
+export type ChainPlanInput = UserData.ChainPlan | LegacyChainPlanV1;
+
 export interface ChainDraftRuntimeVersions {
   priceAge?: number;
   indexVersion?: number;
@@ -439,14 +486,15 @@ function normalizeBaseOverrides(
   return out;
 }
 
-export function normalizeChainPlanToV2(plan: UserData.ChainPlan): ChainPlanV2 {
+export function normalizeChainPlanToV2(plan: ChainPlanInput): ChainPlanV2 {
   const isV2 = plan.version === 2;
-  const isLegacyRetrofit = !isV2 && plan.planMode === 'retrofit';
+  const legacy: LegacyChainPlanV1 | undefined = isV2 ? undefined : (plan as LegacyChainPlanV1);
+  const isLegacyRetrofit = !isV2 && legacy?.planMode === 'retrofit';
 
   const existingSiteIds = isV2
     ? normalizeSiteIds(plan.existingSiteIds)
     : isLegacyRetrofit
-      ? normalizeSiteIds(plan.selectedRetrofitIds)
+      ? normalizeSiteIds(legacy?.selectedRetrofitIds)
       : [];
 
   const allowNewBases = isV2
@@ -461,20 +509,20 @@ export function normalizeChainPlanToV2(plan: UserData.ChainPlan): ChainPlanV2 {
   const config = isV2
     ? normalizeUiConfig(plan.config)
     : normalizeUiConfig({
-        ...plan,
+        ...(legacy ?? {}),
         ...(plan.config ?? {}),
       });
 
   const nodeOverrides = normalizeNodeOverrides(
-    isV2 ? plan.nodeOverrides : (plan.nodeOverrides ?? plan.overrides),
+    isV2 ? plan.nodeOverrides : (plan.nodeOverrides ?? legacy?.overrides),
   );
 
   const baseOverrides = isV2
     ? normalizeBaseOverrides(plan.baseOverrides)
     : normalizeBaseOverrides(plan.baseOverrides, {
-        stoOverrides: plan.stoOverrides,
-        manualPlanets: plan.manualPlanets,
-        baseEdits: plan.baseEdits,
+        stoOverrides: legacy?.stoOverrides,
+        manualPlanets: legacy?.manualPlanets,
+        baseEdits: legacy?.baseEdits,
       });
 
   const result: ChainPlanV2 = {
@@ -504,10 +552,8 @@ export function normalizeChainPlanToV2(plan: UserData.ChainPlan): ChainPlanV2 {
 }
 
 export function formatChainPlanModeLabel(
-  plan: Pick<
-    UserData.ChainPlan,
-    'version' | 'planMode' | 'existingSiteIds' | 'selectedRetrofitIds' | 'allowNewBases'
-  >,
+  plan: Pick<UserData.ChainPlan, 'version' | 'existingSiteIds' | 'allowNewBases'> &
+    Pick<LegacyChainPlanV1, 'planMode' | 'selectedRetrofitIds'>,
 ): ChainPlanModeLabel {
   if (
     plan.version === 2 ||

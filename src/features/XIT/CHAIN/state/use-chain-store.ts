@@ -33,11 +33,7 @@ import { CX_SYSTEMS, type ExchangeCode } from '@src/features/XIT/PSEARCH/psearch
 import { RECIPE_QUOTE_PARAM, setRecipeQuote } from '@src/features/XIT/RECIPE/recipe-quote';
 import { createChainEconomics } from '../domain/economics';
 import { isCorporateHqPlanet } from '../domain/efficiency';
-import {
-  BUILDING_TO_EXT_TYPE,
-  buildNonExtRecipes,
-  inferExtractableResourceTypes,
-} from '../domain/recipes';
+import { buildNonExtRecipes, inferExtractableResourceTypes } from '../domain/recipes';
 import {
   DEFAULT_BASE_STORAGE,
   DEFAULT_CHAIN_QUEUE_SLOTS,
@@ -2008,5 +2004,3 @@ export function useChainStoreContext(): ChainStore {
   }
   return store;
 }
-
-export { BUILDING_TO_EXT_TYPE };

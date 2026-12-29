@@ -8,9 +8,10 @@ import {
   normalizeChainPlanToV2,
   type ChainDraftSnapshot,
   type ChainPlanV2,
+  type LegacyChainPlanV1,
 } from './config-schema';
 
-function makeV1Plan(overrides: Partial<UserData.ChainPlan> = {}): UserData.ChainPlan {
+function makeV1Plan(overrides: Partial<LegacyChainPlanV1> = {}): LegacyChainPlanV1 {
   return {
     id: 'plan-v1',
     name: 'HCB 产业链',
