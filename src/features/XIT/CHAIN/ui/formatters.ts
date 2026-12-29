@@ -28,19 +28,47 @@ import {
   type ChainDiagnostic,
   type ChainFlowEntry,
   type ChainManualProductionGroup,
-  type ChainMarketStatus,
-  type ChainNodeStatus,
   type ChainPlanetCandidate,
   type ChainPlannedBase,
-  type ChainRecipeBenchmark,
   type ExtractableResourceMap,
   type ExtractableResourceType,
 } from '../domain/types';
 import type { UnifiedPlanetCandidate } from '../solver/planet-matcher';
 import { estimateResourceFactor, getPlanetActiveCogcIndustries } from '../solver/planet-pool';
 import { computeGroupRecipeRatios } from '../solver/queue-quantizer';
+import {
+  clampInt,
+  cloneBaseEdit,
+  cogcShortName,
+  expName,
+  fmtCandLabel,
+  fmtDays,
+  fmtMaterialBag,
+  fmtMatQty,
+  fmtMktBadge,
+  fmtProfit,
+  mktTone,
+  NODE_STATUS_META,
+  nonNeg,
+  type Tone,
+} from '../state/selectors';
 
-export type Tone = 'good' | 'warn' | 'danger' | 'accent' | 'neutral';
+export {
+  clampInt,
+  cloneBaseEdit,
+  cogcShortName,
+  expName,
+  fmtCandLabel,
+  fmtDays,
+  fmtMaterialBag,
+  fmtMatQty,
+  fmtMktBadge,
+  fmtProfit,
+  mktTone,
+  NODE_STATUS_META,
+  nonNeg,
+  type Tone,
+};
 
 export interface PillItem {
   text: string;
@@ -103,59 +131,8 @@ export const COGC_EDIT_OPTIONS = [
   })),
 ];
 
-export const NODE_STATUS_META: Readonly<Record<ChainNodeStatus, { text: string; tone: Tone }>> = {
-  produced: { text: '自产', tone: 'good' },
-  bought_low_profit: { text: '外购（低于最低利润已剪枝）', tone: 'warn' },
-  bought_small_demand: { text: '外购（需求量小）', tone: 'warn' },
-  bought_negative: { text: '外购（自产亏损）', tone: 'danger' },
-  bought_no_recipe: { text: '外购（无配方）', tone: 'neutral' },
-  bought_no_planet: { text: '外购（当前筛选无含矿/可耕星）', tone: 'warn' },
-  bought_manual: { text: '外购（手动锁定）', tone: 'neutral' },
-  bought_unpriced: { text: '外购（缺价）', tone: 'warn' },
-  bought_base_limit: { text: '基地上限外购', tone: 'warn' },
-};
-
-export const clampInt = (raw: unknown, min: number, max: number, fb: number): number => {
-  const n = typeof raw === 'number' ? raw : Number(raw);
-  return Number.isFinite(n) ? Math.max(min, Math.min(max, Math.floor(n))) : fb;
-};
-
-export const nonNeg = (v: number | undefined): number =>
-  v !== undefined && Number.isFinite(v) ? Math.max(0, v) : 0;
-
-export const fmtProfit = (v: number): string => {
-  if (!Number.isFinite(v)) {
-    return '—';
-  }
-  const n = Math.abs(v) < 0.5 ? 0 : v;
-  return `${n > 0 ? '+' : ''}${fixed0(n)}`;
-};
-
-export const fmtMatQty = (v: number): string =>
-  Math.abs(v - Math.round(v)) < 1e-6 ? fixed0(v) : fixed1(v);
-
-export const fmtMaterialBag = (bag: Readonly<Record<string, number>> | undefined): string => {
-  const items = Object.entries(bag ?? {})
-    .filter(([, v]) => Math.abs(v) >= 1e-6)
-    .sort(([a], [b]) => a.localeCompare(b));
-  return items.length > 0
-    ? items.map(([ticker, amount]) => `${ticker}×${fmtMatQty(amount)}`).join('、')
-    : '无';
-};
-
-export const fmtDays = (d: number | undefined): string =>
-  d !== undefined && Number.isFinite(d) ? `${fixed1(d)} 天` : '∞';
-
-export const expName = (c: string): string => EXPERTISE_LABELS[c] ?? (c === 'GENERAL' ? '通用' : c);
-
-export const cogcShortName = (c: string): string =>
-  isWorkforceCogc(c) ? `教育 ${COGC_PROGRAM_LABELS[c] ?? c}` : expName(c);
-
 export const bldgLabel = (t: string): string =>
   BUILDING_NAMES_ZH[t] ? `${t} ${BUILDING_NAMES_ZH[t]}` : t;
-
-export const mktTone = (s?: ChainMarketStatus): Tone =>
-  s === 'ok' ? 'good' : s === 'tight' ? 'warn' : s === 'overload' ? 'danger' : 'neutral';
 
 /** Maps structured solver/domain diagnostics to Chinese UI messages. */
 export function formatChainDiagnostic(diag: ChainDiagnostic): string {
@@ -261,29 +238,6 @@ export function fmtHqSummary(hq: ChainConfig['companyHq'], addedPermits = 1): st
   return parts.length > 0 ? `${f} · ${parts.join(' / ')}` : `${f} · 无行业加成`;
 }
 
-export const fmtCandLabel = (c: ChainRecipeBenchmark): string => {
-  const o = c.option;
-  const h = `${o.building.Ticker} · ${o.recipe.RecipeName}`;
-  return o.isByproduct
-    ? `${h} [副产·主产${o.primaryOutputTicker}]（归属利 ${fixed0(c.attributedDailyProfit)}）`
-    : o.isMultiOutput && o.outputTicker !== o.primaryOutputTicker
-      ? `${h} [联产 ${percent0(o.outputValueShare)}]（归属利 ${fixed0(c.attributedDailyProfit)}）`
-      : `${h}（单基利 ${fixed0(c.attributedDailyProfit)}）`;
-};
-
-export const fmtMktBadge = (i: {
-  hasMmBuy?: boolean;
-  marketShare?: number;
-  marketStatus?: ChainMarketStatus;
-}): string =>
-  i.hasMmBuy === true
-    ? 'MM 无限收'
-    : i.marketStatus === 'unknown' || i.marketShare === undefined
-      ? '无成交数据'
-      : !Number.isFinite(i.marketShare)
-        ? '近期 0 成交 · 吃不下'
-        : `占日成交 ${percent0(i.marketShare)} · ${i.marketStatus === 'overload' ? '吃不下' : i.marketStatus === 'tight' ? '偏高' : '可吃下'}`;
-
 export const fmtMktWarn = (i: ChainFlowEntry): string => {
   const share =
     i.marketShare !== undefined && Number.isFinite(i.marketShare)
@@ -324,23 +278,6 @@ export const fmtPlanetOpt = (c: ChainPlanetCandidate | UnifiedPlanetCandidate): 
     econParts.length > 0 ? ` · ${econParts.join(' · ')}` : ''
   }`;
 };
-
-export const cloneBaseEdit = (e: ChainBaseManualEdit): ChainBaseManualEdit => ({
-  ...(e.productionGroups
-    ? {
-        productionGroups: e.productionGroups.map(g => ({
-          ...g,
-          lines: g.lines.map(l => ({ ...l })),
-        })),
-      }
-    : {}),
-  ...(e.buildingCounts ? { buildingCounts: { ...e.buildingCounts } } : {}),
-  ...(e.recipeRatios ? { recipeRatios: { ...e.recipeRatios } } : {}),
-  ...(e.housingCounts ? { housingCounts: { ...e.housingCounts } } : {}),
-  ...(e.stoCount !== undefined ? { stoCount: e.stoCount } : {}),
-  ...(e.cogcIndustry !== undefined ? { cogcIndustry: e.cogcIndustry } : {}),
-  ...(e.experts ? { experts: { ...e.experts } } : {}),
-});
 
 export function snapshotGroups(
   base: ChainPlannedBase,

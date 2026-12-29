@@ -48,13 +48,15 @@ import {
   type ChainPlannedBase,
   type ChainTerminalTarget,
   type ExtractableResourceMap,
-  type PlanetRecommendationOptions,
 } from '../domain/types';
 import { hasManualBaseEdit } from '../solver/manual-edits';
-import { buildIndexedPlanetPool, type IndexedPlanetPool } from '../solver/planet-pool';
+import {
+  buildIndexedPlanetPool,
+  type IndexedPlanetPool,
+  type PlanetPoolOptions,
+} from '../solver/planet-pool';
 // Note: Wave 4 switches this import to `../solver/pipeline` once Wave 3 lands `solver/pipeline.ts`.
 import { planChainWithPlanets } from '../chain-planets';
-import { clampInt, cloneBaseEdit, nonNeg } from '../ui/formatters';
 import {
   areChainDraftsEqual,
   createDefaultChainUiConfig,
@@ -65,6 +67,7 @@ import {
   type ChainUiConfig,
 } from './config-schema';
 import { buildBasePlanForExport, buildCbuyQuotePayload } from './export';
+import { clampInt, cloneBaseEdit, nonNeg } from './selectors';
 import { hasMaterialPlanetChanges, usePlanetData } from './use-planet-data';
 import {
   CHAIN_WORKSPACE_BLANK_KEY,
@@ -102,7 +105,7 @@ export interface ChainPlanRequest {
   targets: ChainTerminalTarget[];
   cfg: ChainConfig;
   economics: ChainEconomics;
-  planetOptions: PlanetRecommendationOptions;
+  planetOptions: PlanetPoolOptions;
   planets: SearchPlanet[];
   pool: IndexedPlanetPool | undefined;
   existingSites: readonly ChainExistingSite[];
@@ -521,10 +524,11 @@ export function useChainStore() {
 
   const isPureRetrofit = computed(() => existingSiteIds.value.length > 0 && !allowNewBases.value);
 
-  const planetOptions = computed<PlanetRecommendationOptions>(() => {
+  const planetOptions = computed<PlanetPoolOptions>(() => {
     const code = uiConfig.exchange.toUpperCase();
     const maxJumps =
       uiConfig.maxJumps !== undefined && uiConfig.maxJumps >= 0 ? uiConfig.maxJumps : undefined;
+    const normalizedExistingIds = existingSiteIds.value.map(id => id.toUpperCase());
     return {
       anchorExchange: (code in CX_SYSTEMS ? code : 'UNIVERSE') as ExchangeCode | 'UNIVERSE',
       maxCxJumps: maxJumps,
@@ -533,9 +537,9 @@ export function useChainStore() {
       requireUnemployedWorkforce: uiConfig.reqUnemp,
       includeRealFertility: true,
       ownedPlanetIds: planetData.ownedPlanetIds.value,
-      retrofitPlanetIds: isPureRetrofit.value
-        ? existingSiteIds.value.map(id => id.toUpperCase())
-        : undefined,
+      existingSiteIds: normalizedExistingIds,
+      allowNewBases: allowNewBases.value,
+      retrofitPlanetIds: isPureRetrofit.value ? normalizedExistingIds : undefined,
     };
   });
 
@@ -760,7 +764,7 @@ export function useChainStore() {
   );
 
   watch(
-    () => existingSiteIds.value.join(','),
+    () => [existingSiteIds.value.join(','), isPureRetrofit.value] as const,
     () => {
       if (restoringSavedPlan) {
         return;
@@ -1163,9 +1167,9 @@ export function useChainStore() {
       return;
     }
 
-    const opts: PlanetRecommendationOptions = { ...planetOptions.value };
+    const opts: PlanetPoolOptions = { ...planetOptions.value };
     const p = planetData.planets.value;
-    const poolKey = `${planetData.ver.idx}|${p.length}|${opts.anchorExchange}|${opts.maxCxJumps ?? ''}|${opts.normalEnvOnly ? 1 : 0}|${opts.allowGasPlanets ? 1 : 0}|${opts.requireUnemployedWorkforce ? 1 : 0}|${(opts.ownedPlanetIds ?? []).join(',')}|${(opts.retrofitPlanetIds ?? []).join(',')}`;
+    const poolKey = `${planetData.ver.idx}|${p.length}|${opts.anchorExchange}|${opts.maxCxJumps ?? ''}|${opts.normalEnvOnly ? 1 : 0}|${opts.allowGasPlanets ? 1 : 0}|${opts.requireUnemployedWorkforce ? 1 : 0}|${opts.allowNewBases === false ? 0 : 1}|${(opts.existingSiteIds ?? []).join(',')}|${(opts.ownedPlanetIds ?? []).join(',')}|${(opts.retrofitPlanetIds ?? []).join(',')}`;
     if (poolKey !== cachedPoolKey) {
       cachedPoolKey = poolKey;
       cachedPool = p.length > 0 ? buildIndexedPlanetPool(p, opts) : undefined;
@@ -1486,11 +1490,13 @@ export function useChainStore() {
     busyExport.value = true;
     clearNotice();
     try {
-      const pureRetrofit = isPureRetrofit.value;
+      const activeExistingSiteIds = activeCfg.value.existingSiteIds ?? [];
+      const pureRetrofit =
+        activeExistingSiteIds.length > 0 && activeCfg.value.allowNewBases === false;
       const tag = planExportTag.value;
       const exportExchange = activeExchange.value;
       const exportCorpHqPlanetId = activeCfg.value.corporateHqPlanetId;
-      const selectedExistingSet = new Set(existingSiteIds.value.map(id => id.toUpperCase()));
+      const selectedExistingSet = new Set(activeExistingSiteIds.map(id => id.toUpperCase()));
 
       const selMap = new Map<string, string>();
       for (const [k, cand] of rec.value?.selectedByBase ?? []) {

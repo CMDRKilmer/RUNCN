@@ -299,6 +299,46 @@ describe('CHAIN state selectors', () => {
       expect(summary.buildText).toContain('BSE×10');
       expect(summary.reclaimText).toContain('BSE×4');
     });
+
+    it('keeps unmatched bases strictly in unmatchedCount without miscounting as new bases', () => {
+      const b1 = makeBase({ key: 'b1', area: 450, buildCost: 1_000_000 });
+      const b2 = makeBase({ key: 'b2', area: 450, buildCost: 900_000 });
+      const existingByPlanet = new Map<string, ChainExistingSite>([
+        ['OT-580B', makeExistingSite('OT-580B', { investedPermits: 1 })],
+      ]);
+      const basePlanetMap = new Map<string, string>([['b1', 'OT-580B']]);
+      const retrofitPlansByBase = new Map<string, ChainBaseRetrofitPlan>([
+        ['b1', makeRetrofitPlan('OT-580B')],
+      ]);
+
+      const summary = computeDeploymentSummary({
+        bases: [b1, b2],
+        selectedExistingIds: ['OT-580B'],
+        existingByPlanet,
+        basePlanetMap,
+        retrofitPlansByBase,
+        economics: mockEconomics,
+      });
+
+      expect(summary.matchedExistingCount).toBe(1);
+      expect(summary.newBaseCount).toBe(0);
+      expect(summary.unmatchedCount).toBe(1);
+      expect(summary.newBuildCost).toBe(0);
+      expect(summary.totalNetCapex).toBe(summary.retrofitNetCost);
+
+      const cards = buildKpiCards({
+        plan: makePlan([b1, b2]),
+        landed: undefined,
+        targets: [{ ticker: 'FE', baseCount: 1 }],
+        config: makeConfig(),
+        profitOk: true,
+        deployment: summary,
+      });
+
+      expect(cards[0].val).toBe('2 座（改造 · 1 未匹配）');
+      expect(cards[5].title).toBe('预估改造净投入 / 回本');
+      expect(cards[5].sub).toContain('1座未匹配');
+    });
   });
 
   describe('buildKpiCards', () => {
@@ -505,6 +545,30 @@ describe('hasMaterialPlanetChanges', () => {
     } as unknown as PlanetDetail;
 
     expect(hasMaterialPlanetChanges(prevPlan, prevRec, { 'OT-580B': nextDetail }, {}, {})).toBe(
+      true,
+    );
+  });
+
+  it('matches mixed-case planet IDs between candidate and nextDetails/nextEnvs/nextLiveCogc', () => {
+    const activePlanet = makeSearchPlanet('OT-580B');
+    const base = makeBase({
+      key: 'b1',
+      extractsResources: ['FEO'],
+      extractResourceTypes: { FEO: 'MINERAL' },
+      plannedResourceFactors: { FEO: 0.5 },
+    });
+    const prevPlan = { bases: [base] };
+    const prevRec = {
+      selectedByBase: new Map<string, ChainPlanetCandidate>([
+        ['b1', makeCandidate(activePlanet, { resourceFactors: { FEO: 0.5 } })],
+      ]),
+    };
+
+    const nextDetail = {
+      factors: { FEO: 0.85 },
+    } as unknown as PlanetDetail;
+
+    expect(hasMaterialPlanetChanges(prevPlan, prevRec, { 'OT-580b': nextDetail }, {}, {})).toBe(
       true,
     );
   });

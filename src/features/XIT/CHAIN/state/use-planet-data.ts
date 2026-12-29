@@ -33,9 +33,13 @@ import type {
 } from '../domain/types';
 import {
   buildIndexedPlanetPool,
+  createNormalizedPlanetLookup,
   estimateResourceFactor,
   getPlanetActiveCogcIndustries,
   isFertilePlanet,
+  lookupLiveCogc,
+  lookupPlanetDetail,
+  lookupPlanetEnv,
   type IndexedPlanetPool,
 } from '../solver/planet-pool';
 import { normalizeExistingSite } from '../solver/retrofit';
@@ -43,16 +47,6 @@ import { normalizeExistingSite } from '../solver/retrofit';
 const FACTOR_EPS = 1e-4;
 const MAX_CORP_AUTO_RETRIES = 2;
 const CORP_RETRY_DELAYS_MS = [5_000, 15_000] as const;
-
-function lookupCaseInsensitive<T>(
-  map: Readonly<Record<string, T>> | undefined,
-  id: string,
-): T | undefined {
-  if (!map) {
-    return undefined;
-  }
-  return map[id] ?? map[id.toUpperCase()];
-}
 
 function sameStringSet(a: readonly string[], b: readonly string[]): boolean {
   const sa = [...new Set(a.filter(Boolean))].sort();
@@ -88,6 +82,11 @@ export function hasMaterialPlanetChanges(
   if (!prevPlan || !prevRec || prevPlan.bases.length === 0) {
     return false;
   }
+  const nextLookup = createNormalizedPlanetLookup({
+    details: nextDetails,
+    planetEnvs: nextEnvs,
+    liveCogcByPlanet: nextLiveCogc,
+  });
   for (const base of prevPlan.bases) {
     const picked = prevRec.selectedByBase.get(base.key);
     if (!picked) {
@@ -95,9 +94,9 @@ export function hasMaterialPlanetChanges(
     }
     const planet = picked.planet;
     const pid = planet.id;
-    const nextDetail = lookupCaseInsensitive(nextDetails, pid);
-    const nextEnv = lookupCaseInsensitive(nextEnvs, pid);
-    const nextLive = lookupCaseInsensitive(nextLiveCogc, pid);
+    const nextDetail = lookupPlanetDetail(nextLookup, pid);
+    const nextEnv = lookupPlanetEnv(nextLookup, pid);
+    const nextLive = lookupLiveCogc(nextLookup, pid);
 
     if (base.extractsResources.length > 0) {
       for (const res of base.extractsResources) {

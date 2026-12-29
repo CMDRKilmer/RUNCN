@@ -1,5 +1,6 @@
 import { COGC_PROGRAM_LABELS } from '@src/core/cogc-programs';
-import { fixed0, fixed1 } from '@src/utils/format';
+import { EXPERTISE_LABELS } from '@src/core/experts';
+import { fixed0, fixed1, percent0 } from '@src/utils/format';
 import {
   calcPaybackDays,
   calcRetrofitNetMaterialCost,
@@ -12,31 +13,117 @@ import {
 } from '../domain/efficiency';
 import {
   MAX_BASE_AREA,
+  type ChainBaseManualEdit,
   type ChainBaseRealEvaluation,
   type ChainBaseRetrofitPlan,
   type ChainConfig,
   type ChainEconomics,
   type ChainExistingSite,
   type ChainFlowEntry,
+  type ChainMarketStatus,
   type ChainNodeOverride,
   type ChainNodeResult,
+  type ChainNodeStatus,
   type ChainPlanResult,
   type ChainPlannedBase,
+  type ChainRecipeBenchmark,
   type ChainRetrofitMaterialSummary,
   type ChainTerminalTarget,
 } from '../domain/types';
 import { summarizeRetrofitPlans } from '../solver/retrofit';
-import {
-  expName,
-  fmtCandLabel,
-  fmtDays,
-  fmtMaterialBag,
-  fmtMktBadge,
-  fmtProfit,
-  mktTone,
-  NODE_STATUS_META,
-  type Tone,
-} from '../ui/formatters';
+
+export type Tone = 'good' | 'warn' | 'danger' | 'accent' | 'neutral';
+
+export const NODE_STATUS_META: Readonly<Record<ChainNodeStatus, { text: string; tone: Tone }>> = {
+  produced: { text: '自产', tone: 'good' },
+  bought_low_profit: { text: '外购（低于最低利润已剪枝）', tone: 'warn' },
+  bought_small_demand: { text: '外购（需求量小）', tone: 'warn' },
+  bought_negative: { text: '外购（自产亏损）', tone: 'danger' },
+  bought_no_recipe: { text: '外购（无配方）', tone: 'neutral' },
+  bought_no_planet: { text: '外购（当前筛选无含矿/可耕星）', tone: 'warn' },
+  bought_manual: { text: '外购（手动锁定）', tone: 'neutral' },
+  bought_unpriced: { text: '外购（缺价）', tone: 'warn' },
+  bought_base_limit: { text: '基地上限外购', tone: 'warn' },
+};
+
+export const clampInt = (raw: unknown, min: number, max: number, fb: number): number => {
+  const n = typeof raw === 'number' ? raw : Number(raw);
+  return Number.isFinite(n) ? Math.max(min, Math.min(max, Math.floor(n))) : fb;
+};
+
+export const nonNeg = (v: number | undefined): number =>
+  v !== undefined && Number.isFinite(v) ? Math.max(0, v) : 0;
+
+export const fmtProfit = (v: number): string => {
+  if (!Number.isFinite(v)) {
+    return '—';
+  }
+  const n = Math.abs(v) < 0.5 ? 0 : v;
+  return `${n > 0 ? '+' : ''}${fixed0(n)}`;
+};
+
+export const fmtMatQty = (v: number): string =>
+  Math.abs(v - Math.round(v)) < 1e-6 ? fixed0(v) : fixed1(v);
+
+export const fmtMaterialBag = (bag: Readonly<Record<string, number>> | undefined): string => {
+  const items = Object.entries(bag ?? {})
+    .filter(([, v]) => Math.abs(v) >= 1e-6)
+    .sort(([a], [b]) => a.localeCompare(b));
+  return items.length > 0
+    ? items.map(([ticker, amount]) => `${ticker}×${fmtMatQty(amount)}`).join('、')
+    : '无';
+};
+
+export const fmtDays = (d: number | undefined): string =>
+  d !== undefined && Number.isFinite(d) ? `${fixed1(d)} 天` : '∞';
+
+export const expName = (c: string): string => EXPERTISE_LABELS[c] ?? (c === 'GENERAL' ? '通用' : c);
+
+export const cogcShortName = (c: string): string =>
+  isWorkforceCogc(c) ? `教育 ${COGC_PROGRAM_LABELS[c] ?? c}` : expName(c);
+
+export const mktTone = (s?: ChainMarketStatus): Tone =>
+  s === 'ok' ? 'good' : s === 'tight' ? 'warn' : s === 'overload' ? 'danger' : 'neutral';
+
+export const fmtCandLabel = (c: ChainRecipeBenchmark): string => {
+  const o = c.option;
+  const h = `${o.building.Ticker} · ${o.recipe.RecipeName}`;
+  return o.isByproduct
+    ? `${h} [副产·主产${o.primaryOutputTicker}]（归属利 ${fixed0(c.attributedDailyProfit)}）`
+    : o.isMultiOutput && o.outputTicker !== o.primaryOutputTicker
+      ? `${h} [联产 ${percent0(o.outputValueShare)}]（归属利 ${fixed0(c.attributedDailyProfit)}）`
+      : `${h}（单基利 ${fixed0(c.attributedDailyProfit)}）`;
+};
+
+export const fmtMktBadge = (i: {
+  hasMmBuy?: boolean;
+  marketShare?: number;
+  marketStatus?: ChainMarketStatus;
+}): string =>
+  i.hasMmBuy === true
+    ? 'MM 无限收'
+    : i.marketStatus === 'unknown' || i.marketShare === undefined
+      ? '无成交数据'
+      : !Number.isFinite(i.marketShare)
+        ? '近期 0 成交 · 吃不下'
+        : `占日成交 ${percent0(i.marketShare)} · ${i.marketStatus === 'overload' ? '吃不下' : i.marketStatus === 'tight' ? '偏高' : '可吃下'}`;
+
+export const cloneBaseEdit = (e: ChainBaseManualEdit): ChainBaseManualEdit => ({
+  ...(e.productionGroups
+    ? {
+        productionGroups: e.productionGroups.map(g => ({
+          ...g,
+          lines: g.lines.map(l => ({ ...l })),
+        })),
+      }
+    : {}),
+  ...(e.buildingCounts ? { buildingCounts: { ...e.buildingCounts } } : {}),
+  ...(e.recipeRatios ? { recipeRatios: { ...e.recipeRatios } } : {}),
+  ...(e.housingCounts ? { housingCounts: { ...e.housingCounts } } : {}),
+  ...(e.stoCount !== undefined ? { stoCount: e.stoCount } : {}),
+  ...(e.cogcIndustry !== undefined ? { cogcIndustry: e.cogcIndustry } : {}),
+  ...(e.experts ? { experts: { ...e.experts } } : {}),
+});
 
 export interface KpiCardView {
   title: string;
@@ -133,6 +220,8 @@ export interface BuildKpiCardsParams {
 /**
  * Pure projection computing the unified deployment summary across matched existing
  * sites (retrofit) and newly recommended planets (new build).
+ * Unmatched bases (no assigned planet) are tracked strictly in `unmatchedCount`
+ * and never miscounted as new bases.
  */
 export function computeDeploymentSummary(
   params: ComputeDeploymentSummaryParams,
@@ -157,7 +246,7 @@ export function computeDeploymentSummary(
 
   for (const base of bases) {
     const pid = basePlanetMap.get(base.key);
-    const upper = pid?.toUpperCase();
+    const upper = pid?.trim().toUpperCase();
     const existing = upper ? existingByPlanet.get(upper) : undefined;
     const retrofitPlan = retrofitPlansByBase.get(base.key);
 
@@ -167,12 +256,11 @@ export function computeDeploymentSummary(
       if (retrofitPlan) {
         matchedRetrofitPlans.push(retrofitPlan);
       }
-    } else {
+    } else if (upper) {
       newBaseCount++;
-      if (!upper) {
-        unmatchedCount++;
-      }
       newBuildCost += evalByBase?.get(base.key)?.buildCost ?? base.buildCost;
+    } else {
+      unmatchedCount++;
     }
   }
 
@@ -236,6 +324,7 @@ export function buildKpiCards(params: BuildKpiCardsParams): KpiCardView[] {
   const totalBases = plan.bases.length;
   const matchedExisting = deployment?.matchedExistingCount ?? 0;
   const newBases = deployment?.newBaseCount ?? totalBases;
+  const unmatched = deployment?.unmatchedCount ?? 0;
   const isMixed = matchedExisting > 0 && newBases > 0;
   const isPureRetrofit = matchedExisting > 0 && newBases === 0;
 
@@ -245,10 +334,12 @@ export function buildKpiCards(params: BuildKpiCardsParams): KpiCardView[] {
       : calcTotalAddedPermits(plan.bases, existingByPlanet, basePlanetMap);
 
   const basesVal = isMixed
-    ? `${totalBases} 座 · ${matchedExisting} 改造 / ${newBases} 新建`
+    ? `${totalBases} 座 · ${matchedExisting} 改造 / ${newBases} 新建${unmatched > 0 ? ` / ${unmatched} 未匹配` : ''}`
     : isPureRetrofit
-      ? `${totalBases} 座（改造）`
-      : `${totalBases} 座`;
+      ? `${totalBases} 座（改造${unmatched > 0 ? ` · ${unmatched} 未匹配` : ''}）`
+      : unmatched > 0
+        ? `${totalBases} 座（${unmatched} 未匹配）`
+        : `${totalBases} 座`;
 
   const allSinglePermit = plan.bases.every(b => b.area <= MAX_BASE_AREA);
   const basesSub =
@@ -297,10 +388,11 @@ export function buildKpiCards(params: BuildKpiCardsParams): KpiCardView[] {
       ? '预估改造净投入 / 回本'
       : '预估建造投入 / 回本';
 
+  const unlandedNoticeCount = landed ? landed.unlandedCount : unmatched;
   const capexSub = isMixed
-    ? `回本 ${fmtDays(paybackDays)} · 改造净建材 ${fixed0(deployment!.retrofitNetCost)} + 新建 ${fixed0(deployment!.newBuildCost)}`
+    ? `回本 ${fmtDays(paybackDays)} · 改造净建材 ${fixed0(deployment!.retrofitNetCost)} + 新建 ${fixed0(deployment!.newBuildCost)}${unmatched > 0 ? `（${unmatched}座未匹配）` : ''}`
     : isPureRetrofit
-      ? `回本 ${fmtDays(paybackDays)} · 仅计净需求建材${landed && landed.unlandedCount > 0 ? `（${landed.unlandedCount}座未匹配）` : ''}`
+      ? `回本 ${fmtDays(paybackDays)} · 仅计净需求建材${unlandedNoticeCount > 0 ? `（${unlandedNoticeCount}座未匹配）` : ''}`
       : `回本 ${fmtDays(paybackDays)}${landed ? ` · ${landed.unlandedCount > 0 ? `含环境建材（${landed.unlandedCount}座未落星）` : '含星球环境建材'}` : ''}`;
 
   const productionFeesText =
