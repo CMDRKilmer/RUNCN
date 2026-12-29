@@ -1,0 +1,420 @@
+<script setup lang="ts">
+import PrunButton from '@src/components/PrunButton.vue';
+import { userData } from '@src/store/user-data';
+import { fixed0, fixed1 } from '@src/utils/format';
+import { computeLandedTotals } from '../domain/economics';
+import type {
+  ChainBaseRealEvaluation,
+  ChainBaseRetrofitPlan,
+  ChainPriceMode,
+} from '../domain/types';
+import { evaluateBaseOnPlanet } from '../solver/planet-pool';
+import { computeBaseRetrofitPlan } from '../solver/retrofit';
+import {
+  buildCogcCounts,
+  buildKpiCards,
+  computeDeploymentSummary,
+  type Tone,
+} from '../state/selectors';
+import { useChainStoreContext } from '../state/use-chain-store';
+import { fmtMktWarn, fmtProfit, formatChainDiagnostic } from './formatters';
+import s from './CHAIN.module.css';
+
+interface BannerItem {
+  tone: Tone;
+  text: string;
+  showAllowNewBasesCue?: boolean;
+}
+
+const store = useChainStoreContext();
+const {
+  plan,
+  rec,
+  planRequest,
+  activeCfg,
+  activeIsPureRetrofit,
+  activeEconomics,
+  activeTargets,
+  activeExchange,
+  activePriceMode,
+  activeExchangeCurrency,
+  dirty,
+  priceStale,
+  finPricingMismatch,
+  committedBasePlanetMap,
+  existingSiteByPlanet,
+  bldMap,
+  planCatalogMap,
+  planetData,
+} = store;
+
+const toneClass = (t?: Tone) =>
+  t === 'good'
+    ? s.tGood
+    : t === 'warn'
+      ? s.tWarn
+      : t === 'danger'
+        ? s.tDanger
+        : t === 'accent'
+          ? s.tAccent
+          : '';
+
+// Committed landed evaluations (never depends on per-card `draftEdit` or `planetDraft`)
+const committedRealEvals = computed(() => {
+  const out = new Map<string, ChainBaseRealEvaluation>();
+  const currentPlan = plan.value;
+  if (!currentPlan) {
+    return out;
+  }
+  const byId = planetData.planetByIdUpper.value;
+  for (const base of currentPlan.bases) {
+    const pid = committedBasePlanetMap.value.get(base.key);
+    const planet = pid ? byId.get(pid.toUpperCase()) : undefined;
+    if (!planet) {
+      continue;
+    }
+    out.set(
+      base.key,
+      evaluateBaseOnPlanet({
+        base,
+        planet,
+        detail: planetData.details.value[planet.id],
+        planetEnv: planetData.envOf(planet.id),
+        liveCogcPrograms: planetData.liveCogcOf(planet.id),
+        marketCurrency: activeExchangeCurrency.value,
+        allowAnyFeeCurrency: activeExchange.value === 'UNIVERSE',
+        buildingByTicker: bldMap.value,
+        economics: activeEconomics.value,
+        config: activeCfg.value,
+        addedPermits: currentPlan.plannedAddedPermits,
+        includeRealFertility: true,
+      }),
+    );
+  }
+  return out;
+});
+
+const committedRetrofitPlans = computed(() => {
+  const out = new Map<string, ChainBaseRetrofitPlan>();
+  const currentPlan = plan.value;
+  if (!currentPlan) {
+    return out;
+  }
+  const byId = planetData.planetByIdUpper.value;
+  const reqEnvs = planRequest.value?.planetEnvs;
+  for (const base of currentPlan.bases) {
+    const pid = committedBasePlanetMap.value.get(base.key);
+    if (!pid) {
+      continue;
+    }
+    const upper = pid.toUpperCase();
+    const existing = existingSiteByPlanet.value.get(upper);
+    if (!existing) {
+      continue;
+    }
+    const planet = byId.get(upper);
+    out.set(
+      base.key,
+      computeBaseRetrofitPlan({
+        base,
+        existing,
+        planet,
+        planetEnv: planet ? (planetData.envOf(planet.id) ?? reqEnvs?.[upper]) : undefined,
+        liveCogcPrograms: planet ? planetData.liveCogcOf(planet.id) : undefined,
+        planetId: planet?.id ?? existing.planetId,
+        buildingByTicker: planCatalogMap.value,
+      }),
+    );
+  }
+  return out;
+});
+
+const deployment = computed(() => {
+  const currentPlan = plan.value;
+  if (!currentPlan) {
+    return undefined;
+  }
+  const planetNameById = new Map<string, string>();
+  for (const p of planetData.planets.value) {
+    planetNameById.set(p.id.toUpperCase(), p.id);
+  }
+  return computeDeploymentSummary({
+    bases: currentPlan.bases,
+    selectedExistingIds: activeCfg.value.existingSiteIds ?? [],
+    existingByPlanet: existingSiteByPlanet.value,
+    basePlanetMap: committedBasePlanetMap.value,
+    retrofitPlansByBase: committedRetrofitPlans.value,
+    evalByBase: committedRealEvals.value,
+    economics: activeEconomics.value,
+    planetNameById,
+  });
+});
+
+const landed = computed(() => {
+  const currentPlan = plan.value;
+  if (!currentPlan) {
+    return undefined;
+  }
+  const dep = deployment.value;
+  const totals = computeLandedTotals(
+    currentPlan,
+    committedRealEvals.value,
+    activeEconomics.value,
+    activeCfg.value,
+    dep !== undefined && (dep.matchedExistingCount > 0 || activeIsPureRetrofit.value)
+      ? dep.totalNetCapex
+      : undefined,
+  );
+  if (!totals) {
+    return undefined;
+  }
+  return {
+    ...totals,
+    productionFeesText:
+      totals.productionFees.length > 0
+        ? totals.productionFees.map(f => `${fixed0(f.dailyAmount)} ${f.currency}/日`).join(' · ')
+        : undefined,
+  };
+});
+
+const profitOk = computed(() => {
+  const currentPlan = plan.value;
+  if (!currentPlan) {
+    return true;
+  }
+  return landed.value
+    ? landed.value.avgBaseProfit >= activeCfg.value.minAvgBaseProfit - 1e-2 &&
+        landed.value.minBaseProfit >= (activeCfg.value.minSingleBaseProfit ?? 0) - 1e-2
+    : currentPlan.meetsProfitThreshold;
+});
+
+const banners = computed<BannerItem[]>(() => {
+  const p = plan.value;
+  if (!p) {
+    return [];
+  }
+  const items: BannerItem[] = [];
+  const seenText = new Set<string>();
+  const pushUnique = (item: BannerItem) => {
+    if (!seenText.has(item.text)) {
+      seenText.add(item.text);
+      items.push(item);
+    }
+  };
+
+  // Detailed banners already cover cycle_detected, market_overload, unpriced_materials
+  const detailedHandledCodes = new Set(['cycle_detected', 'market_overload', 'unpriced_materials']);
+  let hasBaseLimitExceeded = false;
+  for (const diag of p.diagnostics ?? []) {
+    if (detailedHandledCodes.has(diag.code)) {
+      continue;
+    }
+    const isExceeded = diag.code === 'base_limit_exceeded';
+    if (isExceeded) {
+      hasBaseLimitExceeded = true;
+    }
+    pushUnique({
+      tone: isExceeded ? 'danger' : 'warn',
+      text: formatChainDiagnostic(diag),
+      showAllowNewBasesCue: isExceeded && activeIsPureRetrofit.value,
+    });
+  }
+
+  for (const diag of rec.value?.diagnostics ?? []) {
+    if (diag.code === 'base_limit_exceeded' && !hasBaseLimitExceeded) {
+      hasBaseLimitExceeded = true;
+      pushUnique({
+        tone: 'danger',
+        text: formatChainDiagnostic(diag),
+        showAllowNewBasesCue: activeIsPureRetrofit.value,
+      });
+    }
+  }
+
+  for (const text of rec.value?.warnings ?? []) {
+    pushUnique({ tone: 'warn', text });
+  }
+
+  if (finPricingMismatch.value) {
+    const pricing = userData.settings.pricing;
+    pushUnique({
+      tone: 'warn',
+      text: `当前 CHAIN 行情口径（${activeExchange.value} · ${activePriceMode.value}）与 FIN 设置（${pricing.exchange} · ${(pricing.method as ChainPriceMode | undefined) ?? 'DEFAULT'}）不同，日利润不可直接比较。`,
+    });
+  }
+
+  if (dirty.value) {
+    pushUnique({
+      tone: 'warn',
+      text: priceStale.value
+        ? '行情数据已更新，当前方案仍按上次计算时的价格；点击上方「规划」按最新价格重新计算以对齐 FIN。'
+        : '参数或微调已修改，尚未重新计算；点击上方「规划」应用最新配置。',
+    });
+  }
+
+  if (!profitOk.value) {
+    const l = landed.value;
+    pushUnique({
+      tone: 'danger',
+      text: `警告：未满足利润门槛（均利 ${fmtProfit(l ? l.avgBaseProfit : p.avgBaseProfit)} / 门槛 ${fixed0(activeCfg.value.minAvgBaseProfit)}；最低单基 ${fmtProfit(l ? l.minBaseProfit : p.minBaseProfit)} / 门槛 ${fixed0(activeCfg.value.minSingleBaseProfit ?? 0)}），以下展示参考方案。`,
+    });
+  }
+
+  if (p.cyclesDetected.length > 0) {
+    pushUnique({
+      tone: 'warn',
+      text: `成环依赖提醒：已自动断开闭环 —— ${p.cyclesDetected.join('、')}`,
+    });
+  }
+
+  if (p.marketWarnings.length > 0) {
+    pushUnique({
+      tone: 'warn',
+      text: `市场消化提醒（${activeExchange.value}）：${p.marketWarnings.map(fmtMktWarn).join('；')}`,
+    });
+  }
+
+  if (p.unpricedTickers.length > 0) {
+    pushUnique({
+      tone: 'warn',
+      text: `缺价提醒（${activeExchange.value}）：${p.unpricedTickers.join('、')}`,
+    });
+  }
+
+  return items;
+});
+
+const showDeploymentStrip = computed(
+  () =>
+    deployment.value !== undefined &&
+    (deployment.value.selectedExistingCount > 0 || deployment.value.matchedExistingCount > 0),
+);
+
+const cogcCounts = computed(() => (plan.value ? buildCogcCounts(plan.value.bases) : []));
+
+const kpis = computed(() =>
+  plan.value
+    ? buildKpiCards({
+        plan: plan.value,
+        landed: landed.value,
+        targets: activeTargets.value,
+        config: activeCfg.value,
+        profitOk: profitOk.value,
+        rec: rec.value,
+        deployment: deployment.value,
+        existingByPlanet: existingSiteByPlanet.value,
+        basePlanetMap: committedBasePlanetMap.value,
+        detailsBusy: planetData.busy.detCnt > 0,
+        positiveClass: C.ColoredValue.positive,
+        negativeClass: C.ColoredValue.negative,
+      })
+    : [],
+);
+</script>
+
+<template>
+  <template v-if="plan">
+    <div
+      v-for="(b, i) in banners"
+      :key="i"
+      :class="[
+        s.banner,
+        toneClass(b.tone),
+        b.showAllowNewBasesCue && s.row,
+        b.showAllowNewBasesCue && s.between,
+      ]">
+      <span>{{ b.text }}</span>
+      <PrunButton
+        v-if="b.showAllowNewBasesCue"
+        primary
+        @click="store.enableAllowNewBasesAndReplan()">
+        开启「允许自动新建补齐」并重新规划
+      </PrunButton>
+    </div>
+
+    <div v-if="showDeploymentStrip && deployment" :class="[s.strip, s.col, s.retrofitSummary]">
+      <div :class="[s.row, s.between]">
+        <span :class="s.row">
+          <strong>{{ activeIsPureRetrofit ? '改造汇总：' : '部署汇总：' }}</strong>
+          <span v-if="deployment.selectedExistingCount > 0" :class="s.pill">
+            已选现有基地 {{ deployment.selectedExistingCount }}
+          </span>
+          <span :class="[s.pill, deployment.matchedExistingCount > 0 ? s.tGood : s.tWarn]">
+            改造现有基地 {{ deployment.matchedExistingCount }}
+          </span>
+          <span v-if="deployment.newBaseCount > 0" :class="[s.pill, s.tAccent]">
+            新建基地 {{ deployment.newBaseCount }}
+          </span>
+          <span v-if="deployment.unmatchedCount > 0" :class="[s.pill, s.tDanger]">
+            未匹配 {{ deployment.unmatchedCount }}
+          </span>
+          <span v-if="deployment.demolishedPlatforms > 0" :class="[s.pill, s.tWarn]">
+            拆除平台 {{ deployment.demolishedPlatforms }}
+          </span>
+          <span :class="[s.pill, deployment.addedPermits > 0 ? s.tWarn : '']">
+            新增许可 {{ deployment.addedPermits }}
+          </span>
+        </span>
+        <span v-if="deployment.unusedExistingSiteIds.length > 0" :class="[s.pill, s.tWarn]">
+          未使用现有基地 {{ deployment.unusedExistingSiteIds.join('、') }}
+        </span>
+      </div>
+      <template v-if="deployment.matchedExistingCount > 0">
+        <div :class="s.row">
+          <span><strong>改造新建建材：</strong>{{ deployment.buildText }}</span>
+        </div>
+        <div :class="s.row">
+          <span><strong>拆旧回收：</strong>{{ deployment.reclaimText }}</span>
+        </div>
+        <div :class="s.row">
+          <span>
+            <strong>改造建材净需求：</strong>{{ deployment.netText }}
+            <span :class="s.muted">（正数需补充，负数表示回收有余）</span>
+          </span>
+          <span :class="[s.pill, s.tAccent]">
+            改造净建材成本 {{ fixed0(deployment.retrofitNetCost) }}
+          </span>
+          <span v-if="deployment.newBaseCount > 0" :class="s.pill">
+            新建基地投入 {{ fixed0(deployment.newBuildCost) }} · 总净投入
+            {{ fixed0(deployment.totalNetCapex) }}
+          </span>
+        </div>
+        <div :class="s.muted">
+          BPLAN / JH 只导出竣工目标建筑，不包含拆旧动作；请先按下方各基地清单拆旧。
+        </div>
+      </template>
+    </div>
+
+    <div :class="s.kpiGrid">
+      <div v-for="k in kpis" :key="k.title" :class="[s.kpiCard, k.accent && s.kpiAccent]">
+        <span :class="s.kpiTitle">{{ k.title }}</span>
+        <span :class="[s.kpiVal, k.cls]">{{ k.val }}</span>
+        <span :class="s.kpiSub">{{ k.sub }}</span>
+      </div>
+    </div>
+
+    <div v-if="cogcCounts.length > 0" :class="[s.strip, s.row]">
+      <strong :class="s.lbl">各基地 CoGC 统计：</strong>
+      <span
+        v-for="c in cogcCounts"
+        :key="c.code"
+        :class="[s.pill, c.code === 'NONE' ? s.tWarn : s.tGood]">
+        {{ c.label }} ×{{ c.count }}
+      </span>
+    </div>
+
+    <div v-if="plan.alternatives.length > 1" :class="s.row">
+      <span :class="s.lbl">备选配方路线：</span>
+      <button
+        v-for="a in plan.alternatives"
+        :key="a.id"
+        type="button"
+        :aria-pressed="a.id === plan.selectedRouteId"
+        :class="[s.routeChip, a.id === plan.selectedRouteId && s.routeChipActive]"
+        @click="store.selectRoute(a.id)">
+        {{ a.label }}（{{ a.baseCount }}基 · 均利 {{ fixed0(a.avgBaseProfit) }} · 产
+        {{ fixed1(a.targetDailyOutput) }}）
+      </button>
+    </div>
+  </template>
+</template>

@@ -1,4 +1,4 @@
-import { toRaw } from 'vue';
+import { inject, provide, toRaw, type InjectionKey } from 'vue';
 import { withOptionalRareExchanges } from '@src/core/exchange-options';
 import { useTile } from '@src/hooks/use-tile';
 import { useXitParameters } from '@src/hooks/use-xit-parameters';
@@ -33,7 +33,11 @@ import { CX_SYSTEMS, type ExchangeCode } from '@src/features/XIT/PSEARCH/psearch
 import { RECIPE_QUOTE_PARAM, setRecipeQuote } from '@src/features/XIT/RECIPE/recipe-quote';
 import { createChainEconomics } from '../domain/economics';
 import { isCorporateHqPlanet } from '../domain/efficiency';
-import { inferExtractableResourceTypes } from '../domain/recipes';
+import {
+  BUILDING_TO_EXT_TYPE,
+  buildNonExtRecipes,
+  inferExtractableResourceTypes,
+} from '../domain/recipes';
 import {
   DEFAULT_BASE_STORAGE,
   DEFAULT_CHAIN_QUEUE_SLOTS,
@@ -49,14 +53,17 @@ import {
   type ChainTerminalTarget,
   type ExtractableResourceMap,
 } from '../domain/types';
-import { hasManualBaseEdit } from '../solver/manual-edits';
+import { createPackerContext } from '../solver/base-packer';
+import { applyManualBaseEdit, hasManualBaseEdit } from '../solver/manual-edits';
+import { planChainWithPlanets } from '../solver/pipeline';
+import { createPlanetConstraints } from '../solver/planet-matcher';
 import {
   buildIndexedPlanetPool,
+  estimateResourceFactor,
+  isFertilePlanet,
   type IndexedPlanetPool,
   type PlanetPoolOptions,
 } from '../solver/planet-pool';
-// Note: Wave 4 switches this import to `../solver/pipeline` once Wave 3 lands `solver/pipeline.ts`.
-import { planChainWithPlanets } from '../chain-planets';
 import {
   areChainDraftsEqual,
   createDefaultChainUiConfig,
@@ -412,6 +419,10 @@ export function useChainStore() {
     () => new Map(selectedExistingSites.value.map(site => [site.planetId, site])),
   );
 
+  const existingSiteByPlanet = computed(
+    () => new Map(planetData.existingSites.value.map(site => [site.planetId, site])),
+  );
+
   const isExistingSiteSelected = (planetId: string) =>
     existingSiteIds.value.includes(planetId.toUpperCase());
 
@@ -421,6 +432,17 @@ export function useChainStore() {
       ? existingSiteIds.value.filter(id => id !== key)
       : [...existingSiteIds.value, key];
   };
+
+  const selectAllExistingSites = () => {
+    existingSiteIds.value = planetData.existingSites.value.map(site => site.planetId);
+  };
+
+  const clearExistingSites = () => {
+    existingSiteIds.value = [];
+  };
+
+  const loadExistingSites = () =>
+    planetData.loadExistingSites(existingSiteIds.value, ids => scheduleRefine(ids));
 
   // Market & material metadata
   const knownTickers = computed(() =>
@@ -671,7 +693,7 @@ export function useChainStore() {
       config: req.cfg,
       planets: req.planets,
       pool: req.pool,
-      retrofitSites: req.existingSites,
+      existingSites: req.existingSites,
       details: req.details,
       planetEnvs: req.planetEnvs,
       liveCogcByPlanet: req.liveCogcByPlanet,
@@ -679,6 +701,8 @@ export function useChainStore() {
       planetOptions: req.planetOptions,
       manualSelections: req.manualSelections,
       selectedRouteId: req.selectedRouteId,
+      marketCurrency: exchangesStore.getByCode(req.exchange)?.currency.code,
+      allowAnyFeeCurrency: req.exchange === 'UNIVERSE',
       topN: 5,
     });
   });
@@ -687,10 +711,18 @@ export function useChainStore() {
   const rec = computed(() => bundle.value?.recommendation);
 
   const activeCfg = computed(() => planRequest.value?.cfg ?? solverConfig.value);
+  const activeIsPureRetrofit = computed(
+    () =>
+      (activeCfg.value.existingSiteIds?.length ?? 0) > 0 && activeCfg.value.allowNewBases === false,
+  );
   const activeEconomics = computed(() => planRequest.value?.economics ?? economics.value);
   const activeTargets = computed(() => planRequest.value?.targets ?? targets.value);
   const activeExchange = computed(() => planRequest.value?.exchange ?? uiConfig.exchange);
   const activePriceMode = computed(() => planRequest.value?.priceMode ?? uiConfig.priceMode);
+  const anchorExchangeActive = computed<ExchangeCode | 'UNIVERSE'>(() => {
+    const code = activeExchange.value.toUpperCase();
+    return (code in CX_SYSTEMS ? code : 'UNIVERSE') as ExchangeCode | 'UNIVERSE';
+  });
   const activeUseHq = computed(() => planRequest.value?.useHq ?? uiConfig.useHq);
   const activeCompanyHq = computed(
     () => planRequest.value?.companyHq ?? (uiConfig.useHq ? companyHq.value : undefined),
@@ -714,6 +746,117 @@ export function useChainStore() {
   const activeExchangeCurrency = computed(
     () => exchangesStore.getByCode(activeExchange.value)?.currency.code,
   );
+  const planCatalogMap = computed(
+    () =>
+      new Map(
+        (planRequest.value?.catalog ?? fioBuildingsStore.buildings ?? []).map(b => [b.Ticker, b]),
+      ),
+  );
+  const nonExtRec = computed(() =>
+    buildNonExtRecipes(
+      planRequest.value?.catalog ?? fioBuildingsStore.buildings ?? [],
+      activeEconomics.value,
+    ),
+  );
+  const editingKeys = computed(() => {
+    const set = new Set<string>();
+    for (const [key, st] of Object.entries(baseOverrides)) {
+      if (st.editing === true) {
+        set.add(key);
+      }
+    }
+    return set;
+  });
+  const hasAnyEditing = computed(() => editingKeys.value.size > 0);
+
+  // Committed planet selection map (isolated from transient `draftEdit` / `planetDraft` changes)
+  const committedBasePlanetMap = computed(() => {
+    const out = new Map<string, string>();
+    for (const base of plan.value?.bases ?? []) {
+      const manId = manualPlanetsMap.value[base.key];
+      if (manId) {
+        const canonical = planetData.planetByIdUpper.value.get(manId.toUpperCase())?.id ?? manId;
+        out.set(base.key, canonical);
+        continue;
+      }
+      const picked = rec.value?.selectedByBase.get(base.key);
+      if (picked) {
+        out.set(base.key, picked.planet.id);
+      }
+    }
+    return out;
+  });
+
+  const committedPlanetUseCount = computed(() => {
+    const counts = new Map<string, number>();
+    for (const pid of committedBasePlanetMap.value.values()) {
+      const upper = pid.toUpperCase();
+      counts.set(upper, (counts.get(upper) ?? 0) + 1);
+    }
+    return counts;
+  });
+
+  const hasAnyPlanetConflict = computed(() =>
+    [...committedPlanetUseCount.value.values()].some(count => count > 1),
+  );
+
+  const hasAnyRetrofitMissing = computed(() => {
+    if (!activeIsPureRetrofit.value) {
+      return false;
+    }
+    const allowed = new Set((activeCfg.value.existingSiteIds ?? []).map(id => id.toUpperCase()));
+    return (plan.value?.bases ?? []).some(base => {
+      const pid = committedBasePlanetMap.value.get(base.key);
+      return !pid || !allowed.has(pid.toUpperCase());
+    });
+  });
+
+  // Packer context for per-base manual-edit preview; intentionally ignores `draftEdit` mutations
+  const draftCtx = computed(() => {
+    const req = planRequest.value;
+    if (!req) {
+      return undefined;
+    }
+    const constraints = req.pool
+      ? createPlanetConstraints({
+          planets: req.planets,
+          pool: req.pool,
+          details: planetData.details.value,
+          planetEnvs: planetData.envs.value,
+          liveCogcByPlanet: planetData.liveCogcByPlanet.value,
+          popr: planetData.popr.value,
+          options: req.planetOptions,
+          existingSites: req.existingSites,
+          allowNewBases: req.cfg.allowNewBases,
+          manualSelections: {
+            ...Object.fromEntries(
+              [...(rec.value?.selectedByBase ?? [])].flatMap(([k, c]) =>
+                c ? [[k, c.planet.id] as const] : [],
+              ),
+            ),
+            ...manualPlanetsMap.value,
+          },
+          corporateHqPlanetId: req.cfg.corporateHqPlanetId,
+        })
+      : undefined;
+    const editingSet = editingKeys.value;
+    const effectiveStoOv = Object.fromEntries(
+      Object.entries({ ...req.cfg.stoOverrides, ...stoOverridesMap.value }).filter(
+        ([k]) => !editingSet.has(k),
+      ),
+    );
+    return createPackerContext(
+      req.catalog,
+      req.workforceNeeds,
+      req.economics,
+      {
+        ...req.cfg,
+        stoOverrides: effectiveStoOv,
+        companyHqAddedPermits: plan.value?.plannedAddedPermits ?? req.cfg.companyHqAddedPermits,
+      },
+      constraints,
+    );
+  });
 
   // Prune stale baseOverrides keys when a new plan changes the base roster
   watch(plan, p => {
@@ -975,8 +1118,44 @@ export function useChainStore() {
     st.editing = true;
   };
 
+  const cancelEdit = (key: string) => {
+    const st = baseOverrides[key] as BaseUiState | undefined;
+    if (st === undefined) {
+      return;
+    }
+    delete st.draftEdit;
+    st.editing = false;
+    pruneBaseState(key);
+  };
+
   const resetBase = (key: string) => {
     delete baseOverrides[key];
+  };
+
+  const setPlanetDraft = (baseKey: string, value: string) => {
+    const st = ensureBaseState(baseKey);
+    st.planetDraft = value;
+    delete st.planetError;
+    if (!value) {
+      pruneBaseState(baseKey);
+    }
+  };
+
+  const setAddBuildingPick = (baseKey: string, ticker: string) => {
+    const st = ensureBaseState(baseKey);
+    st.addBuildingPick = ticker;
+  };
+
+  const onSelectPlanet = (baseKey: string, planetId: string) => {
+    const st = baseOverrides[baseKey] as BaseUiState | undefined;
+    if (st !== undefined) {
+      delete st.planetError;
+    }
+    if (!planetId) {
+      clearManualPlanet(baseKey);
+      return;
+    }
+    setManualPlanet(baseKey, planetId);
   };
 
   const setManualPlanet = (baseKey: string, planetId: string) => {
@@ -1035,7 +1214,7 @@ export function useChainStore() {
       st.planetError = `未在星图中找到星球「${raw}」`;
       return;
     }
-    if (isPureRetrofit.value && !selectedSiteByPlanet.value.has(matched.id.toUpperCase())) {
+    if (activeIsPureRetrofit.value && !selectedSiteByPlanet.value.has(matched.id.toUpperCase())) {
       st.planetError = `纯改造模式仅可指定已选现有基地（${matched.id} 未被选中）`;
       return;
     }
@@ -1086,6 +1265,11 @@ export function useChainStore() {
   const selectRoute = (id: string) => {
     clearMicroEdits();
     selectedRouteId.value = id;
+    void startPlanning();
+  };
+
+  const enableAllowNewBasesAndReplan = () => {
+    allowNewBases.value = true;
     void startPlanning();
   };
 
@@ -1536,7 +1720,7 @@ export function useChainStore() {
               `目标基地「${base.label}」的落点 ${pid} 不是所选现有基地，导出已取消。`,
             );
           }
-          if (upper && selectedExistingSet.has(upper)) {
+          if (upper && existingSiteByPlanet.value.has(upper)) {
             hasRetrofitExport = true;
           }
           if (base.extractsResources.length > 0 && !pid) {
@@ -1596,6 +1780,56 @@ export function useChainStore() {
         busyExport.value = false;
       }
     }
+  }
+
+  async function exportAllToJh() {
+    const currentPlan = plan.value;
+    if (!currentPlan || currentPlan.bases.length === 0) {
+      return;
+    }
+    if (hasAnyEditing.value) {
+      notice.err = '请先完成或取消正在编辑的基地配置后再导出';
+      return;
+    }
+    const ctx = draftCtx.value;
+    const effectiveBases: ChainPlannedBase[] = [];
+    for (const orig of currentPlan.bases) {
+      const st = baseOverrides[orig.key];
+      const manEdit = st?.edit;
+      const hasSto = st?.stoCount !== undefined;
+      const wantsPreview =
+        hasManualBaseEdit(manEdit) || manEdit?.housingCounts !== undefined || hasSto;
+      if (wantsPreview && ctx) {
+        const previewEdit = hasSto ? { ...(manEdit ?? {}), stoCount: st.stoCount } : manEdit;
+        const live = applyManualBaseEdit(ctx, orig, previewEdit ?? {});
+        const pid = committedBasePlanetMap.value.get(orig.key);
+        const planet = pid ? planetData.planetByIdUpper.value.get(pid.toUpperCase()) : undefined;
+        if (planet) {
+          const pickedEnv = planetData.envOf(planet.id);
+          const pickedDet = planetData.details.value[planet.id];
+          const shifted =
+            live.extractsResources.some(
+              r =>
+                (estimateResourceFactor(
+                  planet,
+                  r,
+                  pickedDet,
+                  pickedEnv,
+                  live.extractResourceTypes?.[r],
+                ) ?? 0) <= 0,
+            ) ||
+            (live.hasFarming && !isFertilePlanet(planet, pickedEnv));
+          if (shifted) {
+            notice.err = `基地「${live.label}」修改后的产线与当前落点 ${planet.id} 不兼容，请先点击「规划」重算后再导出`;
+            return;
+          }
+        }
+        effectiveBases.push(live);
+      } else {
+        effectiveBases.push(orig);
+      }
+    }
+    await exportPlansToBplanOrJh(effectiveBases, 'jh');
   }
 
   function openCbuyQuote(days: number) {
@@ -1663,10 +1897,16 @@ export function useChainStore() {
     allowNewBases,
     allowExpandExisting,
     isPureRetrofit,
+    activeIsPureRetrofit,
     selectedExistingSites,
     selectedSiteByPlanet,
+    existingSiteByPlanet,
     isExistingSiteSelected,
     toggleExistingSite,
+    selectAllExistingSites,
+    clearExistingSites,
+    loadExistingSites,
+    enableAllowNewBasesAndReplan,
     // Overrides & UI state
     selectedRouteId,
     nodeOverrides,
@@ -1675,6 +1915,11 @@ export function useChainStore() {
     stoOverridesMap,
     baseEditsMap,
     hasAnyOverride,
+    hasAnyEditing,
+    committedBasePlanetMap,
+    committedPlanetUseCount,
+    hasAnyPlanetConflict,
+    hasAnyRetrofitMissing,
     showAdv,
     tab,
     busyExport,
@@ -1684,13 +1929,18 @@ export function useChainStore() {
     ready,
     isLoading,
     bldMap,
+    planCatalogMap,
+    nonExtRec,
     extractable,
     economics,
+    autoCorpHqId,
+    manualCorpHqPlanet,
     corpHqPlanetId,
     corpHqPlanetMatch,
     corpHqSummary,
     planetOptions,
     solverConfig,
+    draftCtx,
     // Active plan state
     planRequest,
     dirty,
@@ -1704,6 +1954,7 @@ export function useChainStore() {
     activeTargets,
     activeExchange,
     activePriceMode,
+    anchorExchangeActive,
     activeUseHq,
     activeCompanyHq,
     activeExchangeCurrency,
@@ -1713,8 +1964,12 @@ export function useChainStore() {
     selectRoute,
     mutEdit,
     toggleEdit,
+    cancelEdit,
     resetBase,
     setManualPlanet,
+    onSelectPlanet,
+    setPlanetDraft,
+    setAddBuildingPick,
     clearManualPlanet,
     applyManualPlanetInput,
     stepSto,
@@ -1733,6 +1988,25 @@ export function useChainStore() {
     resetToBlank,
     // Exports
     exportPlansToBplanOrJh,
+    exportAllToJh,
     openCbuyQuote,
   };
 }
+
+export type ChainStore = ReturnType<typeof useChainStore>;
+
+export const CHAIN_STORE_KEY: InjectionKey<ChainStore> = Symbol('XIT_CHAIN_STORE');
+
+export function provideChainStore(store: ChainStore): void {
+  provide(CHAIN_STORE_KEY, store);
+}
+
+export function useChainStoreContext(): ChainStore {
+  const store = inject(CHAIN_STORE_KEY);
+  if (!store) {
+    throw new Error('useChainStoreContext() must be called inside a CHAIN.vue subtree');
+  }
+  return store;
+}
+
+export { BUILDING_TO_EXT_TYPE };
