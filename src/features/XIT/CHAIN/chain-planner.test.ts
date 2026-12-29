@@ -9,6 +9,7 @@ import {
 import type { WorkforceNeed } from '@src/features/XIT/PLAN/workforce-needs';
 import type { SearchPlanet } from '@src/features/XIT/PSEARCH/psearch-index';
 import {
+  adaptBaseToExistingRetrofitSite,
   applyManualBaseEdit,
   calcChainEfficiencyBreakdown,
   computeGroupRecipeRatios,
@@ -38,6 +39,7 @@ import {
   normalizeExistingSite,
   summarizeRetrofitPlans,
 } from './chain-retrofit';
+import type { ChainExistingSite } from './chain-types';
 import {
   buildCogcCounts,
   buildKpiCards,
@@ -7680,5 +7682,121 @@ describe('XIT CHAIN planner core', () => {
     const lowOut = lowBases[0].production[0].lines[0].dailyNetOutput;
 
     expect(highOut).toBeGreaterThan(lowOut * 2);
+  });
+
+  it('preserves existing housing and STO on retrofit sites when production requirements already fit', () => {
+    const cm = makeBuilding({ Ticker: 'CM', AreaCost: 25 });
+    const hb2 = makeBuilding({ Ticker: 'HB2', AreaCost: 12 });
+    const hb3 = makeBuilding({ Ticker: 'HB3', AreaCost: 14 });
+    const hbc = makeBuilding({ Ticker: 'HBC', AreaCost: 15 });
+    const sto = makeBuilding({ Ticker: 'STO', AreaCost: 25 });
+    const phf = makeBuilding({
+      Ticker: 'PHF',
+      Expertise: 'CHEMISTRY',
+      AreaCost: 37,
+      Settlers: 25,
+      Technicians: 25,
+      Recipes: [
+        {
+          RecipeName: '1xDCM=>1xBSC',
+          DurationMs: 86_400_000,
+          Inputs: [{ CommodityTicker: 'DCM', Amount: 1 }],
+          Outputs: [{ CommodityTicker: 'BSC', Amount: 1 }],
+        },
+      ],
+    });
+    const catalog = [cm, hb2, hb3, hbc, sto, phf];
+    const econ = makeEconomics({ BSE: 10, DCM: 50, BSC: 2000 });
+    const cfg = makeConfig({
+      targetTicker: 'BSC',
+      planMode: 'retrofit',
+      defaultExperts: 0,
+      minStorageDays: 7,
+      fillLeftoverWithSto: false,
+    });
+    const ctx = createPackerContext(catalog, [], econ, cfg);
+    const plan = planIndustrialChain({
+      catalog,
+      workforceNeeds: [],
+      extractableResources: new Map(),
+      economics: econ,
+      config: cfg,
+    });
+    const plannedBase = plan.bases[0];
+    expect(plannedBase).toBeDefined();
+    // Fresh packing picks compact HBC×4 (60m²) instead of HB2×2 + HB3×2 + HBC×1 (67m²).
+    expect(plannedBase.housing.map(h => `${h.ticker}x${h.count}`)).toEqual(['HBCx4']);
+
+    const makePlatforms = (ticker: string, moduleType: string, count: number, area: number) =>
+      Array.from({ length: count }, (_, i) => ({
+        id: `${ticker}-${i}`,
+        ticker,
+        moduleType,
+        area,
+        condition: 1,
+        reclaimableMaterials: {},
+      }));
+    const existing: ChainExistingSite = {
+      siteId: 'site-vh331d',
+      planetId: 'VH-331D',
+      planetName: 'Helion Prime',
+      area: 500,
+      usedArea: 499,
+      investedPermits: 1,
+      maximumPermits: 3,
+      buildings: [
+        {
+          ticker: 'CM',
+          moduleType: 'CORE',
+          count: 1,
+          area: 25,
+          avgCondition: 1,
+          platforms: makePlatforms('CM', 'CORE', 1, 25),
+        },
+        {
+          ticker: 'PHF',
+          moduleType: 'PRODUCTION',
+          count: 11,
+          area: 407,
+          avgCondition: 1,
+          platforms: makePlatforms('PHF', 'PRODUCTION', 11, 37),
+        },
+        {
+          ticker: 'HB2',
+          moduleType: 'HABITATION',
+          count: 2,
+          area: 24,
+          avgCondition: 1,
+          platforms: makePlatforms('HB2', 'HABITATION', 2, 12),
+        },
+        {
+          ticker: 'HB3',
+          moduleType: 'HABITATION',
+          count: 2,
+          area: 28,
+          avgCondition: 1,
+          platforms: makePlatforms('HB3', 'HABITATION', 2, 14),
+        },
+        {
+          ticker: 'HBC',
+          moduleType: 'HABITATION',
+          count: 1,
+          area: 15,
+          avgCondition: 1,
+          platforms: makePlatforms('HBC', 'HABITATION', 1, 15),
+        },
+      ],
+      cogcIndustries: ['CHEMISTRY'],
+      resources: [],
+    };
+
+    const adapted = adaptBaseToExistingRetrofitSite(ctx, plannedBase, existing);
+    const retrofit = computeBaseRetrofitPlan({
+      base: adapted,
+      existing,
+      buildingByTicker: new Map(catalog.map(b => [b.Ticker, b])),
+    });
+    expect(getChangedRetrofitBuildings(retrofit)).toEqual([]);
+    expect(retrofit.demolishedPlatformIds).toEqual([]);
   });
 });

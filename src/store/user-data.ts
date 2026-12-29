@@ -175,6 +175,7 @@ export const initialUserData = deepFreeze({
   actionPackages: [] as UserData.ActionPackageData[],
   triggers: [] as UserData.TriggerData[],
   basePlans: [] as UserData.BasePlan[],
+  chainPlans: [] as UserData.ChainPlan[],
   systemMessages: [] as UserData.SystemMessages[],
   todo: [] as UserData.TaskList[],
   cart: {
@@ -204,6 +205,7 @@ export function applyUserData(newData: any) {
   newData.balanceHistory.v1 = shallowReactive(newData.balanceHistory.v1);
   newData.balanceHistory.v2 = shallowReactive(newData.balanceHistory.v2);
   newData.balanceHistory.v3 = shallowReactive(newData.balanceHistory.v3 ?? []);
+  newData.chainPlans ??= [];
   Object.assign(userData, newData);
 }
 

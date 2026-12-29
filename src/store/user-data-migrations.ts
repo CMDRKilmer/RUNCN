@@ -176,6 +176,12 @@ function generateMcpTokenHex(): string {
 // 日期仅供参考，不影响迁移顺序。
 const migrations: MigrationEntry[] = [
   [
+    '28.12.2026 Add chainPlans',
+    userData => {
+      userData.chainPlans ??= [];
+    },
+  ],
+  [
     '20.12.2026 Persist hidden left sidebar',
     userData => {
       const settings = userData.settings;

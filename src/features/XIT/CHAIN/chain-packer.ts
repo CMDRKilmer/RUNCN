@@ -32,6 +32,7 @@ import {
   type ChainBaseSiteSpec,
   type ChainConfig,
   type ChainEconomics,
+  type ChainExistingSite,
   type ChainPlanMode,
   type ChainPlanetConstraints,
   type ChainPlannedBase,
@@ -2174,6 +2175,147 @@ export function isBaseVerticalLineProduction(
       ),
     )
   );
+}
+
+function sameHousingLayout(
+  a: readonly { ticker: string; count: number }[],
+  b: readonly { ticker: string; count: number }[],
+): boolean {
+  const mapA = new Map<string, number>();
+  for (const h of a) {
+    mapA.set(h.ticker, (mapA.get(h.ticker) ?? 0) + h.count);
+  }
+  const mapB = new Map<string, number>();
+  for (const h of b) {
+    mapB.set(h.ticker, (mapB.get(h.ticker) ?? 0) + h.count);
+  }
+  if (mapA.size !== mapB.size) {
+    return false;
+  }
+  for (const [ticker, count] of mapA) {
+    if (mapB.get(ticker) !== count) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * 改造模式下，优先保留现有基地已建好的住房与 STO：
+ * - 若现有住房已能满足目标人口需求且不超当前基地面积，则直接保留现有住房（零拆建）；
+ * - 若现有住房略有缺口，但可在不拆现有住房的前提下增量补建且不超面积，则保留现有住房并仅补建缺口；
+ * - 若现有 STO 数量高于最低库存周期需求且面积放得下，保留现有 STO 不做无谓拆除。
+ */
+export function adaptBaseToExistingRetrofitSite(
+  ctx: PackerContext,
+  base: ChainPlannedBase,
+  existing: ChainExistingSite,
+): ChainPlannedBase {
+  const manualEdit = ctx.config.baseEdits?.[base.key];
+  const hasManualHousing = manualEdit?.housingCounts !== undefined;
+  const hasManualSto =
+    ctx.config.stoOverrides[base.key] !== undefined || manualEdit?.stoCount !== undefined;
+  if (hasManualHousing && hasManualSto) {
+    return base;
+  }
+
+  const oldHabArea = base.housing.reduce((sum, h) => sum + h.area, 0);
+  const prodArea = base.production.reduce(
+    (sum, g) => sum + Math.max(0, g.building.AreaCost * g.count),
+    0,
+  );
+  const fixedArea = ctx.coreArea + prodArea;
+  const areaLimit = existing.area > 0 ? existing.area : MAX_BASE_AREA;
+
+  let chosenHab: HousingSol | undefined;
+  if (!hasManualHousing) {
+    const existingHabEntries = existing.buildings
+      .filter(b => b.count > 0 && ctx.housingOptionByTicker.has(b.ticker))
+      .map(b => [b.ticker, b.count] as const);
+    if (existingHabEntries.length > 0) {
+      const existingHab = buildHousingSol(ctx, existingHabEntries);
+      const deficit = emptyWf();
+      let hasDeficit = false;
+      for (const tier of wfTiers) {
+        const miss = Math.max(
+          0,
+          Math.ceil(base.requiredWorkforce[tier] - existingHab.providedWorkforce[tier]),
+        );
+        deficit[tier] = miss;
+        if (miss > 0) {
+          hasDeficit = true;
+        }
+      }
+      if (!hasDeficit) {
+        if (fixedArea + existingHab.totalArea + base.stoArea <= areaLimit + 1e-6) {
+          chosenHab = existingHab;
+        }
+      } else {
+        const extra = solveMinAreaHousing(ctx, deficit);
+        if (
+          extra !== null &&
+          fixedArea + existingHab.totalArea + extra.totalArea + base.stoArea <= areaLimit + 1e-6
+        ) {
+          const mergedCounts = new Map<string, number>();
+          for (const h of existingHab.housing) {
+            mergedCounts.set(h.ticker, (mergedCounts.get(h.ticker) ?? 0) + h.count);
+          }
+          for (const h of extra.housing) {
+            mergedCounts.set(h.ticker, (mergedCounts.get(h.ticker) ?? 0) + h.count);
+          }
+          chosenHab = buildHousingSol(ctx, mergedCounts.entries());
+        }
+      }
+    }
+  }
+
+  const finalHabArea = chosenHab ? chosenHab.totalArea : oldHabArea;
+  let finalStoCount = base.stoCount;
+  if (!hasManualSto && ctx.stoArea > 0) {
+    const existingSto = existing.buildings.find(b => b.ticker === 'STO')?.count ?? 0;
+    if (existingSto > base.stoCount) {
+      const freeArea = Math.max(0, areaLimit - (fixedArea + finalHabArea));
+      const maxKeepSto = Math.floor((freeArea + 1e-6) / ctx.stoArea);
+      finalStoCount = Math.max(base.stoCount, Math.min(existingSto, maxKeepSto));
+    }
+  }
+
+  const habChanged = chosenHab !== undefined && !sameHousingLayout(chosenHab.housing, base.housing);
+  const stoChanged = finalStoCount !== base.stoCount;
+  if (!habChanged && !stoChanged) {
+    return base;
+  }
+
+  const oldHabBuildCost = buildHousingSol(
+    ctx,
+    base.housing.map(h => [h.ticker, h.count] as const),
+  ).buildCost;
+  const newHabBuildCost = chosenHab ? chosenHab.buildCost : oldHabBuildCost;
+  const newStoArea = finalStoCount * ctx.stoArea;
+  const newArea = fixedArea + finalHabArea + newStoArea;
+  const newBuildCost = Math.max(
+    0,
+    base.buildCost -
+      oldHabBuildCost -
+      base.stoCount * ctx.stoBuildCost +
+      newHabBuildCost +
+      finalStoCount * ctx.stoBuildCost,
+  );
+  const newStorage = stoChanged ? calcStorage(ctx, base.netFlows, finalStoCount) : base.storage;
+
+  return {
+    ...base,
+    housing: chosenHab ? chosenHab.housing : base.housing,
+    providedWorkforce: chosenHab ? chosenHab.providedWorkforce : base.providedWorkforce,
+    stoCount: finalStoCount,
+    stoArea: newStoArea,
+    area: newArea,
+    maxArea: areaLimit,
+    buildCost: newBuildCost,
+    paybackDays:
+      base.dailyProfit > 0 && newBuildCost > 0 ? newBuildCost / base.dailyProfit : undefined,
+    storage: newStorage,
+  };
 }
 
 export function applyManualBaseEdit(

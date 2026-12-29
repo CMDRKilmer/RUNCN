@@ -5,10 +5,16 @@ import Active from '@src/components/forms/Active.vue';
 import TextInput from '@src/components/forms/TextInput.vue';
 import Commands from '@src/components/forms/Commands.vue';
 
-const { onSave, initialName, isExisting } = defineProps<{
+const {
+  onSave,
+  initialName,
+  isExisting,
+  title = '保存基地计划',
+} = defineProps<{
   onSave: (name: string, saveAsNew: boolean) => void;
   initialName?: string;
   isExisting?: boolean;
+  title?: string;
 }>();
 const emit = defineEmits<{ (e: 'close'): void }>();
 
@@ -28,7 +34,7 @@ function doSave(saveAsNew: boolean) {
 
 <template>
   <div :class="C.DraftConditionEditor.form">
-    <SectionHeader>保存基地计划</SectionHeader>
+    <SectionHeader>{{ title }}</SectionHeader>
     <form>
       <Active label="计划名称" :error="nameError">
         <TextInput v-model="name" />

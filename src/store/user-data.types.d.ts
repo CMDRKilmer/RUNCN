@@ -216,6 +216,48 @@ declare namespace UserData {
     customWfPrices: Record<string, number>;
   }
 
+  interface ChainPlanTarget {
+    ticker: string;
+    mode: 'bases' | 'output';
+    baseCount: number;
+    dailyOutput?: number;
+  }
+
+  interface ChainPlan {
+    id: string;
+    name: string;
+    savedAt: number;
+    planMode: 'new' | 'retrofit';
+    mode: 'profit' | 'output';
+    exchange: string;
+    priceMode: string;
+    targets: ChainPlanTarget[];
+    minAvg: number;
+    minSingle: number;
+    mktShare: string;
+    minDays: number;
+    minSelfShare: number;
+    buildingCondition: number;
+    fillSto: boolean;
+    mergeMine: boolean;
+    preferDedicatedBuildings: boolean;
+    useHq: boolean;
+    useCorpHq: boolean;
+    corpHqPlanet: string;
+    maxJumps?: number;
+    normalOnly: boolean;
+    allowGas: boolean;
+    reqUnemp: boolean;
+    selectedRetrofitIds: string[];
+    selectedRouteId?: string;
+    overrides: Record<string, { mode: 'auto' | 'buy' | 'produce'; recipeId?: string }>;
+    stoOverrides: Record<string, number>;
+    manualPlanets: Record<string, string>;
+    baseEdits: Record<string, unknown>;
+    baseCount?: number;
+    summary?: string;
+  }
+
   type TranslationProviderId =
     | 'MICROSOFT'
     | 'GOOGLE'
