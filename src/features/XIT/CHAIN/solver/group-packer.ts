@@ -859,11 +859,13 @@ function instantiateTemplates(
       }
     }
     const targetOptionIds = tpl.tasks.filter(t => t.isTarget).map(t => t.option.id);
+    const hasExactBaseCountTarget = tpl.tasks.some(t => t.isTarget && hasPos(t.targetBaseCount));
     const tplMaxArea = rt.resolveMaxArea(tpl.site);
     for (let k = 0; k < tpl.count; k++) {
-      // 手动编辑过的终端基地已能覆盖目标需求时，不再额外补建终端基地。
+      // 手动编辑过的终端基地已能覆盖目标需求时，不再额外补建终端基地（仅适用于按日产量模式；按基地数模式需保留用户设定的座数）。
       if (
         k > 0 &&
+        !hasExactBaseCountTarget &&
         templateEdited.size > 0 &&
         targetOptionIds.length > 0 &&
         targetOptionIds.every(id => (rem.get(id) ?? 0) <= EPS)
@@ -947,6 +949,15 @@ function instantiateTemplates(
       if (hasManualBaseEdit(ctx.config.baseEdits?.[key])) {
         raw = rt.applyEdit(raw);
         templateEdited.add(key);
+      }
+      if (hasExactBaseCountTarget) {
+        for (const id of targetOptionIds) {
+          const lineOut =
+            raw.production.flatMap(g => g.lines).find(l => l.option.id === id)?.dailyNetOutput ?? 0;
+          if (lineOut > EPS && (rem.get(id) ?? 0) < lineOut) {
+            rem.set(id, lineOut);
+          }
+        }
       }
       bases.push(assignDemandAndRecalc(ctx, raw, rem, tSet, tplIntraTickers));
     }

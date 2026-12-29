@@ -78,6 +78,17 @@ function readInt(e: Event, min: number, max: number, prev: number): number {
   el.value = String(v);
   return v;
 }
+
+function onBaseCountInput(r: { baseCount: number }, e: Event) {
+  const raw = (e.target as HTMLInputElement).value.trim();
+  if (!raw) {
+    return;
+  }
+  const n = Number(raw);
+  if (Number.isFinite(n) && n >= 1) {
+    r.baseCount = clampInt(n, 1, 64, r.baseCount);
+  }
+}
 </script>
 
 <template>
@@ -191,6 +202,7 @@ function readInt(e: Event, min: number, max: number, prev: number): number {
               min="1"
               max="64"
               :value="r.baseCount"
+              @input="onBaseCountInput(r, $event)"
               @change="r.baseCount = readInt($event, 1, 64, r.baseCount)" />
             <PrunButton dark @click="r.baseCount = clampInt(r.baseCount + 1, 1, 64, r.baseCount)">
               +

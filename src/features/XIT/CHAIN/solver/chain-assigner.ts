@@ -578,13 +578,27 @@ export function evaluateChainAssignmentCore(
     ) => {
       const supIn = new Map<string, number>();
       const supOut = new Map<string, number>();
+      const supBaseCount = new Map<string, number>();
       for (const b of supplyBases) {
+        const bIn = new Map<string, number>();
+        const bOut = new Map<string, number>();
         for (const g of b.production) {
           for (const l of g.lines) {
             if (l.dailyBatches > EPS) {
-              eachIo(l.option.recipe.Inputs, (k, a) => addMap(supIn, k, a * l.dailyBatches));
-              eachIo(l.option.recipe.Outputs, (k, a) => addMap(supOut, k, a * l.dailyBatches));
+              eachIo(l.option.recipe.Inputs, (k, a) => {
+                addMap(supIn, k, a * l.dailyBatches);
+                addMap(bIn, k, a * l.dailyBatches);
+              });
+              eachIo(l.option.recipe.Outputs, (k, a) => {
+                addMap(supOut, k, a * l.dailyBatches);
+                addMap(bOut, k, a * l.dailyBatches);
+              });
             }
+          }
+        }
+        for (const [k, outAmt] of bOut) {
+          if (outAmt - (bIn.get(k) ?? 0) > EPS) {
+            addMap(supBaseCount, k, 1);
           }
         }
       }
@@ -604,7 +618,15 @@ export function evaluateChainAssignmentCore(
           continue;
         }
         const netSup = (supOut.get(t) ?? 0) - (supIn.get(t) ?? 0);
-        const need = Math.max(0, (gross.get(t) ?? 0) - netSup);
+        let need = Math.max(0, (gross.get(t) ?? 0) - netSup);
+        const reqBases = pureBaseCountTerms.get(t);
+        if (reqBases !== undefined && reqBases > 0) {
+          const remBases = Math.max(0, reqBases - (supBaseCount.get(t) ?? 0));
+          if (remBases > 0) {
+            const perBaseNeed = (initDemands.get(t) ?? 0) / reqBases;
+            need = Math.max(need, remBases * Math.max(perBaseNeed, 1e-3));
+          }
+        }
         if (need > EPS) {
           rem.set(t, need);
           const opt = activeRecipes.get(t);
@@ -617,7 +639,7 @@ export function evaluateChainAssignmentCore(
           }
         }
       }
-      return { rem, supOut };
+      return { rem, supOut, supBaseCount };
     };
 
     const reconcileManualProcGroup = (
@@ -632,10 +654,12 @@ export function evaluateChainAssignmentCore(
         return groupBases;
       }
       const coveredSet = new Set(procOpts.map(o => o.outputTicker));
-      const { rem, supOut } = computeRemainingGroupNeed(coveredSet, manualBases);
+      const { rem, supOut, supBaseCount } = computeRemainingGroupNeed(coveredSet, manualBases);
       if (autoBases.length === 0) {
         for (const t of [...rem.keys()]) {
-          if ((supOut.get(t) ?? 0) > EPS) {
+          const reqBases = pureBaseCountTerms.get(t);
+          const stillNeedsBases = reqBases !== undefined && (supBaseCount.get(t) ?? 0) < reqBases;
+          if (!stillNeedsBases && (supOut.get(t) ?? 0) > EPS) {
             rem.delete(t);
           }
         }
@@ -643,6 +667,14 @@ export function evaluateChainAssignmentCore(
           return groupBases;
         }
       }
+      const remainingBaseCountFor = (ticker: string): number | undefined => {
+        const reqBases = pureBaseCountTerms.get(ticker);
+        if (reqBases === undefined) {
+          return undefined;
+        }
+        const left = reqBases - (supBaseCount.get(ticker) ?? 0);
+        return left > 0 ? left : undefined;
+      };
       const remTasks: PackingTask[] = [];
       const bundledTerms = new Set<string>();
       const vertInterm = new Set<string>();
@@ -660,6 +692,7 @@ export function evaluateChainAssignmentCore(
             option: m.option,
             minDailyOutput: mNeed,
             isTarget: m.isTarget,
+            targetBaseCount: m.isTarget ? remainingBaseCountFor(m.option.outputTicker) : undefined,
             verticalBundleId: b.bundleId,
             verticalBundleKind: b.kind,
             verticalBatchPerUnit: m.batchPerUnit,
@@ -679,7 +712,12 @@ export function evaluateChainAssignmentCore(
         const forceKeep =
           ctx.config.overrides[t]?.mode === 'produce' && (supOut.get(t) ?? 0) <= EPS;
         if (need > EPS || (!vertInterm.has(t) && forceKeep)) {
-          remTasks.push({ option: opt, minDailyOutput: need, isTarget: targetSet.has(t) });
+          remTasks.push({
+            option: opt,
+            minDailyOutput: need,
+            isTarget: targetSet.has(t),
+            targetBaseCount: targetSet.has(t) ? remainingBaseCountFor(t) : undefined,
+          });
         }
       }
       if (remTasks.length === 0) {

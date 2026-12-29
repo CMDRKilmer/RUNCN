@@ -2673,4 +2673,91 @@ describe('XIT CHAIN solver retrofit & manual edits', () => {
     expect(getChangedRetrofitBuildings(retrofit)).toEqual([]);
     expect(retrofit.demolishedPlatformIds).toEqual([]);
   });
+
+  it('keeps requested terminal baseCount when base #1 is manually edited to exceed 2x vertical bundle output', () => {
+    const cm = makeBuilding({ Ticker: 'CM', AreaCost: 25 });
+    const hb1 = makeBuilding({ Ticker: 'HB1', AreaCost: 10 });
+    const sto = makeBuilding({ Ticker: 'STO', AreaCost: 25 });
+    const ppf = makeBuilding({
+      Ticker: 'PPF',
+      Expertise: 'MANUFACTURING',
+      AreaCost: 35,
+      Pioneers: 50,
+      Recipes: [
+        {
+          RecipeName: 'HCP',
+          DurationMs: 24 * HOUR_MS,
+          Inputs: [{ CommodityTicker: 'RAW', Amount: 1 }],
+          Outputs: [{ CommodityTicker: 'HCP', Amount: 1 }],
+        },
+      ],
+    });
+    const apf = makeBuilding({
+      Ticker: 'APF',
+      Expertise: 'MANUFACTURING',
+      AreaCost: 35,
+      Pioneers: 50,
+      Recipes: [
+        {
+          RecipeName: 'AIR',
+          DurationMs: 24 * HOUR_MS,
+          Inputs: [{ CommodityTicker: 'HCP', Amount: 2 }],
+          Outputs: [{ CommodityTicker: 'AIR', Amount: 1 }],
+        },
+      ],
+    });
+    const catalog = [cm, hb1, sto, ppf, apf];
+    const economics = makeEconomics({ RAW: 10, HCP: 500, AIR: 5000 });
+    const baseEdits = {
+      'ind:MANUFACTURING#1': {
+        productionGroups: [
+          { buildingTicker: 'APF', count: 10, lines: [{ optionId: 'APF#0:AIR', ratio: 1 }] },
+        ],
+      },
+    };
+
+    const plan1 = planIndustrialChain({
+      catalog,
+      workforceNeeds: [],
+      extractableResources: new Map(),
+      economics,
+      config: makeConfig({
+        targetTicker: 'AIR',
+        targets: [{ ticker: 'AIR', baseCount: 1 }],
+        defaultExperts: 0,
+        minAvgBaseProfit: 0,
+        minSingleBaseProfit: 0,
+        minStorageDays: 0,
+        fillLeftoverWithSto: false,
+        baseEdits,
+      }),
+    });
+    const airBases1 = plan1.bases.filter(b => b.producedTickers.includes('AIR'));
+    expect(airBases1).toHaveLength(1);
+    expect(airBases1[0].isManuallyEdited).toBe(true);
+
+    // Increasing terminal baseCount from 1 -> 2 must spawn a 2nd AIR base even though
+    // manually edited base #1 (pure APF×10) already exceeds 2x a single vertical bundle's AIR output.
+    const plan2 = planIndustrialChain({
+      catalog,
+      workforceNeeds: [],
+      extractableResources: new Map(),
+      economics,
+      config: makeConfig({
+        targetTicker: 'AIR',
+        targets: [{ ticker: 'AIR', baseCount: 2 }],
+        defaultExperts: 0,
+        minAvgBaseProfit: 0,
+        minSingleBaseProfit: 0,
+        minStorageDays: 0,
+        fillLeftoverWithSto: false,
+        baseEdits,
+      }),
+    });
+    const airBases2 = plan2.bases.filter(b => b.producedTickers.includes('AIR'));
+    expect(airBases2).toHaveLength(2);
+    expect(airBases2.some(b => b.isManuallyEdited)).toBe(true);
+    expect(airBases2.some(b => !b.isManuallyEdited)).toBe(true);
+    expect(plan2.targetDailyOutputs.AIR).toBeGreaterThan(plan1.targetDailyOutputs.AIR);
+  });
 });
