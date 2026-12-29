@@ -54,6 +54,9 @@
 .muted {
   color: var(--rp-cc-text-muted, #9a9a9a);
 }
+.metaRow {
+  font-size: 11px;
+}
 .deck,
 .baseCard,
 .kpiCard,
@@ -77,8 +80,11 @@
 .deck {
   border-top: 2px solid var(--rp-cc-accent-line, #f7a600);
 }
-.retrofitDeck {
-  border-top-color: var(--rp-cc-status-warning-border, #d97706);
+.sitesBar {
+  border-top: 1px solid var(--rp-cc-border-default, rgba(255, 255, 255, 0.15));
+}
+.sitesBarActive {
+  border-top: 2px solid var(--rp-cc-status-warning-border, #d97706);
 }
 .deckRow {
   padding: 6px 9px;
@@ -148,6 +154,18 @@
 .sel {
   max-width: 220px;
 }
+.selSaved {
+  max-width: 180px;
+}
+.selMode {
+  max-width: 84px;
+}
+.selBldg {
+  max-width: 140px;
+}
+.selRecipe {
+  max-width: 180px;
+}
 .tickerInput:focus-visible,
 .planetInput:focus-visible,
 .miniInput:focus-visible,
@@ -205,6 +223,11 @@
 .siteChip:focus-visible {
   border-color: var(--rp-cc-control-focus, var(--rp-cc-accent-line, #f7a600));
   box-shadow: 0 0 0 2px var(--rp-cc-ring-halo, rgba(247, 166, 0, 0.28));
+}
+.siteChipActive,
+.siteChipActive:hover {
+  border-color: var(--rp-cc-accent-line, #f7a600);
+  background: var(--rp-cc-table-row-selected, rgba(247, 166, 0, 0.16));
 }
 .kpiCard {
   gap: 2px;

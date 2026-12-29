@@ -1,4 +1,4 @@
-import CHAIN from './CHAIN.vue';
+import CHAIN from './ui/CHAIN.vue';
 
 xit.add({
   command: 'CHAIN',

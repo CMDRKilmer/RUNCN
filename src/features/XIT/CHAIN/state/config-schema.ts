@@ -9,7 +9,7 @@ import {
   type ChainNodeOverride,
   type ChainOptimizeMode,
   type ChainPriceMode,
-} from '../chain-types';
+} from '../domain/types';
 
 export interface ChainUiConfig {
   mode: ChainOptimizeMode;
