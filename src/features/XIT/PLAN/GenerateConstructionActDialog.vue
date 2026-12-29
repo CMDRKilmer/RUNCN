@@ -11,15 +11,10 @@ import { fioBuildingsStore, loadFioBuildings } from '@src/features/XIT/PLAN/fio-
 import type { PlannedBuilding } from '@src/features/XIT/PLAN/tile-state';
 import { withOptionalRareExchanges } from '@src/core/exchange-options';
 import { buildShippingActions, transferModeOptions, useShipTransfer } from './plan-transfer';
+import { loadPlanetEnvironment, type PlanetEnvironment } from './plan-planet';
+import { planetNaturalId, planetToken } from './plan-naming';
 
 const { plan } = defineProps<{ plan: UserData.BasePlan }>();
-
-interface PlanetEnv {
-  gravity: number;
-  temperature: number;
-  pressure: number;
-  surface: boolean;
-}
 
 const exchangeStationMap: Record<string, string> = {
   AI1: 'Antares Station',
@@ -47,12 +42,15 @@ const {
   shipMissing,
 } = useShipTransfer(exchange);
 
-const planetEnv = ref<PlanetEnv | undefined>();
+const planetEnv = ref<PlanetEnvironment | undefined>();
+const planetEnvLoading = ref(false);
+const planetEnvFailed = ref(false);
+let planetEnvRequest = 0;
 
 void loadFioBuildings();
 
 // 星球环境建材与 PLAN 面板同一套规则（MCG/AEF、重力、气压、温度）。
-function envMaterials(areaCost: number, env: PlanetEnv): Record<string, number> {
+function envMaterials(areaCost: number, env: PlanetEnvironment): Record<string, number> {
   const mats: Record<string, number> = {};
   if (env.surface) {
     mats['MCG'] = areaCost * 4;
@@ -78,23 +76,31 @@ function envMaterials(areaCost: number, env: PlanetEnv): Record<string, number> 
 }
 
 async function fetchPlanetEnv() {
-  if (!plan.planet) {
+  const id = planetNaturalId(plan.planet);
+  const request = ++planetEnvRequest;
+  planetEnvFailed.value = false;
+  if (!id) {
+    planetEnv.value = undefined;
+    planetEnvLoading.value = false;
     return;
   }
+  planetEnvLoading.value = true;
   try {
-    const resp = await fetch(`https://rest.fnar.net/planet/${encodeURIComponent(plan.planet)}`);
-    if (!resp.ok) {
+    const env = await loadPlanetEnvironment(id);
+    if (request !== planetEnvRequest) {
       return;
     }
-    const data = await resp.json();
-    planetEnv.value = {
-      gravity: data.Gravity as number,
-      temperature: data.Temperature as number,
-      pressure: data.Pressure as number,
-      surface: data.Surface as boolean,
-    };
+    planetEnv.value = env;
+    planetEnvFailed.value = env === undefined;
   } catch {
-    // 环境数据获取失败时仅按基础建材生成。
+    if (request === planetEnvRequest) {
+      planetEnv.value = undefined;
+      planetEnvFailed.value = true;
+    }
+  } finally {
+    if (request === planetEnvRequest) {
+      planetEnvLoading.value = false;
+    }
   }
 }
 void fetchPlanetEnv();
@@ -134,10 +140,22 @@ const sortedMaterials = computed(() =>
   Object.entries(materials.value).sort((a, b) => a[0].localeCompare(b[0])),
 );
 
-const packageName = computed(() => `GOUCAI${plan.planet ? ` ${plan.planet}` : ''}`);
+const envNotReady = computed(
+  () =>
+    planetNaturalId(plan.planet) !== '' &&
+    (planetEnvLoading.value || planetEnv.value === undefined),
+);
+
+const packageName = computed(() => {
+  const token = planetToken(plan.planet);
+  return `GOUCAI${token ? ` ${token}` : ''}`;
+});
 const warehouseName = computed(() => `${exchangeStationMap[exchange.value]} Warehouse`);
 
 function onGenerateClick() {
+  if (shipMissing.value || envNotReady.value) {
+    return;
+  }
   const groupName = 'Construction';
   const actions: UserData.ActionData[] = [
     {
@@ -194,6 +212,11 @@ function onGenerateClick() {
       计划中没有可识别的建筑。
     </div>
     <form v-else>
+      <div v-if="planetEnvLoading" :class="$style.notice">正在读取星球环境数据...</div>
+      <div v-else-if="planetEnvFailed" :class="$style.warning">
+        星球环境数据加载失败，暂不能生成包含环境建材的采购包。
+        <PrunButton dark inline @click="fetchPlanetEnv">重试</PrunButton>
+      </div>
       <Active label="计划">
         <span>{{ plan.name }}（{{ plan.planet || '未指定星球' }}）</span>
       </Active>
@@ -245,7 +268,9 @@ function onGenerateClick() {
         </table>
       </div>
       <Commands>
-        <PrunButton primary :disabled="shipMissing" @click="onGenerateClick">生成</PrunButton>
+        <PrunButton primary :disabled="shipMissing || envNotReady" @click="onGenerateClick">
+          生成
+        </PrunButton>
       </Commands>
     </form>
   </div>

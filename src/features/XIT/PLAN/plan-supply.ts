@@ -8,6 +8,13 @@ type InputMap = Record<string, number>;
 // 计划里同一物料的消耗与自产由浮点运算得到，平衡时可能留下 1e-15 级残差。
 // 小于该值的净值视为自产已完全覆盖，避免净补给模式多买 1 个。
 const NET_INPUT_EPSILON = 1e-6;
+const SUPPLY_QUANTITY_TOLERANCE = 1e-9;
+
+function ceilSupplyQuantity(amount: number, days: number) {
+  const total = amount * days;
+  const nearest = Math.round(total);
+  return Math.abs(total - nearest) <= SUPPLY_QUANTITY_TOLERANCE ? nearest : Math.ceil(total);
+}
 
 function sortedPositiveEntries(input: InputMap) {
   return Object.entries(input)
@@ -67,7 +74,7 @@ export function calculatePlanSupply(
   );
   const result: InputMap = {};
   for (const [ticker, amount] of sortedPositiveEntries(daily)) {
-    const quantity = Math.ceil(amount * days);
+    const quantity = ceilSupplyQuantity(amount, days);
     if (quantity > 0) {
       result[ticker] = quantity;
     }

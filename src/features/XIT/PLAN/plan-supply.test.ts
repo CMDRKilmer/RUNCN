@@ -71,6 +71,12 @@ describe('XIT/BPLAN supply', () => {
     });
   });
 
+  it('removes floating-point residuals at integer supply boundaries', () => {
+    expect(calculatePlanSupply({ RAT: 0.2 }, {}, { RAT: 0.05 }, 20, 'all', 'net')).toEqual({
+      RAT: 3,
+    });
+  });
+
   it('supports production-only and workforce-only scopes in both modes', () => {
     expect(
       calculatePlanSupply(

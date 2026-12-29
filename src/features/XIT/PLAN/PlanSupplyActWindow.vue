@@ -3,8 +3,10 @@ import { useTile } from '@src/hooks/use-tile';
 import { useXitParameters } from '@src/hooks/use-xit-parameters';
 import { closeTileWindow } from '@src/infrastructure/prun-ui/utils/close-prun-window';
 import GenerateSupplyActDialog from './GenerateSupplyActDialog.vue';
+import { fioBuildingsStore } from './fio-buildings';
 import { resolvePlanActLaunchEntry } from './plan-act-launch';
 import { calculatePlanSupplyData, type PlanSupplyData } from './plan-supply-data';
+import { workforceNeedsStore } from './workforce-needs';
 
 const tile = useTile();
 const parameters = useXitParameters();
@@ -18,8 +20,8 @@ const failed = ref(false);
 let requestSequence = 0;
 
 watch(
-  plan,
-  async newPlan => {
+  [plan, () => fioBuildingsStore.buildings, () => workforceNeedsStore.fetched],
+  async ([newPlan]) => {
     const request = ++requestSequence;
     data.value = undefined;
     failed.value = false;

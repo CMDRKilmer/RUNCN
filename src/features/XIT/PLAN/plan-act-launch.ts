@@ -1,6 +1,7 @@
 import { reactive } from 'vue';
 import { userData } from '@src/store/user-data';
 import { showBuffer } from '@src/infrastructure/prun-ui/buffers';
+import { planetToken } from './plan-naming';
 
 export type PlanActKind = 'GOUCAI' | 'BUJI';
 
@@ -60,7 +61,7 @@ function saveStoredPlanets() {
 }
 
 function planSuffix(plan: UserData.BasePlan) {
-  return (plan.planet ?? '').trim().replace(/[\s_]+/g, '-') || 'NOPLAN';
+  return planetToken(plan.planet) || 'NOPLAN';
 }
 
 function launchKey(kind: PlanActKind, suffix: string) {

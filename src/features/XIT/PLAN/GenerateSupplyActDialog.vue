@@ -19,6 +19,7 @@ import {
   type SupplyScope,
 } from './plan-supply';
 import { transferModeOptions, useShipTransfer } from './plan-transfer';
+import { planetToken } from './plan-naming';
 
 const {
   productionInputs,
@@ -79,7 +80,9 @@ const scopeOptions = [
   { label: '仅劳动力消耗品', value: 'workforce' },
 ];
 
-const warehouseName = computed(() => exchangeStationMap[exchange.value] ?? '');
+const warehouseName = computed(() =>
+  exchangeStationMap[exchange.value] ? `${exchangeStationMap[exchange.value]} Warehouse` : '',
+);
 const includesWorkforce = computed(() => scope.value !== 'production');
 const workforceMissing = computed(
   () => includesWorkforce.value && hasWorkforceNeed && !workforceReady,
@@ -116,7 +119,8 @@ const canGenerate = computed(
 );
 const packageName = computed(() => {
   const prefix = mode.value === 'initial' ? 'JIHUACHUSHI' : 'JIHUJING';
-  return `${prefix}${planet ? ` ${planet}` : ''}`;
+  const token = planetToken(planet);
+  return `${prefix}${token ? ` ${token}` : ''}`;
 });
 
 function onGenerateClick() {
