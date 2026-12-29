@@ -5,12 +5,12 @@ import {
   getEntityNaturalIdFromAddress,
 } from '@src/infrastructure/prun-api/data/addresses';
 import { envMaterials, type PlanetEnv } from '@src/features/XIT/PLAN/plan-materials';
-import { getActiveCogcProgram, type PlanetEnvironment } from '@src/features/XIT/PLAN/plan-planet';
+import type { PlanetEnvironment } from '@src/features/XIT/PLAN/plan-planet';
 import { calcRequiredPermits } from '@src/features/XIT/PLAN/plan-production';
 import type { FioBuilding } from '@src/features/XIT/PLAN/fio-buildings';
 import type { SearchPlanet } from '@src/features/XIT/PSEARCH/psearch-index';
 import { calcRetrofitNetMaterialCost } from '../domain/economics';
-import { cogcProgramTypeToCode, collectBaseCogcBonusCodes } from '../domain/efficiency';
+import { collectBaseCogcBonusCodes } from '../domain/efficiency';
 import { targetBuildingsOfBase } from '../domain/evaluator';
 import type {
   ChainBaseRetrofitPlan,
@@ -21,6 +21,7 @@ import type {
   ExtractableResourceType,
   TargetBuildingCount,
 } from '../domain/types';
+import { getPlanetActiveCogcIndustries, planetToSyntheticEnv } from './planet-pool';
 
 export { calcRetrofitNetMaterialCost, targetBuildingsOfBase, type TargetBuildingCount };
 
@@ -45,48 +46,6 @@ const cleanBag = (bag: MaterialBag): Record<string, number> => {
   }
   return out;
 };
-
-// Transition-local pure planet helpers (Wave 3 wires ./planet-pool directly) to keep solver/
-// free of upward/legacy imports from ../chain-planets.
-const planetToSyntheticEnv = (p: SearchPlanet): PlanetEnv => ({
-  surface: p.surface,
-  gravity: p.gravity === 'LOW' ? 0.1 : p.gravity === 'HIGH' ? 3 : 1,
-  pressure: p.pressure === 'LOW' ? 0.1 : p.pressure === 'HIGH' ? 3 : 1,
-  temperature: p.temperature === 'LOW' ? -50 : p.temperature === 'HIGH' ? 100 : 20,
-});
-
-function getPlanetActiveCogcIndustries(
-  p: SearchPlanet | undefined,
-  env?: PlanetEnvironment,
-  livePrograms?: readonly string[],
-): string[] {
-  const now = Date.now();
-  let programTypes: string[];
-  if (livePrograms !== undefined) {
-    programTypes = [...new Set(livePrograms.filter(Boolean))];
-  } else if (env !== undefined) {
-    if (env.cogcPrograms === undefined) {
-      programTypes = [];
-    } else {
-      const active = getActiveCogcProgram(env, now);
-      programTypes = active ? [active] : [];
-    }
-  } else if (!p || p.cogcStatus !== 'ACTIVE') {
-    programTypes = [];
-  } else if (p.cogcProgramWindows !== undefined) {
-    programTypes = [
-      ...new Set(
-        p.cogcProgramWindows
-          .filter(w => w.startEpochMs <= now && now < w.endEpochMs)
-          .map(w => w.programType)
-          .filter(Boolean),
-      ),
-    ];
-  } else {
-    programTypes = [...new Set(p.cogcPrograms)];
-  }
-  return programTypes.map(cogcProgramTypeToCode).filter((c): c is string => Boolean(c));
-}
 
 /** 将游戏站点数据归一化为不可变的现有基地快照。 */
 export function normalizeExistingSite(

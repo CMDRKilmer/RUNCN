@@ -53,6 +53,7 @@ import {
   minCxJump,
   planetToSyntheticEnv,
   poolMatchesOptions,
+  reqHasCogc,
   scoreTopPlanets,
   selectPlanetSubset,
   toPlanetCandidate,
@@ -409,12 +410,13 @@ function computeExistingAreaScaling(
     return { areaLimit: MAX_BASE_AREA, areaScale: 1, exceedsExistingArea: false };
   }
   const areaLimit = allowExpandExisting ? Math.max(MAX_BASE_AREA, existing.area) : existing.area;
-  if (base.area <= areaLimit + EPS) {
+  const baseArea = base.area !== undefined && Number.isFinite(base.area) ? base.area : 0;
+  if (baseArea <= areaLimit + EPS) {
     return { areaLimit, areaScale: 1, exceedsExistingArea: false };
   }
   const cmArea = buildingByTicker?.get('CM')?.AreaCost ?? CORE_MODULE_AREA_FALLBACK;
   const availArea = Math.max(0, areaLimit - cmArea);
-  const usedNonCm = Math.max(1, base.area - cmArea);
+  const usedNonCm = Math.max(1, baseArea - cmArea);
   const minProdArea = base.production
     .filter(g => g.count > 0 && g.lines.some(l => l.dailyBatches > EPS))
     .reduce((sum, g) => sum + g.building.AreaCost, 0);
@@ -471,7 +473,10 @@ function evaluateSiteSnapshot(params: {
     allowExpandExisting,
     buildingByTicker,
   );
-  const referenceNewBuildCost = Math.max(0, base.buildCost);
+  const referenceNewBuildCost =
+    base.buildCost !== undefined && Number.isFinite(base.buildCost) && base.buildCost > 0
+      ? base.buildCost
+      : 0;
 
   if (economics && config && buildingByTicker) {
     const ev = evaluateBaseOnPlanet({
@@ -548,24 +553,28 @@ function evaluateSiteSnapshot(params: {
   // Heuristic fallback when economics / buildingByTicker / config are omitted:
   // approximate real-site profit from CoGC ratio, extraction factor ratio, fertility, and areaScale.
   let profitScale = areaScale;
-  if (base.production.length > 0 && areaScale > EPS) {
-    let weightedRatio = 0;
-    let totalWeight = 0;
-    for (const g of base.production) {
-      if (g.count <= 0) {
-        continue;
+  if (areaScale > EPS) {
+    if (base.production.length > 0) {
+      let weightedRatio = 0;
+      let totalWeight = 0;
+      for (const g of base.production) {
+        if (g.count <= 0) {
+          continue;
+        }
+        const assumed = calcBuildingCogcFactor(g.building, base.cogcIndustry);
+        const actual =
+          activeCogc.length > 0
+            ? Math.max(1, ...activeCogc.map(c => calcBuildingCogcFactor(g.building, c)))
+            : 1;
+        const w = g.building.AreaCost * g.count;
+        weightedRatio += (actual / assumed) * w;
+        totalWeight += w;
       }
-      const assumed = calcBuildingCogcFactor(g.building, base.cogcIndustry);
-      const actual =
-        activeCogc.length > 0
-          ? Math.max(1, ...activeCogc.map(c => calcBuildingCogcFactor(g.building, c)))
-          : 1;
-      const w = g.building.AreaCost * g.count;
-      weightedRatio += (actual / assumed) * w;
-      totalWeight += w;
-    }
-    if (totalWeight > 0) {
-      profitScale *= weightedRatio / totalWeight;
+      if (totalWeight > 0) {
+        profitScale *= weightedRatio / totalWeight;
+      }
+    } else if (base.cogcIndustry && base.cogcIndustry !== 'GENERAL') {
+      profitScale *= cogcMatched ? 1 : 1 / 1.25;
     }
   }
   if (base.extractsResources.length > 0 && areaScale > EPS) {
@@ -573,7 +582,7 @@ function evaluateSiteSnapshot(params: {
     let cnt = 0;
     for (const res of base.extractsResources) {
       const f = fastResourceFactor(planet, meta, res, lookup, base.extractResourceTypes?.[res]);
-      const planned = base.plannedResourceFactors[res] ?? 0.5;
+      const planned = base.plannedResourceFactors?.[res] ?? 0.5;
       if (f !== undefined && planned > EPS) {
         sumRatio += f / planned;
         cnt++;
@@ -583,14 +592,17 @@ function evaluateSiteSnapshot(params: {
       profitScale *= sumRatio / cnt;
     }
   }
+  const hasDefinedProfit = base.dailyProfit !== undefined && Number.isFinite(base.dailyProfit);
+  const refProfit = hasDefinedProfit && base.dailyProfit > 0 ? base.dailyProfit : 100_000;
   const estimatedDailyProfit =
-    base.dailyProfit > 0 ? base.dailyProfit * profitScale : base.dailyProfit;
+    hasDefinedProfit && base.dailyProfit <= 0 ? base.dailyProfit : refProfit * profitScale;
+  const fallbackBuildCost = referenceNewBuildCost > 0 ? referenceNewBuildCost : 2_000_000;
   const effectiveReferenceBuildCost =
-    existing && areaScale < 1 - EPS ? referenceNewBuildCost * areaScale : referenceNewBuildCost;
+    existing && areaScale < 1 - EPS ? fallbackBuildCost * areaScale : fallbackBuildCost;
   const keepRatio = existing && areaScale > EPS ? computeKeepRatio(base, existing) : 0;
   const estimatedNetCapex = existing
     ? Math.max(0, effectiveReferenceBuildCost * (1 - keepRatio))
-    : referenceNewBuildCost;
+    : fallbackBuildCost;
 
   return {
     planet,
@@ -824,7 +836,6 @@ function buildUnifiedCandidate(params: {
   return {
     ...baseCand,
     warnings,
-    activeCogc: snapshot.activeCogc,
     cogcMatched: snapshot.cogcMatched,
     cogcActive: snapshot.cogcActive,
     estimatedDailyProfit: breakdown.netDailyProfit,
@@ -1111,17 +1122,22 @@ export function recommendChainPlanetsUnified(
     return snap;
   };
 
-  const shortlistLimit = Math.max(topN * 3, bases.length + 6, 16);
+  const shortlistLimit = Math.max(topN * 2, bases.length + 3, 10);
   const corpHqUpper = corporateHqPlanetId?.trim().toUpperCase();
   const eligibleExistingPlanets: SearchPlanet[] = selectedExistingIds
     .map(id => pool.planetById.get(id))
     .filter((p): p is SearchPlanet => p !== undefined && pool.metaById.has(p.id));
+  const sharedSubsetCache = new Map<string, readonly SearchPlanet[]>();
+  const canShareSubsetAcrossCx =
+    poolOptions.maxCxJumps === undefined && !poolOptions.requireUnemployedWorkforce;
 
   let bestTrial:
     | {
         anchorCx: ExchangeCode;
-        candidatesByBase: Map<string, UnifiedPlanetCandidate[]>;
-        selectedByBase: Map<string, UnifiedPlanetCandidate | undefined>;
+        manualAssigned: Map<string, SearchPlanet>;
+        shortlistByBase: Map<string, Map<string, SearchPlanet>>;
+        finalAssigned: Map<string, string>;
+        finalTermDist: Map<string, number> | undefined;
         matchedCount: number;
         totalEconomicScore: number;
       }
@@ -1156,6 +1172,15 @@ export function recommendChainPlanetsUnified(
     // Build per-base candidate shortlists (all physically eligible existing sites + top new planets).
     const shortlistByBase = new Map<string, Map<string, SearchPlanet>>();
     const rightNodeByUpper = new Map<string, SearchPlanet>();
+    const scoredShortlistCache = new Map<string, readonly { planet: SearchPlanet }[]>();
+    const reqCacheKey = (prefix: string, r: PlanetSiteRequirement) =>
+      `${prefix}|${r.cogcIndustry ?? ''}|${r.cogcBonusCodes ? [...r.cogcBonusCodes].sort().join(',') : ''}|${r.hasFarming ? '1' : '0'}|${r.hasGasExtraction ? '1' : '0'}|${r.extracts.join(',')}|${
+        r.extractTypes
+          ? Object.entries(r.extractTypes)
+              .map(([k, v]) => `${k}:${v}`)
+              .join(',')
+          : ''
+      }`;
 
     const physicalFilterBase = {
       lookup,
@@ -1206,58 +1231,75 @@ export function recommendChainPlanetsUnified(
             }
           }
         };
+        const getCachedScored = (
+          tag: string,
+          r: PlanetSiteRequirement,
+          filterCogc: boolean,
+          preferCogc: boolean,
+          requireCogcMatch: boolean,
+        ) => {
+          const canCache = !poolOptions.requireUnemployedWorkforce;
+          const ck = canCache ? reqCacheKey(tag, r) : '';
+          if (canCache) {
+            const hit = scoredShortlistCache.get(ck);
+            if (hit) {
+              return hit;
+            }
+          }
+          let subset: readonly SearchPlanet[];
+          if (canCache && canShareSubsetAcrossCx && manualUsed.size === 0) {
+            const subHit = sharedSubsetCache.get(ck);
+            if (subHit) {
+              subset = subHit;
+            } else {
+              subset = onlyNew(
+                selectPlanetSubset(pool, r, evalCtx, manualUsed, [anchorCx], filterCogc),
+              );
+              sharedSubsetCache.set(ck, subset);
+            }
+          } else {
+            subset = onlyNew(
+              selectPlanetSubset(pool, r, evalCtx, manualUsed, [anchorCx], filterCogc),
+            );
+          }
+          const scored =
+            subset.length > 0
+              ? scoreTopPlanets(r, subset, evalCtx, [anchorCx], {
+                  limit: shortlistLimit,
+                  used: manualUsed,
+                  preferCogc,
+                  requireCogcMatch,
+                })
+              : [];
+          if (canCache) {
+            scoredShortlistCache.set(ck, scored);
+          }
+          return scored;
+        };
 
         // 2a. Prioritize primary CoGC-matched planets (1.25x industry bonus).
-        const primarySubset = onlyNew(
-          selectPlanetSubset(pool, primaryReq, evalCtx, manualUsed, [anchorCx], true),
-        );
-        if (primarySubset.length > 0) {
-          addNewCandidates(
-            scoreTopPlanets(primaryReq, primarySubset, evalCtx, [anchorCx], {
-              limit: shortlistLimit,
-              used: manualUsed,
-              preferCogc: true,
-              requireCogcMatch: true,
-            }),
-            shortlistLimit,
-          );
+        const primaryScored = getCachedScored('p', primaryReq, true, true, true);
+        if (primaryScored.length > 0) {
+          addNewCandidates(primaryScored, shortlistLimit);
         }
 
-        // 2b. Include secondary CoGC / workforce CoGC planets (e.g. hybrid bases or +10% education).
-        const multiSubset = onlyNew(
-          selectPlanetSubset(pool, req, evalCtx, manualUsed, [anchorCx], true),
-        );
-        if (
-          multiSubset.length > 0 &&
-          basePool.size < shortlistLimit + eligibleExistingPlanets.length
-        ) {
-          addNewCandidates(
-            scoreTopPlanets(req, multiSubset, evalCtx, [anchorCx], {
-              limit: shortlistLimit,
-              used: manualUsed,
-              preferCogc: true,
-              requireCogcMatch: true,
-            }),
-            Math.max(topN, shortlistLimit - basePool.size),
-          );
+        // 2b. Include secondary CoGC / workforce CoGC planets (e.g. hybrid bases or +10% education)
+        // only when primary shortlist did not already fill the cap.
+        if (basePool.size < shortlistLimit + eligibleExistingPlanets.length) {
+          const multiScored = getCachedScored('m', req, true, true, true);
+          if (multiScored.length > 0) {
+            addNewCandidates(multiScored, Math.max(topN, shortlistLimit - basePool.size));
+          }
         }
 
-        // 2c. For mining/farming bases (where high ore/fertility can beat CoGC) or when few CoGC
-        // planets exist, also shortlist top physically-eligible planets regardless of CoGC.
-        const needGeneralShortlist =
-          req.extracts.length > 0 || req.hasFarming || basePool.size < shortlistLimit;
+        // 2c. For mining/farming bases (where high ore/fertility can beat CoGC) or bases without
+        // a CoGC requirement, also shortlist top physically-eligible planets regardless of CoGC.
+        const needGeneralShortlist = req.extracts.length > 0 || req.hasFarming || !reqHasCogc(req);
         if (needGeneralShortlist) {
-          const allSubset = onlyNew(
-            selectPlanetSubset(pool, req, evalCtx, manualUsed, [anchorCx], false),
-          );
-          if (allSubset.length > 0) {
+          const allScored = getCachedScored('a', req, false, false, false);
+          if (allScored.length > 0) {
             addNewCandidates(
-              scoreTopPlanets(req, allSubset, evalCtx, [anchorCx], {
-                limit: shortlistLimit,
-                used: manualUsed,
-                preferCogc: false,
-                requireCogcMatch: false,
-              }),
+              allScored,
               req.extracts.length > 0 || req.hasFarming
                 ? Math.max(topN * 2, 8)
                 : Math.max(topN, shortlistLimit - basePool.size),
@@ -1294,7 +1336,9 @@ export function recommendChainPlanetsUnified(
       }
     }
 
-    const freeBases = bases.filter(b => !manualAssigned.has(b.key));
+    const freeBases = bases
+      .filter(b => !manualAssigned.has(b.key))
+      .sort((a, b) => Number(Boolean(b.isTerminal)) - Number(Boolean(a.isTerminal)));
     const rightNodes = [...rightNodeByUpper.entries()];
     const rightIndexByUpper = new Map(rightNodes.map(([upper], idx) => [upper, idx]));
 
@@ -1302,6 +1346,7 @@ export function recommendChainPlanetsUnified(
     const runMcmf = (
       provisionalAssigned: ReadonlyMap<string, string>,
       proximityLinks: ReadonlyMap<string, ReadonlySet<string>>,
+      preferProvisionalTieBreak: boolean,
     ) => {
       const termDist = buildTerminalDistanceMap(provisionalAssigned, terminalKeys);
       const edgeCache = new Map<string, number>();
@@ -1312,6 +1357,7 @@ export function recommendChainPlanetsUnified(
         if (!baseShortlist) {
           continue;
         }
+        const prevId = preferProvisionalTieBreak ? provisionalAssigned.get(base.key) : undefined;
         for (const [upper, planet] of baseShortlist) {
           const snap = getSnapshot(base, planet);
           // In hybrid mode, do not auto-assign an existing site that cannot fit even 1 copy of
@@ -1331,7 +1377,9 @@ export function recommendChainPlanetsUnified(
             siteScoreWeights,
           });
           const ri = rightIndexByUpper.get(upper)!;
-          edgeCache.set(`${bi}:${ri}`, scored.breakdown.score);
+          // Tiny stability tie-break in Pass B keeps Pass A assignments on exact score ties.
+          const stabilityBonus = prevId === planet.id ? 1e-3 : 0;
+          edgeCache.set(`${bi}:${ri}`, scored.breakdown.score + stabilityBonus);
         }
       }
 
@@ -1352,134 +1400,49 @@ export function recommendChainPlanetsUnified(
 
     // Pass A: anchor-CX + manual-anchor global economic MCMF.
     const manualOnlyMap = new Map<string, string>([...manualAssigned].map(([k, p]) => [k, p.id]));
-    const passAAssigned = runMcmf(manualOnlyMap, links);
+    const passAAssigned = runMcmf(manualOnlyMap, links, false);
 
     // Pass B: directional downstream proximity refinement (upstream bases cluster toward their
     // downstream consumers and terminal anchors without symmetric cross-swap oscillation).
     const hasSupplyLinks =
       bases.length > 1 && [...links.values()].some(neighbors => neighbors.size > 0);
-    const finalAssigned = hasSupplyLinks ? runMcmf(passAAssigned, consumers) : passAAssigned;
+    const finalAssigned = hasSupplyLinks ? runMcmf(passAAssigned, consumers, true) : passAAssigned;
     const finalTermDist = buildTerminalDistanceMap(finalAssigned, terminalKeys);
 
-    // Build final sorted candidate lists and compute exact economic totals for anchor CX selection.
-    const candidatesByBase = new Map<string, UnifiedPlanetCandidate[]>();
-    const selectedByBase = new Map<string, UnifiedPlanetCandidate | undefined>();
-    const allUsedUpper = new Set([...finalAssigned.values()].map(id => id.toUpperCase()));
-
+    // Score only the final matched assignment for this anchor CX trial; full candidate DTOs
+    // are materialized once for the winning anchor CX below.
     let matchedCount = 0;
     let totalEconomicScore = 0;
-
     for (const base of bases) {
-      const req = reqByBase.get(base.key)!;
       const pickedId = finalAssigned.get(base.key);
-      const pickedUpper = pickedId?.toUpperCase();
-      const manualPlanet = manualAssigned.get(base.key);
-      const blockedOthers = new Set(allUsedUpper);
-      if (pickedUpper) {
-        blockedOthers.delete(pickedUpper);
+      if (!pickedId) {
+        continue;
       }
-
-      // Collect all non-conflicting candidates for this base's UI dropdown (both [改造] and [新建]).
-      const candPlanets = new Map<string, SearchPlanet>();
-      for (const [upper, planet] of shortlistByBase.get(base.key) ?? []) {
-        if (!blockedOthers.has(upper)) {
-          candPlanets.set(upper, planet);
-        }
+      const upper = pickedId.toUpperCase();
+      const planet =
+        manualAssigned.get(base.key) ??
+        shortlistByBase.get(base.key)?.get(upper) ??
+        pool.planetById.get(upper) ??
+        allPlanetsByUpper.get(upper);
+      if (!planet) {
+        continue;
       }
-      if (manualPlanet) {
-        candPlanets.set(manualPlanet.id.toUpperCase(), manualPlanet);
-        // Also populate eligible alternatives for manually pinned bases so the UI dropdown
-        // allows switching away cleanly.
-        for (const planet of eligibleExistingPlanets) {
-          const upper = planet.id.toUpperCase();
-          if (
-            !blockedOthers.has(upper) &&
-            isPlanetEligible(planet, pool.metaById.get(planet.id), req, {
-              lookup,
-              existingSiteIds: pool.retrofitIds,
-              ownedIds: pool.ownedIds,
-              usedIds: blockedOthers,
-              checkPhysicalReq: true,
-              now: lookup.now,
-            })
-          ) {
-            candPlanets.set(upper, planet);
-          }
-        }
-        if (!strictExistingOnly) {
-          const sub = selectPlanetSubset(pool, req, evalCtx, blockedOthers, [anchorCx], false);
-          for (const item of scoreTopPlanets(req, sub, evalCtx, [anchorCx], {
-            limit: topN,
-            used: blockedOthers,
-            preferCogc: true,
-          })) {
-            candPlanets.set(item.planet.id.toUpperCase(), item.planet);
-          }
-        }
-      }
-
-      const evaluatedCandidates: UnifiedPlanetCandidate[] = [];
-      for (const [upper, planet] of candPlanets) {
-        const snap = getSnapshot(base, planet);
-        const scored = scoreSnapshot({
-          snapshot: snap,
-          baseKey: base.key,
-          anchorCx,
-          assignedByBase: finalAssigned,
-          links,
-          terminalDistanceMap: finalTermDist,
-          terminalKeys,
-          pool,
-          siteScoreWeights,
-        });
-        evaluatedCandidates.push(
-          buildUnifiedCandidate({
-            snapshot: snap,
-            req,
-            evalCtx,
-            anchorCx,
-            breakdown: scored.breakdown,
-            cxJumps: scored.cxJumps,
-            chainAvgJumps: scored.chainAvgJumps,
-            terminalJumps: scored.terminalJumps,
-            isManualSelection:
-              manualPlanet !== undefined && upper === manualPlanet.id.toUpperCase(),
-          }),
-        );
-      }
-
-      evaluatedCandidates.sort(
-        (a, b) => (b.economicScore ?? b.score) - (a.economicScore ?? a.score),
-      );
-
-      // Keep: picked candidate + all eligible existing sites + topN new planets (sorted by economicScore).
-      const finalList: UnifiedPlanetCandidate[] = [];
-      const keptUpper = new Set<string>();
-      let newCount = 0;
-      for (const cand of evaluatedCandidates) {
-        const upper = cand.planet.id.toUpperCase();
-        const isPicked = pickedUpper !== undefined && upper === pickedUpper;
-        if (isPicked || cand.isExistingSite === true) {
-          finalList.push(cand);
-          keptUpper.add(upper);
-        } else if (newCount < topN) {
-          finalList.push(cand);
-          keptUpper.add(upper);
-          newCount++;
-        }
-      }
-      const picked = pickedUpper
-        ? finalList.find(c => c.planet.id.toUpperCase() === pickedUpper)
-        : undefined;
-
-      candidatesByBase.set(base.key, finalList);
-      selectedByBase.set(base.key, picked);
-      if (picked) {
-        matchedCount++;
-        // Every matched base — including manually pinned bases — contributes its real economicScore
-        // (never hardcoded 0), preventing score:0 discontinuities across UNIVERSE anchor CX trials.
-        totalEconomicScore += picked.economicScore ?? picked.score;
-      }
+      const snap = getSnapshot(base, planet);
+      const scored = scoreSnapshot({
+        snapshot: snap,
+        baseKey: base.key,
+        anchorCx,
+        assignedByBase: finalAssigned,
+        links,
+        terminalDistanceMap: finalTermDist,
+        terminalKeys,
+        pool,
+        siteScoreWeights,
+      });
+      matchedCount++;
+      // Every matched base — including manually pinned bases — contributes its real economicScore
+      // (never hardcoded 0), preventing score:0 discontinuities across UNIVERSE anchor CX trials.
+      totalEconomicScore += scored.breakdown.score;
     }
 
     if (
@@ -1489,15 +1452,138 @@ export function recommendChainPlanetsUnified(
     ) {
       bestTrial = {
         anchorCx,
-        candidatesByBase,
-        selectedByBase,
+        manualAssigned,
+        shortlistByBase,
+        finalAssigned,
+        finalTermDist,
         matchedCount,
         totalEconomicScore,
       };
     }
   }
 
-  const chosen = bestTrial!;
+  const winning = bestTrial!;
+  const { anchorCx, manualAssigned, shortlistByBase, finalAssigned, finalTermDist } = winning;
+
+  // Materialize final sorted candidate lists once for the winning anchor CX.
+  const candidatesByBase = new Map<string, UnifiedPlanetCandidate[]>();
+  const selectedByBase = new Map<string, UnifiedPlanetCandidate | undefined>();
+  const allUsedUpper = new Set([...finalAssigned.values()].map(id => id.toUpperCase()));
+
+  for (const base of bases) {
+    const req = reqByBase.get(base.key)!;
+    const pickedId = finalAssigned.get(base.key);
+    const pickedUpper = pickedId?.toUpperCase();
+    const manualPlanet = manualAssigned.get(base.key);
+    const blockedOthers = new Set(allUsedUpper);
+    if (pickedUpper) {
+      blockedOthers.delete(pickedUpper);
+    }
+
+    // Collect all non-conflicting candidates for this base's UI dropdown (both [改造] and [新建]).
+    const candPlanets = new Map<string, SearchPlanet>();
+    for (const [upper, planet] of shortlistByBase.get(base.key) ?? []) {
+      if (!blockedOthers.has(upper)) {
+        candPlanets.set(upper, planet);
+      }
+    }
+    if (manualPlanet) {
+      candPlanets.set(manualPlanet.id.toUpperCase(), manualPlanet);
+      for (const planet of eligibleExistingPlanets) {
+        const upper = planet.id.toUpperCase();
+        if (
+          !blockedOthers.has(upper) &&
+          isPlanetEligible(planet, pool.metaById.get(planet.id), req, {
+            lookup,
+            existingSiteIds: pool.retrofitIds,
+            ownedIds: pool.ownedIds,
+            usedIds: blockedOthers,
+            checkPhysicalReq: true,
+            now: lookup.now,
+          })
+        ) {
+          candPlanets.set(upper, planet);
+        }
+      }
+      if (!strictExistingOnly) {
+        const requireCogcForAlt = reqHasCogc(req) && req.extracts.length === 0 && !req.hasFarming;
+        const sub = selectPlanetSubset(
+          pool,
+          req,
+          evalCtx,
+          blockedOthers,
+          [anchorCx],
+          requireCogcForAlt,
+        );
+        for (const item of scoreTopPlanets(req, sub, evalCtx, [anchorCx], {
+          limit: topN,
+          used: blockedOthers,
+          preferCogc: true,
+          requireCogcMatch: requireCogcForAlt,
+        })) {
+          candPlanets.set(item.planet.id.toUpperCase(), item.planet);
+        }
+      }
+    }
+
+    const evaluatedCandidates: UnifiedPlanetCandidate[] = [];
+    for (const [upper, planet] of candPlanets) {
+      const snap = getSnapshot(base, planet);
+      const scored = scoreSnapshot({
+        snapshot: snap,
+        baseKey: base.key,
+        anchorCx,
+        assignedByBase: finalAssigned,
+        links,
+        terminalDistanceMap: finalTermDist,
+        terminalKeys,
+        pool,
+        siteScoreWeights,
+      });
+      evaluatedCandidates.push(
+        buildUnifiedCandidate({
+          snapshot: snap,
+          req,
+          evalCtx,
+          anchorCx,
+          breakdown: scored.breakdown,
+          cxJumps: scored.cxJumps,
+          chainAvgJumps: scored.chainAvgJumps,
+          terminalJumps: scored.terminalJumps,
+          isManualSelection: manualPlanet !== undefined && upper === manualPlanet.id.toUpperCase(),
+        }),
+      );
+    }
+
+    evaluatedCandidates.sort((a, b) => {
+      if (a.isManualSelection !== b.isManualSelection) {
+        return a.isManualSelection ? -1 : 1;
+      }
+      return (b.economicScore ?? b.score) - (a.economicScore ?? a.score);
+    });
+
+    // Keep: picked candidate + all eligible existing sites + topN new planets (sorted by economicScore).
+    const finalList: UnifiedPlanetCandidate[] = [];
+    let newCount = 0;
+    for (const cand of evaluatedCandidates) {
+      const upper = cand.planet.id.toUpperCase();
+      const isPicked = pickedUpper !== undefined && upper === pickedUpper;
+      if (isPicked || cand.isExistingSite === true) {
+        finalList.push(cand);
+      } else if (newCount < topN) {
+        finalList.push(cand);
+        newCount++;
+      }
+    }
+    const picked = pickedUpper
+      ? finalList.find(c => c.planet.id.toUpperCase() === pickedUpper)
+      : undefined;
+
+    candidatesByBase.set(base.key, finalList);
+    selectedByBase.set(base.key, picked);
+  }
+
+  const chosen = { anchorCx, candidatesByBase, selectedByBase };
   const jumps = [...chosen.selectedByBase.values()]
     .map(c => c?.cxJumps)
     .filter((d): d is number => d !== undefined);
@@ -1533,7 +1619,7 @@ export function recommendChainPlanetsUnified(
       }
       if (bases.length > selectedExistingIds.length) {
         warnings.push(
-          `目标基地数（${bases.length}）超过所选现有基地数（${selectedExistingIds.length}），多出的 ${bases.length - selectedExistingIds.length} 座未落位`,
+          `目标基地数（${bases.length}）超过所选现有基地数（${selectedExistingIds.length}），多出的 ${bases.length - selectedExistingIds.length} 座未落位（未自动改用未选星球）`,
         );
         diagnostics.push({
           code: 'base_limit_exceeded',
@@ -1580,10 +1666,14 @@ export function recommendChainPlanetsUnified(
           ...(missingFertility ? ['可耕作肥力'] : []),
           ...(missingRes.length > 0 ? [`矿藏 ${missingRes.join('/')}`] : []),
         ];
-        warnings.push(`目标基地「${base.label}」在可选星球中缺少${parts.join('、')}，无法落位`);
+        warnings.push(
+          strictExistingOnly
+            ? `目标基地「${base.label}」在所选现有基地中缺少${parts.join('、')}，无法落位（未自动改用未选星球）`
+            : `目标基地「${base.label}」在可选星球中缺少${parts.join('、')}，无法落位`,
+        );
       } else if (strictExistingOnly && pool.allBuildable.length > 0) {
         warnings.push(
-          `目标基地「${base.label}」在所选现有基地中无空闲落点（每座现有基地仅匹配 1 座目标基地）`,
+          `目标基地「${base.label}」在所选现有基地中无空闲落点（每座现有基地仅匹配 1 座目标基地，未自动改用未选星球）`,
         );
       }
       continue;
