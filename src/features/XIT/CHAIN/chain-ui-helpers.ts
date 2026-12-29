@@ -1,6 +1,5 @@
 import { COGC_PROGRAM_LABELS } from '@src/core/cogc-programs';
 import { EXPERT_BONUSES, EXPERTISE_LABELS } from '@src/core/experts';
-import type { TickerPriceInfo } from '@src/infrastructure/fio/cx';
 import { fixed0, fixed1, percent0, percent1 } from '@src/utils/format';
 import { BUILDING_NAMES_ZH } from '@src/features/XIT/PLAN/building-names-zh';
 import type { FioBuilding } from '@src/features/XIT/PLAN/fio-buildings';
@@ -12,20 +11,26 @@ import {
 } from '@src/features/XIT/PLAN/plan-production';
 import type { PlanetDetail, SearchPlanet } from '@src/features/XIT/PSEARCH/psearch-index';
 import {
+  calcPaybackDays,
+  computeLandedTotals as computeDomainLandedTotals,
+  createChainEconomics,
+} from './domain/economics';
+import {
   calcBuildingCogcFactor,
   calcChainEfficiencyBreakdown,
-  computeGroupRecipeRatios,
   isWorkforceCogc,
   resolveConfigAddedPermits,
   WORKFORCE_COGC_CODES,
-} from './chain-packer';
-import { calcNetFlowProfits } from './chain-planner';
-import { estimateResourceFactor, getPlanetActiveCogcIndustries } from './chain-planets';
+} from './domain/efficiency';
+import { HAB_TICKERS } from './domain/housing';
 import {
+  BUILDING_TO_EXT_TYPE,
+  buildNonExtRecipes,
   EXTRACTION_BASE_DAILY,
   RESOURCE_TYPE_LABELS,
-  RESOURCE_TYPE_TO_BUILDING,
-} from './chain-recipes';
+} from './domain/recipes';
+import { computeGroupRecipeRatios } from './chain-packer';
+import { estimateResourceFactor, getPlanetActiveCogcIndustries } from './chain-planets';
 import {
   DEFAULT_CHAIN_QUEUE_SLOTS,
   MAX_BASE_AREA,
@@ -36,18 +41,18 @@ import {
   type ChainEconomics,
   type ChainFlowEntry,
   type ChainManualProductionGroup,
-  type ChainMarketLiquidity,
   type ChainMarketStatus,
   type ChainNodeStatus,
   type ChainPlanetCandidate,
   type ChainPlanResult,
   type ChainPlannedBase,
-  type ChainPriceMode,
   type ChainRecipeBenchmark,
   type ChainTerminalTarget,
   type ExtractableResourceMap,
   type ExtractableResourceType,
 } from './chain-types';
+
+export { BUILDING_TO_EXT_TYPE, buildNonExtRecipes, createChainEconomics, HAB_TICKERS };
 
 export type Tone = 'good' | 'warn' | 'danger' | 'accent' | 'neutral';
 export interface PillItem {
@@ -76,7 +81,6 @@ export interface ProdRowView {
 
 const toOpts = (pairs: readonly [string, string][]) =>
   pairs.map(([value, label]) => ({ value, label }));
-export const HAB_TICKERS = ['HB1', 'HB2', 'HB3', 'HB4', 'HB5', 'HBB', 'HBC', 'HBM', 'HBL'] as const;
 export const MODE_OPTIONS = toOpts([
   ['profit', '利润最大（默认）'],
   ['output', '产量最大'],
@@ -110,10 +114,6 @@ export const COGC_EDIT_OPTIONS = [
     label: `教育：${COGC_PROGRAM_LABELS[value] ?? value} (+10%)`,
   })),
 ];
-export const BUILDING_TO_EXT_TYPE: Readonly<Record<string, ExtractableResourceType>> =
-  Object.fromEntries(
-    Object.entries(RESOURCE_TYPE_TO_BUILDING).map(([k, v]) => [v, k as ExtractableResourceType]),
-  );
 export const NODE_STATUS_META: Readonly<Record<ChainNodeStatus, { text: string; tone: Tone }>> = {
   produced: { text: '自产', tone: 'good' },
   bought_low_profit: { text: '外购（低于最低利润已剪枝）', tone: 'warn' },
@@ -123,6 +123,7 @@ export const NODE_STATUS_META: Readonly<Record<ChainNodeStatus, { text: string; 
   bought_no_planet: { text: '外购（当前筛选无含矿/可耕星）', tone: 'warn' },
   bought_manual: { text: '外购（手动锁定）', tone: 'neutral' },
   bought_unpriced: { text: '外购（缺价）', tone: 'warn' },
+  bought_base_limit: { text: '外购（达到基地数上限）', tone: 'warn' },
 };
 
 export const clampInt = (raw: unknown, min: number, max: number, fb: number) => {
@@ -175,139 +176,6 @@ export function fmtHqSummary(hq: ChainConfig['companyHq'], addedPermits = 1): st
     .filter(([, e]) => e > 1 + 1e-6)
     .map(([i, e]) => `${expName(i)} +${percent1(e - 1)}`);
   return parts.length > 0 ? `${f} · ${parts.join(' / ')}` : `${f} · 无行业加成`;
-}
-
-const numOr = (v: number | null | undefined, pos: boolean) =>
-  typeof v === 'number' && Number.isFinite(v) && (pos ? v > 0 : v >= 0) ? v : undefined;
-const addOpt = (a: number | undefined, b: number | undefined) =>
-  b !== undefined ? (a ?? 0) + b : a;
-const pickPrice = (i: TickerPriceInfo | undefined, mode: ChainPriceMode, side: 'buy' | 'sell') => {
-  if (!i) {
-    return undefined;
-  }
-  // 与 FIN 的 getPrice 保持同口径：DEFAULT 走 nullish 回退链，0 是有效报价不再跳过。
-  const p = (v: number | null | undefined, pos = false) => numOr(v, pos);
-  if (mode === 'DEFAULT') {
-    return p(i.VWAP7D) ?? p(i.VWAP30D) ?? p(i.PriceAverage) ?? p(i.Ask) ?? p(i.Bid);
-  }
-  if (mode === 'ASK_BID') {
-    return p(side === 'buy' ? i.Ask : i.Bid) ?? p(i.VWAP7D) ?? p(i.VWAP30D) ?? p(i.PriceAverage);
-  }
-  return p(
-    { ASK: i.Ask, BID: i.Bid, AVG: i.PriceAverage, VWAP7D: i.VWAP7D, VWAP30D: i.VWAP30D }[mode],
-  );
-};
-
-const pickFallbackPrice = (
-  i: TickerPriceInfo | undefined,
-  mode: ChainPriceMode,
-  side: 'buy' | 'sell',
-) => {
-  if (!i) {
-    return undefined;
-  }
-  const p = (v: number | null | undefined, pos = false) => numOr(v, pos);
-  if (mode === 'BID' || (mode === 'ASK_BID' && side === 'sell')) {
-    return p(i.VWAP7D) ?? p(i.VWAP30D) ?? p(i.PriceAverage) ?? p(i.Bid);
-  }
-  if (mode === 'ASK' || (mode === 'ASK_BID' && side === 'buy')) {
-    return p(i.VWAP7D) ?? p(i.VWAP30D) ?? p(i.PriceAverage) ?? p(i.Ask);
-  }
-  return pickPrice(i, 'DEFAULT', side);
-};
-
-export function createChainEconomics(
-  cxPrices: Map<string, Map<string, TickerPriceInfo>> | undefined,
-  cxCode: string,
-  mode: ChainPriceMode,
-  ignored: ReadonlySet<string>,
-  mm: ReadonlySet<string>,
-  massMap: ReadonlyMap<string, { weight: number; volume: number }>,
-): ChainEconomics {
-  const cxMap = cxPrices?.get(cxCode);
-  const uniMap = cxPrices?.get('UNIVERSE');
-  const pc = {
-    buy: new Map<string, number | undefined>(),
-    sell: new Map<string, number | undefined>(),
-  };
-  const lc = new Map<string, ChainMarketLiquidity | undefined>();
-  const get = (m: Map<string, TickerPriceInfo> | undefined, t: string, u: string) =>
-    m?.get(u) ?? m?.get(t);
-  const price = (t: string, side: 'buy' | 'sell') => {
-    const u = t.toUpperCase();
-    if (pc[side].has(u)) {
-      return pc[side].get(u);
-    }
-    const loc = get(cxMap, t, u);
-    const uni = get(uniMap, t, u);
-    const val = ignored.has(u)
-      ? 0
-      : mm.has(u)
-        ? (numOr(loc?.MMBuy, true) ??
-          numOr(uni?.MMBuy, true) ??
-          pickPrice(loc, 'DEFAULT', side) ??
-          pickPrice(uni, 'DEFAULT', side))
-        : (pickPrice(loc, mode, side) ??
-          pickFallbackPrice(loc, mode, side) ??
-          pickPrice(uni, mode, side) ??
-          pickFallbackPrice(uni, mode, side));
-    pc[side].set(u, val);
-    return val;
-  };
-  const liq = (t: string): ChainMarketLiquidity | undefined => {
-    const u = t.toUpperCase();
-    if (lc.has(u)) {
-      return lc.get(u);
-    }
-    const maps = !cxPrices
-      ? []
-      : cxCode === 'UNIVERSE'
-        ? [...cxPrices.entries()].filter(([c]) => c !== 'UNIVERSE').map(([, m]) => m)
-        : cxMap
-          ? [cxMap]
-          : [];
-    let d7: number | undefined;
-    let d30: number | undefined;
-    let daily: number | undefined;
-    let dem: number | undefined;
-    let sup: number | undefined;
-    let mmBuy = false;
-    for (const m of maps) {
-      const info = get(m, t, u);
-      if (!info) {
-        continue;
-      }
-      const t7 = numOr(info.Traded7D, false);
-      const v7 = numOr(info.AverageTraded7D, false) ?? (t7 !== undefined ? t7 / 7 : undefined);
-      const t30 = numOr(info.Traded30D, false);
-      const v30 = numOr(info.AverageTraded30D, false) ?? (t30 !== undefined ? t30 / 30 : undefined);
-      d7 = addOpt(d7, v7);
-      d30 = addOpt(d30, v30);
-      daily = addOpt(daily, v7 !== undefined && v7 > 0 ? v7 : (v30 ?? v7));
-      dem = addOpt(dem, numOr(info.Demand, false));
-      sup = addOpt(sup, numOr(info.Supply, false));
-      mmBuy = mmBuy || numOr(info.MMBuy, true) !== undefined;
-    }
-    const res =
-      daily !== undefined || dem !== undefined || sup !== undefined || mmBuy
-        ? {
-            dailyTraded7D: d7,
-            dailyTraded30D: d30,
-            dailyMarketVolume: daily,
-            orderBookDemand: dem,
-            orderBookSupply: sup,
-            hasMmBuy: mmBuy,
-          }
-        : undefined;
-    lc.set(u, res);
-    return res;
-  };
-  return {
-    getBuyPrice: t => price(t, 'buy'),
-    getSellPrice: t => price(t, 'sell'),
-    getMaterialMass: t => massMap.get(t) ?? massMap.get(t.toUpperCase()),
-    getMarketLiquidity: liq,
-  };
 }
 
 export const cloneBaseEdit = (e: ChainBaseManualEdit): ChainBaseManualEdit => ({
@@ -423,42 +291,6 @@ export function buildProdRows(
       };
     });
   });
-}
-
-export function buildNonExtRecipes(buildings: readonly FioBuilding[], econ: ChainEconomics) {
-  const map = new Map<string, { optionId: string; label: string }[]>();
-  for (const b of buildings) {
-    if (b.Ticker in BUILDING_TO_EXT_TYPE || b.Recipes.length === 0) {
-      continue;
-    }
-    const list: { optionId: string; label: string }[] = [];
-    for (const [ri, r] of b.Recipes.entries()) {
-      const outs = new Map<string, number>();
-      for (const o of r.Outputs) {
-        if (o.CommodityTicker && o.Amount > 0) {
-          outs.set(o.CommodityTicker, (outs.get(o.CommodityTicker) ?? 0) + o.Amount);
-        }
-      }
-      const ranked = [...outs]
-        .map(([t, a]) => ({
-          t,
-          net: a - r.Inputs.reduce((s, x) => s + (x.CommodityTicker === t ? x.Amount : 0), 0),
-        }))
-        .filter(x => x.net > 0)
-        .sort(
-          (a, b2) =>
-            b2.net * (econ.getSellPrice(b2.t) ?? 0) - a.net * (econ.getSellPrice(a.t) ?? 0),
-        );
-      for (const [idx, item] of ranked.entries()) {
-        list.push({
-          optionId: `${b.Ticker}#${ri}:${item.t}`,
-          label: idx === 0 ? r.RecipeName : `${r.RecipeName} [${item.t}]`,
-        });
-      }
-    }
-    map.set(b.Ticker, list);
-  }
-  return map;
 }
 
 export function buildExtRecipes(
@@ -770,16 +602,10 @@ export function buildProfitView(
   const buildCost = overrideBuildCost ?? ev?.buildCost ?? base.buildCost;
   const paybackDays =
     overrideBuildCost !== undefined
-      ? dailyProfit > 0
-        ? buildCost > 1e-6
-          ? buildCost / dailyProfit
-          : 0
-        : undefined
+      ? calcPaybackDays(buildCost, dailyProfit, true)
       : ev
         ? ev.paybackDays
-        : dailyProfit > 0 && buildCost > 0
-          ? buildCost / dailyProfit
-          : undefined;
+        : calcPaybackDays(buildCost, dailyProfit);
   return {
     revenue,
     materialCost: ev?.materialCost ?? base.materialCost,
@@ -874,75 +700,16 @@ export function computeLandedTotals(
   cfg: ChainConfig,
   retrofitBuildCosts?: number | ReadonlyMap<string, number>,
 ) {
-  if (evalMap.size === 0) {
+  const totals = computeDomainLandedTotals(plan, evalMap, econ, cfg, retrofitBuildCosts);
+  if (!totals) {
     return undefined;
   }
-  const netMap = new Map<string, number>();
-  const fees = new Map<string, number>();
-  let repairs = 0;
-  let buildCost = 0;
-  let minBaseProfit = Infinity;
-  let minStorageCycleDays = Infinity;
-  const useRetrofitCost = cfg.planMode === 'retrofit' && retrofitBuildCosts !== undefined;
-  const useAggregatedRetrofitCost = useRetrofitCost && typeof retrofitBuildCosts === 'number';
-  if (useAggregatedRetrofitCost) {
-    buildCost = Math.max(0, retrofitBuildCosts);
-  }
-  for (const b of plan.bases) {
-    const ev = evalMap.get(b.key);
-    for (const [t, n] of ev?.netFlows ?? b.netFlows) {
-      netMap.set(t, (netMap.get(t) ?? 0) + n);
-    }
-    repairs += ev?.dailyRepairs ?? b.dailyRepairs;
-    if (!useAggregatedRetrofitCost) {
-      buildCost +=
-        useRetrofitCost && typeof retrofitBuildCosts !== 'number'
-          ? (retrofitBuildCosts.get(b.key) ?? 0)
-          : (ev?.buildCost ?? b.buildCost);
-    }
-    // 门槛判定使用有效利润口径（扣不可消化余量），与规划器剪枝口径一致。
-    minBaseProfit = Math.min(minBaseProfit, ev?.effectiveDailyProfit ?? b.dailyProfit);
-    minStorageCycleDays = Math.min(
-      minStorageCycleDays,
-      ev?.storage.cycleDays ?? b.storage.cycleDays,
-    );
-    for (const f of ev?.productionFees ?? []) {
-      fees.set(f.currency, (fees.get(f.currency) ?? 0) + f.dailyAmount);
-    }
-  }
-  const { finProfit: dailyProfit, effectiveProfit: effectiveDailyProfit } = calcNetFlowProfits(
-    netMap,
-    repairs,
-    new Set(plan.targetTickers),
-    econ,
-    cfg.maxSurplusMarketShare,
-  );
-  const n = plan.bases.length;
-  const paybackDays = useRetrofitCost
-    ? dailyProfit > 0
-      ? buildCost > 1e-6
-        ? buildCost / dailyProfit
-        : 0
-      : undefined
-    : dailyProfit > 0 && buildCost > 0
-      ? buildCost / dailyProfit
-      : undefined;
   return {
-    dailyProfit,
-    effectiveDailyProfit,
-    avgBaseProfit: n > 0 ? effectiveDailyProfit / n : 0,
-    minBaseProfit: Number.isFinite(minBaseProfit) ? minBaseProfit : 0,
-    minStorageCycleDays,
-    buildCost,
-    paybackDays,
+    ...totals,
     productionFeesText:
-      fees.size > 0
-        ? [...fees]
-            .sort((a, b) => b[1] - a[1])
-            .map(([c, a]) => `${fixed0(a)} ${c}/日`)
-            .join(' · ')
+      totals.productionFees.length > 0
+        ? totals.productionFees.map(f => `${fixed0(f.dailyAmount)} ${f.currency}/日`).join(' · ')
         : undefined,
-    unlandedCount: Math.max(0, n - evalMap.size),
   };
 }
 

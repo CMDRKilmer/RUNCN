@@ -1,6 +1,5 @@
-import { envMaterials, type PlanetEnv } from '@src/features/XIT/PLAN/plan-materials';
+import type { PlanetEnv } from '@src/features/XIT/PLAN/plan-materials';
 import {
-  BUILDING_DEGRADATION_DAYS,
   calcFertilityFactor,
   calcRequiredPermits,
   getPlanProductionFees,
@@ -29,24 +28,31 @@ import {
   type ExchangeCode,
   type Jumps,
 } from '@src/features/XIT/PSEARCH/psearch-jumps';
+import { isCompetingBaseKey, isProbeBaseKey } from './domain/base-key';
+import { addRecipeFlows } from './domain/economics';
 import {
-  adaptBaseToExistingRetrofitSite,
-  addRecipeFlows,
   calcBuildingCogcFactor,
   calcChainEfficiencyBreakdown,
-  calcProductionCashflow,
-  calcUnabsorbableSurplusValue,
   cogcCodeToProgramType,
   cogcProgramTypeToCode,
   collectBaseCogcBonusCodes,
   collectBuildingWorkforceCogcs,
-  computeGroupRecipeRatios,
-  createPackerContext,
   isCorporateHqPlanet,
   resolveConfigAddedPermits,
   resolvePlanetBaseCogc,
   resolveSiteCorporateHq,
-  STANDARD_ROCKY_ENV,
+} from './domain/efficiency';
+import {
+  calcBaseEnvCostDelta,
+  calcFinancials,
+  getConfigTargetTickers,
+  subtractIntraDemand,
+  targetBuildingsOfBase,
+} from './domain/evaluator';
+import {
+  adaptBaseToExistingRetrofitSite,
+  computeGroupRecipeRatios,
+  createPackerContext,
 } from './chain-packer';
 import { planIndustrialChain } from './chain-planner';
 import { buildExtractionRecipe } from './chain-recipes';
@@ -58,6 +64,7 @@ import {
   type ChainConfig,
   type ChainEconomics,
   type ChainExistingSite,
+  type TargetBuildingCount,
   type ChainPlanetCandidate,
   type ChainPlanetConstraints,
   type ChainPlanResult,
@@ -166,34 +173,7 @@ const poolMatchesOptions = (
   return owned.size === pool.ownedIds.size && [...owned].every(id => pool.ownedIds.has(id));
 };
 
-export interface TargetBuildingCount {
-  ticker: string;
-  count: number;
-}
-
-/** 目标基地的建筑清单（与 BPLAN/JH 导出口径一致，零批次产线不计入）。 */
-export function targetBuildingsOfBase(base: ChainPlannedBase): TargetBuildingCount[] {
-  const counts = new Map<string, number>();
-  const add = (ticker: string, count: number) => {
-    if (!ticker || count <= 0) {
-      return;
-    }
-    counts.set(ticker, (counts.get(ticker) ?? 0) + count);
-  };
-  add('CM', 1);
-  for (const g of base.production) {
-    if (g.count > 0 && g.lines.some(l => l.dailyBatches > 1e-6)) {
-      add(g.building.Ticker, g.count);
-    }
-  }
-  for (const h of base.housing) {
-    add(h.ticker, h.count);
-  }
-  add('STO', base.stoCount);
-  return [...counts.entries()]
-    .map(([ticker, count]) => ({ ticker, count }))
-    .sort((a, b) => a.ticker.localeCompare(b.ticker));
-}
+export { targetBuildingsOfBase, type TargetBuildingCount };
 
 interface RetrofitMatch {
   keepRatio: number;
@@ -1180,50 +1160,6 @@ export function pickRecommendedAgriculturePlanet(params: {
   return best ? toCandidate(best.item, req, ctx, best.cx) : undefined;
 }
 
-const keyGroupPrefix = (key: string) => {
-  const i = key.indexOf('#');
-  return i >= 0 ? key.slice(0, i) : key;
-};
-
-const isProbeOrTempKey = (key: string) =>
-  key.startsWith('probe:') || key.startsWith('bench:') || key.startsWith('trial:');
-
-/** 判断两个基地 key 是否属于互斥方案对比（如混合开采 vs 拆分、合并采矿 vs 单矿），避免 Pass 2 互锁。 */
-const isCompetingBaseKey = (a: string, b: string): boolean => {
-  const pa = keyGroupPrefix(a);
-  const pb = keyGroupPrefix(b);
-  if (pa === pb) {
-    return false;
-  }
-  const isExtGroup = (p: string) =>
-    p.startsWith('ext:') || p.startsWith('ind:RESOURCE_EXTRACTION:');
-  const hybridCompetes = (h: string, other: string) => {
-    if (!h.startsWith('hybrid:')) {
-      return false;
-    }
-    const ind = h.slice('hybrid:'.length);
-    return (
-      other === `ind:${ind}` ||
-      other === `ind:RESOURCE_EXTRACTION:${ind}` ||
-      other.startsWith('ext:')
-    );
-  };
-  if (hybridCompetes(pa, pb) || hybridCompetes(pb, pa)) {
-    return true;
-  }
-  if (
-    isExtGroup(pa) &&
-    isExtGroup(pb) &&
-    (pa === 'ext:RESOURCE_EXTRACTION' ||
-      pb === 'ext:RESOURCE_EXTRACTION' ||
-      pa.startsWith('ind:RESOURCE_EXTRACTION:') ||
-      pb.startsWith('ind:RESOURCE_EXTRACTION:'))
-  ) {
-    return true;
-  }
-  return false;
-};
-
 /** 改造模式最大基数最大权二分图匹配（Min-Cost Max-Flow / SPFA）。 */
 function matchRetrofitSites(
   bases: readonly { key: string; req: SiteReq }[],
@@ -1400,7 +1336,7 @@ export function createPlanetConstraints(
         }
       }
       const excluded = new Set<string>();
-      if (pinnedSites && baseKey !== undefined && !isProbeOrTempKey(baseKey)) {
+      if (pinnedSites && baseKey !== undefined && !isProbeBaseKey(baseKey)) {
         for (const [k, s] of pinnedSites) {
           if (k !== baseKey && !isCompetingBaseKey(k, baseKey)) {
             excluded.add(s.planetId);
@@ -2165,29 +2101,14 @@ export function evaluateBaseOnPlanet(params: {
       ? Math.max(0, Math.floor(addedPermits))
       : resolveConfigAddedPermits(config);
   const env: PlanetEnv = planetEnv ?? planetToSyntheticEnv(planet);
-  const envDelta = (area: number) => {
-    const r = envMaterials(area, env);
-    const s = envMaterials(area, STANDARD_ROCKY_ENV);
-    return [...new Set([...Object.keys(r), ...Object.keys(s)])].reduce(
-      (d, t) => d + (economics.getBuyPrice(t) ?? 0) * ((r[t] ?? 0) - (s[t] ?? 0)),
-      0,
-    );
-  };
-  const bDelta = (ticker: string, count: number) => {
-    const b = count > 0 ? buildingByTicker.get(ticker) : undefined;
-    return b ? envDelta(b.AreaCost) * count : 0;
-  };
-  const prodEnvDelta = base.production.reduce(
-    (s, g) => s + envDelta(g.building.AreaCost) * g.count,
-    0,
+  const { totalEnvDelta, dailyRepairsDelta } = calcBaseEnvCostDelta(
+    base,
+    env,
+    buildingByTicker,
+    economics,
   );
-  const realBuildCost =
-    base.buildCost +
-    prodEnvDelta +
-    bDelta('CM', 1) +
-    bDelta('STO', base.stoCount) +
-    base.housing.reduce((s, h) => s + bDelta(h.ticker, h.count), 0);
-  const realDailyRepairs = base.dailyRepairs + prodEnvDelta / BUILDING_DEGRADATION_DAYS;
+  const realBuildCost = base.buildCost + totalEnvDelta;
+  const realDailyRepairs = base.dailyRepairs + dailyRepairsDelta;
   const activeCogc = getPlanetActiveCogcIndustries(planet, planetEnv, liveCogcPrograms);
   const cogcMatched = isCogcMatched(
     planet,
@@ -2284,14 +2205,7 @@ export function evaluateBaseOnPlanet(params: {
     }
   }
 
-  for (const [t, amt] of internalDemand) {
-    const rem = amt - (ins.get(t) ?? 0);
-    if (rem > 1e-8) {
-      internalDemand.set(t, rem);
-    } else {
-      internalDemand.delete(t);
-    }
-  }
+  subtractIntraDemand(internalDemand, ins);
 
   const feeMap = planetEnv?.productionFees
     ? getPlanProductionFees(feeLines, planetEnv.productionFees)
@@ -2302,37 +2216,30 @@ export function evaluateBaseOnPlanet(params: {
         .map(([currency, dailyAmount]) => ({ currency, dailyAmount }))
         .sort((a, b) => b.dailyAmount - a.dailyAmount)
     : [];
-  const { revenue, materialCost, workforceCost } = calcProductionCashflow(
-    outs,
-    ins,
-    base.workforceConsumption,
-    economics,
-  );
-  const targets = new Set(
-    config.targets && config.targets.length > 0
-      ? config.targets.map(t => t.ticker.trim().toUpperCase())
-      : [config.targetTicker.trim().toUpperCase()],
-  );
-  const unabs = calcUnabsorbableSurplusValue(
-    outs,
-    ins,
-    internalDemand,
+  const targets = getConfigTargetTickers(config);
+  const fin = calcFinancials({
+    outputs: outs,
+    inputs: ins,
+    workforceConsumption: base.workforceConsumption,
+    externalDemand: internalDemand,
     targets,
+    dailyRepairs: realDailyRepairs,
+    buildCost: realBuildCost,
     economics,
-    config.maxSurplusMarketShare,
-    base.workforceConsumption,
-  );
-  const dailyProfit = revenue - materialCost - workforceCost - realDailyRepairs;
+    maxSurplusMarketShare: config.maxSurplusMarketShare,
+    unabsorbableEps: 1e-6,
+  });
+  const dailyProfit = fin.finDailyProfit;
 
   return {
     planetId: planet.id,
-    revenue,
-    materialCost,
-    workforceCost,
+    revenue: fin.grossRevenue,
+    materialCost: fin.materialCost,
+    workforceCost: fin.workforceCost,
     dailyProfit,
-    effectiveDailyProfit: dailyProfit - unabs,
-    unabsorbableSurplusValue: unabs > 1e-6 ? unabs : undefined,
-    margin: revenue !== 0 ? dailyProfit / revenue : 0,
+    effectiveDailyProfit: fin.effectiveDailyProfit,
+    unabsorbableSurplusValue: fin.unabsorbableSurplusValue,
+    margin: fin.grossRevenue !== 0 ? dailyProfit / fin.grossRevenue : 0,
     profitPerArea: base.area > 0 ? dailyProfit / base.area : undefined,
     profitDelta:
       dailyProfit -
@@ -2343,7 +2250,7 @@ export function evaluateBaseOnPlanet(params: {
     dailyRepairs: realDailyRepairs,
     buildCost: realBuildCost,
     buildCostDelta: realBuildCost - base.buildCost,
-    paybackDays: dailyProfit > 0 && realBuildCost > 0 ? realBuildCost / dailyProfit : undefined,
+    paybackDays: fin.finPaybackDays,
     netFlows: realNet,
     storage: computeBaseStorage(
       realNet,
