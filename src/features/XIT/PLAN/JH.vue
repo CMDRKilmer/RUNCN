@@ -8,6 +8,7 @@ import { userData } from '@src/store/user-data';
 import { getTileState } from '@src/store/user-data-tiles';
 import { openBasePlan, openBlankPlan } from './open-plan';
 import {
+  formatChainPlanModeLabel,
   formatChainPlanTargets,
   openBlankChainPlan,
   openChainPlan,
@@ -138,7 +139,7 @@ function formatDate(ts: number) {
       <tbody v-else>
         <tr v-for="plan in chainPlans" :key="plan.id">
           <td>{{ plan.name }}</td>
-          <td>{{ plan.planMode === 'retrofit' ? '基地改造' : '新规划' }}</td>
+          <td>{{ formatChainPlanModeLabel(plan) }}</td>
           <td>{{ formatChainPlanTargets(plan) }}</td>
           <td>{{ plan.baseCount ?? '—' }}</td>
           <td>{{ formatDate(plan.savedAt) }}</td>

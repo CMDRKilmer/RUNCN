@@ -223,15 +223,15 @@ declare namespace UserData {
     dailyOutput?: number;
   }
 
-  interface ChainPlan {
-    id: string;
-    name: string;
-    savedAt: number;
-    planMode: 'new' | 'retrofit';
+  interface ChainSavedNodeOverride {
+    mode: 'auto' | 'buy' | 'produce';
+    recipeId?: string;
+  }
+
+  interface ChainSavedConfig {
     mode: 'profit' | 'output';
     exchange: string;
     priceMode: string;
-    targets: ChainPlanTarget[];
     minAvg: number;
     minSingle: number;
     mktShare: string;
@@ -248,14 +248,84 @@ declare namespace UserData {
     normalOnly: boolean;
     allowGas: boolean;
     reqUnemp: boolean;
-    selectedRetrofitIds: string[];
+  }
+
+  interface ChainSavedBaseOverride {
+    stoCount?: number;
+    manualPlanetId?: string;
+    edit?: unknown;
+  }
+
+  interface ChainPlan {
+    id: string;
+    name: string;
+    savedAt: number;
+    targets: ChainPlanTarget[];
+
+    // v2 统一模型字段
+    version?: 2;
+    config?: ChainSavedConfig;
+    existingSiteIds?: string[];
+    allowNewBases?: boolean;
+    allowExpandExisting?: boolean;
     selectedRouteId?: string;
-    overrides: Record<string, { mode: 'auto' | 'buy' | 'produce'; recipeId?: string }>;
-    stoOverrides: Record<string, number>;
-    manualPlanets: Record<string, string>;
-    baseEdits: Record<string, unknown>;
+    nodeOverrides?: Record<string, ChainSavedNodeOverride>;
+    baseOverrides?: Record<string, ChainSavedBaseOverride>;
+
     baseCount?: number;
     summary?: string;
+
+    // v1 遗留扁平字段（暂留以兼容旧版 CHAIN.vue，Phase 5 移除）
+    /** @deprecated v1 legacy field, migrated to existingSiteIds / allowNewBases */
+    planMode?: 'new' | 'retrofit';
+    /** @deprecated v1 legacy field, migrated to config.mode */
+    mode?: 'profit' | 'output';
+    /** @deprecated v1 legacy field, migrated to config.exchange */
+    exchange?: string;
+    /** @deprecated v1 legacy field, migrated to config.priceMode */
+    priceMode?: string;
+    /** @deprecated v1 legacy field, migrated to config.minAvg */
+    minAvg?: number;
+    /** @deprecated v1 legacy field, migrated to config.minSingle */
+    minSingle?: number;
+    /** @deprecated v1 legacy field, migrated to config.mktShare */
+    mktShare?: string;
+    /** @deprecated v1 legacy field, migrated to config.minDays */
+    minDays?: number;
+    /** @deprecated v1 legacy field, migrated to config.minSelfShare */
+    minSelfShare?: number;
+    /** @deprecated v1 legacy field, migrated to config.buildingCondition */
+    buildingCondition?: number;
+    /** @deprecated v1 legacy field, migrated to config.fillSto */
+    fillSto?: boolean;
+    /** @deprecated v1 legacy field, migrated to config.mergeMine */
+    mergeMine?: boolean;
+    /** @deprecated v1 legacy field, migrated to config.preferDedicatedBuildings */
+    preferDedicatedBuildings?: boolean;
+    /** @deprecated v1 legacy field, migrated to config.useHq */
+    useHq?: boolean;
+    /** @deprecated v1 legacy field, migrated to config.useCorpHq */
+    useCorpHq?: boolean;
+    /** @deprecated v1 legacy field, migrated to config.corpHqPlanet */
+    corpHqPlanet?: string;
+    /** @deprecated v1 legacy field, migrated to config.maxJumps */
+    maxJumps?: number;
+    /** @deprecated v1 legacy field, migrated to config.normalOnly */
+    normalOnly?: boolean;
+    /** @deprecated v1 legacy field, migrated to config.allowGas */
+    allowGas?: boolean;
+    /** @deprecated v1 legacy field, migrated to config.reqUnemp */
+    reqUnemp?: boolean;
+    /** @deprecated v1 legacy field, migrated to existingSiteIds */
+    selectedRetrofitIds?: string[];
+    /** @deprecated v1 legacy field, migrated to nodeOverrides */
+    overrides?: Record<string, ChainSavedNodeOverride>;
+    /** @deprecated v1 legacy field, migrated to baseOverrides[key].stoCount */
+    stoOverrides?: Record<string, number>;
+    /** @deprecated v1 legacy field, migrated to baseOverrides[key].manualPlanetId */
+    manualPlanets?: Record<string, string>;
+    /** @deprecated v1 legacy field, migrated to baseOverrides[key].edit */
+    baseEdits?: Record<string, unknown>;
   }
 
   type TranslationProviderId =

@@ -125,15 +125,15 @@ describe('chain-workspace', () => {
     const cloned = cloneChainPlan(original);
 
     cloned.targets[0].baseCount = 9;
-    cloned.overrides.FE.mode = 'produce';
-    cloned.manualPlanets.base0 = 'UV-351a';
-    (cloned.baseEdits.base0 as { stoCount: number }).stoCount = 5;
-    cloned.selectedRetrofitIds.push('OT-580b');
+    cloned.overrides!.FE.mode = 'produce';
+    cloned.manualPlanets!.base0 = 'UV-351a';
+    (cloned.baseEdits!.base0 as { stoCount: number }).stoCount = 5;
+    cloned.selectedRetrofitIds!.push('OT-580b');
 
     expect(original.targets[0].baseCount).toBe(2);
-    expect(original.overrides.FE.mode).toBe('buy');
-    expect(original.manualPlanets.base0).toBe('OT-580b');
-    expect((original.baseEdits.base0 as { stoCount: number }).stoCount).toBe(2);
+    expect(original.overrides!.FE.mode).toBe('buy');
+    expect(original.manualPlanets!.base0).toBe('OT-580b');
+    expect((original.baseEdits!.base0 as { stoCount: number }).stoCount).toBe(2);
     expect(original.selectedRetrofitIds).toEqual(['ZV-759b']);
   });
 

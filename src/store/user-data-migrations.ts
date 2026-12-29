@@ -172,9 +172,188 @@ function generateMcpTokenHex(): string {
   return hex;
 }
 
+function normalizeSiteIdList(ids: unknown): string[] {
+  if (!Array.isArray(ids)) {
+    return [];
+  }
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of ids) {
+    if (typeof raw !== 'string') {
+      continue;
+    }
+    const id = raw.trim().toUpperCase();
+    if (id && !seen.has(id)) {
+      seen.add(id);
+      out.push(id);
+    }
+  }
+  return out;
+}
+
+function migrateChainPlanToV2(plan: any): any {
+  if (!plan || typeof plan !== 'object') {
+    return plan;
+  }
+  const clamp = (v: unknown, min: number, max: number, fallback: number): number =>
+    typeof v === 'number' && Number.isFinite(v)
+      ? Math.max(min, Math.min(max, Math.round(v)))
+      : fallback;
+  const nonNeg = (v: unknown, fallback: number): number =>
+    typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : fallback;
+
+  const normalizeConfig = (src: any) => {
+    const raw = src && typeof src === 'object' ? src : {};
+    const cfg: Record<string, unknown> = {
+      mode: raw.mode === 'output' ? 'output' : 'profit',
+      exchange: typeof raw.exchange === 'string' && raw.exchange ? raw.exchange : 'IC1',
+      priceMode: typeof raw.priceMode === 'string' && raw.priceMode ? raw.priceMode : 'DEFAULT',
+      minAvg: nonNeg(raw.minAvg, 100_000),
+      minSingle: nonNeg(raw.minSingle, 50_000),
+      mktShare: typeof raw.mktShare === 'string' ? raw.mktShare : '0.5',
+      minDays: nonNeg(raw.minDays, 7),
+      minSelfShare: clamp(raw.minSelfShare, 0, 100, 20),
+      buildingCondition: clamp(raw.buildingCondition, 1, 100, 100),
+      fillSto: typeof raw.fillSto === 'boolean' ? raw.fillSto : false,
+      mergeMine: typeof raw.mergeMine === 'boolean' ? raw.mergeMine : true,
+      preferDedicatedBuildings:
+        typeof raw.preferDedicatedBuildings === 'boolean' ? raw.preferDedicatedBuildings : false,
+      useHq: typeof raw.useHq === 'boolean' ? raw.useHq : true,
+      useCorpHq: typeof raw.useCorpHq === 'boolean' ? raw.useCorpHq : true,
+      corpHqPlanet: typeof raw.corpHqPlanet === 'string' ? raw.corpHqPlanet : '',
+      normalOnly: typeof raw.normalOnly === 'boolean' ? raw.normalOnly : false,
+      allowGas: typeof raw.allowGas === 'boolean' ? raw.allowGas : true,
+      reqUnemp: typeof raw.reqUnemp === 'boolean' ? raw.reqUnemp : false,
+    };
+    if (typeof raw.maxJumps === 'number' && Number.isFinite(raw.maxJumps) && raw.maxJumps >= 0) {
+      cfg.maxJumps = raw.maxJumps;
+    }
+    return cfg;
+  };
+
+  const normalizeNodeOverrides = (src: unknown) => {
+    const out: Record<string, { mode: 'auto' | 'buy' | 'produce'; recipeId?: string }> = {};
+    if (!src || typeof src !== 'object') {
+      return out;
+    }
+    for (const [key, value] of Object.entries(src as Record<string, any>)) {
+      if (
+        value &&
+        typeof value === 'object' &&
+        (value.mode === 'auto' || value.mode === 'buy' || value.mode === 'produce')
+      ) {
+        out[key] =
+          typeof value.recipeId === 'string' && value.recipeId
+            ? { mode: value.mode, recipeId: value.recipeId }
+            : { mode: value.mode };
+      }
+    }
+    return out;
+  };
+
+  // 已是 v2：保持幂等，仅补齐可能缺失的容器字段。
+  if (plan.version === 2) {
+    const existingSiteIds = normalizeSiteIdList(plan.existingSiteIds);
+    const v2: Record<string, unknown> = {
+      version: 2,
+      id: plan.id,
+      name: plan.name,
+      savedAt: plan.savedAt,
+      targets: Array.isArray(plan.targets) ? plan.targets : [],
+      config: normalizeConfig(plan.config),
+      existingSiteIds,
+      allowNewBases:
+        typeof plan.allowNewBases === 'boolean' ? plan.allowNewBases : existingSiteIds.length === 0,
+      allowExpandExisting:
+        typeof plan.allowExpandExisting === 'boolean' ? plan.allowExpandExisting : false,
+      nodeOverrides: normalizeNodeOverrides(plan.nodeOverrides),
+      baseOverrides:
+        plan.baseOverrides && typeof plan.baseOverrides === 'object'
+          ? JSON.parse(JSON.stringify(plan.baseOverrides))
+          : {},
+    };
+    if (typeof plan.selectedRouteId === 'string' && plan.selectedRouteId) {
+      v2.selectedRouteId = plan.selectedRouteId;
+    }
+    if (plan.baseCount !== undefined) {
+      v2.baseCount = plan.baseCount;
+    }
+    if (plan.summary !== undefined) {
+      v2.summary = plan.summary;
+    }
+    return v2;
+  }
+
+  const isRetrofit = plan.planMode === 'retrofit';
+  const existingSiteIds = isRetrofit ? normalizeSiteIdList(plan.selectedRetrofitIds) : [];
+  const baseOverrides: Record<
+    string,
+    { stoCount?: number; manualPlanetId?: string; edit?: unknown }
+  > = {};
+  const ensureBase = (key: string) => {
+    baseOverrides[key] ??= {};
+    return baseOverrides[key];
+  };
+
+  if (plan.stoOverrides && typeof plan.stoOverrides === 'object') {
+    for (const [key, value] of Object.entries(plan.stoOverrides as Record<string, unknown>)) {
+      if (typeof value === 'number' && Number.isFinite(value) && value >= 0) {
+        ensureBase(key).stoCount = Math.floor(value);
+      }
+    }
+  }
+  if (plan.manualPlanets && typeof plan.manualPlanets === 'object') {
+    for (const [key, value] of Object.entries(plan.manualPlanets as Record<string, unknown>)) {
+      if (typeof value === 'string' && value.trim().length > 0) {
+        ensureBase(key).manualPlanetId = value.trim();
+      }
+    }
+  }
+  if (plan.baseEdits && typeof plan.baseEdits === 'object') {
+    for (const [key, value] of Object.entries(plan.baseEdits as Record<string, unknown>)) {
+      if (value && typeof value === 'object') {
+        ensureBase(key).edit = JSON.parse(JSON.stringify(value));
+      }
+    }
+  }
+
+  const migrated: Record<string, unknown> = {
+    version: 2,
+    id: plan.id,
+    name: plan.name,
+    savedAt: plan.savedAt,
+    targets: Array.isArray(plan.targets) ? plan.targets : [],
+    config: normalizeConfig(plan),
+    existingSiteIds,
+    allowNewBases: !isRetrofit,
+    allowExpandExisting: false,
+    nodeOverrides: normalizeNodeOverrides(plan.overrides),
+    baseOverrides,
+  };
+  if (typeof plan.selectedRouteId === 'string' && plan.selectedRouteId) {
+    migrated.selectedRouteId = plan.selectedRouteId;
+  }
+  if (plan.baseCount !== undefined) {
+    migrated.baseCount = plan.baseCount;
+  }
+  if (plan.summary !== undefined) {
+    migrated.summary = plan.summary;
+  }
+  return migrated;
+}
+
 // 新的迁移应添加到列表顶部。
 // 日期仅供参考，不影响迁移顺序。
 const migrations: MigrationEntry[] = [
+  [
+    '29.12.2026 Upgrade chainPlans to v2 unified model',
+    userData => {
+      if (!Array.isArray(userData.chainPlans)) {
+        return;
+      }
+      userData.chainPlans = userData.chainPlans.map(migrateChainPlanToV2);
+    },
+  ],
   [
     '28.12.2026 Add chainPlans',
     userData => {

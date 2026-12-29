@@ -1,6 +1,7 @@
 import { getTileState } from '@src/store/user-data-tiles';
 import { showBuffer } from '@src/infrastructure/prun-ui/buffers';
 import tiles from '@src/infrastructure/prun-ui/tiles';
+import { formatChainPlanModeLabel } from './state/config-schema';
 import {
   CHAIN_WORKSPACE_BLANK_KEY,
   CHAIN_WORKSPACE_KEY,
@@ -13,7 +14,7 @@ import {
   cloneChainPlan,
   formatChainPlanTargets,
   normalizeChainCommand,
-} from './chain-workspace';
+} from './state/workspace';
 
 export {
   CHAIN_WORKSPACE_BLANK_KEY,
@@ -25,6 +26,7 @@ export {
   CHAIN_WORKSPACE_TARGET_TILE_ID_KEY,
   canTileConsumeChainWorkspace,
   cloneChainPlan,
+  formatChainPlanModeLabel,
   formatChainPlanTargets,
   normalizeChainCommand,
 };
