@@ -154,6 +154,13 @@ export interface DeploymentSummary {
   buildText: string;
   reclaimText: string;
   netText: string;
+  preRetrofitTotalProfit: number;
+  postRetrofitTotalProfit: number;
+  preRetrofitAvgProfit: number;
+  postRetrofitAvgProfit: number;
+  retrofitAvgProfitDelta: number;
+  hasPreRetrofitBaseline: boolean;
+  retrofitAvgProfitBelowBaseline: boolean;
 }
 
 export interface ComputeDeploymentSummaryParams {
@@ -243,6 +250,9 @@ export function computeDeploymentSummary(
   let newBaseCount = 0;
   let unmatchedCount = 0;
   let newBuildCost = 0;
+  let preRetrofitTotalProfit = 0;
+  let postRetrofitTotalProfit = 0;
+  let hasPreRetrofitBaseline = false;
 
   for (const base of bases) {
     const pid = basePlanetMap.get(base.key);
@@ -256,6 +266,21 @@ export function computeDeploymentSummary(
       if (retrofitPlan) {
         matchedRetrofitPlans.push(retrofitPlan);
       }
+      if (
+        existing.currentDailyProfit !== undefined &&
+        Number.isFinite(existing.currentDailyProfit)
+      ) {
+        hasPreRetrofitBaseline = true;
+        preRetrofitTotalProfit += existing.currentDailyProfit;
+      }
+      const ev = evalByBase?.get(base.key);
+      const postProfit =
+        ev?.effectiveDailyProfit !== undefined && Number.isFinite(ev.effectiveDailyProfit)
+          ? ev.effectiveDailyProfit
+          : ev?.dailyProfit !== undefined && Number.isFinite(ev.dailyProfit)
+            ? ev.dailyProfit
+            : base.dailyProfit;
+      postRetrofitTotalProfit += Number.isFinite(postProfit) ? postProfit : 0;
     } else if (upper) {
       newBaseCount++;
       newBuildCost += evalByBase?.get(base.key)?.buildCost ?? base.buildCost;
@@ -279,6 +304,16 @@ export function computeDeploymentSummary(
   );
   const addedPermits = calcTotalAddedPermits(bases, existingByPlanet, basePlanetMap);
 
+  const preRetrofitAvgProfit =
+    matchedExistingCount > 0 ? preRetrofitTotalProfit / matchedExistingCount : 0;
+  const postRetrofitAvgProfit =
+    matchedExistingCount > 0 ? postRetrofitTotalProfit / matchedExistingCount : 0;
+  const retrofitAvgProfitDelta = postRetrofitAvgProfit - preRetrofitAvgProfit;
+  const retrofitAvgProfitBelowBaseline =
+    matchedExistingCount > 0 &&
+    hasPreRetrofitBaseline &&
+    postRetrofitAvgProfit <= preRetrofitAvgProfit + 1e-6;
+
   return {
     selectedExistingCount: normalizedSelected.length,
     matchedExistingCount,
@@ -294,6 +329,13 @@ export function computeDeploymentSummary(
     buildText: fmtMaterialBag(materials.build),
     reclaimText: fmtMaterialBag(materials.reclaim),
     netText: fmtMaterialBag(materials.net),
+    preRetrofitTotalProfit,
+    postRetrofitTotalProfit,
+    preRetrofitAvgProfit,
+    postRetrofitAvgProfit,
+    retrofitAvgProfitDelta,
+    hasPreRetrofitBaseline,
+    retrofitAvgProfitBelowBaseline,
   };
 }
 
@@ -422,9 +464,13 @@ export function buildKpiCards(params: BuildKpiCardsParams): KpiCardView[] {
     {
       title: '全局平均单基地有效日利润',
       val: `${fmtProfit(avgP)} / 基`,
-      sub: `均利 ≥ ${fixed0(config.minAvgBaseProfit)} · 最低单基 ${fmtProfit(minP)}（门槛 ≥ ${fixed0(config.minSingleBaseProfit ?? 0)}）`,
+      sub: `均利 ≥ ${fixed0(config.minAvgBaseProfit)} · 最低单基 ${fmtProfit(minP)}（门槛 ≥ ${fixed0(config.minSingleBaseProfit ?? 0)}）${
+        deployment && deployment.matchedExistingCount > 0 && deployment.hasPreRetrofitBaseline
+          ? ` · 改造均利 Δ ${fmtProfit(deployment.retrofitAvgProfitDelta)}/天`
+          : ''
+      }`,
       accent: false,
-      cls: profitOk ? positiveClass : negativeClass,
+      cls: profitOk && !deployment?.retrofitAvgProfitBelowBaseline ? positiveClass : negativeClass,
     },
     {
       title: '最短库存周期',

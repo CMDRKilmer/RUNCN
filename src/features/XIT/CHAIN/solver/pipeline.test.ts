@@ -148,6 +148,7 @@ function makeExistingSite(params: {
   buildings: { ticker: string; moduleType?: string; count: number; area: number }[];
   cogcIndustries?: string[];
   resources?: string[];
+  currentDailyProfit?: number;
 }): ChainExistingSite {
   const buildings = params.buildings.map(b => ({
     ticker: b.ticker,
@@ -174,6 +175,9 @@ function makeExistingSite(params: {
     buildings,
     cogcIndustries: params.cogcIndustries ?? [],
     resources: params.resources ?? [],
+    ...(params.currentDailyProfit !== undefined
+      ? { currentDailyProfit: params.currentDailyProfit }
+      : {}),
   };
 }
 
@@ -574,6 +578,132 @@ describe('solver/pipeline', () => {
         siteCount: 1,
         maxBaseBudget: 1,
       });
+    });
+
+    it('raises average profit floor in pure retrofit mode to prune low-profit upstream and emits retrofit_avg_profit_below_baseline when unbeatable', () => {
+      const { catalog, resources, economics } = makeThreeStageSetup();
+
+      // Without baseline: 3 bases (FIN + FE + FEO) all pass minAvgBaseProfit=30,000.
+      const baseRun = planIndustrialChain({
+        catalog,
+        workforceNeeds: BASE_WF_NEEDS,
+        extractableResources: resources,
+        economics,
+        config: makeConfig({
+          targetTicker: 'FIN',
+          minAvgBaseProfit: 30_000,
+          minSingleBaseProfit: 20_000,
+        }),
+      });
+      expect(baseRun.bases.length).toBeGreaterThanOrEqual(3);
+
+      // Compute a preRetrofitAvgProfit slightly above the 3-base average, but below the
+      // pruned 1-base FIN average so pruning FEO/FE raises post-retrofit avg above baseline!
+      const finOnly = planIndustrialChain({
+        catalog,
+        workforceNeeds: BASE_WF_NEEDS,
+        extractableResources: resources,
+        economics,
+        config: makeConfig({
+          targetTicker: 'FIN',
+          overrides: { FE: { mode: 'buy' }, FEO: { mode: 'buy' } },
+          minAvgBaseProfit: 30_000,
+          minSingleBaseProfit: 20_000,
+        }),
+      });
+      expect(finOnly.avgBaseProfit).toBeGreaterThan(baseRun.avgBaseProfit + 1_000);
+      const midBaseline = (baseRun.avgBaseProfit + finOnly.avgBaseProfit) / 2;
+
+      const sitesMid: ChainExistingSite[] = [
+        makeExistingSite({
+          planetId: 'AA-001a',
+          area: 500,
+          buildings: [{ ticker: 'CM', moduleType: 'CORE', count: 1, area: 25 }],
+          cogcIndustries: ['MANUFACTURING'],
+          currentDailyProfit: midBaseline,
+        }),
+        makeExistingSite({
+          planetId: 'AA-001b',
+          area: 500,
+          buildings: [{ ticker: 'CM', moduleType: 'CORE', count: 1, area: 25 }],
+          cogcIndustries: ['METALLURGY'],
+          currentDailyProfit: midBaseline,
+        }),
+        makeExistingSite({
+          planetId: 'AA-001c',
+          area: 500,
+          buildings: [{ ticker: 'CM', moduleType: 'CORE', count: 1, area: 25 }],
+          resources: ['FEO'],
+          currentDailyProfit: midBaseline,
+        }),
+      ];
+
+      // Pure retrofit with 3 sites: base budget allows 3 bases, but preRetrofitAvgProfit floor
+      // forces pruning low-profit upstream so avgBaseProfit > midBaseline!
+      const prunedToBeatBaseline = planIndustrialChain({
+        catalog,
+        workforceNeeds: BASE_WF_NEEDS,
+        extractableResources: resources,
+        economics,
+        existingSites: sitesMid,
+        config: makeConfig({
+          targetTicker: 'FIN',
+          existingSiteIds: ['AA-001a', 'AA-001b', 'AA-001c'],
+          allowNewBases: false,
+          minAvgBaseProfit: 30_000,
+          minSingleBaseProfit: 20_000,
+        }),
+      });
+      expect(prunedToBeatBaseline.bases.length).toBeLessThan(baseRun.bases.length);
+      expect(prunedToBeatBaseline.avgBaseProfit).toBeGreaterThan(midBaseline);
+      expect(
+        prunedToBeatBaseline.diagnostics?.some(
+          d => d.code === 'retrofit_avg_profit_below_baseline',
+        ),
+      ).toBeFalsy();
+
+      // When preRetrofitAvgProfit is higher than even the best pruned FIN base can earn,
+      // planChainWithPlanets emits structured 'retrofit_avg_profit_below_baseline' diagnostic!
+      const unbeatableBaseline = finOnly.avgBaseProfit * 2 + 50_000;
+      const p1 = makePlanet('AA-001a', {
+        cogcStatus: 'ACTIVE',
+        cogcPrograms: ['ADVERTISING_MANUFACTURING'],
+        hasCogc: true,
+      });
+      const unbeatableSite = makeExistingSite({
+        planetId: 'AA-001a',
+        area: 500,
+        buildings: [
+          { ticker: 'CM', moduleType: 'CORE', count: 1, area: 25 },
+          { ticker: 'PP1', count: 10, area: 25 },
+        ],
+        cogcIndustries: ['MANUFACTURING'],
+        currentDailyProfit: unbeatableBaseline,
+      });
+      const belowBaselineRun = planChainWithPlanets({
+        catalog,
+        workforceNeeds: BASE_WF_NEEDS,
+        extractableResources: resources,
+        economics,
+        planets: [p1],
+        existingSites: [unbeatableSite],
+        planetOptions: DEFAULT_PLANET_OPTIONS,
+        config: makeConfig({
+          targetTicker: 'FIN',
+          existingSiteIds: ['AA-001a'],
+          allowNewBases: false,
+          minAvgBaseProfit: 30_000,
+          minSingleBaseProfit: 20_000,
+        }),
+      });
+      const diag = belowBaselineRun.plan.diagnostics?.find(
+        d => d.code === 'retrofit_avg_profit_below_baseline',
+      );
+      expect(diag).toBeDefined();
+      expect(diag?.params?.matchedCount).toBe(1);
+      expect(Number(diag?.params?.preAvg)).toBeCloseTo(unbeatableBaseline, 2);
+      expect(Number(diag?.params?.postAvg)).toBeLessThan(unbeatableBaseline);
+      expect(Number(diag?.params?.delta)).toBeLessThan(0);
     });
   });
 

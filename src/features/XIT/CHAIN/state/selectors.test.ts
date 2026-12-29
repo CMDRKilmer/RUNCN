@@ -12,6 +12,10 @@ vi.mock('@src/infrastructure/fio/routes', () => ({
     getNeighbors: () => [],
   },
 }));
+
+vi.mock('@src/core/profitability', () => ({
+  calculateSiteProfitability: () => undefined,
+}));
 import type { PlanetEnvironment } from '@src/features/XIT/PLAN/plan-planet';
 import type { PlanetDetail, SearchPlanet } from '@src/features/XIT/PSEARCH/psearch-index';
 import type {
@@ -339,6 +343,66 @@ describe('CHAIN state selectors', () => {
       expect(cards[5].title).toBe('预估改造净投入 / 回本');
       expect(cards[5].sub).toContain('1座未匹配');
     });
+
+    it('computes pre/post retrofit average profit metrics and flags postAvg <= preAvg', () => {
+      const b1 = makeBase({ key: 'b1', dailyProfit: 180_000 });
+      const b2 = makeBase({ key: 'b2', dailyProfit: 120_000 });
+      const basePlanetMap = new Map([
+        ['b1', 'OT-580B'],
+        ['b2', 'UV-351A'],
+      ]);
+      const retrofitPlansByBase = new Map([
+        ['b1', makeRetrofitPlan('OT-580B')],
+        ['b2', makeRetrofitPlan('UV-351A')],
+      ]);
+
+      // Case 1: postAvg (150k) > preAvg (100k) => retrofitAvgProfitBelowBaseline = false
+      const improvedSites = new Map<string, ChainExistingSite>([
+        ['OT-580B', makeExistingSite('OT-580B', { currentDailyProfit: 120_000 })],
+        ['UV-351A', makeExistingSite('UV-351A', { currentDailyProfit: 80_000 })],
+      ]);
+      const improved = computeDeploymentSummary({
+        bases: [b1, b2],
+        selectedExistingIds: ['OT-580B', 'UV-351A'],
+        existingByPlanet: improvedSites,
+        basePlanetMap,
+        retrofitPlansByBase,
+        economics: mockEconomics,
+      });
+      expect(improved.hasPreRetrofitBaseline).toBe(true);
+      expect(improved.preRetrofitTotalProfit).toBe(200_000);
+      expect(improved.postRetrofitTotalProfit).toBe(300_000);
+      expect(improved.preRetrofitAvgProfit).toBe(100_000);
+      expect(improved.postRetrofitAvgProfit).toBe(150_000);
+      expect(improved.retrofitAvgProfitDelta).toBe(50_000);
+      expect(improved.retrofitAvgProfitBelowBaseline).toBe(false);
+
+      const improvedCards = buildKpiCards({
+        plan: makePlan([b1, b2]),
+        landed: undefined,
+        targets: [{ ticker: 'FE', baseCount: 1 }],
+        config: makeConfig(),
+        profitOk: true,
+        deployment: improved,
+      });
+      expect(improvedCards[3].sub).toContain('改造均利 Δ +50,000/天');
+
+      // Case 2: exact equality postAvg (150k) === preAvg (150k) => strictly flagged true!
+      const equalSites = new Map<string, ChainExistingSite>([
+        ['OT-580B', makeExistingSite('OT-580B', { currentDailyProfit: 150_000 })],
+        ['UV-351A', makeExistingSite('UV-351A', { currentDailyProfit: 150_000 })],
+      ]);
+      const equal = computeDeploymentSummary({
+        bases: [b1, b2],
+        selectedExistingIds: ['OT-580B', 'UV-351A'],
+        existingByPlanet: equalSites,
+        basePlanetMap,
+        retrofitPlansByBase,
+        economics: mockEconomics,
+      });
+      expect(equal.retrofitAvgProfitDelta).toBe(0);
+      expect(equal.retrofitAvgProfitBelowBaseline).toBe(true);
+    });
   });
 
   describe('buildKpiCards', () => {
@@ -636,6 +700,7 @@ describe('formatChainDiagnostic & fmtPlanetOpt', () => {
       'cycle_detected',
       'unpriced_materials',
       'market_overload',
+      'retrofit_avg_profit_below_baseline',
     ];
 
     for (const code of allCodes) {
@@ -661,6 +726,14 @@ describe('formatChainDiagnostic & fmtPlanetOpt', () => {
         params: { planetId: 'OT-580B', activeCogc: 'CHEMISTRY' },
       }),
     ).toContain('OT-580B');
+    const belowBaselineMsg = formatChainDiagnostic({
+      code: 'retrofit_avg_profit_below_baseline',
+      params: { preAvg: 200_000, postAvg: 150_000, delta: -50_000, matchedCount: 2 },
+    });
+    expect(belowBaselineMsg).toContain('2 座改造基地');
+    expect(belowBaselineMsg).toContain('+150,000');
+    expect(belowBaselineMsg).toContain('+200,000');
+    expect(belowBaselineMsg).toContain('-50,000');
   });
 
   it('formats planet option with [改造] vs [新建] tag and economic figures', () => {

@@ -211,6 +211,13 @@ export function formatChainDiagnostic(diag: ChainDiagnostic): string {
       return p.tickers !== undefined
         ? `以下物料外销量超过市场消化上限：${str('tickers')}`
         : '部分产物外销量超过市场消化上限';
+    case 'retrofit_avg_profit_below_baseline': {
+      const pre = p.preAvg !== undefined ? fmtProfit(Number(p.preAvg)) : '—';
+      const post = p.postAvg !== undefined ? fmtProfit(Number(p.postAvg)) : '—';
+      const delta = p.delta !== undefined ? fmtProfit(Number(p.delta)) : '—';
+      const count = p.matchedCount !== undefined ? `${str('matchedCount')} 座改造基地` : '改造基地';
+      return `警告：${count}改造后平均日利润（${post}/天）未高于改造前（${pre}/天，Δ ${delta}/天），建议调整目标产物、更换现有基地或开启「允许自动新建补齐」`;
+    }
     default: {
       const _exhaustive: never = diag.code;
       return String(_exhaustive);

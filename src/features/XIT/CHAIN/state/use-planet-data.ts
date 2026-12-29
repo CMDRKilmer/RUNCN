@@ -1,4 +1,5 @@
 import { resolvePlanetCogcState } from '@src/core/cogc-programs';
+import { calculateSiteProfitability } from '@src/core/profitability';
 import { getEntityNaturalIdFromAddress } from '@src/infrastructure/prun-api/data/addresses';
 import { cogcsStore, requestPlanetCogc } from '@src/infrastructure/prun-api/data/cogcs';
 import { companyStore } from '@src/infrastructure/prun-api/data/company';
@@ -224,11 +225,15 @@ export function usePlanetData() {
       if (!planetId) {
         continue;
       }
+      const prof = calculateSiteProfitability(site);
+      const currentDailyProfit =
+        prof !== undefined && Number.isFinite(prof.profit) ? prof.profit : 0;
       const normalized = normalizeExistingSite(
         site,
         planetByIdUpper.value.get(planetId),
         envOf(planetId),
         liveCogcOf(planetId),
+        currentDailyProfit,
       );
       if (normalized) {
         out.push(normalized);

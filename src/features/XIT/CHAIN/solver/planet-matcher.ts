@@ -1396,6 +1396,7 @@ export function recommendChainPlanetsUnified(
       provisionalAssigned: ReadonlyMap<string, string>,
       proximityLinks: ReadonlyMap<string, ReadonlySet<string>>,
       preferProvisionalTieBreak: boolean,
+      excludedAutoExistingIds?: ReadonlySet<string>,
     ) => {
       const termDist = buildTerminalDistanceMap(provisionalAssigned, terminalKeys);
       const edgeCache = new Map<string, number>();
@@ -1410,8 +1411,13 @@ export function recommendChainPlanetsUnified(
         for (const [upper, planet] of baseShortlist) {
           const snap = getSnapshot(base, planet);
           // In hybrid mode, do not auto-assign an existing site that cannot fit even 1 copy of
-          // the required production buildings without expanding.
-          if (!strictExistingOnly && snap.isExistingSite && snap.areaScale <= EPS) {
+          // the required production buildings without expanding, or that was excluded by the
+          // post-vs-pre retrofit average profit guard.
+          if (
+            !strictExistingOnly &&
+            snap.isExistingSite &&
+            (snap.areaScale <= EPS || excludedAutoExistingIds?.has(upper))
+          ) {
             continue;
           }
           const scored = scoreSnapshot({
@@ -1455,7 +1461,79 @@ export function recommendChainPlanetsUnified(
     // downstream consumers and terminal anchors without symmetric cross-swap oscillation).
     const hasSupplyLinks =
       bases.length > 1 && [...links.values()].some(neighbors => neighbors.size > 0);
-    const finalAssigned = hasSupplyLinks ? runMcmf(passAAssigned, consumers, true) : passAAssigned;
+    let finalAssigned = hasSupplyLinks ? runMcmf(passAAssigned, consumers, true) : passAAssigned;
+
+    // Hybrid competition guard: auto-assigned retrofitted existing bases MUST average strictly
+    // higher daily profit after retrofitting than their pre-retrofit baseline (`postAvg > preAvg`).
+    // If not, iteratively exclude the worst-delta auto-assigned existing site and re-solve so
+    // that base moves to a new candidate planet (never overriding explicit `manualSelections`).
+    if (!strictExistingOnly && existingSitesById.size > 0) {
+      const excludedAutoExisting = new Set<string>();
+      for (let guardIter = 0; guardIter < existingSitesById.size; guardIter++) {
+        const retrofittedPairs: {
+          upper: string;
+          postProfit: number;
+          preProfit: number;
+          hasBaseline: boolean;
+          isManual: boolean;
+        }[] = [];
+        for (const base of bases) {
+          const pickedId = finalAssigned.get(base.key);
+          if (!pickedId) {
+            continue;
+          }
+          const upper = pickedId.toUpperCase();
+          const existing = existingSitesById.get(upper);
+          if (!existing) {
+            continue;
+          }
+          const planet =
+            manualAssigned.get(base.key) ??
+            shortlistByBase.get(base.key)?.get(upper) ??
+            pool.planetById.get(upper) ??
+            getAnyPlanetByUpper(upper);
+          if (!planet) {
+            continue;
+          }
+          const snap = getSnapshot(base, planet);
+          const hasBaseline =
+            existing.currentDailyProfit !== undefined &&
+            Number.isFinite(existing.currentDailyProfit);
+          retrofittedPairs.push({
+            upper,
+            postProfit: snap.estimatedDailyProfit,
+            preProfit: hasBaseline ? existing.currentDailyProfit! : 0,
+            hasBaseline,
+            isManual: manualAssigned.has(base.key),
+          });
+        }
+        if (retrofittedPairs.length === 0 || !retrofittedPairs.some(p => p.hasBaseline)) {
+          break;
+        }
+        const postAvg =
+          retrofittedPairs.reduce((sum, p) => sum + p.postProfit, 0) / retrofittedPairs.length;
+        const preAvg =
+          retrofittedPairs.reduce((sum, p) => sum + p.preProfit, 0) / retrofittedPairs.length;
+        if (postAvg > preAvg + EPS) {
+          break;
+        }
+        const autoPairs = retrofittedPairs.filter(p => !p.isManual);
+        if (autoPairs.length === 0) {
+          break;
+        }
+        autoPairs.sort((a, b) => {
+          const da = a.postProfit - a.preProfit;
+          const db = b.postProfit - b.preProfit;
+          return Math.abs(da - db) > EPS ? da - db : a.upper.localeCompare(b.upper);
+        });
+        excludedAutoExisting.add(autoPairs[0].upper);
+        const nextPassA = runMcmf(manualOnlyMap, links, false, excludedAutoExisting);
+        finalAssigned = hasSupplyLinks
+          ? runMcmf(nextPassA, consumers, true, excludedAutoExisting)
+          : nextPassA;
+      }
+    }
+
     const finalTermDist = buildTerminalDistanceMap(finalAssigned, terminalKeys);
 
     // Score only the final matched assignment for this anchor CX trial; full candidate DTOs

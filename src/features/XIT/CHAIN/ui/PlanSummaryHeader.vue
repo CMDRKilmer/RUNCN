@@ -205,18 +205,40 @@ const banners = computed<BannerItem[]>(() => {
   // Detailed banners already cover cycle_detected, market_overload, unpriced_materials
   const detailedHandledCodes = new Set(['cycle_detected', 'market_overload', 'unpriced_materials']);
   let hasBaseLimitExceeded = false;
+  let hasRetrofitBaselineBanner = false;
   for (const diag of p.diagnostics ?? []) {
     if (detailedHandledCodes.has(diag.code)) {
       continue;
     }
     const isExceeded = diag.code === 'base_limit_exceeded';
+    const isBelowBaseline = diag.code === 'retrofit_avg_profit_below_baseline';
     if (isExceeded) {
       hasBaseLimitExceeded = true;
     }
+    if (isBelowBaseline) {
+      hasRetrofitBaselineBanner = true;
+    }
     pushUnique({
-      tone: isExceeded ? 'danger' : 'warn',
+      tone: isExceeded || isBelowBaseline ? 'danger' : 'warn',
       text: formatChainDiagnostic(diag),
-      showAllowNewBasesCue: isExceeded && activeIsPureRetrofit.value,
+      showAllowNewBasesCue: (isExceeded || isBelowBaseline) && activeIsPureRetrofit.value,
+    });
+  }
+
+  if (deployment.value?.retrofitAvgProfitBelowBaseline && !hasRetrofitBaselineBanner) {
+    hasRetrofitBaselineBanner = true;
+    pushUnique({
+      tone: 'danger',
+      text: formatChainDiagnostic({
+        code: 'retrofit_avg_profit_below_baseline',
+        params: {
+          preAvg: deployment.value.preRetrofitAvgProfit,
+          postAvg: deployment.value.postRetrofitAvgProfit,
+          delta: deployment.value.retrofitAvgProfitDelta,
+          matchedCount: deployment.value.matchedExistingCount,
+        },
+      }),
+      showAllowNewBasesCue: activeIsPureRetrofit.value,
     });
   }
 
@@ -353,6 +375,13 @@ const kpis = computed(() =>
           </span>
           <span :class="[s.pill, deployment.addedPermits > 0 ? s.tWarn : '']">
             新增许可 {{ deployment.addedPermits }}
+          </span>
+          <span
+            v-if="deployment.matchedExistingCount > 0 && deployment.hasPreRetrofitBaseline"
+            :class="[s.pill, deployment.retrofitAvgProfitBelowBaseline ? s.tDanger : s.tGood]">
+            改造前均利 {{ fmtProfit(deployment.preRetrofitAvgProfit) }} → 改造后均利
+            {{ fmtProfit(deployment.postRetrofitAvgProfit) }}/天（Δ
+            {{ fmtProfit(deployment.retrofitAvgProfitDelta) }}/天）
           </span>
         </span>
         <span v-if="deployment.unusedExistingSiteIds.length > 0" :class="[s.pill, s.tWarn]">

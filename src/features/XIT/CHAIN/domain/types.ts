@@ -61,7 +61,8 @@ export type ChainDiagnosticCode =
   | 'no_matching_planet'
   | 'cycle_detected'
   | 'unpriced_materials'
-  | 'market_overload';
+  | 'market_overload'
+  | 'retrofit_avg_profit_below_baseline';
 
 export interface ChainDiagnostic {
   code: ChainDiagnosticCode;
@@ -447,6 +448,8 @@ export interface ChainExistingSite {
   fertility?: number;
   resources: readonly string[];
   resourceTypes?: Readonly<Record<string, readonly ExtractableResourceType[]>>;
+  /** 改造前当前日利润（XIT FIN 口径；闲置/无产线站点为 0）。 */
+  currentDailyProfit?: number;
 }
 
 export interface ChainRetrofitBuildingDiff {

@@ -5,7 +5,7 @@ import { sitesStore } from '@src/infrastructure/prun-api/data/sites';
 import { fixed2 } from '@src/utils/format';
 import type { ChainExistingSite } from '../domain/types';
 import { useChainStoreContext } from '../state/use-chain-store';
-import { cogcShortName } from './formatters';
+import { cogcShortName, fmtProfit } from './formatters';
 import s from './CHAIN.module.css';
 
 const store = useChainStoreContext();
@@ -15,6 +15,26 @@ const { planetData, existingSiteIds, allowNewBases, allowExpandExisting, isPureR
 const expanded = ref(false);
 
 const existingSites = computed(() => planetData.existingSites.value);
+
+const selectedPreRetrofitAvgProfit = computed<number | undefined>(() => {
+  if (existingSiteIds.value.length === 0) {
+    return undefined;
+  }
+  const idSet = new Set(existingSiteIds.value.map(id => id.toUpperCase()));
+  const selected = existingSites.value.filter(site => idSet.has(site.planetId.toUpperCase()));
+  if (selected.length === 0 || !selected.some(site => site.currentDailyProfit !== undefined)) {
+    return undefined;
+  }
+  const total = selected.reduce(
+    (sum, site) =>
+      sum +
+      (site.currentDailyProfit !== undefined && Number.isFinite(site.currentDailyProfit)
+        ? site.currentDailyProfit
+        : 0),
+    0,
+  );
+  return total / selected.length;
+});
 
 function toggleExpanded() {
   expanded.value = !expanded.value;
@@ -52,6 +72,9 @@ const siteFertilityText = (site: ChainExistingSite) => {
           </span>
           <span :class="[s.pill, isPureRetrofit ? s.tWarn : s.tAccent]">
             {{ isPureRetrofit ? '纯改造' : '混合扩展' }}
+          </span>
+          <span v-if="selectedPreRetrofitAvgProfit !== undefined" :class="s.pill">
+            改造前均利 {{ fmtProfit(selectedPreRetrofitAvgProfit) }}/天
           </span>
           <label
             :class="s.check"
@@ -130,6 +153,18 @@ const siteFertilityText = (site: ChainExistingSite) => {
               </span>
             </span>
             <span :class="s.row">
+              <span
+                v-if="site.currentDailyProfit !== undefined"
+                :class="[
+                  s.pill,
+                  site.currentDailyProfit > 0
+                    ? s.tGood
+                    : site.currentDailyProfit < 0
+                      ? s.tDanger
+                      : '',
+                ]">
+                现利 {{ fmtProfit(site.currentDailyProfit) }}/天
+              </span>
               <span :class="[s.pill, site.cogcIndustries.length > 0 ? s.tGood : '']">
                 CoGC
                 {{

@@ -53,6 +53,7 @@ export function normalizeExistingSite(
   planet?: SearchPlanet,
   env?: PlanetEnvironment,
   liveCogcPrograms?: readonly string[],
+  currentDailyProfit?: number,
 ): ChainExistingSite | undefined {
   const planetId = getEntityNaturalIdFromAddress(site.address)?.toUpperCase();
   if (!planetId) {
@@ -143,6 +144,9 @@ export function normalizeExistingSite(
     fertility: Number.isFinite(fertility) ? fertility : undefined,
     resources: [...resourceTickers].sort(),
     resourceTypes,
+    ...(currentDailyProfit !== undefined && Number.isFinite(currentDailyProfit)
+      ? { currentDailyProfit }
+      : {}),
   };
 }
 

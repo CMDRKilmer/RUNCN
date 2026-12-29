@@ -270,6 +270,20 @@ const retrofitNetCost = computed(() =>
 const pv = computed(() => buildProfitView(liveBase.value, realEval.value, retrofitNetCost.value));
 const storage = computed(() => realEval.value?.storage ?? liveBase.value.storage);
 
+const retrofitProfitCompare = computed(() => {
+  const existing = matchedExistingSite.value;
+  if (
+    !existing ||
+    existing.currentDailyProfit === undefined ||
+    !Number.isFinite(existing.currentDailyProfit)
+  ) {
+    return undefined;
+  }
+  const pre = existing.currentDailyProfit;
+  const post = pv.value.effectiveDailyProfit;
+  return { pre, post, delta: post - pre };
+});
+
 const previewSto = computed(() => (isEd.value ? draft.value?.stoCount : props.baseState?.stoCount));
 const stoCnt = computed(() => previewSto.value ?? liveBase.value.stoCount);
 const capW = computed(() =>
@@ -769,6 +783,13 @@ const onToggleHousing = (on: boolean) =>
             拆除 {{ retrofitPlan.demolishedPlatformIds.length }} 个平台
           </span>
           <span :class="[s.pill, s.tAccent]"> 净建材成本 {{ fixed0(retrofitNetCost ?? 0) }} </span>
+          <span
+            v-if="retrofitProfitCompare"
+            :class="[s.pill, retrofitProfitCompare.delta > 0 ? s.tGood : s.tDanger]">
+            改造前日利 {{ fmtProfit(retrofitProfitCompare.pre) }} → 改造后日利
+            {{ fmtProfit(retrofitProfitCompare.post) }}/天（Δ
+            {{ fmtProfit(retrofitProfitCompare.delta) }}/天）
+          </span>
         </template>
         <span v-else :class="[s.pill, s.tDanger]">未匹配现有基地</span>
       </div>

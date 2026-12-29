@@ -659,14 +659,30 @@ export function pruneRouteToThreshold(
     sharedBudget?: PruneEvalBudget;
     remainingRoutes?: number;
     sharedEvalCache?: Map<string, EvaluatedChain>;
+    /** Pure-retrofit pre-retrofit average daily profit floor (post avg must be strictly greater). */
+    preRetrofitAvgProfit?: number;
   },
 ): { plan: EvaluatedChain; pruneReasons: Map<string, ChainNodeStatus> } {
   const pruneReasons = new Map<string, ChainNodeStatus>();
   const manualSeeds = collectEditSeedTickers(ctx.config.baseEdits);
   const minSingle = safeNonNeg(ctx.config.minSingleBaseProfit, 0);
   const minAvg = safeFinite(ctx.config.minAvgBaseProfit, 0);
+  const preRetrofitAvg =
+    options?.preRetrofitAvgProfit !== undefined && Number.isFinite(options.preRetrofitAvgProfit)
+      ? options.preRetrofitAvgProfit
+      : undefined;
+  // Use +0.02 (> 2 * thresholdEps=1e-2) so equality never satisfies the strict-greater retrofit floor.
+  const effectiveMinAvg =
+    preRetrofitAvg !== undefined ? Math.max(minAvg, preRetrofitAvg + 0.02) : minAvg;
   const maxBaseBudget = resolveMaxBaseBudget(ctx.config);
-  const objectiveCfg = toPlanObjectiveConfig(ctx.config);
+  const objectiveCfg = {
+    ...toPlanObjectiveConfig(ctx.config),
+    minAvgBaseProfit: effectiveMinAvg,
+  };
+  const meetsTargetAvg = (p: EvaluatedChain) =>
+    p.meetsAvgProfitThreshold &&
+    (preRetrofitAvg === undefined || p.avgBaseProfit > preRetrofitAvg + EPS);
+  const meetsTargetAll = (p: EvaluatedChain) => p.meetsProfitThreshold && meetsTargetAvg(p);
 
   const hasPosVert = (t: string) => {
     const opt = activeRecipes.get(t);
@@ -1109,7 +1125,7 @@ export function pruneRouteToThreshold(
         sets.push(nextSet);
       }
     };
-    const ceiling = Math.max(minAvg, minSingle);
+    const ceiling = Math.max(effectiveMinAvg, minSingle);
     for (const b of [...plan.bases].sort((a, b2) => a.dailyProfit - b2.dailyProfit)) {
       if (sets.length >= MAX_PRUNE_CANDS) {
         break;
@@ -1119,7 +1135,7 @@ export function pruneRouteToThreshold(
         (phase === 'negative' && b.dailyProfit > ceiling && b.producedTickers.length <= 1) ||
         (phase === 'threshold' &&
           b.dailyProfit >= ceiling &&
-          (b.isTerminal || plan.meetsAvgProfitThreshold))
+          (b.isTerminal || meetsTargetAvg(plan)))
       ) {
         continue;
       }
@@ -1156,11 +1172,7 @@ export function pruneRouteToThreshold(
   const countSingleViol = (p: EvaluatedChain) =>
     p.bases.filter(b => b.dailyProfit < minSingle - 1e-2).length;
 
-  for (
-    let step = 0;
-    step < 15 && !cur.meetsProfitThreshold && threshEvals < maxThreshEvals;
-    step++
-  ) {
+  for (let step = 0; step < 15 && !meetsTargetAll(cur) && threshEvals < maxThreshEvals; step++) {
     const curViol = countSingleViol(cur);
     const curMetrics = toPlanMetrics(cur);
     let bestCandidate: { set: Set<string>; plan: EvaluatedChain } | undefined;
@@ -1174,7 +1186,7 @@ export function pruneRouteToThreshold(
         continue;
       }
       const lostVert =
-        !nextPlan.meetsProfitThreshold &&
+        !meetsTargetAll(nextPlan) &&
         curViol > 0 &&
         countSingleViol(nextPlan) >= curViol &&
         nextPlan.verticalIntermediateCount < cur.verticalIntermediateCount &&

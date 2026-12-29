@@ -49,6 +49,7 @@ import {
   buildIndexedPlanetPool,
   buildSiteSpec,
   createNormalizedPlanetLookup,
+  evaluateBaseOnPlanet,
   lookupLiveCogc,
   lookupPlanetDetail,
   lookupPlanetEnv,
@@ -252,6 +253,43 @@ export function planIndustrialChain(params: PlanIndustrialChainParams): ChainPla
     existingSites && existingSites.length > 0
       ? new Map(existingSites.map(s => [s.planetId.toUpperCase(), s]))
       : undefined;
+  const participatingExisting =
+    existingSites && existingSites.length > 0
+      ? config.existingSiteIds && config.existingSiteIds.length > 0
+        ? (() => {
+            const idSet = new Set(config.existingSiteIds.map(id => id.toUpperCase()));
+            const matched = existingSites.filter(s => idSet.has(s.planetId.toUpperCase()));
+            return matched.length > 0 ? matched : existingSites;
+          })()
+        : existingSites
+      : [];
+  const isPureRetrofitPlan =
+    config.planMode === 'retrofit' ||
+    (config.allowNewBases === false && participatingExisting.length > 0);
+  const hasPreRetrofitBaseline = participatingExisting.some(
+    s => s.currentDailyProfit !== undefined && Number.isFinite(s.currentDailyProfit),
+  );
+  const preRetrofitAvgProfit =
+    isPureRetrofitPlan && hasPreRetrofitBaseline && participatingExisting.length > 0
+      ? participatingExisting.reduce(
+          (sum, s) =>
+            sum +
+            (s.currentDailyProfit !== undefined && Number.isFinite(s.currentDailyProfit)
+              ? s.currentDailyProfit
+              : 0),
+          0,
+        ) / participatingExisting.length
+      : undefined;
+  const routeCompareConfig =
+    preRetrofitAvgProfit !== undefined
+      ? {
+          ...ctx.config,
+          minAvgBaseProfit: Math.max(
+            safeFinite(ctx.config.minAvgBaseProfit, 0),
+            preRetrofitAvgProfit + 0.02,
+          ),
+        }
+      : ctx.config;
   const siteCtx: AssignmentSiteContext = {
     existingByPlanet,
     basePlanetMap,
@@ -284,6 +322,7 @@ export function planIndustrialChain(params: PlanIndustrialChainParams): ChainPla
         sharedBudget,
         remainingRoutes: routesToEval.length - idx,
         sharedEvalCache,
+        preRetrofitAvgProfit,
       },
     );
     evalRoutes.push({
@@ -309,7 +348,7 @@ export function planIndustrialChain(params: PlanIndustrialChainParams): ChainPla
     return emptyPlan(targetTickers, cyclesDetected);
   }
 
-  evalRoutes.sort((a, b) => compareEvaluatedPlans(b.plan, a.plan, ctx.config));
+  evalRoutes.sort((a, b) => compareEvaluatedPlans(b.plan, a.plan, routeCompareConfig));
   const chosen =
     (selectedRouteId !== undefined
       ? evalRoutes.find(x => x.route.id === selectedRouteId)
@@ -554,6 +593,21 @@ export function planIndustrialChain(params: PlanIndustrialChainParams): ChainPla
       params: {
         count: marketWarnings.length,
         tickers: marketWarnings.map(w => w.ticker).join('、'),
+      },
+    });
+  }
+  if (
+    preRetrofitAvgProfit !== undefined &&
+    plan.bases.length > 0 &&
+    plan.avgBaseProfit <= preRetrofitAvgProfit + EPS
+  ) {
+    diagnostics.push({
+      code: 'retrofit_avg_profit_below_baseline',
+      params: {
+        preAvg: preRetrofitAvgProfit,
+        postAvg: plan.avgBaseProfit,
+        delta: plan.avgBaseProfit - preRetrofitAvgProfit,
+        matchedCount: plan.bases.length,
       },
     });
   }
@@ -1022,6 +1076,68 @@ export function planChainWithPlanets(params: PlanChainWithPlanetsParams): {
         matchedPlanetByBase: finalPlanetByBase,
       });
     }
+
+    // Re-evaluate post-retrofit average daily profit vs pre-retrofit baseline on the actual
+    // matched existing sites after Pass 2 + retrofit adaptation.
+    let matchedCount = 0;
+    let hasBaseline = false;
+    let preSum = 0;
+    let postSum = 0;
+    for (const b of plan.bases) {
+      const picked = recommendation.selectedByBase.get(b.key);
+      const upper = picked?.planet.id.toUpperCase();
+      const existing = upper ? existingSiteById.get(upper) : undefined;
+      if (!existing || !picked) {
+        continue;
+      }
+      matchedCount++;
+      if (
+        existing.currentDailyProfit !== undefined &&
+        Number.isFinite(existing.currentDailyProfit)
+      ) {
+        hasBaseline = true;
+        preSum += existing.currentDailyProfit;
+      }
+      const ev = evaluateBaseOnPlanet({
+        base: b,
+        planet: picked.planet,
+        detail: lookupPlanetDetail(lookup, picked.planet.id),
+        planetEnv: lookupPlanetEnv(lookup, picked.planet.id),
+        liveCogcPrograms: lookupLiveCogc(lookup, picked.planet.id),
+        marketCurrency,
+        allowAnyFeeCurrency,
+        buildingByTicker,
+        economics,
+        config: effectiveConfig,
+        addedPermits: plan.plannedAddedPermits,
+        includeRealFertility: poolOptions.includeRealFertility,
+        now: lookup.now,
+      });
+      postSum += Number.isFinite(ev.effectiveDailyProfit) ? ev.effectiveDailyProfit : b.dailyProfit;
+    }
+
+    const baseDiagnostics = (plan.diagnostics ?? []).filter(
+      d => d.code !== 'retrofit_avg_profit_below_baseline',
+    );
+    if (matchedCount > 0 && hasBaseline) {
+      const preAvg = preSum / matchedCount;
+      const postAvg = postSum / matchedCount;
+      if (postAvg <= preAvg + EPS) {
+        baseDiagnostics.push({
+          code: 'retrofit_avg_profit_below_baseline',
+          params: {
+            preAvg,
+            postAvg,
+            delta: postAvg - preAvg,
+            matchedCount,
+          },
+        });
+      }
+    }
+    plan = {
+      ...plan,
+      diagnostics: baseDiagnostics.length > 0 ? baseDiagnostics : undefined,
+    };
   }
 
   return { plan, recommendation };

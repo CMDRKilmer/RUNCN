@@ -268,6 +268,7 @@ function makeExistingSite(params: {
   cogcIndustries?: string[];
   resources?: string[];
   fertility?: number;
+  currentDailyProfit?: number;
 }): ChainExistingSite {
   const buildings = (params.buildings ?? [{ ticker: 'CM', count: 1, area: 25 }]).map(b => ({
     ticker: b.ticker,
@@ -295,6 +296,9 @@ function makeExistingSite(params: {
     cogcIndustries: params.cogcIndustries ?? [],
     fertility: params.fertility,
     resources: params.resources ?? [],
+    ...(params.currentDailyProfit !== undefined
+      ? { currentDailyProfit: params.currentDailyProfit }
+      : {}),
   };
 }
 
@@ -790,6 +794,100 @@ describe('solver/planet-matcher', () => {
       expect(pinnedPicked?.economicScore).not.toBe(0);
       expect(pinnedPicked?.estimatedDailyProfit).toBeGreaterThan(0);
       expect(rec.selectedByBase.get('ind:MANUFACTURING#2')?.planet.id).toBe('EE-001a');
+    });
+
+    it('drops an existing site whose high currentDailyProfit would make postAvg <= preAvg and switches to a new planet', () => {
+      const base = makePlannedBase({
+        key: 'ind:MANUFACTURING#1',
+        building: pp1,
+        buildingCount: 10,
+        outputTicker: 'RAT',
+        buildCost: 2_100_000,
+      });
+
+      const planets = [
+        makePlanet('AA-001a', {
+          cogcStatus: 'ACTIVE',
+          cogcPrograms: ['ADVERTISING_MANUFACTURING'],
+        }),
+        makePlanet('AA-001b', {
+          cogcStatus: 'ACTIVE',
+          cogcPrograms: ['ADVERTISING_MANUFACTURING'],
+        }),
+      ];
+
+      // AA-001a has all buildings built (would normally win via CapEx savings),
+      // EXCEPT it already earns 500,000/day, higher than the retrofitted profit (~200,000/day).
+      const highBaselineSite = makeExistingSite({
+        planetId: 'AA-001a',
+        area: 500,
+        buildings: [
+          { ticker: 'CM', count: 1, area: 25 },
+          { ticker: 'PP1', count: 10, area: 19 },
+          { ticker: 'HB1', count: 3, area: 10 },
+        ],
+        cogcIndustries: ['MANUFACTURING'],
+        currentDailyProfit: 500_000,
+      });
+
+      const guarded = recommendChainPlanetsUnified({
+        bases: [base],
+        planets,
+        existingSites: [highBaselineSite],
+        allowNewBases: true,
+        options: DEFAULT_PLANET_OPTIONS,
+        economics: econ,
+        buildingByTicker,
+        config: makeBaseConfig('RAT'),
+      });
+
+      // Hybrid guard excludes AA-001a from auto-assignment and moves the base to new planet AA-001b!
+      expect(guarded.selectedByBase.get(base.key)?.planet.id).toBe('AA-001b');
+      expect(guarded.selectedByBase.get(base.key)?.isExistingSite).toBe(false);
+      // AA-001a remains visible in dropdown candidates so the user can inspect or manually override.
+      expect(guarded.candidatesByBase.get(base.key)?.some(c => c.planet.id === 'AA-001a')).toBe(
+        true,
+      );
+
+      // Conversely, when AA-001a's pre-retrofit profit is lower than post-retrofit profit, keep retrofitting AA-001a!
+      const lowBaselineSite = makeExistingSite({
+        planetId: 'AA-001a',
+        area: 500,
+        buildings: [
+          { ticker: 'CM', count: 1, area: 25 },
+          { ticker: 'PP1', count: 10, area: 19 },
+          { ticker: 'HB1', count: 3, area: 10 },
+        ],
+        cogcIndustries: ['MANUFACTURING'],
+        currentDailyProfit: 10_000,
+      });
+      const profitable = recommendChainPlanetsUnified({
+        bases: [base],
+        planets,
+        existingSites: [lowBaselineSite],
+        allowNewBases: true,
+        options: DEFAULT_PLANET_OPTIONS,
+        economics: econ,
+        buildingByTicker,
+        config: makeBaseConfig('RAT'),
+      });
+      expect(profitable.selectedByBase.get(base.key)?.planet.id).toBe('AA-001a');
+      expect(profitable.selectedByBase.get(base.key)?.isExistingSite).toBe(true);
+
+      // Explicit manualSelections pinning AA-001a MUST be respected even when postAvg <= preAvg!
+      const manualPinned = recommendChainPlanetsUnified({
+        bases: [base],
+        planets,
+        existingSites: [highBaselineSite],
+        allowNewBases: true,
+        manualSelections: { [base.key]: 'AA-001a' },
+        options: DEFAULT_PLANET_OPTIONS,
+        economics: econ,
+        buildingByTicker,
+        config: makeBaseConfig('RAT'),
+      });
+      expect(manualPinned.selectedByBase.get(base.key)?.planet.id).toBe('AA-001a');
+      expect(manualPinned.selectedByBase.get(base.key)?.isManualSelection).toBe(true);
     });
   });
 
