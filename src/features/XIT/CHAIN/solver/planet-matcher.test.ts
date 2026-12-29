@@ -24,10 +24,13 @@ import {
   solveBipartiteMaxWeightMatching,
 } from './planet-matcher';
 import {
+  buildIndexedPlanetPool,
   createNormalizedPlanetLookup,
   evaluateBaseOnPlanet,
   lookupLiveCogc,
   lookupPlanetEnv,
+  scoreTopPlanets,
+  selectTopKPlanetsForCx,
 } from './planet-pool';
 
 // Star graph for deterministic jump testing across all 4 CXs:
@@ -1012,6 +1015,540 @@ describe('solver/planet-matcher', () => {
       });
       expect(m.get(0)).toBe(1);
       expect(m.get(1)).toBe(0);
+    });
+  });
+
+  describe('O(K) lazy per-CX indices, dynamic overrides, and landedEvalByBase', () => {
+    const frm = makeBuilding('FRM', 30, 'AGRICULTURE', 50, [
+      { CommodityTicker: 'BBH', Amount: 60 },
+    ]);
+    const fullBldMap = new Map<string, FioBuilding>([...buildingByTicker, ['FRM', frm]]);
+    const fullEcon = makeEcon({
+      BBH: 2_000,
+      MCG: 10,
+      INS: 50,
+      SEA: 150,
+      BL: 800,
+      RAT: 200,
+      FEO: 150,
+      STL: 400,
+      GRN: 300,
+    });
+
+    it('exposes landedEvalByBase matching evaluateBaseOnPlanet for pure new, pure retrofit, and hybrid modes', () => {
+      const procBase = makePlannedBase({
+        key: 'ind:MANUFACTURING#1',
+        building: pp1,
+        buildingCount: 10,
+        outputTicker: 'STL',
+        inputs: [{ CommodityTicker: 'FEO', Amount: 5 }],
+        isTerminal: true,
+      });
+      const miningBase = makePlannedBase({
+        key: 'ext:FEO#1',
+        building: ext,
+        buildingCount: 8,
+        outputTicker: 'FEO',
+        isExtraction: true,
+        extractionResourceType: 'MINERAL',
+        isTerminal: false,
+      });
+      const farmBase = makePlannedBase({
+        key: 'ind:AGRICULTURE#1',
+        building: frm,
+        buildingCount: 6,
+        outputTicker: 'GRN',
+        hasFarming: true,
+        isTerminal: false,
+      });
+      const bases = [procBase, miningBase, farmBase];
+      const cfg = makeBaseConfig('STL');
+      const now = 1_700_000_000_000;
+
+      const planets = [
+        makePlanet('AA-001a', {
+          cogcStatus: 'ACTIVE',
+          cogcPrograms: ['ADVERTISING_MANUFACTURING'],
+          temperature: 'LOW',
+        }),
+        makePlanet('AA-001b', {
+          cogcStatus: 'ACTIVE',
+          cogcPrograms: ['ADVERTISING_RESOURCE_EXTRACTION'],
+          resources: [{ ticker: 'FEO', type: 'MINERAL', daily: 49, maxDaily: 60 }],
+        }),
+        makePlanet('BB-002a', {
+          fertility: 0.66,
+          cogcStatus: 'ACTIVE',
+          cogcPrograms: ['ADVERTISING_AGRICULTURE'],
+        }),
+        makePlanet('BB-002b', {
+          cogcStatus: 'ACTIVE',
+          cogcPrograms: ['ADVERTISING_MANUFACTURING'],
+        }),
+      ];
+      const planetEnvs: Record<string, PlanetEnvironment> = {
+        'AA-001a': {
+          surface: true,
+          gravity: 1,
+          pressure: 1,
+          temperature: -50,
+          resources: [],
+          cogcPrograms: [
+            {
+              ProgramType: 'ADVERTISING_MANUFACTURING',
+              StartEpochMs: now - 1000,
+              EndEpochMs: now + 60_000,
+            },
+          ],
+          productionFees: [
+            {
+              Category: 'MANUFACTURING',
+              WorkforceLevel: 'PIONEER',
+              FeeAmount: 100,
+              FeeCurrency: 'CIS',
+            },
+          ],
+        },
+      };
+      const existingSites = [
+        makeExistingSite({
+          planetId: 'AA-001a',
+          area: 500,
+          buildings: [
+            { ticker: 'CM', count: 1, area: 25 },
+            { ticker: 'PP1', count: 10, area: 19 },
+            { ticker: 'HB1', count: 3, area: 10 },
+          ],
+          cogcIndustries: ['MANUFACTURING'],
+        }),
+        makeExistingSite({
+          planetId: 'AA-001b',
+          area: 500,
+          buildings: [{ ticker: 'CM', count: 1, area: 25 }],
+          resources: ['FEO'],
+        }),
+        makeExistingSite({
+          planetId: 'BB-002a',
+          area: 500,
+          buildings: [{ ticker: 'CM', count: 1, area: 25 }],
+          fertility: 0.66,
+        }),
+      ];
+
+      const verifyMatchesDirect = (
+        rec: ReturnType<typeof recommendChainPlanetsUnified>,
+        opts: { marketCurrency?: string; allowAnyFeeCurrency?: boolean },
+      ) => {
+        for (const base of bases) {
+          const picked = rec.selectedByBase.get(base.key);
+          expect(picked).toBeDefined();
+          const landed = rec.landedEvalByBase.get(base.key);
+          expect(landed).toBeDefined();
+          const direct = evaluateBaseOnPlanet({
+            base,
+            planet: picked!.planet,
+            planetEnv: planetEnvs[picked!.planet.id],
+            marketCurrency: opts.marketCurrency,
+            allowAnyFeeCurrency: opts.allowAnyFeeCurrency,
+            buildingByTicker: fullBldMap,
+            economics: fullEcon,
+            config: cfg,
+            includeRealFertility: true,
+            now,
+          });
+          expect(landed!.planetId).toBe(direct.planetId);
+          expect(landed!.dailyProfit).toBeCloseTo(direct.dailyProfit, 6);
+          expect(landed!.effectiveDailyProfit).toBeCloseTo(direct.effectiveDailyProfit, 6);
+          expect(landed!.buildCost).toBeCloseTo(direct.buildCost, 6);
+          expect(landed!.dailyRepairs).toBeCloseTo(direct.dailyRepairs, 6);
+          expect(landed!.dailyProductionFee).toBeCloseTo(direct.dailyProductionFee, 6);
+          expect(landed!.cogcMatched).toBe(direct.cogcMatched);
+          expect(landed!.activeCogc).toEqual(direct.activeCogc);
+          expect(landed!.fertilityFactor).toBeCloseTo(direct.fertilityFactor, 6);
+          expect(landed!.resourceFactors).toEqual(direct.resourceFactors);
+          expect(landed!.storage.cycleDays).toBeCloseTo(direct.storage.cycleDays, 6);
+        }
+      };
+
+      // 1) Pure New
+      const pureNew = recommendChainPlanetsUnified({
+        bases,
+        planets,
+        planetEnvs,
+        options: DEFAULT_PLANET_OPTIONS,
+        economics: fullEcon,
+        buildingByTicker: fullBldMap,
+        config: cfg,
+        marketCurrency: 'CIS',
+        allowAnyFeeCurrency: false,
+        now,
+      });
+      verifyMatchesDirect(pureNew, { marketCurrency: 'CIS', allowAnyFeeCurrency: false });
+
+      // 2) Pure Retrofit
+      const pureRetrofit = recommendChainPlanetsUnified({
+        bases,
+        planets,
+        planetEnvs,
+        existingSites,
+        allowNewBases: false,
+        options: DEFAULT_PLANET_OPTIONS,
+        economics: fullEcon,
+        buildingByTicker: fullBldMap,
+        config: cfg,
+        marketCurrency: 'CIS',
+        allowAnyFeeCurrency: false,
+        now,
+      });
+      verifyMatchesDirect(pureRetrofit, { marketCurrency: 'CIS', allowAnyFeeCurrency: false });
+      // AA-001a has CIS production fee, so CIS fee must be reflected accurately
+      expect(
+        pureRetrofit.landedEvalByBase.get('ind:MANUFACTURING#1')!.dailyProductionFee,
+      ).toBeGreaterThan(0);
+
+      // 3) Hybrid (with manual pin on harsh fee planet + auto new/existing)
+      const hybrid = recommendChainPlanetsUnified({
+        bases,
+        planets,
+        planetEnvs,
+        existingSites: [existingSites[0]],
+        allowNewBases: true,
+        options: { ...DEFAULT_PLANET_OPTIONS, anchorExchange: 'UNIVERSE' },
+        economics: fullEcon,
+        buildingByTicker: fullBldMap,
+        config: cfg,
+        allowAnyFeeCurrency: true,
+        now,
+      });
+      verifyMatchesDirect(hybrid, { allowAnyFeeCurrency: true });
+    });
+
+    it('lazily populates O(K) per-CX sorted indices, matches brute-force top-K, and respects CoGC rotation, env overrides, owned zero-plot, and Corp HQ', () => {
+      const systems = ['VH-331', 'AA-001', 'BB-002', 'ZV-307', 'UV-351', 'OT-580'];
+      const planets: SearchPlanet[] = [];
+      for (let i = 0; i < 180; i++) {
+        const sys = systems[i % systems.length];
+        planets.push(
+          makePlanet(`${sys}${String.fromCharCode(97 + (i % 6))}${i}`, {
+            gravity: i % 5 === 0 ? 'HIGH' : 'NORMAL',
+            pressure: i % 7 === 0 ? 'LOW' : 'NORMAL',
+            fertility: i % 9 === 0 ? 0.1 + (i % 5) * 0.15 : -1,
+            cogcStatus: i % 3 === 0 ? 'ACTIVE' : null,
+            cogcPrograms:
+              i % 3 === 0
+                ? [i % 6 === 0 ? 'ADVERTISING_MANUFACTURING' : 'ADVERTISING_RESOURCE_EXTRACTION']
+                : [],
+            hasLocalMarket: i % 4 === 0,
+            hasWarehouse: false,
+            plotsTotal: 50,
+            plotsUsed: 10 + (i % 35),
+            resources:
+              i % 4 === 0
+                ? [{ ticker: 'FEO', type: 'MINERAL', daily: 15 + (i % 45), maxDaily: 60 }]
+                : [],
+          }),
+        );
+      }
+      // Owned zero-plot planet far away (would lose on static sortKey, must NEVER be dropped!)
+      const ownedZeroPlot = makePlanet('EE-001z', {
+        cogcStatus: 'ACTIVE',
+        cogcPrograms: ['ADVERTISING_MANUFACTURING'],
+        plotsTotal: 10,
+        plotsUsed: 10,
+      });
+      // Rotating CoGC planet: CHEMISTRY at t=1000 -> MANUFACTURING at t=3000
+      const rotatingPlanet = makePlanet('VH-331r', {
+        cogcStatus: 'ACTIVE',
+        cogcPrograms: ['ADVERTISING_CHEMISTRY', 'ADVERTISING_MANUFACTURING'],
+        cogcProgramWindows: [
+          { programType: 'ADVERTISING_CHEMISTRY', startEpochMs: 0, endEpochMs: 2000 },
+          { programType: 'ADVERTISING_MANUFACTURING', startEpochMs: 2000, endEpochMs: 4000 },
+        ],
+        hasLocalMarket: true,
+        hasWarehouse: true,
+        plotsTotal: 60,
+        plotsUsed: 0,
+      });
+      // Static non-CoGC planet that will be activated via liveCogcByPlanet
+      const liveActivated = makePlanet('VH-331l', {
+        cogcStatus: null,
+        cogcPrograms: [],
+        hasLocalMarket: true,
+        hasWarehouse: true,
+        plotsTotal: 60,
+        plotsUsed: 0,
+      });
+      // Static barren planet made fertile via planetEnvs override
+      const envFertile = makePlanet('VH-331f', {
+        fertility: -1,
+        cogcStatus: 'ACTIVE',
+        cogcPrograms: ['ADVERTISING_AGRICULTURE'],
+        hasLocalMarket: true,
+        hasWarehouse: true,
+        plotsTotal: 60,
+        plotsUsed: 0,
+      });
+      // Corp HQ planet (slightly farther, gets +15 bonus)
+      const corpHqPlanet = makePlanet('AA-001q', {
+        cogcStatus: 'ACTIVE',
+        cogcPrograms: ['ADVERTISING_MANUFACTURING'],
+        hasLocalMarket: true,
+        hasWarehouse: true,
+        plotsTotal: 60,
+        plotsUsed: 0,
+      });
+
+      const allPlanets = [
+        ...planets,
+        ownedZeroPlot,
+        rotatingPlanet,
+        liveActivated,
+        envFertile,
+        corpHqPlanet,
+      ];
+      const poolOpts = {
+        ...DEFAULT_PLANET_OPTIONS,
+        anchorExchange: 'UNIVERSE' as const,
+        ownedPlanetIds: ['EE-001z'],
+      };
+      const pool = buildIndexedPlanetPool(allPlanets, poolOpts);
+
+      // Indices are lazily populated: empty immediately after pool build!
+      expect(pool.byCogcAndCx.size).toBe(0);
+      expect(pool.byTypedResourceAndCx.size).toBe(0);
+      expect(pool.fertileByCx.size).toBe(0);
+
+      // 1) CoGC query at t=1000: rotatingPlanet is CHEMISTRY (not MANUFACTURING), owned zero-plot & Corp HQ kept!
+      const lookup1000 = createNormalizedPlanetLookup({ now: 1000 });
+      const ctx1000 = {
+        pool,
+        lookup: lookup1000,
+        options: poolOpts,
+        corporateHqPlanetId: 'AA-001q',
+      };
+      const mfgReq = {
+        extracts: [],
+        hasFarming: false,
+        cogcIndustry: 'MANUFACTURING',
+      };
+      const fastMfg1000 = selectTopKPlanetsForCx(pool, mfgReq, ctx1000, 'IC1', {
+        limit: 8,
+        preferCogc: true,
+        requireCogcMatch: true,
+      });
+      const bruteMfg1000 = scoreTopPlanets(mfgReq, pool.allBuildable, ctx1000, ['IC1'], {
+        limit: 8,
+        preferCogc: true,
+        requireCogcMatch: true,
+      });
+      expect(pool.byCogcAndCx.size).toBe(1);
+      expect(fastMfg1000.map(x => x.score)).toEqual(bruteMfg1000.map(x => x.score));
+      expect(fastMfg1000.some(x => x.planet.id === 'EE-001z')).toBe(true);
+      expect(fastMfg1000.some(x => x.planet.id === 'AA-001q')).toBe(true);
+      expect(fastMfg1000.some(x => x.planet.id === 'VH-331r')).toBe(false);
+
+      // 2) Reused pool at t=3000: rotatingPlanet now has active MANUFACTURING CoGC and jumps to #1!
+      const ctx3000 = {
+        pool,
+        lookup: createNormalizedPlanetLookup({
+          now: 3000,
+          liveCogcByPlanet: {
+            'VH-331l': ['ADVERTISING_MANUFACTURING'],
+            'AA-001q': [], // live-cleared CoGC must be excluded!
+          },
+        }),
+        options: poolOpts,
+        corporateHqPlanetId: 'AA-001q',
+      };
+      const fastMfg3000 = selectTopKPlanetsForCx(pool, mfgReq, ctx3000, 'IC1', {
+        limit: 8,
+        preferCogc: true,
+        requireCogcMatch: true,
+      });
+      expect(fastMfg3000.some(x => x.planet.id === 'VH-331r')).toBe(true);
+      expect(fastMfg3000.some(x => x.planet.id === 'VH-331l')).toBe(true);
+      expect(fastMfg3000.some(x => x.planet.id === 'AA-001q')).toBe(false);
+
+      // 3) Mining O(K) index matches brute-force exact scores
+      const feoReq = {
+        extracts: ['FEO'],
+        extractTypes: { FEO: 'MINERAL' as const },
+        hasFarming: false,
+        cogcIndustry: 'RESOURCE_EXTRACTION',
+      };
+      const fastFeo = selectTopKPlanetsForCx(pool, feoReq, ctx1000, 'IC1', {
+        limit: 6,
+        preferCogc: false,
+        requireCogcMatch: false,
+      });
+      const bruteFeo = scoreTopPlanets(feoReq, pool.allBuildable, ctx1000, ['IC1'], {
+        limit: 6,
+        preferCogc: false,
+        requireCogcMatch: false,
+      });
+      expect(pool.byTypedResourceAndCx.size).toBe(1);
+      expect(fastFeo.map(x => x.score)).toEqual(bruteFeo.map(x => x.score));
+
+      // 4) Farming O(K) index + planetEnvs fertility override discovers VH-331f!
+      const farmCtx = {
+        pool,
+        lookup: createNormalizedPlanetLookup({
+          now: 1000,
+          planetEnvs: {
+            'VH-331f': {
+              surface: true,
+              gravity: 1,
+              pressure: 1,
+              temperature: 20,
+              fertility: 0.99,
+              resources: [],
+              cogcPrograms: [
+                {
+                  ProgramType: 'ADVERTISING_AGRICULTURE',
+                  StartEpochMs: 0,
+                  EndEpochMs: 5000,
+                },
+              ],
+            },
+          },
+        }),
+        options: poolOpts,
+      };
+      const farmReq = {
+        extracts: [],
+        hasFarming: true,
+        cogcIndustry: 'AGRICULTURE',
+      };
+      const fastFarm = selectTopKPlanetsForCx(pool, farmReq, farmCtx, 'IC1', {
+        limit: 5,
+        preferCogc: true,
+        requireCogcMatch: true,
+      });
+      expect(pool.fertileByCx.size).toBe(1);
+      expect(fastFarm[0]?.planet.id).toBe('VH-331f');
+    });
+
+    it('produces consistent UNIVERSE hybrid results across reused pools with cross-CX eval memoization', () => {
+      const systems = ['VH-331', 'AA-001', 'BB-002', 'ZV-307', 'UV-351', 'OT-580'];
+      const bigPlanets: SearchPlanet[] = [];
+      const progs = [
+        'ADVERTISING_MANUFACTURING',
+        'ADVERTISING_RESOURCE_EXTRACTION',
+        'ADVERTISING_AGRICULTURE',
+      ];
+      for (let i = 0; i < 4576; i++) {
+        const sys = systems[i % systems.length];
+        bigPlanets.push(
+          makePlanet(`${sys}${String.fromCharCode(97 + (i % 6))}${i}`, {
+            gravity: i % 5 === 0 ? 'HIGH' : 'NORMAL',
+            pressure: i % 7 === 0 ? 'LOW' : 'NORMAL',
+            fertility: i % 15 === 0 ? 0.4 + (i % 4) * 0.1 : -1,
+            cogcStatus: i % 4 === 0 ? 'ACTIVE' : null,
+            cogcPrograms: i % 4 === 0 ? [progs[i % progs.length]] : [],
+            hasLocalMarket: i % 8 === 0,
+            hasWarehouse: i % 10 === 0,
+            resources:
+              i % 5 === 0
+                ? [{ ticker: 'FEO', type: 'MINERAL', daily: 25 + (i % 30), maxDaily: 60 }]
+                : [],
+          }),
+        );
+      }
+
+      const bases = [
+        makePlannedBase({
+          key: 'ind:MANUFACTURING#1',
+          building: pp1,
+          buildingCount: 10,
+          outputTicker: 'STL',
+          inputs: [{ CommodityTicker: 'FEO', Amount: 5 }],
+          isTerminal: true,
+        }),
+        makePlannedBase({
+          key: 'ext:FEO#1',
+          building: ext,
+          buildingCount: 8,
+          outputTicker: 'FEO',
+          isExtraction: true,
+          extractionResourceType: 'MINERAL',
+          isTerminal: false,
+        }),
+        makePlannedBase({
+          key: 'ind:AGRICULTURE#1',
+          building: frm,
+          buildingCount: 6,
+          outputTicker: 'GRN',
+          hasFarming: true,
+          isTerminal: false,
+        }),
+      ];
+      const existingSites = Array.from({ length: 12 }, (_, idx) =>
+        makeExistingSite({
+          planetId: bigPlanets[idx * 30].id,
+          area: 500,
+          buildings: [
+            { ticker: 'CM', count: 1, area: 25 },
+            { ticker: 'HB1', count: 3, area: 10 },
+          ],
+          currentDailyProfit: idx % 3 === 0 ? 5_000_000 : 10_000,
+        }),
+      );
+      const cfg = makeBaseConfig('STL');
+      const universeOpts: PlanetRecommendationOptions = {
+        ...DEFAULT_PLANET_OPTIONS,
+        anchorExchange: 'UNIVERSE',
+      };
+      const sharedPool = buildIndexedPlanetPool(bigPlanets, {
+        ...universeOpts,
+        existingSiteIds: existingSites.map(s => s.planetId),
+        allowNewBases: true,
+      });
+
+      const first = recommendChainPlanetsUnified({
+        bases,
+        planets: bigPlanets,
+        pool: sharedPool,
+        existingSites,
+        allowNewBases: true,
+        options: universeOpts,
+        economics: fullEcon,
+        buildingByTicker: fullBldMap,
+        config: cfg,
+        allowAnyFeeCurrency: true,
+      });
+      const second = recommendChainPlanetsUnified({
+        bases,
+        planets: bigPlanets,
+        pool: sharedPool,
+        existingSites,
+        allowNewBases: true,
+        options: universeOpts,
+        economics: fullEcon,
+        buildingByTicker: fullBldMap,
+        config: cfg,
+        allowAnyFeeCurrency: true,
+      });
+
+      expect(first.anchorCx).toBe(second.anchorCx);
+      expect(first.unmatchedBaseKeys).toEqual([]);
+      expect(first.landedEvalByBase.size).toBe(bases.length);
+      for (const b of bases) {
+        expect(first.selectedByBase.get(b.key)?.planet.id).toBe(
+          second.selectedByBase.get(b.key)?.planet.id,
+        );
+        const ev = first.landedEvalByBase.get(b.key)!;
+        const direct = evaluateBaseOnPlanet({
+          base: b,
+          planet: first.selectedByBase.get(b.key)!.planet,
+          buildingByTicker: fullBldMap,
+          economics: fullEcon,
+          config: cfg,
+          allowAnyFeeCurrency: true,
+          includeRealFertility: true,
+        });
+        expect(ev.dailyProfit).toBeCloseTo(direct.dailyProfit, 6);
+        expect(ev.buildCost).toBeCloseTo(direct.buildCost, 6);
+      }
     });
   });
 

@@ -17,10 +17,11 @@ import {
 import { isCompetingBaseKey, isProbeBaseKey } from '../domain/base-key';
 import { STANDARD_ROCKY_ENV } from '../domain/economics';
 import { calcBuildingCogcFactor, collectBaseCogcBonusCodes } from '../domain/efficiency';
-import { targetBuildingsOfBase } from '../domain/evaluator';
+import { getConfigTargetTickers, targetBuildingsOfBase } from '../domain/evaluator';
 import {
   CORE_MODULE_AREA_FALLBACK,
   MAX_BASE_AREA,
+  type ChainBaseRealEvaluation,
   type ChainBaseSiteSpec,
   type ChainConfig,
   type ChainDiagnostic,
@@ -30,6 +31,7 @@ import {
   type ChainPlanetConstraints,
   type ChainPlannedBase,
   type PlanetRecommendationOptions,
+  type TargetBuildingCount,
 } from '../domain/types';
 import { scoreSiteCandidate, type SiteScoreBreakdown, type SiteScoreWeights } from './objective';
 import {
@@ -51,23 +53,69 @@ import {
   lookupPlanetEnv,
   lookupPlanetPopr,
   minCxJump,
+  planetEnvBitmask,
   planetToSyntheticEnv,
   poolMatchesOptions,
-  preScorePlanetsForCxShortlist,
-  rankPreScoredShortlistForCx,
   reqHasCogc,
-  scoreTopPlanets,
-  selectPlanetSubset,
+  selectTopKPlanetsForCx,
   toPlanetCandidate,
+  type EvaluateBasePrecomputed,
   type IndexedPlanetPool,
   type NormalizedPlanetLookup,
   type PlanetEvalContext,
   type PlanetPoolOptions,
   type PlanetSiteRequirement,
-  type PreScoredShortlist,
+  type ScoredPlanet,
 } from './planet-pool';
 
 const EPS = 1e-6;
+const ENV_MATS_CACHE = new Map<number, Readonly<Record<string, number>>>();
+
+function cachedEnvMaterials(areaCost: number, env: PlanetEnv): Readonly<Record<string, number>> {
+  if (Number.isInteger(areaCost) && areaCost >= 0 && areaCost < 4096) {
+    const key = (planetEnvBitmask(env) << 12) | areaCost;
+    const hit = ENV_MATS_CACHE.get(key);
+    if (hit) {
+      return hit;
+    }
+    const mats = envMaterials(areaCost, env);
+    ENV_MATS_CACHE.set(key, mats);
+    return mats;
+  }
+  return envMaterials(areaCost, env);
+}
+
+interface PrecomputedExistingSite {
+  byTicker: ReadonlyMap<string, ChainExistingSite['buildings'][number]>;
+  sortedNonCoreByTicker: ReadonlyMap<
+    string,
+    readonly ChainExistingSite['buildings'][number]['platforms'][number][]
+  >;
+}
+
+function precomputeExistingSite(site: ChainExistingSite): PrecomputedExistingSite {
+  const byTicker = new Map<string, ChainExistingSite['buildings'][number]>();
+  const sortedNonCoreByTicker = new Map<
+    string,
+    readonly ChainExistingSite['buildings'][number]['platforms'][number][]
+  >();
+  for (let i = 0; i < site.buildings.length; i++) {
+    const b = site.buildings[i];
+    byTicker.set(b.ticker, b);
+    if (b.ticker !== 'CM' && b.moduleType !== 'CORE' && b.platforms.length > 0) {
+      const nonCore = b.platforms.filter(p => p.moduleType !== 'CORE');
+      if (nonCore.length > 1) {
+        nonCore.sort((a, b2) =>
+          Math.abs(a.condition - b2.condition) > 1e-9
+            ? a.condition - b2.condition
+            : a.id.localeCompare(b2.id),
+        );
+      }
+      sortedNonCoreByTicker.set(b.ticker, nonCore);
+    }
+  }
+  return { byTicker, sortedNonCoreByTicker };
+}
 
 export interface UnifiedPlanetCandidate extends ChainPlanetCandidate {
   /** Market-adjusted daily profit (net of local production fees) on this site. */
@@ -122,6 +170,7 @@ export interface RecommendChainPlanetsUnifiedParams {
   economics?: ChainEconomics;
   buildingByTicker?: ReadonlyMap<string, FioBuilding>;
   config?: ChainConfig;
+  addedPermits?: number;
   marketCurrency?: string;
   allowAnyFeeCurrency?: boolean;
   manualSelections?: Readonly<Record<string, string>>;
@@ -135,6 +184,8 @@ export interface UnifiedPlanetRecommendationResult {
   anchorCx: ExchangeCode;
   candidatesByBase: Map<string, UnifiedPlanetCandidate[]>;
   selectedByBase: Map<string, UnifiedPlanetCandidate | undefined>;
+  /** Precomputed real-planet evaluations for each assigned base's selected planet (empty in heuristic-only mode). */
+  landedEvalByBase: Map<string, ChainBaseRealEvaluation>;
   avgCxJumps: number | undefined;
   warnings: string[];
   diagnostics: ChainDiagnostic[];
@@ -159,6 +210,7 @@ interface SiteEconomicSnapshot {
   hasLocalMarket: boolean;
   hasWarehouse: boolean;
   freePlots: number;
+  realEval?: ChainBaseRealEvaluation;
 }
 
 const pushMap = <K, V>(map: Map<K, V[]>, key: K, value: V) => {
@@ -206,14 +258,15 @@ function mergePoolOptions(params: {
   return { poolOptions, existingSitesById, selectedExistingIds, strictExistingOnly };
 }
 
-/**
- * Maximum-cardinality, maximum-total-weight bipartite matching via Successive Shortest Path
- * (SPFA Min-Cost Max-Flow). Maximizes `(matchedCount, sum(edgeWeight))` globally without conflicts.
- */
-export function solveBipartiteMaxWeightMatching(
+interface SparseBipartiteEdge {
+  rightIdx: number;
+  weight: number;
+}
+
+function solveBipartiteMaxWeightMatchingSparse(
   leftCount: number,
   rightCount: number,
-  edgeWeight: (leftIdx: number, rightIdx: number) => number | undefined,
+  edgesByLeft: readonly (readonly SparseBipartiteEdge[])[],
 ): Map<number, number> {
   const result = new Map<number, number>();
   if (leftCount <= 0 || rightCount <= 0) {
@@ -243,38 +296,45 @@ export function solveBipartiteMaxWeightMatching(
     addEdge(leftCount + j, T, 1, 0);
   }
   for (let i = 0; i < leftCount; i++) {
-    for (let j = 0; j < rightCount; j++) {
-      const w = edgeWeight(i, j);
-      if (w !== undefined && Number.isFinite(w)) {
-        // Round to 1e-4 precision to eliminate tiny floating-point residual cycles.
-        const quantized = Math.round(w * 1e4) / 1e4;
-        addEdge(i, leftCount + j, 1, -quantized);
+    const edges = edgesByLeft[i];
+    for (let k = 0; k < edges.length; k++) {
+      const { rightIdx, weight } = edges[k];
+      if (Number.isFinite(weight)) {
+        const quantized = Math.round(weight * 1e4) / 1e4;
+        addEdge(i, leftCount + rightIdx, 1, -quantized);
       }
     }
   }
 
   const maxFlow = Math.min(leftCount, rightCount);
+  const dist = new Float64Array(N);
+  const prevNode = new Int32Array(N);
+  const prevEdge = new Int32Array(N);
+  const inQ = new Uint8Array(N);
+  const visits = new Int32Array(N);
+
   for (let iter = 0; iter < maxFlow; iter++) {
-    const dist = new Array<number>(N).fill(Infinity);
-    const prevNode = new Array<number>(N).fill(-1);
-    const prevEdge = new Array<number>(N).fill(-1);
-    const inQ = new Array<boolean>(N).fill(false);
-    const visits = new Array<number>(N).fill(0);
+    dist.fill(Infinity);
+    prevNode.fill(-1);
+    prevEdge.fill(-1);
+    inQ.fill(0);
+    visits.fill(0);
     dist[S] = 0;
     const queue: number[] = [S];
-    inQ[S] = true;
+    inQ[S] = 1;
 
     for (let head = 0; head < queue.length; head++) {
       const u = queue[head];
-      inQ[u] = false;
-      for (let ei = 0; ei < adj[u].length; ei++) {
-        const edge = adj[u][ei];
+      inQ[u] = 0;
+      const uEdges = adj[u];
+      for (let ei = 0; ei < uEdges.length; ei++) {
+        const edge = uEdges[ei];
         if (edge.cap > 0 && dist[u] + edge.cost < dist[edge.to] - 1e-6) {
           dist[edge.to] = dist[u] + edge.cost;
           prevNode[edge.to] = u;
           prevEdge[edge.to] = ei;
-          if (!inQ[edge.to] && visits[edge.to] < N) {
-            inQ[edge.to] = true;
+          if (inQ[edge.to] === 0 && visits[edge.to] < N) {
+            inQ[edge.to] = 1;
             visits[edge.to]++;
             queue.push(edge.to);
           }
@@ -294,7 +354,9 @@ export function solveBipartiteMaxWeightMatching(
   }
 
   for (let i = 0; i < leftCount; i++) {
-    for (const edge of adj[i]) {
+    const uEdges = adj[i];
+    for (let ei = 0; ei < uEdges.length; ei++) {
+      const edge = uEdges[ei];
       if (edge.to >= leftCount && edge.to < leftCount + rightCount && edge.cap === 0) {
         result.set(i, edge.to - leftCount);
         break;
@@ -302,6 +364,30 @@ export function solveBipartiteMaxWeightMatching(
     }
   }
   return result;
+}
+
+/**
+ * Maximum-cardinality, maximum-total-weight bipartite matching via Successive Shortest Path
+ * (SPFA Min-Cost Max-Flow). Maximizes `(matchedCount, sum(edgeWeight))` globally without conflicts.
+ */
+export function solveBipartiteMaxWeightMatching(
+  leftCount: number,
+  rightCount: number,
+  edgeWeight: (leftIdx: number, rightIdx: number) => number | undefined,
+): Map<number, number> {
+  if (leftCount <= 0 || rightCount <= 0) {
+    return new Map();
+  }
+  const edgesByLeft: SparseBipartiteEdge[][] = Array.from({ length: leftCount }, () => []);
+  for (let i = 0; i < leftCount; i++) {
+    for (let j = 0; j < rightCount; j++) {
+      const w = edgeWeight(i, j);
+      if (w !== undefined && Number.isFinite(w)) {
+        edgesByLeft[i].push({ rightIdx: j, weight: w });
+      }
+    }
+  }
+  return solveBipartiteMaxWeightMatchingSparse(leftCount, rightCount, edgesByLeft);
 }
 
 /**
@@ -318,22 +404,54 @@ export function estimateSiteNetCapex(params: {
   buildingByTicker: ReadonlyMap<string, FioBuilding>;
   economics: Pick<ChainEconomics, 'getBuyPrice'>;
   areaScale?: number;
+  precomputedTargets?: readonly TargetBuildingCount[];
+  precomputedTargetMap?: ReadonlyMap<string, number>;
+  precomputedExisting?: PrecomputedExistingSite;
 }): number {
-  const { base, env, existing, buildingByTicker, economics, areaScale = 1 } = params;
-  const rawTargets = targetBuildingsOfBase(base);
-  const targetByTicker = new Map<string, number>();
-  for (const item of rawTargets) {
-    if (item.ticker === 'CM') {
-      targetByTicker.set('CM', item.count);
-    } else if (areaScale >= 1 - EPS) {
-      targetByTicker.set(item.ticker, item.count);
-    } else if (areaScale > EPS) {
-      targetByTicker.set(item.ticker, Math.max(1, Math.floor(item.count * areaScale)));
+  const {
+    base,
+    env,
+    existing,
+    buildingByTicker,
+    economics,
+    areaScale = 1,
+    precomputedTargets,
+    precomputedTargetMap,
+    precomputedExisting,
+  } = params;
+  let targetByTicker: ReadonlyMap<string, number>;
+  if (areaScale >= 1 - EPS && precomputedTargetMap !== undefined) {
+    targetByTicker = precomputedTargetMap;
+  } else {
+    const rawTargets = precomputedTargets ?? targetBuildingsOfBase(base);
+    const built = new Map<string, number>();
+    for (let i = 0; i < rawTargets.length; i++) {
+      const item = rawTargets[i];
+      if (item.ticker === 'CM') {
+        built.set('CM', item.count);
+      } else if (areaScale >= 1 - EPS) {
+        built.set(item.ticker, item.count);
+      } else if (areaScale > EPS) {
+        built.set(item.ticker, Math.max(1, Math.floor(item.count * areaScale)));
+      }
     }
+    targetByTicker = built;
   }
 
-  const existingByTicker = new Map((existing?.buildings ?? []).map(b => [b.ticker, b]));
-  const tickers = new Set([...targetByTicker.keys(), ...existingByTicker.keys()]);
+  let existingByTicker: ReadonlyMap<string, ChainExistingSite['buildings'][number]>;
+  if (precomputedExisting !== undefined) {
+    existingByTicker = precomputedExisting.byTicker;
+  } else {
+    const built = new Map<string, ChainExistingSite['buildings'][number]>();
+    const existingBuildings = existing?.buildings;
+    if (existingBuildings) {
+      for (let i = 0; i < existingBuildings.length; i++) {
+        const b = existingBuildings[i];
+        built.set(b.ticker, b);
+      }
+    }
+    existingByTicker = built;
+  }
   const netBag = new Map<string, number>();
   const addMat = (ticker: string, amount: number) => {
     if (ticker && Math.abs(amount) >= 1e-9) {
@@ -341,28 +459,35 @@ export function estimateSiteNetCapex(params: {
     }
   };
 
-  for (const ticker of tickers) {
-    const existingBuilding = existingByTicker.get(ticker);
-    const existingPlatforms = existingBuilding?.platforms ?? [];
-    const existingCount = existingPlatforms.length;
-    const targetCount = targetByTicker.get(ticker) ?? 0;
+  const processTicker = (
+    ticker: string,
+    targetCount: number,
+    existingBuilding: ChainExistingSite['buildings'][number] | undefined,
+  ) => {
+    const existingPlatforms = existingBuilding?.platforms;
+    const existingCount = existingPlatforms ? existingPlatforms.length : 0;
     const isCore = ticker === 'CM' || existingBuilding?.moduleType === 'CORE';
     const keepCount =
       isCore && existingCount > 0 ? existingCount : Math.min(existingCount, targetCount);
     const demolishCount = isCore && existingCount > 0 ? 0 : existingCount - keepCount;
     const buildCount = Math.max(0, targetCount - existingCount);
 
-    if (demolishCount > 0) {
-      const candidates = [...existingPlatforms]
-        .filter(p => p.moduleType !== 'CORE')
-        .sort((a, b) =>
+    if (demolishCount > 0 && existingPlatforms) {
+      let candidates = precomputedExisting?.sortedNonCoreByTicker.get(ticker);
+      if (!candidates) {
+        const filtered = existingPlatforms.filter(p => p.moduleType !== 'CORE');
+        filtered.sort((a, b) =>
           Math.abs(a.condition - b.condition) > 1e-9
             ? a.condition - b.condition
             : a.id.localeCompare(b.id),
         );
-      for (const platform of candidates.slice(0, Math.min(demolishCount, candidates.length))) {
-        for (const [mat, amount] of Object.entries(platform.reclaimableMaterials)) {
-          addMat(mat, -amount);
+        candidates = filtered;
+      }
+      const limit = Math.min(demolishCount, candidates.length);
+      for (let i = 0; i < limit; i++) {
+        const reclaim = candidates[i].reclaimableMaterials;
+        for (const mat in reclaim) {
+          addMat(mat, -reclaim[mat]);
         }
       }
     }
@@ -370,15 +495,27 @@ export function estimateSiteNetCapex(params: {
     if (buildCount > 0) {
       const building = buildingByTicker.get(ticker);
       if (building) {
-        for (const cost of building.BuildingCosts) {
+        const costs = building.BuildingCosts;
+        for (let i = 0; i < costs.length; i++) {
+          const cost = costs[i];
           if (cost.CommodityTicker && cost.Amount > 0) {
             addMat(cost.CommodityTicker, cost.Amount * buildCount);
           }
         }
-        for (const [mat, amount] of Object.entries(envMaterials(building.AreaCost, env))) {
-          addMat(mat, amount * buildCount);
+        const eMats = cachedEnvMaterials(building.AreaCost, env);
+        for (const mat in eMats) {
+          addMat(mat, eMats[mat] * buildCount);
         }
       }
+    }
+  };
+
+  for (const [ticker, targetCount] of targetByTicker) {
+    processTicker(ticker, targetCount, existingByTicker.get(ticker));
+  }
+  for (const [ticker, existingBuilding] of existingByTicker) {
+    if (!targetByTicker.has(ticker)) {
+      processTicker(ticker, 0, existingBuilding);
     }
   }
 
@@ -391,12 +528,17 @@ export function estimateSiteNetCapex(params: {
   return total;
 }
 
-function computeKeepRatio(base: ChainPlannedBase, existing: ChainExistingSite): number {
-  const target = targetBuildingsOfBase(base);
+function computeKeepRatio(
+  base: ChainPlannedBase,
+  existing: ChainExistingSite,
+  precomputedTargets?: readonly TargetBuildingCount[],
+): number {
+  const target = precomputedTargets ?? targetBuildingsOfBase(base);
   const existingCounts = new Map(existing.buildings.map(b => [b.ticker, b.count]));
   let total = 0;
   let kept = 0;
-  for (const item of target) {
+  for (let i = 0; i < target.length; i++) {
+    const item = target[i];
     total += item.count;
     kept += Math.min(item.count, existingCounts.get(item.ticker) ?? 0);
   }
@@ -439,9 +581,14 @@ function evaluateSiteSnapshot(params: {
   economics?: ChainEconomics;
   buildingByTicker?: ReadonlyMap<string, FioBuilding>;
   config?: ChainConfig;
+  addedPermits?: number;
   marketCurrency?: string;
   allowAnyFeeCurrency?: boolean;
   includeRealFertility: boolean;
+  precomputed?: EvaluateBasePrecomputed;
+  precomputedTargets?: readonly TargetBuildingCount[];
+  precomputedTargetMap?: ReadonlyMap<string, number>;
+  precomputedExisting?: PrecomputedExistingSite;
 }): SiteEconomicSnapshot {
   const {
     base,
@@ -454,19 +601,22 @@ function evaluateSiteSnapshot(params: {
     economics,
     buildingByTicker,
     config,
+    addedPermits,
     marketCurrency,
     allowAnyFeeCurrency,
     includeRealFertility,
+    precomputed,
+    precomputedTargets,
+    precomputedTargetMap,
+    precomputedExisting,
   } = params;
-  const upperId = planet.id.toUpperCase();
-  const detail = lookupPlanetDetail(lookup, upperId);
-  const planetEnv = lookupPlanetEnv(lookup, upperId);
-  const liveCogc = lookupLiveCogc(lookup, upperId);
   const meta = pool.metaById.get(planet.id);
+  const upperId = meta ? meta.upperId : planet.id.toUpperCase();
+  const detail = lookup.details.size > 0 ? lookup.details.get(upperId) : undefined;
+  const planetEnv = lookup.planetEnvs.size > 0 ? lookup.planetEnvs.get(upperId) : undefined;
+  const liveCogc =
+    lookup.liveCogcByPlanet.size > 0 ? lookup.liveCogcByPlanet.get(upperId) : undefined;
   const plots = meta ? meta.plots : freePlots(planet);
-  const activeCogc = getPlanetActiveCogcIndustries(planet, planetEnv, liveCogc, lookup.now);
-  const cogcMatched = doesPlanetMatchBaseCogc(base, activeCogc);
-  const cogcActive = cogcMatched && activeCogc.length > 0;
   const hasLocalMarket = detail?.facilities.hasLocalMarket ?? planet.hasLocalMarket;
   const hasWarehouse = detail?.facilities.hasWarehouse ?? planet.hasWarehouse;
 
@@ -493,9 +643,15 @@ function evaluateSiteSnapshot(params: {
       buildingByTicker,
       economics,
       config,
+      addedPermits,
       includeRealFertility,
       now: lookup.now,
+      precomputed,
+      planetMeta: meta,
     });
+    const activeCogc = ev.activeCogc ?? [];
+    const cogcMatched = ev.cogcMatched;
+    const cogcActive = cogcMatched && activeCogc.length > 0;
     const env: PlanetEnv = planetEnv ?? planetToSyntheticEnv(planet);
     const scaledProfit =
       areaScale >= 1 - EPS
@@ -518,6 +674,7 @@ function evaluateSiteSnapshot(params: {
               buildingByTicker,
               economics,
               areaScale,
+              precomputedTargets,
             })
         : referenceNewBuildCost;
     const estimatedNetCapex = existing
@@ -530,6 +687,9 @@ function evaluateSiteSnapshot(params: {
             buildingByTicker,
             economics,
             areaScale,
+            precomputedTargets,
+            precomputedTargetMap,
+            precomputedExisting,
           })
       : Math.max(0, ev.buildCost);
 
@@ -550,8 +710,13 @@ function evaluateSiteSnapshot(params: {
       hasLocalMarket,
       hasWarehouse,
       freePlots: plots,
+      realEval: ev,
     };
   }
+
+  const activeCogc = getPlanetActiveCogcIndustries(planet, planetEnv, liveCogc, lookup.now);
+  const cogcMatched = doesPlanetMatchBaseCogc(base, activeCogc, precomputed?.bonusCodes);
+  const cogcActive = cogcMatched && activeCogc.length > 0;
 
   // Heuristic fallback when economics / buildingByTicker / config are omitted:
   // approximate real-site profit from CoGC ratio, extraction factor ratio, fertility, and areaScale.
@@ -565,10 +730,13 @@ function evaluateSiteSnapshot(params: {
           continue;
         }
         const assumed = calcBuildingCogcFactor(g.building, base.cogcIndustry);
-        const actual =
-          activeCogc.length > 0
-            ? Math.max(1, ...activeCogc.map(c => calcBuildingCogcFactor(g.building, c)))
-            : 1;
+        let actual = 1;
+        for (let ci = 0; ci < activeCogc.length; ci++) {
+          const f = calcBuildingCogcFactor(g.building, activeCogc[ci]);
+          if (f > actual) {
+            actual = f;
+          }
+        }
         const w = g.building.AreaCost * g.count;
         weightedRatio += (actual / assumed) * w;
         totalWeight += w;
@@ -602,7 +770,8 @@ function evaluateSiteSnapshot(params: {
   const fallbackBuildCost = referenceNewBuildCost > 0 ? referenceNewBuildCost : 2_000_000;
   const effectiveReferenceBuildCost =
     existing && areaScale < 1 - EPS ? fallbackBuildCost * areaScale : fallbackBuildCost;
-  const keepRatio = existing && areaScale > EPS ? computeKeepRatio(base, existing) : 0;
+  const keepRatio =
+    existing && areaScale > EPS ? computeKeepRatio(base, existing, precomputedTargets) : 0;
   const estimatedNetCapex = existing
     ? Math.max(0, effectiveReferenceBuildCost * (1 - keepRatio))
     : fallbackBuildCost;
@@ -698,6 +867,31 @@ function buildTerminalDistanceMap(
   return distMap;
 }
 
+function collectNeighborDistMaps(
+  baseKey: string,
+  assignedByBase: ReadonlyMap<string, string>,
+  links: ReadonlyMap<string, ReadonlySet<string>>,
+  pool: IndexedPlanetPool,
+): ReadonlyMap<string, number>[] {
+  const out: ReadonlyMap<string, number>[] = [];
+  const neighbors = links.get(baseKey);
+  if (!neighbors || neighbors.size === 0 || assignedByBase.size === 0) {
+    return out;
+  }
+  for (const neighborKey of neighbors) {
+    const neighborPid = assignedByBase.get(neighborKey);
+    if (!neighborPid) {
+      continue;
+    }
+    const sys = pool.metaById.get(neighborPid)?.system ?? systemOfPlanet(neighborPid);
+    const dm = getSystemDistanceMap(sys);
+    if (dm) {
+      out.push(dm);
+    }
+  }
+  return out;
+}
+
 function computeProximityJumps(
   planetId: string,
   baseKey: string,
@@ -706,28 +900,39 @@ function computeProximityJumps(
   terminalDistanceMap: ReadonlyMap<string, number> | undefined,
   terminalKeys: ReadonlySet<string>,
   pool: IndexedPlanetPool,
+  precomputedNeighborDms?: readonly ReadonlyMap<string, number>[],
 ): {
   chainAvgJumps: number | undefined;
   terminalJumps: number | undefined;
   hasTerminalAnchor: boolean;
 } {
   const sys = pool.metaById.get(planetId)?.system ?? systemOfPlanet(planetId);
-  const neighborDists: number[] = [];
-  for (const neighborKey of links.get(baseKey) ?? []) {
-    const neighborPid = assignedByBase.get(neighborKey);
-    if (!neighborPid) {
-      continue;
+  let sum = 0;
+  let cnt = 0;
+  if (precomputedNeighborDms !== undefined) {
+    for (let i = 0; i < precomputedNeighborDms.length; i++) {
+      const d = precomputedNeighborDms[i].get(sys);
+      if (d !== undefined) {
+        sum += d;
+        cnt++;
+      }
     }
-    const dm = getSystemDistanceMap(systemOfPlanet(neighborPid));
-    const d = dm?.get(sys);
-    if (d !== undefined) {
-      neighborDists.push(d);
+  } else {
+    for (const neighborKey of links.get(baseKey) ?? []) {
+      const neighborPid = assignedByBase.get(neighborKey);
+      if (!neighborPid) {
+        continue;
+      }
+      const nSys = pool.metaById.get(neighborPid)?.system ?? systemOfPlanet(neighborPid);
+      const dm = getSystemDistanceMap(nSys);
+      const d = dm?.get(sys);
+      if (d !== undefined) {
+        sum += d;
+        cnt++;
+      }
     }
   }
-  const chainAvgJumps =
-    neighborDists.length > 0
-      ? neighborDists.reduce((a, b) => a + b, 0) / neighborDists.length
-      : undefined;
+  const chainAvgJumps = cnt > 0 ? sum / cnt : undefined;
 
   const isTerminal = terminalKeys.has(baseKey);
   const hasTerminalAnchor = !isTerminal && terminalDistanceMap !== undefined;
@@ -745,6 +950,7 @@ function scoreSnapshot(params: {
   terminalKeys: ReadonlySet<string>;
   pool: IndexedPlanetPool;
   siteScoreWeights?: Partial<SiteScoreWeights>;
+  neighborDistMaps?: readonly ReadonlyMap<string, number>[];
 }): {
   breakdown: SiteScoreBreakdown;
   cxJumps: number | undefined;
@@ -761,6 +967,7 @@ function scoreSnapshot(params: {
     terminalKeys,
     pool,
     siteScoreWeights,
+    neighborDistMaps,
   } = params;
   const pid = snapshot.planet.id;
   const cxJumps = minCxJump(pool.metaById.get(pid)?.cxJumps ?? jumpsFor(pid), [anchorCx]);
@@ -772,6 +979,7 @@ function scoreSnapshot(params: {
     terminalDistanceMap,
     terminalKeys,
     pool,
+    neighborDistMaps,
   );
   const breakdown = scoreSiteCandidate(
     {
@@ -985,24 +1193,38 @@ export function createPlanetConstraints(
         cogcIndustry,
         inferGas: true,
       };
-      const top = scoreTopPlanets(
-        req,
-        selectPlanetSubset(pool, req, evalCtx, excluded.size > 0 ? excluded : undefined, cxs),
-        evalCtx,
-        cxs,
-        { used: excluded.size > 0 ? excluded : undefined },
-      );
+      const usedSet = excluded.size > 0 ? excluded : undefined;
+      let bestItem: ScoredPlanet | undefined;
+      for (let ci = 0; ci < cxs.length; ci++) {
+        const top = selectTopKPlanetsForCx(pool, req, evalCtx, cxs[ci], {
+          limit: 1,
+          used: usedSet,
+          preferCogc: true,
+          requireCogcMatch: false,
+        });
+        if (top.length > 0) {
+          const cand = top[0];
+          if (
+            !bestItem ||
+            (cand.cogcMatched !== bestItem.cogcMatched && !pool.retrofitMode
+              ? cand.cogcMatched
+              : cand.score > bestItem.score)
+          ) {
+            bestItem = cand;
+          }
+        }
+      }
       const spec =
-        top.length > 0
+        bestItem !== undefined
           ? buildSiteSpec(
-              top[0].planet,
+              bestItem.planet,
               sorted,
               hasFarming,
               resourceTypes,
-              lookupPlanetDetail(lookup, top[0].planet.id),
-              lookupPlanetEnv(lookup, top[0].planet.id),
+              lookupPlanetDetail(lookup, bestItem.planet.id),
+              lookupPlanetEnv(lookup, bestItem.planet.id),
               corporateHqPlanetId,
-              lookupLiveCogc(lookup, top[0].planet.id),
+              lookupLiveCogc(lookup, bestItem.planet.id),
               lookup.now,
             )
           : undefined;
@@ -1030,6 +1252,7 @@ export function recommendChainPlanetsUnified(
     economics,
     buildingByTicker,
     config,
+    addedPermits,
     marketCurrency,
     allowAnyFeeCurrency = false,
     corporateHqPlanetId,
@@ -1069,6 +1292,7 @@ export function recommendChainPlanetsUnified(
       anchorCx: defaultAnchorCx,
       candidatesByBase: new Map(),
       selectedByBase: new Map(),
+      landedEvalByBase: new Map(),
       avgCxJumps: undefined,
       warnings,
       diagnostics,
@@ -1116,12 +1340,49 @@ export function recommendChainPlanetsUnified(
   const primaryReqByBase = new Map<string, PlanetSiteRequirement>(
     bases.map(b => [b.key, buildBaseSiteReq(b, false)]),
   );
+  const configTargets = config ? getConfigTargetTickers(config) : undefined;
+  const precomputedExistingById = new Map<string, PrecomputedExistingSite>();
+  for (const [upperId, site] of existingSitesById) {
+    precomputedExistingById.set(upperId, precomputeExistingSite(site));
+  }
+  const basePrecomputedByKey = new Map<
+    string,
+    {
+      evalPre: EvaluateBasePrecomputed;
+      targets?: readonly TargetBuildingCount[];
+      targetMap?: ReadonlyMap<string, number>;
+    }
+  >();
+  for (let i = 0; i < bases.length; i++) {
+    const b = bases[i];
+    const targets =
+      existingSitesById.size > 0 && Array.isArray(b.housing) ? targetBuildingsOfBase(b) : undefined;
+    let targetMap: Map<string, number> | undefined;
+    if (targets) {
+      targetMap = new Map();
+      for (let ti = 0; ti < targets.length; ti++) {
+        targetMap.set(targets[ti].ticker, targets[ti].count);
+      }
+    }
+    basePrecomputedByKey.set(b.key, {
+      evalPre: {
+        targets: configTargets,
+        bonusCodes: collectBaseCogcBonusCodes(b),
+        envDeltaCache: new Map(),
+        evalTemplateCache: new Map(),
+      },
+      targets,
+      targetMap,
+    });
+  }
 
-  // Cache physical/financial snapshots per (baseKey, upperPlanetId) across anchor CX trials
-  // since profit, production fees, and net CapEx do not depend on anchor CX!
+  // Hoisted cross-CX & cross-eviction memo cache per (baseKey, upperPlanetId):
+  // `evaluateBaseOnPlanet` (fixed marketCurrency / allowAnyFeeCurrency) and `estimateSiteNetCapex`
+  // do not depend on `anchorCx`, avoiding 5x-10x redundant evaluations in UNIVERSE + hybrid modes.
   const snapshotCache = new Map<string, SiteEconomicSnapshot>();
   const getSnapshot = (base: ChainPlannedBase, planet: SearchPlanet): SiteEconomicSnapshot => {
-    const upperId = planet.id.toUpperCase();
+    const meta = pool.metaById.get(planet.id);
+    const upperId = meta ? meta.upperId : planet.id.toUpperCase();
     const cacheKey = `${base.key}|${upperId}`;
     const hit = snapshotCache.get(cacheKey);
     if (hit) {
@@ -1129,6 +1390,7 @@ export function recommendChainPlanetsUnified(
     }
     const existing = existingSitesById.get(upperId);
     const isExistingSite = existing !== undefined || pool.retrofitIds.has(upperId);
+    const pre = basePrecomputedByKey.get(base.key);
     const snap = evaluateSiteSnapshot({
       base,
       planet,
@@ -1140,9 +1402,14 @@ export function recommendChainPlanetsUnified(
       economics,
       buildingByTicker,
       config,
+      addedPermits,
       marketCurrency,
       allowAnyFeeCurrency,
       includeRealFertility: poolOptions.includeRealFertility,
+      precomputed: pre?.evalPre,
+      precomputedTargets: pre?.targets,
+      precomputedTargetMap: pre?.targetMap,
+      precomputedExisting: existing ? precomputedExistingById.get(upperId) : undefined,
     });
     snapshotCache.set(cacheKey, snap);
     return snap;
@@ -1153,11 +1420,8 @@ export function recommendChainPlanetsUnified(
   const eligibleExistingPlanets: SearchPlanet[] = selectedExistingIds
     .map(id => pool.planetById.get(id))
     .filter((p): p is SearchPlanet => p !== undefined && pool.metaById.has(p.id));
-  const sharedSubsetCache = new Map<string, readonly SearchPlanet[]>();
-  const sharedPreScoredCache = new Map<string, PreScoredShortlist>();
-  const canShareSubsetAcrossCx =
-    poolOptions.maxCxJumps === undefined && !poolOptions.requireUnemployedWorkforce;
   const hasPoprLookup = lookup.popr.size > 0;
+  const excludeExistingInNewShortlist = !strictExistingOnly && pool.retrofitIds.size > 0;
 
   const manualAssigned = new Map<string, SearchPlanet>();
   const manualUsed = new Set<string>();
@@ -1181,6 +1445,27 @@ export function recommendChainPlanetsUnified(
     manualUsed.add(planet.id.toUpperCase());
   }
 
+  const freeBases = bases
+    .filter(b => !manualAssigned.has(b.key))
+    .sort((a, b) => Number(Boolean(b.isTerminal)) - Number(Boolean(a.isTerminal)));
+  const manualOnlyMap = new Map<string, string>([...manualAssigned].map(([k, p]) => [k, p.id]));
+  const hasSupplyLinks =
+    freeBases.length > 0 &&
+    bases.length > 1 &&
+    [...links.values()].some(neighbors => neighbors.size > 0);
+  const hasDistinctMultiCogcByBase = new Map<string, boolean>();
+  for (let i = 0; i < bases.length; i++) {
+    const b = bases[i];
+    const req = reqByBase.get(b.key)!;
+    const primary = primaryReqByBase.get(b.key)!;
+    const distinct =
+      req.cogcBonusCodes !== undefined &&
+      (req.cogcBonusCodes.size > 1 ||
+        !primary.cogcIndustry ||
+        !req.cogcBonusCodes.has(primary.cogcIndustry));
+    hasDistinctMultiCogcByBase.set(b.key, distinct);
+  }
+
   let bestTrial:
     | {
         anchorCx: ExchangeCode;
@@ -1193,7 +1478,6 @@ export function recommendChainPlanetsUnified(
     | undefined;
 
   const cxTrials = cxListFor(poolOptions.anchorExchange);
-  const usePreScoredAcrossCx = canShareSubsetAcrossCx && cxTrials.length > 1;
   const reqCacheKey = (prefix: string, r: PlanetSiteRequirement) => {
     const wfPart =
       hasPoprLookup && r.wf
@@ -1208,55 +1492,191 @@ export function recommendChainPlanetsUnified(
     }${wfPart}`;
   };
 
-  for (const anchorCx of cxTrials) {
-    // Build per-base candidate shortlists (all physically eligible existing sites + top new planets).
-    const shortlistByBase = new Map<string, Map<string, SearchPlanet>>();
-    const rightNodeByUpper = new Map<string, SearchPlanet>();
-    const scoredShortlistCache = new Map<string, readonly { planet: SearchPlanet }[]>();
-
-    const physicalFilterBase = {
-      lookup,
-      existingSiteIds: pool.retrofitIds,
-      ownedIds: pool.ownedIds,
-      usedIds: manualUsed,
-      now: lookup.now,
-    };
-
-    for (const base of bases) {
-      if (manualAssigned.has(base.key)) {
+  // Pre-check multi-resource bases (extLen >= 2) ONCE across all CX trials so an impossible
+  // resource combination (0 planets in the entire pool + env overrides) never rescans 6x3 times.
+  const impossibleMultiResBases = new Set<string>();
+  if (!strictExistingOnly && freeBases.length > 0) {
+    for (let i = 0; i < freeBases.length; i++) {
+      const base = freeBases[i];
+      const req = reqByBase.get(base.key)!;
+      if (req.extracts.length < 2) {
         continue;
       }
-      const req = reqByBase.get(base.key)!;
-      const primaryReq = primaryReqByBase.get(base.key)!;
-      const basePool = new Map<string, SearchPlanet>();
+      let rarestList: SearchPlanet[] | undefined;
+      for (let rIdx = 0; rIdx < req.extracts.length; rIdx++) {
+        const ticker = req.extracts[rIdx];
+        const rt = req.extractTypes?.[ticker];
+        const list = rt ? pool.byTypedResource.get(`${ticker}:${rt}`) : pool.byResource.get(ticker);
+        if (!list || list.length === 0) {
+          rarestList = [];
+          break;
+        }
+        if (!rarestList || list.length < rarestList.length) {
+          rarestList = list;
+        }
+      }
+      let anyMatch = false;
+      if (rarestList && rarestList.length > 0) {
+        for (let pi = 0; pi < rarestList.length; pi++) {
+          const p = rarestList[pi];
+          const meta = pool.metaById.get(p.id);
+          if (!meta) {
+            continue;
+          }
+          let ok = true;
+          for (let rIdx = 0; rIdx < req.extracts.length; rIdx++) {
+            const ticker = req.extracts[rIdx];
+            if (
+              fastResourceFactor(p, meta, ticker, lookup, req.extractTypes?.[ticker]) === undefined
+            ) {
+              ok = false;
+              break;
+            }
+          }
+          if (ok) {
+            anyMatch = true;
+            break;
+          }
+        }
+      }
+      if (!anyMatch && lookup.planetEnvs.size > 0) {
+        for (const upperId of lookup.planetEnvs.keys()) {
+          const p = pool.planetById.get(upperId);
+          const meta = p ? pool.metaById.get(p.id) : undefined;
+          if (!p || !meta) {
+            continue;
+          }
+          let ok = true;
+          for (let rIdx = 0; rIdx < req.extracts.length; rIdx++) {
+            const ticker = req.extracts[rIdx];
+            if (
+              fastResourceFactor(p, meta, ticker, lookup, req.extractTypes?.[ticker]) === undefined
+            ) {
+              ok = false;
+              break;
+            }
+          }
+          if (ok) {
+            anyMatch = true;
+            break;
+          }
+        }
+      }
+      if (!anyMatch) {
+        impossibleMultiResBases.add(base.key);
+      }
+    }
+  }
 
-      // 1. Always include all physically eligible selected existing sites.
-      for (const planet of eligibleExistingPlanets) {
-        const upper = planet.id.toUpperCase();
+  // Pre-filter eligible existing sites per free base ONCE across all CX trials.
+  const physicalFilterBase = {
+    lookup,
+    existingSiteIds: pool.retrofitIds,
+    ownedIds: pool.ownedIds,
+    usedIds: manualUsed,
+    now: lookup.now,
+  };
+  const eligibleExistingByBase = new Map<string, SearchPlanet[]>();
+  if (eligibleExistingPlanets.length > 0 && freeBases.length > 0) {
+    for (let i = 0; i < freeBases.length; i++) {
+      const base = freeBases[i];
+      const req = reqByBase.get(base.key)!;
+      const list: SearchPlanet[] = [];
+      for (let ei = 0; ei < eligibleExistingPlanets.length; ei++) {
+        const planet = eligibleExistingPlanets[ei];
         if (
           isPlanetEligible(planet, pool.metaById.get(planet.id), req, {
             ...physicalFilterBase,
             checkPhysicalReq: true,
           })
         ) {
+          list.push(planet);
+        }
+      }
+      eligibleExistingByBase.set(base.key, list);
+    }
+  }
+
+  for (const anchorCx of cxTrials) {
+    // Fast path when all bases are already pinned (e.g. Pass 2 sync): skip shortlist, MCMF & guard!
+    if (freeBases.length === 0) {
+      const finalAssigned = manualOnlyMap;
+      const finalTermDist = buildTerminalDistanceMap(finalAssigned, terminalKeys);
+      let matchedCount = 0;
+      let totalEconomicScore = 0;
+      for (let i = 0; i < bases.length; i++) {
+        const base = bases[i];
+        const planet = manualAssigned.get(base.key);
+        if (!planet) {
+          continue;
+        }
+        const snap = getSnapshot(base, planet);
+        const neighborDistMaps = collectNeighborDistMaps(base.key, finalAssigned, links, pool);
+        const scored = scoreSnapshot({
+          snapshot: snap,
+          baseKey: base.key,
+          anchorCx,
+          assignedByBase: finalAssigned,
+          links,
+          terminalDistanceMap: finalTermDist,
+          terminalKeys,
+          pool,
+          siteScoreWeights,
+          neighborDistMaps,
+        });
+        matchedCount++;
+        totalEconomicScore += scored.breakdown.score;
+      }
+      if (
+        !bestTrial ||
+        matchedCount > bestTrial.matchedCount ||
+        (matchedCount === bestTrial.matchedCount &&
+          totalEconomicScore > bestTrial.totalEconomicScore)
+      ) {
+        bestTrial = {
+          anchorCx,
+          shortlistByBase: new Map(),
+          finalAssigned,
+          finalTermDist,
+          matchedCount,
+          totalEconomicScore,
+        };
+      }
+      continue;
+    }
+
+    // Build per-base candidate shortlists (all physically eligible existing sites + O(K) top new planets).
+    const shortlistByBase = new Map<string, Map<string, SearchPlanet>>();
+    const rightNodeByUpper = new Map<string, SearchPlanet>();
+    const scoredShortlistCache = new Map<string, readonly ScoredPlanet[]>();
+
+    for (let bi = 0; bi < freeBases.length; bi++) {
+      const base = freeBases[bi];
+      const req = reqByBase.get(base.key)!;
+      const primaryReq = primaryReqByBase.get(base.key)!;
+      const basePool = new Map<string, SearchPlanet>();
+
+      // 1. Always include all physically eligible selected existing sites.
+      const existingList = eligibleExistingByBase.get(base.key);
+      if (existingList) {
+        for (let ei = 0; ei < existingList.length; ei++) {
+          const planet = existingList[ei];
+          const upper = pool.metaById.get(planet.id)?.upperId ?? planet.id.toUpperCase();
           basePool.set(upper, planet);
         }
       }
 
-      // 2. When new bases are allowed (Pure New or Hybrid), shortlist top new planets.
-      if (!strictExistingOnly) {
-        const onlyNew = (list: readonly SearchPlanet[]) =>
-          pool.retrofitIds.size > 0
-            ? list.filter(p => !pool.retrofitIds.has(p.id.toUpperCase()))
-            : list;
-        const addNewCandidates = (scoredList: readonly { planet: SearchPlanet }[], cap: number) => {
+      // 2. When new bases are allowed (Pure New or Hybrid), shortlist top new planets in O(K).
+      if (!strictExistingOnly && !impossibleMultiResBases.has(base.key)) {
+        const addNewCandidates = (scoredList: readonly ScoredPlanet[], cap: number) => {
           let added = 0;
-          for (const item of scoredList) {
-            const upper = item.planet.id.toUpperCase();
+          for (let i = 0; i < scoredList.length; i++) {
+            const planet = scoredList[i].planet;
+            const upper = pool.metaById.get(planet.id)?.upperId ?? planet.id.toUpperCase();
             if (basePool.has(upper) || manualUsed.has(upper)) {
               continue;
             }
-            basePool.set(upper, item.planet);
+            basePool.set(upper, planet);
             added++;
             if (added >= cap) {
               break;
@@ -1266,10 +1686,9 @@ export function recommendChainPlanetsUnified(
         const getCachedScored = (
           tag: string,
           r: PlanetSiteRequirement,
-          filterCogc: boolean,
           preferCogc: boolean,
           requireCogcMatch: boolean,
-        ) => {
+        ): readonly ScoredPlanet[] => {
           const canCache = !poolOptions.requireUnemployedWorkforce;
           const ck = canCache ? reqCacheKey(tag, r) : '';
           if (canCache) {
@@ -1278,48 +1697,13 @@ export function recommendChainPlanetsUnified(
               return hit;
             }
           }
-          if (canCache && usePreScoredAcrossCx) {
-            let pre = sharedPreScoredCache.get(ck);
-            if (!pre) {
-              const subset = onlyNew(
-                selectPlanetSubset(pool, r, evalCtx, manualUsed, [anchorCx], filterCogc),
-              );
-              pre = preScorePlanetsForCxShortlist(r, subset, evalCtx, {
-                used: manualUsed,
-                preferCogc,
-                requireCogcMatch,
-              });
-              sharedPreScoredCache.set(ck, pre);
-            }
-            const scored = rankPreScoredShortlistForCx(pre, anchorCx, shortlistLimit);
-            scoredShortlistCache.set(ck, scored);
-            return scored;
-          }
-          let subset: readonly SearchPlanet[];
-          if (canCache && canShareSubsetAcrossCx && manualUsed.size === 0) {
-            const subHit = sharedSubsetCache.get(ck);
-            if (subHit) {
-              subset = subHit;
-            } else {
-              subset = onlyNew(
-                selectPlanetSubset(pool, r, evalCtx, manualUsed, [anchorCx], filterCogc),
-              );
-              sharedSubsetCache.set(ck, subset);
-            }
-          } else {
-            subset = onlyNew(
-              selectPlanetSubset(pool, r, evalCtx, manualUsed, [anchorCx], filterCogc),
-            );
-          }
-          const scored =
-            subset.length > 0
-              ? scoreTopPlanets(r, subset, evalCtx, [anchorCx], {
-                  limit: shortlistLimit,
-                  used: manualUsed,
-                  preferCogc,
-                  requireCogcMatch,
-                })
-              : [];
+          const scored = selectTopKPlanetsForCx(pool, r, evalCtx, anchorCx, {
+            limit: shortlistLimit,
+            used: manualUsed,
+            preferCogc,
+            requireCogcMatch,
+            excludeExistingSites: excludeExistingInNewShortlist,
+          });
           if (canCache) {
             scoredShortlistCache.set(ck, scored);
           }
@@ -1327,15 +1711,20 @@ export function recommendChainPlanetsUnified(
         };
 
         // 2a. Prioritize primary CoGC-matched planets (1.25x industry bonus).
-        const primaryScored = getCachedScored('p', primaryReq, true, true, true);
-        if (primaryScored.length > 0) {
-          addNewCandidates(primaryScored, shortlistLimit);
+        if (reqHasCogc(primaryReq)) {
+          const primaryScored = getCachedScored('p', primaryReq, true, true);
+          if (primaryScored.length > 0) {
+            addNewCandidates(primaryScored, shortlistLimit);
+          }
         }
 
         // 2b. Include secondary CoGC / workforce CoGC planets (e.g. hybrid bases or +10% education)
-        // only when primary shortlist did not already fill the cap.
-        if (basePool.size < shortlistLimit + eligibleExistingPlanets.length) {
-          const multiScored = getCachedScored('m', req, true, true, true);
+        // only when primary shortlist did not already fill the cap and additional bonus codes exist.
+        if (
+          hasDistinctMultiCogcByBase.get(base.key) &&
+          basePool.size < shortlistLimit + eligibleExistingPlanets.length
+        ) {
+          const multiScored = getCachedScored('m', req, true, true);
           if (multiScored.length > 0) {
             addNewCandidates(multiScored, Math.max(topN, shortlistLimit - basePool.size));
           }
@@ -1345,7 +1734,10 @@ export function recommendChainPlanetsUnified(
         // a CoGC requirement, also shortlist top physically-eligible planets regardless of CoGC.
         const needGeneralShortlist = req.extracts.length > 0 || req.hasFarming || !reqHasCogc(req);
         if (needGeneralShortlist) {
-          const allScored = getCachedScored('a', req, false, false, false);
+          const generalReq: PlanetSiteRequirement = reqHasCogc(req)
+            ? { ...req, cogcIndustry: '', cogcBonusCodes: undefined }
+            : req;
+          const allScored = getCachedScored('a', generalReq, false, false);
           if (allScored.length > 0) {
             addNewCandidates(
               allScored,
@@ -1385,63 +1777,110 @@ export function recommendChainPlanetsUnified(
       }
     }
 
-    const freeBases = bases
-      .filter(b => !manualAssigned.has(b.key))
-      .sort((a, b) => Number(Boolean(b.isTerminal)) - Number(Boolean(a.isTerminal)));
     const rightNodes = [...rightNodeByUpper.entries()];
     const rightIndexByUpper = new Map(rightNodes.map(([upper], idx) => [upper, idx]));
 
-    // Helper: run SPFA MCMF given a reference assignment map and adjacency graph for proximity.
+    interface PassAEdgeEntry {
+      rightIdx: number;
+      upper: string;
+      isExistingSite: boolean;
+      weight: number;
+    }
+    let cachedPassAEdges: PassAEdgeEntry[][] | undefined;
+
+    // Helper: run sparse SPFA MCMF given a reference assignment map and adjacency graph for proximity.
     const runMcmf = (
       provisionalAssigned: ReadonlyMap<string, string>,
       proximityLinks: ReadonlyMap<string, ReadonlySet<string>>,
       preferProvisionalTieBreak: boolean,
       excludedAutoExistingIds?: ReadonlySet<string>,
+      isPassA = false,
     ) => {
-      const termDist = buildTerminalDistanceMap(provisionalAssigned, terminalKeys);
-      const edgeCache = new Map<string, number>();
+      let edgesByLeft: SparseBipartiteEdge[][];
+      if (isPassA && cachedPassAEdges !== undefined) {
+        edgesByLeft = cachedPassAEdges.map(list =>
+          excludedAutoExistingIds && excludedAutoExistingIds.size > 0
+            ? list.filter(e => !e.isExistingSite || !excludedAutoExistingIds.has(e.upper))
+            : list,
+        );
+      } else {
+        const termDist =
+          provisionalAssigned.size > 0
+            ? buildTerminalDistanceMap(provisionalAssigned, terminalKeys)
+            : undefined;
+        edgesByLeft = Array.from({ length: freeBases.length }, () => []);
+        const passAStore: PassAEdgeEntry[][] | undefined = isPassA
+          ? Array.from({ length: freeBases.length }, () => [])
+          : undefined;
 
-      for (let bi = 0; bi < freeBases.length; bi++) {
-        const base = freeBases[bi];
-        const baseShortlist = shortlistByBase.get(base.key);
-        if (!baseShortlist) {
-          continue;
-        }
-        const prevId = preferProvisionalTieBreak ? provisionalAssigned.get(base.key) : undefined;
-        for (const [upper, planet] of baseShortlist) {
-          const snap = getSnapshot(base, planet);
-          // In hybrid mode, do not auto-assign an existing site that cannot fit even 1 copy of
-          // the required production buildings without expanding, or that was excluded by the
-          // post-vs-pre retrofit average profit guard.
-          if (
-            !strictExistingOnly &&
-            snap.isExistingSite &&
-            (snap.areaScale <= EPS || excludedAutoExistingIds?.has(upper))
-          ) {
+        for (let bi = 0; bi < freeBases.length; bi++) {
+          const base = freeBases[bi];
+          const baseShortlist = shortlistByBase.get(base.key);
+          if (!baseShortlist || baseShortlist.size === 0) {
             continue;
           }
-          const scored = scoreSnapshot({
-            snapshot: snap,
-            baseKey: base.key,
-            anchorCx,
-            assignedByBase: provisionalAssigned,
-            links: proximityLinks,
-            terminalDistanceMap: termDist,
-            terminalKeys,
-            pool,
-            siteScoreWeights,
-          });
-          const ri = rightIndexByUpper.get(upper)!;
-          // Tiny stability tie-break in Pass B keeps Pass A assignments on exact score ties.
-          const stabilityBonus = prevId === planet.id ? 1e-3 : 0;
-          edgeCache.set(`${bi}:${ri}`, scored.breakdown.score + stabilityBonus);
+          const prevId = preferProvisionalTieBreak ? provisionalAssigned.get(base.key) : undefined;
+          const neighborDistMaps =
+            provisionalAssigned.size > 0
+              ? collectNeighborDistMaps(base.key, provisionalAssigned, proximityLinks, pool)
+              : [];
+          const leftEdges = edgesByLeft[bi];
+          const passALeft = passAStore ? passAStore[bi] : undefined;
+          for (const [upper, planet] of baseShortlist) {
+            const snap = getSnapshot(base, planet);
+            // In hybrid mode, do not auto-assign an existing site that cannot fit even 1 copy of
+            // the required production buildings without expanding, or that was excluded by the
+            // post-vs-pre retrofit average profit guard.
+            if (!strictExistingOnly && snap.isExistingSite && snap.areaScale <= EPS) {
+              continue;
+            }
+            if (
+              !isPassA &&
+              !strictExistingOnly &&
+              snap.isExistingSite &&
+              excludedAutoExistingIds?.has(upper)
+            ) {
+              continue;
+            }
+            const scored = scoreSnapshot({
+              snapshot: snap,
+              baseKey: base.key,
+              anchorCx,
+              assignedByBase: provisionalAssigned,
+              links: proximityLinks,
+              terminalDistanceMap: termDist,
+              terminalKeys,
+              pool,
+              siteScoreWeights,
+              neighborDistMaps,
+            });
+            const ri = rightIndexByUpper.get(upper)!;
+            // Tiny stability tie-break in Pass B keeps Pass A assignments on exact score ties.
+            const stabilityBonus = prevId === planet.id ? 1e-3 : 0;
+            const weight = scored.breakdown.score + stabilityBonus;
+            if (passALeft) {
+              passALeft.push({
+                rightIdx: ri,
+                upper,
+                isExistingSite: snap.isExistingSite,
+                weight,
+              });
+            }
+            if (!strictExistingOnly && snap.isExistingSite && excludedAutoExistingIds?.has(upper)) {
+              continue;
+            }
+            leftEdges.push({ rightIdx: ri, weight });
+          }
+        }
+        if (passAStore) {
+          cachedPassAEdges = passAStore;
         }
       }
 
-      const matching = solveBipartiteMaxWeightMatching(
+      const matching = solveBipartiteMaxWeightMatchingSparse(
         freeBases.length,
         rightNodes.length,
-        (bi, ri) => edgeCache.get(`${bi}:${ri}`),
+        edgesByLeft,
       );
       const nextAssigned = new Map<string, string>();
       for (const [key, planet] of manualAssigned) {
@@ -1453,15 +1892,36 @@ export function recommendChainPlanetsUnified(
       return nextAssigned;
     };
 
+    const needsPassB = (passAAssigned: ReadonlyMap<string, string>): boolean => {
+      if (!hasSupplyLinks) {
+        return false;
+      }
+      const hasTermAnchor = [...terminalKeys].some(k => passAAssigned.has(k));
+      for (let bi = 0; bi < freeBases.length; bi++) {
+        const key = freeBases[bi].key;
+        if (hasTermAnchor && !terminalKeys.has(key)) {
+          return true;
+        }
+        const cons = consumers.get(key);
+        if (cons) {
+          for (const ck of cons) {
+            if (passAAssigned.has(ck)) {
+              return true;
+            }
+          }
+        }
+      }
+      return false;
+    };
+
     // Pass A: anchor-CX + manual-anchor global economic MCMF.
-    const manualOnlyMap = new Map<string, string>([...manualAssigned].map(([k, p]) => [k, p.id]));
-    const passAAssigned = runMcmf(manualOnlyMap, links, false);
+    const passAAssigned = runMcmf(manualOnlyMap, links, false, undefined, true);
 
     // Pass B: directional downstream proximity refinement (upstream bases cluster toward their
     // downstream consumers and terminal anchors without symmetric cross-swap oscillation).
-    const hasSupplyLinks =
-      bases.length > 1 && [...links.values()].some(neighbors => neighbors.size > 0);
-    let finalAssigned = hasSupplyLinks ? runMcmf(passAAssigned, consumers, true) : passAAssigned;
+    let finalAssigned = needsPassB(passAAssigned)
+      ? runMcmf(passAAssigned, consumers, true)
+      : passAAssigned;
 
     // Hybrid competition guard: auto-assigned retrofitted existing bases MUST average strictly
     // higher daily profit after retrofitting than their pre-retrofit baseline (`postAvg > preAvg`).
@@ -1527,8 +1987,8 @@ export function recommendChainPlanetsUnified(
           return Math.abs(da - db) > EPS ? da - db : a.upper.localeCompare(b.upper);
         });
         excludedAutoExisting.add(autoPairs[0].upper);
-        const nextPassA = runMcmf(manualOnlyMap, links, false, excludedAutoExisting);
-        finalAssigned = hasSupplyLinks
+        const nextPassA = runMcmf(manualOnlyMap, links, false, excludedAutoExisting, true);
+        finalAssigned = needsPassB(nextPassA)
           ? runMcmf(nextPassA, consumers, true, excludedAutoExisting)
           : nextPassA;
       }
@@ -1555,6 +2015,7 @@ export function recommendChainPlanetsUnified(
         continue;
       }
       const snap = getSnapshot(base, planet);
+      const neighborDistMaps = collectNeighborDistMaps(base.key, finalAssigned, links, pool);
       const scored = scoreSnapshot({
         snapshot: snap,
         baseKey: base.key,
@@ -1565,6 +2026,7 @@ export function recommendChainPlanetsUnified(
         terminalKeys,
         pool,
         siteScoreWeights,
+        neighborDistMaps,
       });
       matchedCount++;
       // Every matched base — including manually pinned bases — contributes its real economicScore
@@ -1591,9 +2053,10 @@ export function recommendChainPlanetsUnified(
   const winning = bestTrial!;
   const { anchorCx, shortlistByBase, finalAssigned, finalTermDist } = winning;
 
-  // Materialize final sorted candidate lists once for the winning anchor CX.
+  // Materialize final sorted candidate lists and landed real evaluations once for the winning anchor CX.
   const candidatesByBase = new Map<string, UnifiedPlanetCandidate[]>();
   const selectedByBase = new Map<string, UnifiedPlanetCandidate | undefined>();
+  const landedEvalByBase = new Map<string, ChainBaseRealEvaluation>();
   const allUsedUpper = new Set([...finalAssigned.values()].map(id => id.toUpperCase()));
 
   for (const base of bases) {
@@ -1616,7 +2079,7 @@ export function recommendChainPlanetsUnified(
     if (manualPlanet) {
       candPlanets.set(manualPlanet.id.toUpperCase(), manualPlanet);
       for (const planet of eligibleExistingPlanets) {
-        const upper = planet.id.toUpperCase();
+        const upper = pool.metaById.get(planet.id)?.upperId ?? planet.id.toUpperCase();
         if (
           !blockedOthers.has(upper) &&
           isPlanetEligible(planet, pool.metaById.get(planet.id), req, {
@@ -1633,28 +2096,33 @@ export function recommendChainPlanetsUnified(
       }
       if (!strictExistingOnly) {
         const requireCogcForAlt = reqHasCogc(req) && req.extracts.length === 0 && !req.hasFarming;
-        const sub = selectPlanetSubset(
-          pool,
-          req,
-          evalCtx,
-          blockedOthers,
-          [anchorCx],
-          requireCogcForAlt,
-        );
-        for (const item of scoreTopPlanets(req, sub, evalCtx, [anchorCx], {
+        const altScored = selectTopKPlanetsForCx(pool, req, evalCtx, anchorCx, {
           limit: topN,
           used: blockedOthers,
           preferCogc: true,
           requireCogcMatch: requireCogcForAlt,
-        })) {
-          candPlanets.set(item.planet.id.toUpperCase(), item.planet);
+          excludeExistingSites: excludeExistingInNewShortlist,
+        });
+        for (let i = 0; i < altScored.length; i++) {
+          const p = altScored[i].planet;
+          const upper = pool.metaById.get(p.id)?.upperId ?? p.id.toUpperCase();
+          candPlanets.set(upper, p);
         }
       }
     }
 
-    const evaluatedCandidates: UnifiedPlanetCandidate[] = [];
+    const neighborDistMaps = collectNeighborDistMaps(base.key, finalAssigned, links, pool);
+    const rankedRaw: {
+      upper: string;
+      snap: SiteEconomicSnapshot;
+      scored: ReturnType<typeof scoreSnapshot>;
+      isManualSelection: boolean;
+    }[] = [];
     for (const [upper, planet] of candPlanets) {
       const snap = getSnapshot(base, planet);
+      if (pickedUpper !== undefined && upper === pickedUpper && snap.realEval) {
+        landedEvalByBase.set(base.key, snap.realEval);
+      }
       const scored = scoreSnapshot({
         snapshot: snap,
         baseKey: base.key,
@@ -1665,39 +2133,57 @@ export function recommendChainPlanetsUnified(
         terminalKeys,
         pool,
         siteScoreWeights,
+        neighborDistMaps,
       });
-      evaluatedCandidates.push(
-        buildUnifiedCandidate({
-          snapshot: snap,
-          req,
-          evalCtx,
-          anchorCx,
-          breakdown: scored.breakdown,
-          cxJumps: scored.cxJumps,
-          chainAvgJumps: scored.chainAvgJumps,
-          terminalJumps: scored.terminalJumps,
-          isManualSelection: manualPlanet !== undefined && upper === manualPlanet.id.toUpperCase(),
-        }),
-      );
+      rankedRaw.push({
+        upper,
+        snap,
+        scored,
+        isManualSelection: manualPlanet !== undefined && upper === manualPlanet.id.toUpperCase(),
+      });
     }
 
-    evaluatedCandidates.sort((a, b) => {
+    rankedRaw.sort((a, b) => {
       if (a.isManualSelection !== b.isManualSelection) {
         return a.isManualSelection ? -1 : 1;
       }
-      return (b.economicScore ?? b.score) - (a.economicScore ?? a.score);
+      return b.scored.breakdown.score - a.scored.breakdown.score;
     });
 
-    // Keep: picked candidate + all eligible existing sites + topN new planets (sorted by economicScore).
+    // Keep & materialize only: picked candidate + all eligible existing sites + topN new planets.
     const finalList: UnifiedPlanetCandidate[] = [];
     let newCount = 0;
-    for (const cand of evaluatedCandidates) {
-      const upper = cand.planet.id.toUpperCase();
-      const isPicked = pickedUpper !== undefined && upper === pickedUpper;
-      if (isPicked || cand.isExistingSite === true) {
-        finalList.push(cand);
+    for (let i = 0; i < rankedRaw.length; i++) {
+      const entry = rankedRaw[i];
+      const isPicked = pickedUpper !== undefined && entry.upper === pickedUpper;
+      if (isPicked || entry.snap.isExistingSite) {
+        finalList.push(
+          buildUnifiedCandidate({
+            snapshot: entry.snap,
+            req,
+            evalCtx,
+            anchorCx,
+            breakdown: entry.scored.breakdown,
+            cxJumps: entry.scored.cxJumps,
+            chainAvgJumps: entry.scored.chainAvgJumps,
+            terminalJumps: entry.scored.terminalJumps,
+            isManualSelection: entry.isManualSelection,
+          }),
+        );
       } else if (newCount < topN) {
-        finalList.push(cand);
+        finalList.push(
+          buildUnifiedCandidate({
+            snapshot: entry.snap,
+            req,
+            evalCtx,
+            anchorCx,
+            breakdown: entry.scored.breakdown,
+            cxJumps: entry.scored.cxJumps,
+            chainAvgJumps: entry.scored.chainAvgJumps,
+            terminalJumps: entry.scored.terminalJumps,
+            isManualSelection: entry.isManualSelection,
+          }),
+        );
         newCount++;
       }
     }
@@ -1861,6 +2347,7 @@ export function recommendChainPlanetsUnified(
     anchorCx: chosen.anchorCx,
     candidatesByBase: chosen.candidatesByBase,
     selectedByBase: chosen.selectedByBase,
+    landedEvalByBase,
     avgCxJumps: jumps.length > 0 ? jumps.reduce((a, b) => a + b, 0) / jumps.length : undefined,
     warnings,
     diagnostics,
