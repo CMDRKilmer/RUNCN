@@ -1,6 +1,9 @@
 import { EXPERTISE_LABELS } from '@src/core/experts';
 import type { FioBuilding } from '@src/features/XIT/PLAN/fio-buildings';
 import type { WorkforceNeed } from '@src/features/XIT/PLAN/workforce-needs';
+import { parseBaseKey } from './domain/base-key';
+import { calcNetFlowProfits } from './domain/economics';
+import { parseRecipeRef } from './domain/recipes';
 import {
   benchmarkSingleRecipe,
   calcBasesAddedPermits,
@@ -44,6 +47,8 @@ import {
   ExtractableResourceMap,
   ExtractableResourceType,
 } from './chain-types';
+
+export { calcNetFlowProfits };
 
 const EPS = 1e-6;
 const DAY_MS = 86_400_000;
@@ -155,33 +160,14 @@ const sortByProfit = (
       (benches.get(recipes.get(b)?.id ?? '')?.attributedDailyProfit ?? 0),
   );
 
-export function calcNetFlowProfits(
-  netAll: ReadonlyMap<string, number>,
-  totalRepairs: number,
-  targetSet: ReadonlySet<string>,
-  econ: ChainEconomics,
-  maxShare: number | undefined,
-) {
-  let finProfit = -totalRepairs;
-  let effectiveProfit = -totalRepairs;
-  for (const [t, net] of netAll) {
-    if (net > EPS) {
-      const p = econ.getSellPrice(t) ?? 0;
-      finProfit += net * p;
-      const cap = targetSet.has(t) ? undefined : getMarketSellCap(t, econ, maxShare);
-      effectiveProfit += (cap !== undefined ? Math.min(net, cap) : net) * p;
-    } else if (net < -EPS) {
-      const c = net * (econ.getBuyPrice(t) ?? 0);
-      finProfit += c;
-      effectiveProfit += c;
-    }
-  }
-  return { finProfit, effectiveProfit };
-}
-
 function collectEditSeedTickers(edits: EditsMap): Set<string> {
   const out = new Set<string>();
   const addOpt = (id: string) => {
+    const ref = parseRecipeRef(id);
+    if (ref) {
+      out.add(ref.kind === 'extraction' ? ref.resourceTicker : ref.outputTicker);
+      return;
+    }
     const i = id.lastIndexOf(':');
     if (i > 0 && i < id.length - 1) {
       out.add(id.slice(i + 1));
@@ -191,9 +177,13 @@ function collectEditSeedTickers(edits: EditsMap): Set<string> {
     if (!hasManualBaseEdit(e)) {
       continue;
     }
-    const extMatch = /^ext:([^#]+)#/.exec(key);
-    if (extMatch && extMatch[1] !== 'RESOURCE_EXTRACTION') {
-      out.add(extMatch[1]);
+    const parsedKey = parseBaseKey(key);
+    if (
+      parsedKey?.kind === 'extraction' &&
+      parsedKey.slot !== undefined &&
+      parsedKey.scope !== 'RESOURCE_EXTRACTION'
+    ) {
+      out.add(parsedKey.scope);
     }
     for (const g of e.productionGroups ?? []) {
       if (g.count > 0) {
