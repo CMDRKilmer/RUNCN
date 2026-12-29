@@ -161,6 +161,7 @@ function makeFakeBundle(routeId: string): ChainPlanBundle {
       anchorCx: 'IC1',
       candidatesByBase: new Map(),
       selectedByBase: new Map(),
+      landedEvalByBase: new Map(),
       avgCxJumps: 0,
       warnings: [],
       diagnostics: [],
