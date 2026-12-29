@@ -430,6 +430,9 @@ export function doesPlanetMatchBaseCogc(
 ): boolean {
   const bonusCodes = collectBaseCogcBonusCodes(base);
   if (bonusCodes.size === 0) {
+    if (base.cogcIndustry && base.cogcIndustry !== 'GENERAL') {
+      return activeCogcIndustries.includes(base.cogcIndustry);
+    }
     return true;
   }
   return activeCogcIndustries.some(code => bonusCodes.has(code));
@@ -447,11 +450,12 @@ export function buildBaseSiteReq(
     extractTypes: base.extractResourceTypes,
     hasFarming: base.hasFarming,
     cogcIndustry: effectiveCogc,
-    cogcBonusCodes: allowMultiCogc
-      ? bonusCodes
-      : !effectiveCogc && base.isManuallyEdited !== true && bonusCodes.size > 0
+    cogcBonusCodes:
+      allowMultiCogc && bonusCodes.size > 0
         ? bonusCodes
-        : undefined,
+        : !effectiveCogc && base.isManuallyEdited !== true && bonusCodes.size > 0
+          ? bonusCodes
+          : undefined,
     hasGasExtraction: base.production.some(g => g.building.Ticker === 'COL'),
     wf: base.requiredWorkforce,
   };

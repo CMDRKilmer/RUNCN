@@ -142,8 +142,6 @@ export interface PackerContext {
   economics: ChainEconomics;
   config: ChainConfig;
   planetConstraints?: ChainPlanetConstraints;
-  /** @deprecated Legacy planner cache; Wave 3 removes this once chain-planner.ts is migrated. */
-  verticalProbeCache: Map<string, number | null>;
   c: {
     bc: Map<string, { cost: number; unpriced: string[] }>;
     rm: Map<string, { revenue: number; materialCost: number; margin: number; unpriced: string[] }>;
@@ -312,7 +310,6 @@ export function createPackerContext(
     economics: cachedEcon,
     config,
     planetConstraints,
-    verticalProbeCache: new Map(),
     c: {
       bc: new Map(),
       rm: new Map(),
@@ -331,7 +328,6 @@ export function withAddedPermits(ctx: PackerContext, addedPermits: number): Pack
   return {
     ...ctx,
     config: { ...ctx.config, companyHqAddedPermits: safe },
-    verticalProbeCache: new Map(),
     c: {
       bc: ctx.c.bc,
       rm: ctx.c.rm,

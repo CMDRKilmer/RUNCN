@@ -3069,9 +3069,31 @@ describe('XIT CHAIN planner core', () => {
       BCO: 62_000,
     });
 
-    // 1. 单终端 CCD（1 座）：自动生成 1 座 DRS 垂直产线基地，1:1:1 配比，DCH/DRF 对外净流量严格为 0
-    const singlePlan = planIndustrialChain({
+    const drsOnlyCatalog = drsCatalog.filter(b => b.Ticker !== 'ALT_MFG');
+
+    // 0. 存在更高总日利的跨行业替代路线（ALT_MFG）时，统一目标函数以总日利优先，同时在备选路线保留 DRS 垂直路线；
+    //    当存在基地数预算上限（maxBaseBudget: 1）时自动收敛到单座 DRS 垂直产线基地。
+    const withAltPlan = planIndustrialChain({
       catalog: drsCatalog,
+      workforceNeeds: drsWfNeeds,
+      extractableResources: new Map(),
+      economics,
+      config: makeConfig({
+        targetTicker: 'CCD',
+        targets: [{ ticker: 'CCD', baseCount: 1 }],
+        minAvgBaseProfit: 50_000,
+        minSingleBaseProfit: 50_000,
+        minStorageDays: 7,
+      }),
+    });
+    expect(withAltPlan.alternatives.some(a => a.baseCount === 1)).toBe(true);
+    expect(withAltPlan.totalDailyProfit).toBeGreaterThan(
+      withAltPlan.alternatives.find(a => a.baseCount === 1)!.totalDailyProfit,
+    );
+
+    // 1. 单终端 CCD（1 座）：在同建筑垂直链内自动生成 1 座 DRS 垂直产线基地，1:1:1 配比，DCH/DRF 对外净流量严格为 0
+    const singlePlan = planIndustrialChain({
+      catalog: drsOnlyCatalog,
       workforceNeeds: drsWfNeeds,
       extractableResources: new Map(),
       economics,
@@ -3099,7 +3121,7 @@ describe('XIT CHAIN planner core', () => {
 
     // 2. 单终端 CCD（2 座）：生成 2 座完全对称的 DRS 垂直基地，绝不拆成 1 座纯 CCD + 1 座 DCH/DRF
     const doublePlan = planIndustrialChain({
-      catalog: drsCatalog,
+      catalog: drsOnlyCatalog,
       workforceNeeds: drsWfNeeds,
       extractableResources: new Map(),
       economics,
@@ -3127,7 +3149,7 @@ describe('XIT CHAIN planner core', () => {
 
     // 3. 同行业双终端（CCD 垂直 DRS + BCO ELP）：干净拆成 2 座基地，不打散 CCD 垂直产线
     const dualTermPlan = planIndustrialChain({
-      catalog: drsCatalog,
+      catalog: drsOnlyCatalog,
       workforceNeeds: drsWfNeeds,
       extractableResources: new Map(),
       economics,
@@ -3159,7 +3181,7 @@ describe('XIT CHAIN planner core', () => {
 
     // 4. 手动将 DCH 设为外购时，尊重用户覆盖，不强行垂直自产 DCH/DRF
     const buyDchPlan = planIndustrialChain({
-      catalog: drsCatalog,
+      catalog: drsOnlyCatalog,
       workforceNeeds: drsWfNeeds,
       extractableResources: new Map(),
       economics,
@@ -3190,7 +3212,7 @@ describe('XIT CHAIN planner core', () => {
       CCD: 88_000,
     });
     const invertedPlan = planIndustrialChain({
-      catalog: drsCatalog,
+      catalog: drsOnlyCatalog,
       workforceNeeds: drsWfNeeds,
       extractableResources: new Map(),
       economics: invertedDrfEcon,
@@ -5665,7 +5687,7 @@ describe('XIT CHAIN planner core', () => {
       pressure: 'LOW',
       temperature: 'LOW',
       cogcStatus: 'ACTIVE',
-      cogcPrograms: ['ADVERTISING_RESOURCE_EXTRACTION'],
+      cogcPrograms: ['ADVERTISING_MANUFACTURING'],
       hasCogc: true,
     });
     const fkSite = normalizeExistingSite(
@@ -5693,12 +5715,13 @@ describe('XIT CHAIN planner core', () => {
         ],
       }),
       exactPlanet,
-      activeCogcEnv('RESOURCE_EXTRACTION', {
+      activeCogcEnv('MANUFACTURING', {
         gravity: 0.1,
         pressure: 0.2,
         temperature: -30,
       }),
     )!;
+    // 同 CoGC 日利相近时，既有建筑完全吻合（省建材 CapEx）的 BB-002a 胜过更近的 AA-001a
     const rec = recommendChainPlanets({
       bases: [target],
       planets: [fkPlanet, exactPlanet],
@@ -5720,6 +5743,32 @@ describe('XIT CHAIN planner core', () => {
     ]);
     expect(rec.selectedByBase.get(target.key)?.planet.id).toBe('BB-002a');
     expect(rec.unusedSiteIds).toEqual(['AA-001a']);
+
+    // 当 BB-002a 缺失制造 CoGC（日利显著落后）时，统一利润优先标尺改选具备制造 CoGC 的 AA-001a
+    const wrongCogcPlanet = makeSearchPlanet('BB-002a', {
+      gravity: 'LOW',
+      pressure: 'LOW',
+      temperature: 'LOW',
+      cogcStatus: 'ACTIVE',
+      cogcPrograms: ['ADVERTISING_RESOURCE_EXTRACTION'],
+      hasCogc: true,
+    });
+    const wrongCogcRec = recommendChainPlanets({
+      bases: [target],
+      planets: [fkPlanet, wrongCogcPlanet],
+      details: {},
+      popr: {},
+      retrofitSites: [fkSite, { ...exactSite, cogcIndustries: ['RESOURCE_EXTRACTION'] }],
+      options: {
+        anchorExchange: 'IC1',
+        normalEnvOnly: false,
+        allowGasPlanets: false,
+        requireUnemployedWorkforce: false,
+        includeRealFertility: true,
+        retrofitPlanetIds: ['AA-001a', 'BB-002a'],
+      },
+    });
+    expect(wrongCogcRec.selectedByBase.get(target.key)?.planet.id).toBe('AA-001a');
   });
 
   it('plans retrofit chains only on selected existing sites with real site conditions', () => {
@@ -7208,7 +7257,8 @@ describe('XIT CHAIN planner core', () => {
     const ccdBases = plan.bases.filter(b => b.producedTickers.includes('CCD'));
     expect(airBases).toHaveLength(1);
     expect(airBases[0].isVerticalLine).toBe(true);
-    expect(recommendation.selectedByBase.get(airBases[0].key)?.planet.id).toBe('ZV-307C');
+    // 统一经济标尺下，高日利 AIR 基地优先落在带集团总部（+10% 永久效率）的 AW-844A
+    expect(recommendation.selectedByBase.get(airBases[0].key)?.planet.id).toBe('AW-844A');
     expect(ccdBases).toHaveLength(2);
     const nonAirMfgBases = plan.bases.filter(
       b => b.industry === 'MANUFACTURING' && !b.producedTickers.includes('AIR'),
