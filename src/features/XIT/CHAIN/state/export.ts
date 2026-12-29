@@ -2,7 +2,7 @@ import type { FioRecipe } from '@src/features/XIT/PLAN/fio-buildings';
 import { getPlanetRecipes, type PlanetEnvironment } from '@src/features/XIT/PLAN/plan-planet';
 import { calcRequiredPermits } from '@src/features/XIT/PLAN/plan-production';
 import type { PlannedBuilding } from '@src/features/XIT/PLAN/tile-state';
-import { computeGroupRecipeRatios } from '../chain-packer';
+import { computeGroupRecipeRatios } from '../solver/queue-quantizer';
 import {
   DEFAULT_CHAIN_QUEUE_SLOTS,
   type ChainFlowEntry,
