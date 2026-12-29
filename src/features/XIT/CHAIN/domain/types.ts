@@ -122,6 +122,8 @@ export interface ChainBaseSiteSpec {
   resourceTypes?: Readonly<Record<string, ExtractableResourceType>>;
   cogcIndustries?: readonly string[];
   hasCorporateHq?: boolean;
+  /** 可选面积上限（如既有改造基地当前面积；缺省按 MAX_BASE_AREA 计算）。 */
+  maxArea?: number;
 }
 export interface ChainPlanetConstraints {
   hasResource?(ticker: string, resourceType?: ExtractableResourceType): boolean;

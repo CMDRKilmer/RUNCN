@@ -198,7 +198,9 @@ const lookupRecordOrMap = <T>(
   if (source instanceof Map) {
     return source.get(key);
   }
-  return (source as Readonly<Record<string, T | undefined>>)[key];
+  return Object.prototype.hasOwnProperty.call(source, key)
+    ? (source as Readonly<Record<string, T | undefined>>)[key]
+    : undefined;
 };
 
 /**

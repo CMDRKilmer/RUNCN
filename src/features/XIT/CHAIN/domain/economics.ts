@@ -4,6 +4,7 @@ import { envMaterials, type PlanetEnv } from '@src/features/XIT/PLAN/plan-materi
 import type {
   ChainBaseProductionGroup,
   ChainBaseRealEvaluation,
+  ChainBaseRetrofitPlan,
   ChainConfig,
   ChainEconomics,
   ChainMarketLiquidity,
@@ -376,6 +377,25 @@ export function createChainEconomics(
   };
 }
 
+/** 按净需求建材（仅计正数待采购部分）计算改造成本。 */
+export function calcRetrofitNetMaterialCost(
+  netMaterials: Readonly<Record<string, number>>,
+  economics: Pick<ChainEconomics, 'getBuyPrice'>,
+): number {
+  let total = 0;
+  for (const [ticker, amount] of Object.entries(netMaterials)) {
+    if (Number.isFinite(amount) && amount > 1e-6) {
+      total += amount * (economics.getBuyPrice(ticker) ?? 0);
+    }
+  }
+  return total;
+}
+
+export type ChainRetrofitCostInput =
+  | number
+  | ReadonlyMap<string, number | undefined>
+  | ReadonlyMap<string, Pick<ChainBaseRetrofitPlan, 'isNewBase' | 'materials'> | undefined>;
+
 export interface ChainLandedTotals {
   dailyProfit: number;
   effectiveDailyProfit: number;
@@ -393,7 +413,7 @@ export function computeLandedTotals(
   evalMap: ReadonlyMap<string, ChainBaseRealEvaluation>,
   econ: ChainEconomics,
   cfg: ChainConfig,
-  retrofitBuildCosts?: number | ReadonlyMap<string, number>,
+  retrofitBuildCosts?: ChainRetrofitCostInput,
 ): ChainLandedTotals | undefined {
   if (evalMap.size === 0) {
     return undefined;
@@ -404,8 +424,9 @@ export function computeLandedTotals(
   let buildCost = 0;
   let minBaseProfit = Infinity;
   let minStorageCycleDays = Infinity;
-  const useRetrofitCost = cfg.planMode === 'retrofit' && retrofitBuildCosts !== undefined;
-  const useAggregatedRetrofitCost = useRetrofitCost && typeof retrofitBuildCosts === 'number';
+  const useAggregatedRetrofitCost =
+    typeof retrofitBuildCosts === 'number' && Number.isFinite(retrofitBuildCosts);
+  let matchedRetrofitCount = 0;
   if (useAggregatedRetrofitCost) {
     buildCost = Math.max(0, retrofitBuildCosts);
   }
@@ -416,10 +437,23 @@ export function computeLandedTotals(
     }
     repairs += ev?.dailyRepairs ?? b.dailyRepairs;
     if (!useAggregatedRetrofitCost) {
-      buildCost +=
-        useRetrofitCost && typeof retrofitBuildCosts !== 'number'
-          ? (retrofitBuildCosts.get(b.key) ?? 0)
-          : (ev?.buildCost ?? b.buildCost);
+      const retrofitEntry =
+        retrofitBuildCosts !== undefined && typeof retrofitBuildCosts !== 'number'
+          ? retrofitBuildCosts.get(b.key)
+          : undefined;
+      if (typeof retrofitEntry === 'number' && Number.isFinite(retrofitEntry)) {
+        buildCost += Math.max(0, retrofitEntry);
+        matchedRetrofitCount++;
+      } else if (
+        retrofitEntry !== undefined &&
+        typeof retrofitEntry !== 'number' &&
+        !retrofitEntry.isNewBase
+      ) {
+        buildCost += calcRetrofitNetMaterialCost(retrofitEntry.materials.net, econ);
+        matchedRetrofitCount++;
+      } else {
+        buildCost += ev?.buildCost ?? b.buildCost;
+      }
     }
     // 门槛判定使用有效利润口径（扣不可消化余量），与规划器剪枝口径一致。
     minBaseProfit = Math.min(minBaseProfit, ev?.effectiveDailyProfit ?? b.dailyProfit);
@@ -439,7 +473,8 @@ export function computeLandedTotals(
     cfg.maxSurplusMarketShare,
   );
   const n = plan.bases.length;
-  const paybackDays = calcPaybackDays(buildCost, dailyProfit, useRetrofitCost);
+  const allRetrofitCosts = useAggregatedRetrofitCost || (n > 0 && matchedRetrofitCount === n);
+  const paybackDays = calcPaybackDays(buildCost, dailyProfit, allRetrofitCosts);
   const productionFees = [...fees]
     .sort((a, b) => b[1] - a[1])
     .map(([currency, dailyAmount]) => ({ currency, dailyAmount }));
