@@ -191,8 +191,24 @@ function normalizeSiteIdList(ids: unknown): string[] {
   return out;
 }
 
+const CHAIN_PRICE_MODES_20261229 = new Set([
+  'DEFAULT',
+  'VWAP7D',
+  'VWAP30D',
+  'AVG',
+  'ASK',
+  'BID',
+  'ASK_BID',
+]);
+
+function isPlainRecord(value: unknown): value is Record<string, any> {
+  return (
+    value !== null && value !== undefined && typeof value === 'object' && !Array.isArray(value)
+  );
+}
+
 function migrateChainPlanToV2(plan: any): any {
-  if (!plan || typeof plan !== 'object') {
+  if (!isPlainRecord(plan)) {
     return plan;
   }
   const clamp = (v: unknown, min: number, max: number, fallback: number): number =>
@@ -203,11 +219,16 @@ function migrateChainPlanToV2(plan: any): any {
     typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : fallback;
 
   const normalizeConfig = (src: any) => {
-    const raw = src && typeof src === 'object' ? src : {};
+    const raw = isPlainRecord(src) ? src : {};
+    const trimmedExchange = typeof raw.exchange === 'string' ? raw.exchange.trim() : '';
+    const priceMode =
+      typeof raw.priceMode === 'string' && CHAIN_PRICE_MODES_20261229.has(raw.priceMode)
+        ? raw.priceMode
+        : 'DEFAULT';
     const cfg: Record<string, unknown> = {
       mode: raw.mode === 'output' ? 'output' : 'profit',
-      exchange: typeof raw.exchange === 'string' && raw.exchange ? raw.exchange : 'IC1',
-      priceMode: typeof raw.priceMode === 'string' && raw.priceMode ? raw.priceMode : 'DEFAULT',
+      exchange: trimmedExchange || 'IC1',
+      priceMode,
       minAvg: nonNeg(raw.minAvg, 100_000),
       minSingle: nonNeg(raw.minSingle, 50_000),
       mktShare: typeof raw.mktShare === 'string' ? raw.mktShare : '0.5',
@@ -233,13 +254,12 @@ function migrateChainPlanToV2(plan: any): any {
 
   const normalizeNodeOverrides = (src: unknown) => {
     const out: Record<string, { mode: 'auto' | 'buy' | 'produce'; recipeId?: string }> = {};
-    if (!src || typeof src !== 'object') {
+    if (!isPlainRecord(src)) {
       return out;
     }
-    for (const [key, value] of Object.entries(src as Record<string, any>)) {
+    for (const [key, value] of Object.entries(src)) {
       if (
-        value &&
-        typeof value === 'object' &&
+        isPlainRecord(value) &&
         (value.mode === 'auto' || value.mode === 'buy' || value.mode === 'produce')
       ) {
         out[key] =
@@ -267,10 +287,9 @@ function migrateChainPlanToV2(plan: any): any {
       allowExpandExisting:
         typeof plan.allowExpandExisting === 'boolean' ? plan.allowExpandExisting : false,
       nodeOverrides: normalizeNodeOverrides(plan.nodeOverrides),
-      baseOverrides:
-        plan.baseOverrides && typeof plan.baseOverrides === 'object'
-          ? JSON.parse(JSON.stringify(plan.baseOverrides))
-          : {},
+      baseOverrides: isPlainRecord(plan.baseOverrides)
+        ? JSON.parse(JSON.stringify(plan.baseOverrides))
+        : {},
     };
     if (typeof plan.selectedRouteId === 'string' && plan.selectedRouteId) {
       v2.selectedRouteId = plan.selectedRouteId;
@@ -295,24 +314,27 @@ function migrateChainPlanToV2(plan: any): any {
     return baseOverrides[key];
   };
 
-  if (plan.stoOverrides && typeof plan.stoOverrides === 'object') {
-    for (const [key, value] of Object.entries(plan.stoOverrides as Record<string, unknown>)) {
+  if (isPlainRecord(plan.stoOverrides)) {
+    for (const [key, value] of Object.entries(plan.stoOverrides)) {
       if (typeof value === 'number' && Number.isFinite(value) && value >= 0) {
         ensureBase(key).stoCount = Math.floor(value);
       }
     }
   }
-  if (plan.manualPlanets && typeof plan.manualPlanets === 'object') {
-    for (const [key, value] of Object.entries(plan.manualPlanets as Record<string, unknown>)) {
+  if (isPlainRecord(plan.manualPlanets)) {
+    for (const [key, value] of Object.entries(plan.manualPlanets)) {
       if (typeof value === 'string' && value.trim().length > 0) {
         ensureBase(key).manualPlanetId = value.trim();
       }
     }
   }
-  if (plan.baseEdits && typeof plan.baseEdits === 'object') {
-    for (const [key, value] of Object.entries(plan.baseEdits as Record<string, unknown>)) {
-      if (value && typeof value === 'object') {
-        ensureBase(key).edit = JSON.parse(JSON.stringify(value));
+  if (isPlainRecord(plan.baseEdits)) {
+    for (const [key, value] of Object.entries(plan.baseEdits)) {
+      if (isPlainRecord(value)) {
+        const cloned = JSON.parse(JSON.stringify(value));
+        if (isPlainRecord(cloned) && Object.keys(cloned).length > 0) {
+          ensureBase(key).edit = cloned;
+        }
       }
     }
   }

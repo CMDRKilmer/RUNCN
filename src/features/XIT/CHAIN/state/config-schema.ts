@@ -129,44 +129,89 @@ function normalizeSiteIds(ids: unknown): string[] {
   return out;
 }
 
-function cloneNumberMap(
-  map: Readonly<Record<string, number>> | undefined,
-): Record<string, number> | undefined {
-  if (!map || typeof map !== 'object') {
+function cloneNumberMap(map: unknown, omitIfEmpty = false): Record<string, number> | undefined {
+  if (map === null || map === undefined || typeof map !== 'object' || Array.isArray(map)) {
     return undefined;
   }
   const out: Record<string, number> = {};
-  for (const [key, value] of Object.entries(map)) {
+  for (const [key, value] of Object.entries(map as Record<string, unknown>)) {
     if (typeof value === 'number' && Number.isFinite(value)) {
       out[key] = value;
     }
+  }
+  if (omitIfEmpty && Object.keys(out).length === 0) {
+    return undefined;
   }
   return out;
 }
 
 function cloneBaseManualEdit(raw: unknown): ChainBaseManualEdit | undefined {
-  if (!raw || typeof raw !== 'object') {
+  if (raw === null || raw === undefined || typeof raw !== 'object' || Array.isArray(raw)) {
     return undefined;
   }
-  const edit = raw as ChainBaseManualEdit;
+  const edit = raw as Record<string, unknown>;
   const out: ChainBaseManualEdit = {};
   if (Array.isArray(edit.productionGroups)) {
-    out.productionGroups = edit.productionGroups.map(group => ({
-      buildingTicker: group.buildingTicker,
-      count: group.count,
-      lines: Array.isArray(group.lines)
-        ? group.lines.map(line => ({ optionId: line.optionId, ratio: line.ratio }))
-        : [],
-    }));
+    const groups: ChainManualProductionGroup[] = [];
+    for (const rawGroup of edit.productionGroups) {
+      if (
+        rawGroup === null ||
+        rawGroup === undefined ||
+        typeof rawGroup !== 'object' ||
+        Array.isArray(rawGroup)
+      ) {
+        continue;
+      }
+      const group = rawGroup as Record<string, unknown>;
+      if (
+        typeof group.buildingTicker !== 'string' ||
+        !group.buildingTicker ||
+        typeof group.count !== 'number' ||
+        !Number.isFinite(group.count)
+      ) {
+        continue;
+      }
+      const lines: { optionId: string; ratio: number }[] = [];
+      if (Array.isArray(group.lines)) {
+        for (const rawLine of group.lines) {
+          if (
+            rawLine === null ||
+            rawLine === undefined ||
+            typeof rawLine !== 'object' ||
+            Array.isArray(rawLine)
+          ) {
+            continue;
+          }
+          const line = rawLine as Record<string, unknown>;
+          if (
+            typeof line.optionId === 'string' &&
+            line.optionId &&
+            typeof line.ratio === 'number' &&
+            Number.isFinite(line.ratio)
+          ) {
+            lines.push({ optionId: line.optionId, ratio: line.ratio });
+          }
+        }
+      }
+      groups.push({
+        buildingTicker: group.buildingTicker,
+        count: group.count,
+        lines,
+      });
+    }
+    out.productionGroups = groups;
   }
-  if (edit.buildingCounts) {
-    out.buildingCounts = cloneNumberMap(edit.buildingCounts);
+  const buildingCounts = cloneNumberMap(edit.buildingCounts, true);
+  if (buildingCounts !== undefined) {
+    out.buildingCounts = buildingCounts;
   }
-  if (edit.recipeRatios) {
-    out.recipeRatios = cloneNumberMap(edit.recipeRatios);
+  const recipeRatios = cloneNumberMap(edit.recipeRatios, true);
+  if (recipeRatios !== undefined) {
+    out.recipeRatios = recipeRatios;
   }
-  if (edit.housingCounts) {
-    out.housingCounts = cloneNumberMap(edit.housingCounts);
+  const housingCounts = cloneNumberMap(edit.housingCounts);
+  if (housingCounts !== undefined) {
+    out.housingCounts = housingCounts;
   }
   if (typeof edit.stoCount === 'number' && Number.isFinite(edit.stoCount) && edit.stoCount >= 0) {
     out.stoCount = Math.floor(edit.stoCount);
@@ -174,8 +219,9 @@ function cloneBaseManualEdit(raw: unknown): ChainBaseManualEdit | undefined {
   if (typeof edit.cogcIndustry === 'string') {
     out.cogcIndustry = edit.cogcIndustry;
   }
-  if (edit.experts) {
-    out.experts = cloneNumberMap(edit.experts);
+  const experts = cloneNumberMap(edit.experts);
+  if (experts !== undefined) {
+    out.experts = experts;
   }
   return Object.keys(out).length > 0 ? out : undefined;
 }
@@ -484,17 +530,39 @@ function areNumberMapsEqual(
   if (a === b) {
     return true;
   }
-  const aKeys = a ? Object.keys(a) : [];
-  const bKeys = b ? Object.keys(b) : [];
+  if (!a || !b) {
+    return false;
+  }
+  const aKeys = Object.keys(a);
+  const bKeys = Object.keys(b);
   if (aKeys.length !== bKeys.length) {
     return false;
   }
   for (const key of aKeys) {
-    if (a?.[key] !== b?.[key]) {
+    if (!Object.prototype.hasOwnProperty.call(b, key) || a[key] !== b[key]) {
       return false;
     }
   }
   return true;
+}
+
+function normalizeEmptyMapToUndefined(
+  map: Readonly<Record<string, number>> | undefined,
+): Readonly<Record<string, number>> | undefined {
+  return map !== undefined && Object.keys(map).length > 0 ? map : undefined;
+}
+
+function isEmptyBaseManualEdit(edit: ChainBaseManualEdit | undefined): boolean {
+  return (
+    edit === undefined ||
+    (edit.productionGroups === undefined &&
+      (edit.buildingCounts === undefined || Object.keys(edit.buildingCounts).length === 0) &&
+      (edit.recipeRatios === undefined || Object.keys(edit.recipeRatios).length === 0) &&
+      edit.housingCounts === undefined &&
+      edit.stoCount === undefined &&
+      edit.cogcIndustry === undefined &&
+      edit.experts === undefined)
+  );
 }
 
 function areProductionGroupsEqual(
@@ -536,14 +604,25 @@ function areBaseManualEditsEqual(
   if (a === b) {
     return true;
   }
-  if (!a || !b) {
+  const aEmpty = isEmptyBaseManualEdit(a);
+  const bEmpty = isEmptyBaseManualEdit(b);
+  if (aEmpty && bEmpty) {
+    return true;
+  }
+  if (aEmpty || bEmpty || !a || !b) {
     return false;
   }
   return (
     a.stoCount === b.stoCount &&
     a.cogcIndustry === b.cogcIndustry &&
-    areNumberMapsEqual(a.buildingCounts, b.buildingCounts) &&
-    areNumberMapsEqual(a.recipeRatios, b.recipeRatios) &&
+    areNumberMapsEqual(
+      normalizeEmptyMapToUndefined(a.buildingCounts),
+      normalizeEmptyMapToUndefined(b.buildingCounts),
+    ) &&
+    areNumberMapsEqual(
+      normalizeEmptyMapToUndefined(a.recipeRatios),
+      normalizeEmptyMapToUndefined(b.recipeRatios),
+    ) &&
     areNumberMapsEqual(a.housingCounts, b.housingCounts) &&
     areNumberMapsEqual(a.experts, b.experts) &&
     areProductionGroupsEqual(a.productionGroups, b.productionGroups)
@@ -553,7 +632,9 @@ function areBaseManualEditsEqual(
 function isEmptyBaseOverride(entry: ChainBaseOverrideState | undefined): boolean {
   return (
     entry === undefined ||
-    (entry.stoCount === undefined && entry.manualPlanetId === undefined && entry.edit === undefined)
+    (entry.stoCount === undefined &&
+      entry.manualPlanetId === undefined &&
+      isEmptyBaseManualEdit(entry.edit))
   );
 }
 
@@ -595,7 +676,7 @@ function areTargetsEqual(
       ta.ticker !== tb.ticker ||
       ta.mode !== tb.mode ||
       ta.baseCount !== tb.baseCount ||
-      ta.dailyOutput !== tb.dailyOutput
+      (ta.mode === 'output' && ta.dailyOutput !== tb.dailyOutput)
     ) {
       return false;
     }

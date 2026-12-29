@@ -419,4 +419,115 @@ describe('XIT CHAIN config-schema & v2 migration', () => {
       ),
     ).toBe(false);
   });
+
+  it('distinguishes empty experts/housingCounts from undefined and treats empty edit objects as empty', () => {
+    const baseUndefined = makeDraftSnapshot({
+      baseOverrides: {
+        base0: { stoCount: 2, edit: { cogcIndustry: 'MANUFACTURING' } },
+      },
+    });
+    const baseZeroExperts = makeDraftSnapshot({
+      baseOverrides: {
+        base0: { stoCount: 2, edit: { cogcIndustry: 'MANUFACTURING', experts: {} } },
+      },
+    });
+    const baseZeroHousing = makeDraftSnapshot({
+      baseOverrides: {
+        base0: { stoCount: 2, edit: { cogcIndustry: 'MANUFACTURING', housingCounts: {} } },
+      },
+    });
+
+    expect(areChainDraftsEqual(baseUndefined, baseZeroExperts)).toBe(false);
+    expect(areChainDraftsEqual(baseUndefined, baseZeroHousing)).toBe(false);
+
+    // Empty `{ edit: {} }` override equals omitted base override
+    const withEmptyEdit = makeDraftSnapshot({
+      baseOverrides: {
+        ...baseUndefined.baseOverrides,
+        baseGhost: { edit: {} },
+      },
+    });
+    expect(areChainDraftsEqual(baseUndefined, withEmptyEdit)).toBe(true);
+
+    // Stale dailyOutput on mode='bases' target does not trigger false dirty diff
+    const baseWithStaleOutput = makeDraftSnapshot({
+      targets: [
+        { ticker: 'HCB', mode: 'bases', baseCount: 2, dailyOutput: 999 },
+        { ticker: 'RAT', mode: 'output', baseCount: 1, dailyOutput: 120 },
+      ],
+    });
+    expect(areChainDraftsEqual(makeDraftSnapshot(), baseWithStaleOutput)).toBe(true);
+  });
+
+  it('defensively handles malformed baseEdits in normalizeChainPlanToV2', () => {
+    const malformed = makeV1Plan({
+      baseEdits: {
+        arrEdit: ['bad'] as unknown,
+        badMaps: {
+          buildingCounts: ['not-a-map'],
+          recipeRatios: {},
+          experts: ['not-a-map'],
+          housingCounts: null,
+        },
+        badGroups: {
+          productionGroups: [
+            null,
+            'bad',
+            { buildingTicker: '', count: 2, lines: [] },
+            {
+              buildingTicker: 'PP1',
+              count: 2,
+              lines: [null, 'bad', { optionId: 'PP1#0:HCB', ratio: 1 }],
+            },
+          ],
+        },
+      },
+      stoOverrides: {},
+      manualPlanets: {},
+    });
+
+    const v2 = normalizeChainPlanToV2(malformed);
+    expect(v2.baseOverrides.arrEdit).toBeUndefined();
+    expect(v2.baseOverrides.badMaps).toBeUndefined();
+    expect(v2.baseOverrides.badGroups).toEqual({
+      edit: {
+        productionGroups: [
+          {
+            buildingTicker: 'PP1',
+            count: 2,
+            lines: [{ optionId: 'PP1#0:HCB', ratio: 1 }],
+          },
+        ],
+      },
+    });
+  });
+
+  it('skips empty baseEdits, trims exchange, rejects array overrides, and validates priceMode in migrateUserData', () => {
+    const userData = structuredClone(initialUserData) as Record<string, unknown>;
+    userData.migrations = ['28.12.2026 Add chainPlans'];
+    userData.chainPlans = [
+      makeV1Plan({
+        id: 'v1-edge',
+        exchange: '  NC1  ',
+        priceMode: 'INVALID_MODE',
+        overrides: ['bad'] as unknown as Record<string, UserData.ChainSavedNodeOverride>,
+        stoOverrides: {},
+        manualPlanets: {},
+        baseEdits: {
+          emptyObj: {},
+          arrEdit: ['bad'] as unknown,
+          validEdit: { cogcIndustry: 'CHEMISTRY' },
+        },
+      }),
+    ];
+
+    const migrated = migrateUserData(userData);
+    const [plan] = migrated.chainPlans as UserData.ChainPlan[];
+    expect(plan.config?.exchange).toBe('NC1');
+    expect(plan.config?.priceMode).toBe('DEFAULT');
+    expect(plan.nodeOverrides).toEqual({});
+    expect(plan.baseOverrides).toEqual({
+      validEdit: { edit: { cogcIndustry: 'CHEMISTRY' } },
+    });
+  });
 });
