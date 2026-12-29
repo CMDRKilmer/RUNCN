@@ -680,4 +680,105 @@ describe('solver/fast-screener', () => {
     expect(hybResRun.recommendation.selectedByBase.size).toBe(hybResRun.plan.bases.length);
     expect(hybMs).toBeLessThan(800);
   });
+
+  it('preserves non-extraction baseEdits (buildingCounts/experts/stoCount) even when Stage 1 would prune the unedited base', () => {
+    const catalog: FioBuilding[] = [
+      ...TEST_CATALOG.filter(b => ['CM', 'HB1', 'HB2', 'STO'].includes(b.Ticker)),
+      makeBuilding({
+        Ticker: 'SME',
+        AreaCost: 25,
+        Expertise: 'METALLURGY',
+        Pioneers: 50,
+        Recipes: [
+          {
+            RecipeName: '4xFEO=>4xFE',
+            DurationMs: 6 * HOUR_MS,
+            Inputs: [{ CommodityTicker: 'FEO', Amount: 4 }],
+            Outputs: [{ CommodityTicker: 'FE', Amount: 4 }],
+          },
+        ],
+      }),
+      makeBuilding({
+        Ticker: 'PP1',
+        AreaCost: 25,
+        Expertise: 'MANUFACTURING',
+        Pioneers: 50,
+        Recipes: [
+          {
+            RecipeName: '2xFE=>2xFIN',
+            DurationMs: 6 * HOUR_MS,
+            Inputs: [{ CommodityTicker: 'FE', Amount: 2 }],
+            Outputs: [{ CommodityTicker: 'FIN', Amount: 2 }],
+          },
+        ],
+      }),
+    ];
+    // FE (METALLURGY) earns modest profit (~15k-25k), well below minSingleBaseProfit = 80_000,
+    // while FIN (MANUFACTURING) earns >120k. Without manual edits, Stage 1 & Stage 2 prune FE!
+    const economics = makeEconomics({
+      BSE: 500,
+      RAT: 50,
+      FEO: 200,
+      FE: 420,
+      FIN: 5_000,
+    });
+    const baseCfg = makeConfig({
+      targetTicker: 'FIN',
+      minAvgBaseProfit: 80_000,
+      minSingleBaseProfit: 80_000,
+      maxBaseBudget: 1,
+      allowMiningMerge: false,
+      minStorageDays: 0,
+    });
+
+    // Without manual edits: FE is pruned away
+    const unedited = planIndustrialChain({
+      catalog,
+      workforceNeeds: TEST_WORKFORCE_NEEDS,
+      extractableResources: new Map(),
+      economics,
+      config: baseCfg,
+    });
+    expect(unedited.bases.some(b => b.industry === 'METALLURGY')).toBe(false);
+
+    // With non-extraction baseEdits containing ONLY buildingCounts + stoCount + experts
+    // (no productionGroups/recipeRatios, so collectEditSeedTickers is empty!):
+    // Stage 1 must retain FE in warmStartSet so Stage 2 applies and protects the edited base.
+    const editedCfg = makeConfig({
+      ...baseCfg,
+      baseEdits: {
+        'ind:METALLURGY#1': {
+          buildingCounts: { SME: 6 },
+          stoCount: 2,
+          experts: { METALLURGY: 5 },
+        },
+      },
+    });
+    const fastScreened = screenPruneRouteFast({
+      ...buildFastContext({
+        catalog,
+        workforceNeeds: TEST_WORKFORCE_NEEDS,
+        extractableResources: new Map(),
+        economics,
+        config: editedCfg,
+      }),
+      hasManualEdits: true,
+    });
+    expect(fastScreened.selfProduceSet.has('FE')).toBe(false);
+    expect(fastScreened.warmStartSet.has('FE')).toBe(true);
+
+    const editedPlan = planIndustrialChain({
+      catalog,
+      workforceNeeds: TEST_WORKFORCE_NEEDS,
+      extractableResources: new Map(),
+      economics,
+      config: editedCfg,
+    });
+    const smeBase = editedPlan.bases.find(b => b.key === 'ind:METALLURGY#1');
+    expect(smeBase).toBeDefined();
+    expect(smeBase?.isManuallyEdited).toBe(true);
+    expect(smeBase?.production.find(g => g.building.Ticker === 'SME')?.count).toBe(6);
+    expect(smeBase?.stoCount).toBe(2);
+    expect(smeBase?.experts.METALLURGY).toBe(5);
+  });
 });

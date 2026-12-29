@@ -119,6 +119,10 @@ export function screenRoutesStage1(params: {
   }
 
   const manualSeeds = collectEditSeedTickers(ctx.config.baseEdits);
+  const hasManualEdits =
+    Object.values(ctx.config.baseEdits ?? {}).some(
+      e => hasManualBaseEdit(e) || e.housingCounts !== undefined,
+    ) || Object.keys(ctx.config.stoOverrides ?? {}).length > 0;
   const hitOnly = onlyRouteId !== undefined ? allRoutes.find(r => r.id === onlyRouteId) : undefined;
   const pool = hitOnly ? [hitOnly] : [...allRoutes];
   const isLargeGraph = pool.some(r => r.topoOrder.length >= LARGE_GRAPH_ROUTE_NODES);
@@ -149,6 +153,7 @@ export function screenRoutesStage1(params: {
       unavailableTickers,
       preRetrofitAvgProfit,
       manualSeeds,
+      hasManualEdits,
     }),
   }));
 
@@ -174,6 +179,7 @@ export function screenRoutesStage1(params: {
     rankedScreened.length >= 2 &&
     selectedRouteId === undefined &&
     manualSeeds.size === 0 &&
+    !hasManualEdits &&
     rankedScreened[0].route.topoOrder.length >= 7
   ) {
     const r0 = rankedScreened[0].pruned.screen;

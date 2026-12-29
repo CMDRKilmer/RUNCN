@@ -71,6 +71,8 @@ export interface FastScreenContext {
   unavailableTickers: ReadonlySet<string>;
   preRetrofitAvgProfit?: number;
   manualSeeds?: ReadonlySet<string>;
+  /** True whenever any manual base edit (including buildingCounts/housingCounts/stoCount/cogcIndustry/experts) or stoOverride is active. */
+  hasManualEdits?: boolean;
 }
 
 export interface FastScreenedBase {
@@ -1966,7 +1968,8 @@ export function screenPruneRouteFast(sctx: FastScreenContext): FastPruneResult {
   // Build conservative warm-start set for Stage-2 discrete verification
   let warmMask: bigint;
   const warmStartPruneReasons = new Map<string, ChainNodeStatus>();
-  if (manualMask !== ZERO_MASK) {
+  const useInitialWarm = manualMask !== ZERO_MASK || sctx.hasManualEdits === true;
+  if (useInitialWarm) {
     warmMask = cascadeMask(initialMask, ZERO_MASK);
     for (const t of hardExcluded) {
       const r = pruneReasons.get(t);
@@ -2054,7 +2057,7 @@ export function screenPruneRouteFast(sctx: FastScreenContext): FastPruneResult {
       warmStartSet.add(topoOrder[i]);
     }
   }
-  if (manualMask === ZERO_MASK) {
+  if (!useInitialWarm) {
     for (const [t, r] of pruneReasons) {
       if (!warmStartSet.has(t)) {
         warmStartPruneReasons.set(t, r);
