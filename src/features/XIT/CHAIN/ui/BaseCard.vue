@@ -3,6 +3,7 @@ import { useId } from 'vue';
 import MaterialIcon from '@src/components/MaterialIcon.vue';
 import PrunButton from '@src/components/PrunButton.vue';
 import PrunLink from '@src/components/PrunLink.vue';
+import { getBaseAlias } from '@src/core/base-aliases';
 import { fixed0, fixed02, fixed1, fixed2, percent2 } from '@src/utils/format';
 import type { SearchPlanet } from '@src/features/XIT/PSEARCH/psearch-index';
 import { calcRetrofitNetMaterialCost } from '../domain/economics';
@@ -272,6 +273,15 @@ const matchedExistingSite = computed(() => {
   const pid = picked.value?.planet.id;
   return pid ? existingSiteByPlanet.value.get(pid.toUpperCase()) : undefined;
 });
+
+const aliasOfPlanet = (planetId: string): string | undefined => {
+  const site = existingSiteByPlanet.value.get(planetId.toUpperCase());
+  return site ? getBaseAlias(site.siteId) : undefined;
+};
+
+const matchedSiteAlias = computed(() =>
+  matchedExistingSite.value ? getBaseAlias(matchedExistingSite.value.siteId) : undefined,
+);
 
 const retrofitMissing = computed(() => {
   if (!activeIsPureRetrofit.value) {
@@ -576,6 +586,12 @@ const onToggleHousing = (on: boolean) =>
       <div :class="s.row">
         <span :class="s.baseTitle">{{ liveBase.label }}</span>
         <span
+          v-if="matchedSiteAlias"
+          :class="[s.pill, s.tGood]"
+          :title="`现有基地 ${matchedExistingSite?.planetId ?? ''} 别名`">
+          {{ matchedSiteAlias }}
+        </span>
+        <span
           v-for="p in headPills"
           :key="p.text"
           :class="[s.pill, toneClass(p.tone)]"
@@ -730,7 +746,7 @@ const onToggleHousing = (on: boolean) =>
               :value="manualPlanetId ?? picked?.planet.id ?? ''"
               @change="store.onSelectPlanet(base.key, ($event.target as HTMLSelectElement).value)">
               <option v-for="cand in cands" :key="cand.planet.id" :value="cand.planet.id">
-                {{ fmtPlanetOpt(cand) }}
+                {{ fmtPlanetOpt(cand, aliasOfPlanet(cand.planet.id)) }}
               </option>
             </select>
           </template>
@@ -812,7 +828,10 @@ const onToggleHousing = (on: boolean) =>
       <div :class="s.row">
         <strong>改造方案：</strong>
         <template v-if="retrofitPlan">
-          <span :class="[s.pill, s.tGood]">匹配现有基地 {{ retrofitPlan.planetId }}</span>
+          <span :class="[s.pill, s.tGood]">
+            匹配现有基地 {{ retrofitPlan.planetId
+            }}{{ matchedSiteAlias ? `（${matchedSiteAlias}）` : '' }}
+          </span>
           <span>
             现有 {{ retrofitPlan.existingUsedArea }}/{{ retrofitPlan.existingArea }}㎡ → 目标
             {{ retrofitPlan.targetArea }}㎡

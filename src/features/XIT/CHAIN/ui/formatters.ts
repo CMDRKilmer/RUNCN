@@ -256,11 +256,15 @@ export const fmtMktWarn = (i: ChainFlowEntry): string => {
   return `${i.ticker}(${i.isTerminalSale === true ? '终产物' : '多余产物'} 日外销 ${fixed1(i.dailyAmount)} / ${vol}，${share}${dem})`;
 };
 
-export const fmtPlanetOpt = (c: ChainPlanetCandidate | UnifiedPlanetCandidate): string => {
+export const fmtPlanetOpt = (
+  c: ChainPlanetCandidate | UnifiedPlanetCandidate,
+  alias?: string,
+): string => {
   const unified = c as UnifiedPlanetCandidate;
   const manualTag = c.isManualSelection ? '[手动] ' : '';
   const kindTag = c.isExistingSite ? '[改造]' : '[新建]';
   const namePart = c.planet.name !== c.planet.id ? ` ${c.planet.name}` : '';
+  const aliasPart = alias ? `（${alias}）` : '';
   const cogcList = c.activeCogc ?? [];
   const cogcText = cogcList.length > 0 ? cogcList.map(cogcShortName).join('/') : '无';
   const cogcWarn = cogcList.length > 0 && !c.cogcMatched ? '（不匹配）' : '';
@@ -279,7 +283,7 @@ export const fmtPlanetOpt = (c: ChainPlanetCandidate | UnifiedPlanetCandidate): 
     econParts.push(`净投入 ${fixed0(unified.estimatedNetCapex)}${saveText}`);
   }
 
-  return `${manualTag}${kindTag} ${c.planet.id}${namePart} · ${c.cxCode} ${c.cxJumps ?? '?'}跳${
+  return `${manualTag}${kindTag} ${c.planet.id}${namePart}${aliasPart} · ${c.cxCode} ${c.cxJumps ?? '?'}跳${
     c.chainAvgJumps !== undefined ? ` · 链均${fixed1(c.chainAvgJumps)}跳` : ''
   } · ${c.envTags.join('/')} · CoGC ${cogcText}${cogcWarn}${
     econParts.length > 0 ? ` · ${econParts.join(' · ')}` : ''

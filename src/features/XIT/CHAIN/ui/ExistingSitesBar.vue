@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import BaseAlias from '@src/components/BaseAlias.vue';
 import LoadingSpinner from '@src/components/LoadingSpinner.vue';
 import PrunButton from '@src/components/PrunButton.vue';
 import { sitesStore } from '@src/infrastructure/prun-api/data/sites';
@@ -151,6 +152,7 @@ const siteFertilityText = (site: ChainExistingSite) => {
               <span v-if="site.planetName && site.planetName !== site.planetId">
                 {{ site.planetName }}
               </span>
+              <BaseAlias :site-id="site.siteId" />
             </span>
             <span :class="s.row">
               <span
