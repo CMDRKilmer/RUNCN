@@ -4,9 +4,12 @@ import { sleep } from '@src/utils/sleep';
 import { getPlanetRecipes, loadPlanetEnvironment } from './plan-planet';
 import { fioBuildingsStore, loadFioBuildings } from './fio-buildings';
 import type { FioBuilding } from './fio-buildings';
+import { buildingCount } from './plan-materials';
+import { planetNaturalId } from './plan-naming';
 import { getPlanAddedPermits } from './use-plan-hq';
 import {
   getPlanWorkforceCounts,
+  isPlanetEnvDependentBuilding,
   isProductionBuildingInfo,
   migrateBuilding,
   planBatchRuns,
@@ -24,6 +27,11 @@ export interface PlanSupplyData {
   workforceInputs: Record<string, number>;
   hasWorkforceNeed: boolean;
   workforceReady: boolean;
+  planetEnvMissing: boolean;
+}
+
+export interface CalculatePlanSupplyDataOptions {
+  refreshPlanetEnv?: boolean;
 }
 
 async function waitForFioBuildings() {
@@ -82,6 +90,7 @@ function findBuilding(buildings: FioBuilding[], ticker: string) {
 
 export async function calculatePlanSupplyData(
   plan: UserData.BasePlan,
+  options?: CalculatePlanSupplyDataOptions,
 ): Promise<PlanSupplyData | undefined> {
   const fioReady = await waitForFioBuildings();
   if (!fioReady) {
@@ -93,11 +102,15 @@ export async function calculatePlanSupplyData(
   if (!buildings) {
     return undefined;
   }
-  const env = plan.planet ? await loadPlanetEnvironment(plan.planet) : undefined;
+  const planetId = planetNaturalId(plan.planet);
+  const env = planetId
+    ? await loadPlanetEnvironment(planetId, options?.refreshPlanetEnv)
+    : undefined;
   const companyHq = await loadCompanyHq();
-  const addedPermits = getPlanAddedPermits(plan.planet, plan.permits);
+  const addedPermits = getPlanAddedPermits(planetId, plan.permits);
   const productionInputs: Record<string, number> = {};
   const productionOutputs: Record<string, number> = {};
+  let needsPlanetEnv = false;
   const needed: Record<WfTier, number> = {
     Pioneers: 0,
     Settlers: 0,
@@ -112,7 +125,13 @@ export async function calculatePlanSupplyData(
     if (!building || !isProductionBuildingInfo(building)) {
       continue;
     }
-    const count = saved.count ?? 0;
+    const count = buildingCount(saved);
+    if (count <= 0) {
+      continue;
+    }
+    if (isPlanetEnvDependentBuilding(building.Ticker)) {
+      needsPlanetEnv = true;
+    }
     for (const tier of wfTiers) {
       needed[tier] += building[tier] * count;
     }
@@ -167,5 +186,6 @@ export async function calculatePlanSupplyData(
     workforceInputs: planWorkforceConsumption(workforceNeedsStore.needs, billable),
     hasWorkforceNeed: Object.values(billable).some(x => x > 0),
     workforceReady: workforceNeedsStore.fetched,
+    planetEnvMissing: planetId !== '' && needsPlanetEnv && env === undefined,
   };
 }

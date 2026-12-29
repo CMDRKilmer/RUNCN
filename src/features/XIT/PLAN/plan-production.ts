@@ -69,6 +69,10 @@ export function isProductionBuildingInfo(building: FioBuilding) {
   return building.Recipes.length > 0 || RESOURCE_BUILDINGS.has(building.Ticker);
 }
 
+export function isPlanetEnvDependentBuilding(ticker: string) {
+  return RESOURCE_BUILDINGS.has(ticker) || FARM_BUILDINGS.has(ticker);
+}
+
 export function migrateBuilding(pb: PlannedBuilding): PlannedBuilding {
   if (pb.recipes !== undefined) {
     return pb;

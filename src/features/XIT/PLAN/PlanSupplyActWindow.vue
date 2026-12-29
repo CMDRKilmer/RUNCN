@@ -16,41 +16,76 @@ const version = computed(() => entry.value?.version ?? 0);
 const data = ref<PlanSupplyData>();
 const loading = ref(false);
 const failed = ref(false);
+const retryingPlanetEnv = ref(false);
 
 let requestSequence = 0;
 
-watch(
-  [plan, () => fioBuildingsStore.buildings, () => workforceNeedsStore.fetched],
-  async ([newPlan]) => {
-    const request = ++requestSequence;
+async function recalculate(
+  targetPlan: UserData.BasePlan | undefined,
+  options: { reset: boolean; refreshPlanetEnv?: boolean },
+) {
+  const request = ++requestSequence;
+  if (options.reset) {
     data.value = undefined;
     failed.value = false;
-    loading.value = newPlan !== undefined;
-    if (!newPlan) {
+    loading.value = targetPlan !== undefined;
+  } else {
+    failed.value = false;
+    if (data.value === undefined) {
+      loading.value = targetPlan !== undefined;
+    }
+  }
+  if (!targetPlan) {
+    data.value = undefined;
+    loading.value = false;
+    failed.value = false;
+    return;
+  }
+  try {
+    const result = await calculatePlanSupplyData(targetPlan, {
+      refreshPlanetEnv: options.refreshPlanetEnv,
+    });
+    if (request !== requestSequence) {
       return;
     }
-    try {
-      const result = await calculatePlanSupplyData(newPlan);
-      if (request !== requestSequence) {
-        return;
-      }
-      if (result) {
-        data.value = result;
-      } else {
-        failed.value = true;
-      }
-    } catch {
-      if (request === requestSequence) {
-        failed.value = true;
-      }
-    } finally {
-      if (request === requestSequence) {
-        loading.value = false;
-      }
+    if (result) {
+      data.value = result;
+      failed.value = false;
+    } else if (data.value === undefined) {
+      failed.value = true;
     }
+  } catch {
+    if (request === requestSequence && data.value === undefined) {
+      failed.value = true;
+    }
+  } finally {
+    if (request === requestSequence) {
+      loading.value = false;
+    }
+  }
+}
+
+watch(
+  [plan, () => fioBuildingsStore.buildings, () => workforceNeedsStore.fetched],
+  async ([newPlan], oldValues) => {
+    const oldPlan = oldValues?.[0];
+    const planChanged = newPlan !== oldPlan;
+    await recalculate(newPlan, { reset: planChanged || data.value === undefined });
   },
   { immediate: true },
 );
+
+async function onRetryPlanetEnv() {
+  if (!plan.value || retryingPlanetEnv.value) {
+    return;
+  }
+  retryingPlanetEnv.value = true;
+  try {
+    await recalculate(plan.value, { reset: false, refreshPlanetEnv: true });
+  } finally {
+    retryingPlanetEnv.value = false;
+  }
+}
 
 function onClose() {
   closeTileWindow(tile);
@@ -75,6 +110,9 @@ function onClose() {
     :planet="plan.planet"
     :has-workforce-need="data.hasWorkforceNeed"
     :workforce-ready="data.workforceReady"
+    :planet-env-missing="data.planetEnvMissing"
+    :retrying-planet-env="retryingPlanetEnv"
+    @retry-planet-env="onRetryPlanetEnv"
     @close="onClose" />
 </template>
 

@@ -8,6 +8,20 @@ import { getEntityNaturalIdFromAddress } from '@src/infrastructure/prun-api/data
 
 export type TransferMode = 'ship' | 'base' | 'none';
 
+export const EXCHANGE_STATION_MAP: Record<string, string> = {
+  AI1: 'Antares Station',
+  CI1: 'Benten Station',
+  IC1: 'Hortus Station',
+  NC1: 'Moria Station',
+  CI2: 'Arclight Station',
+  NC2: 'Hubur Station',
+};
+
+export function getExchangeWarehouseName(exchange: string): string {
+  const station = EXCHANGE_STATION_MAP[exchange];
+  return station ? `${station} Warehouse` : '';
+}
+
 export const transferModeOptions = [
   { label: '装船到飞船', value: 'ship' },
   { label: '转运到基地（执行时选择目标）', value: 'base' },
@@ -33,7 +47,12 @@ export function useShipTransfer(exchange: Ref<string>) {
       return [];
     }
     return ships
-      .filter(ship => ship.address && getEntityNaturalIdFromAddress(ship.address) === stationId)
+      .filter(
+        ship =>
+          !ship.flightId &&
+          ship.address &&
+          getEntityNaturalIdFromAddress(ship.address) === stationId,
+      )
       .flatMap(ship => {
         const cargoStore = storagesStore.getById(ship.idShipStore);
         if (cargoStore?.type !== 'SHIP_STORE') {

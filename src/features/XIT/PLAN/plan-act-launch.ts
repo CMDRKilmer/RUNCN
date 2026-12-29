@@ -19,14 +19,19 @@ const LEGACY_STORAGE_KEY = 'runcn-plan-act-launches';
 const MAX_ENTRIES = 200;
 
 const entries = reactive(new Map<string, PlanActLaunchEntry>());
+const inFlightOpens = new Map<string, Promise<unknown>>();
 let versionSequence = 0;
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
 
 function loadStoredPlanets(): StoredPlanets {
   try {
     const raw = sessionStorage.getItem(STORAGE_KEY);
     if (raw) {
-      const stored = JSON.parse(raw) as Partial<StoredPlanets>;
-      if (stored.plans !== undefined && typeof stored.plans === 'object') {
+      const stored: unknown = JSON.parse(raw);
+      if (isRecord(stored) && isRecord(stored.plans)) {
         return { plans: stored.plans as Record<string, UserData.BasePlan> };
       }
     }
@@ -40,9 +45,9 @@ function loadLegacyPlans(): Record<string, UserData.BasePlan> {
   try {
     const raw = sessionStorage.getItem(LEGACY_STORAGE_KEY);
     if (raw) {
-      const stored = JSON.parse(raw) as { plans?: Record<string, UserData.BasePlan> };
-      if (stored.plans !== undefined && typeof stored.plans === 'object') {
-        return stored.plans;
+      const stored: unknown = JSON.parse(raw);
+      if (isRecord(stored) && isRecord(stored.plans)) {
+        return stored.plans as Record<string, UserData.BasePlan>;
       }
     }
   } catch {
@@ -64,26 +69,47 @@ function planSuffix(plan: UserData.BasePlan) {
   return planetToken(plan.planet) || 'NOPLAN';
 }
 
+function normalizeSuffixKey(suffix: string) {
+  return (planetToken(suffix) || suffix.trim()).toUpperCase();
+}
+
 function launchKey(kind: PlanActKind, suffix: string) {
-  return `${kind}:${suffix}`;
+  return `${kind}:${normalizeSuffixKey(suffix)}`;
+}
+
+function normalizeStoredLaunchKey(rawKey: string) {
+  const colonIndex = rawKey.indexOf(':');
+  if (colonIndex <= 0) {
+    return undefined;
+  }
+  const kind = rawKey.slice(0, colonIndex);
+  const suffix = rawKey.slice(colonIndex + 1);
+  if ((kind !== 'GOUCAI' && kind !== 'BUJI') || !suffix.trim()) {
+    return undefined;
+  }
+  return launchKey(kind, suffix);
 }
 
 function loadPersistedEntries() {
   for (const [key, plan] of Object.entries(loadStoredPlanets().plans)) {
-    if (plan !== null && typeof plan === 'object') {
-      entries.set(key, { plan, version: 0 });
+    if (isRecord(plan)) {
+      const normalizedKey = normalizeStoredLaunchKey(key);
+      if (normalizedKey) {
+        entries.set(normalizedKey, { plan: plan as unknown as UserData.BasePlan, version: 0 });
+      }
     }
   }
 }
 loadPersistedEntries();
 
 function savedPlanForSuffix(suffix: string) {
-  if (suffix.toUpperCase() === 'NOPLAN') {
+  const normalized = normalizeSuffixKey(suffix);
+  if (!normalized || normalized === 'NOPLAN') {
     return undefined;
   }
   let latest: UserData.BasePlan | undefined;
   for (const plan of userData.basePlans) {
-    if (planSuffix(plan).toUpperCase() !== suffix.toUpperCase()) {
+    if (normalizeSuffixKey(planSuffix(plan)) !== normalized) {
       continue;
     }
     if (latest === undefined || (plan.savedAt ?? 0) > (latest.savedAt ?? 0)) {
@@ -110,7 +136,7 @@ export function resolvePlanActLaunchEntry(
   kind: PlanActKind,
   parameters: string[],
 ): PlanActLaunchEntry | undefined {
-  const suffix = parameters[0];
+  const suffix = parameters[0]?.trim();
   if (!suffix) {
     return undefined;
   }
@@ -143,5 +169,21 @@ export function openPlanActWindow(kind: PlanActKind, plan: UserData.BasePlan) {
     entries.delete(oldest);
   }
   saveStoredPlanets();
-  void showBuffer(`XIT ${kind} ${suffix}`);
+  if (inFlightOpens.has(key)) {
+    return;
+  }
+  let pending: Promise<unknown>;
+  try {
+    pending = Promise.resolve(showBuffer(`XIT ${kind} ${suffix}`));
+  } catch {
+    return;
+  }
+  const task = pending
+    .catch(() => undefined)
+    .finally(() => {
+      if (inFlightOpens.get(key) === task) {
+        inFlightOpens.delete(key);
+      }
+    });
+  inFlightOpens.set(key, task);
 }

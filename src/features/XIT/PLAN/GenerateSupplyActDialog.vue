@@ -9,6 +9,7 @@ import SelectInput from '@src/components/forms/SelectInput.vue';
 import MaterialIcon from '@src/components/MaterialIcon.vue';
 import { userData } from '@src/store/user-data';
 import { showBuffer } from '@src/infrastructure/prun-ui/buffers';
+import { isUserDataReadOnly } from '@src/infrastructure/storage/user-data-serializer';
 import { withOptionalRareExchanges } from '@src/core/exchange-options';
 import { fixed2 } from '@src/utils/format';
 import {
@@ -18,8 +19,14 @@ import {
   type SupplyMode,
   type SupplyScope,
 } from './plan-supply';
-import { transferModeOptions, useShipTransfer } from './plan-transfer';
-import { planetToken } from './plan-naming';
+import {
+  EXCHANGE_STATION_MAP,
+  getExchangeWarehouseName,
+  transferModeOptions,
+  useShipTransfer,
+} from './plan-transfer';
+import { planetNaturalId, planetToken } from './plan-naming';
+import { loadWorkforceNeeds, workforceNeedsStore } from './workforce-needs';
 
 const {
   productionInputs,
@@ -29,6 +36,8 @@ const {
   planet,
   hasWorkforceNeed,
   workforceReady,
+  planetEnvMissing = false,
+  retryingPlanetEnv = false,
 } = defineProps<{
   productionInputs: Record<string, number>;
   workforceInputs: Record<string, number>;
@@ -37,20 +46,16 @@ const {
   planet?: string;
   hasWorkforceNeed: boolean;
   workforceReady: boolean;
+  planetEnvMissing?: boolean;
+  retryingPlanetEnv?: boolean;
 }>();
 
-const emit = defineEmits<{ (e: 'close'): void }>();
+const emit = defineEmits<{
+  (e: 'close'): void;
+  (e: 'retryPlanetEnv'): void;
+}>();
 
-const exchangeStationMap: Record<string, string> = {
-  AI1: 'Antares Station',
-  CI1: 'Benten Station',
-  IC1: 'Hortus Station',
-  NC1: 'Moria Station',
-  CI2: 'Arclight Station',
-  NC2: 'Hubur Station',
-};
-
-const exchanges = computed(() => withOptionalRareExchanges(Object.keys(exchangeStationMap)));
+const exchanges = computed(() => withOptionalRareExchanges(Object.keys(EXCHANGE_STATION_MAP)));
 const initialExchange =
   defaultExchange && exchanges.value.includes(defaultExchange) ? defaultExchange : 'IC1';
 
@@ -80,13 +85,15 @@ const scopeOptions = [
   { label: '仅劳动力消耗品', value: 'workforce' },
 ];
 
-const warehouseName = computed(() =>
-  exchangeStationMap[exchange.value] ? `${exchangeStationMap[exchange.value]} Warehouse` : '',
-);
+const readOnly = computed(() => isUserDataReadOnly());
+const resolvedPlanet = computed(() => planetNaturalId(planet));
+const warehouseName = computed(() => getExchangeWarehouseName(exchange.value));
 const includesWorkforce = computed(() => scope.value !== 'production');
 const workforceMissing = computed(
   () => includesWorkforce.value && hasWorkforceNeed && !workforceReady,
 );
+const affectsProduction = computed(() => scope.value !== 'workforce' || mode.value === 'net');
+const planetEnvBlocked = computed(() => affectsProduction.value && planetEnvMissing);
 
 const dailyMaterials = computed(() =>
   combineSupplyDailyInputs(
@@ -115,7 +122,12 @@ const materialRows = computed(() =>
   })),
 );
 const canGenerate = computed(
-  () => !workforceMissing.value && !shipMissing.value && materialRows.value.length > 0,
+  () =>
+    !readOnly.value &&
+    !workforceMissing.value &&
+    !planetEnvBlocked.value &&
+    !shipMissing.value &&
+    materialRows.value.length > 0,
 );
 const packageName = computed(() => {
   const prefix = mode.value === 'initial' ? 'JIHUACHUSHI' : 'JIHUJING';
@@ -124,7 +136,7 @@ const packageName = computed(() => {
 });
 
 function onGenerateClick() {
-  if (!canGenerate.value) {
+  if (isUserDataReadOnly() || !canGenerate.value) {
     return;
   }
   const pkg = buildPlanSupplyActionPackage({
@@ -136,7 +148,7 @@ function onGenerateClick() {
     transferMode: transferMode.value,
     shipDestination: selectedShip.value?.destination,
     includeFlightControl: includeFlightControl.value,
-    flightDestination: planet,
+    flightDestination: resolvedPlanet.value || undefined,
     mode: mode.value,
   });
   const existingIdx = userData.actionPackages.findIndex(x => x.global.name === packageName.value);
@@ -145,7 +157,7 @@ function onGenerateClick() {
   } else {
     userData.actionPackages.push(pkg);
   }
-  showBuffer(`XIT ACT_${packageName.value.replace(/\s+/g, '_')}`);
+  void showBuffer(`XIT ACT_${packageName.value.replace(/\s+/g, '_')}`).catch(() => undefined);
   emit('close');
 }
 </script>
@@ -161,7 +173,7 @@ function onGenerateClick() {
     </div>
     <form>
       <Active label="新基地星球">
-        <span>{{ planet || '未指定星球' }}</span>
+        <span>{{ resolvedPlanet || '未指定星球' }}</span>
       </Active>
       <Active label="补给口径" tooltip="初始补给不扣自产；净补给按计划的日净需求计算。">
         <SelectInput v-model="mode" :options="modeOptions" />
@@ -189,10 +201,10 @@ function onGenerateClick() {
         :class="$style.warning">
         当前交易所空间站没有可用飞船。
       </div>
-      <Active v-if="transferMode === 'ship' && planet" label="航行控制">
+      <Active v-if="transferMode === 'ship' && resolvedPlanet" label="航行控制">
         <div :class="$style.options">
           <RadioItem v-model="includeFlightControl">
-            装船后打开航行控制，目的地：{{ planet }}
+            装船后打开航行控制，目的地：{{ resolvedPlanet }}
           </RadioItem>
         </div>
       </Active>
@@ -206,12 +218,32 @@ function onGenerateClick() {
       </Active>
     </form>
 
+    <div v-if="readOnly" :class="$style.warning">
+      当前用户数据处于只读保护模式，暂不能保存或生成 ACT 操作包。
+    </div>
+    <div v-if="planetEnvBlocked" :class="$style.warning">
+      星球环境数据加载失败，暂不能生成受开采/农业影响的补给；请重试或选择劳动力初始补给。
+      <PrunButton dark inline :disabled="retryingPlanetEnv" @click="emit('retryPlanetEnv')">
+        {{ retryingPlanetEnv ? '重试中...' : '重试' }}
+      </PrunButton>
+    </div>
     <div v-if="workforceMissing" :class="$style.warning">
       劳动力消耗品数据尚未载入，暂不能生成含劳动力的补给；请稍候或选择“仅生产投入”。
+      <PrunButton
+        v-if="!workforceNeedsStore.loading"
+        dark
+        inline
+        @click="void loadWorkforceNeeds()">
+        重试
+      </PrunButton>
     </div>
-    <div v-else-if="materialRows.length === 0" :class="$style.notice">没有需要补给的投入。</div>
+    <div
+      v-if="!workforceMissing && !planetEnvBlocked && materialRows.length === 0"
+      :class="$style.notice">
+      没有需要补给的投入。
+    </div>
 
-    <div v-else :class="$style.materials">
+    <div v-else-if="!workforceMissing && !planetEnvBlocked" :class="$style.materials">
       <SectionHeader>补给清单</SectionHeader>
       <table>
         <thead>
