@@ -142,6 +142,8 @@ export interface PackerContext {
   economics: ChainEconomics;
   config: ChainConfig;
   planetConstraints?: ChainPlanetConstraints;
+  /** Pool of permit-scoped contexts sharing base caches while preserving per-permit eff/probe/grp maps. */
+  permitPool?: Map<number, PackerContext>;
   c: {
     bc: Map<string, { cost: number; unpriced: string[] }>;
     rm: Map<string, { revenue: number; materialCost: number; margin: number; unpriced: string[] }>;
@@ -292,6 +294,62 @@ export function solveMinAreaHousing(
   });
 }
 
+const objectIds = new WeakMap<object, number>();
+let nextObjectId = 1;
+const getObjectId = (obj: object): number => {
+  let id = objectIds.get(obj);
+  if (id === undefined) {
+    id = nextObjectId++;
+    objectIds.set(obj, id);
+  }
+  return id;
+};
+
+const HAB_LRU_MAX_BUCKETS = 16;
+const HAB_LRU_MAX_ENTRIES = 4096;
+
+const habCacheLru = new Map<string, Map<string, HousingSolution | null>>();
+
+function getOrCreatePersistentHabCache(
+  catalog: readonly FioBuilding[],
+  buildingByTicker: ReadonlyMap<string, FioBuilding>,
+  habMap: ReadonlyMap<string, HabOpt>,
+  economics: ChainEconomics,
+): Map<string, HousingSolution | null> {
+  const matTickers = new Set<string>(['MCG']);
+  for (const ticker of habMap.keys()) {
+    const b = buildingByTicker.get(ticker);
+    if (b) {
+      for (const c of b.BuildingCosts) {
+        if (c.CommodityTicker) {
+          matTickers.add(c.CommodityTicker);
+        }
+      }
+    }
+  }
+  const sortedTickers = [...matTickers].sort();
+  const priceSig = sortedTickers.map(t => `${t}=${economics.getBuyPrice(t) ?? 'u'}`).join(',');
+  const bucketKey = `${getObjectId(catalog)}|${priceSig}`;
+  let entries = habCacheLru.get(bucketKey);
+  if (entries) {
+    habCacheLru.delete(bucketKey);
+    habCacheLru.set(bucketKey, entries);
+    if (entries.size > HAB_LRU_MAX_ENTRIES) {
+      entries.clear();
+    }
+    return entries;
+  }
+  if (habCacheLru.size >= HAB_LRU_MAX_BUCKETS) {
+    const oldest = habCacheLru.keys().next().value;
+    if (oldest !== undefined) {
+      habCacheLru.delete(oldest);
+    }
+  }
+  entries = new Map();
+  habCacheLru.set(bucketKey, entries);
+  return entries;
+}
+
 export function createPackerContext(
   catalog: readonly FioBuilding[],
   workforceNeeds: readonly WorkforceNeed[],
@@ -311,7 +369,9 @@ export function createPackerContext(
   };
   const cm = buildingByTicker.get('CM');
   const sto = buildingByTicker.get('STO');
-  return {
+  const permitPool = new Map<number, PackerContext>();
+  const habCache = getOrCreatePersistentHabCache(catalog, buildingByTicker, habMap, cachedEcon);
+  const ctx: PackerContext = {
     catalog,
     buildingByTicker,
     housingOptionByTicker: habMap,
@@ -323,10 +383,11 @@ export function createPackerContext(
     economics: cachedEcon,
     config,
     planetConstraints,
+    permitPool,
     c: {
       bc: new Map(),
       rm: new Map(),
-      hab: new Map(),
+      hab: habCache,
       wf: new Map(),
       fit: new Map(),
       probe: new Map(),
@@ -334,13 +395,65 @@ export function createPackerContext(
       eff: new Map(),
     },
   };
+  permitPool.set(resolveConfigAddedPermits(config), ctx);
+  return ctx;
 }
 
-export function withAddedPermits(ctx: PackerContext, addedPermits: number): PackerContext {
+/**
+ * Reuses a Pass-1 PackerContext's immutable lookups and economic/housing/fit caches
+ * (`bc`, `rm`, `hab`, `wf`, `fit`) while isolating site-sensitive `probe`, `grp`, `eff`,
+ * and `permitPool` for Pass 2 or retrofit adaptation.
+ */
+export function clonePackerContextForPass2(
+  prevCtx: PackerContext,
+  nextConfig: ChainConfig,
+  nextPlanetConstraints?: ChainPlanetConstraints,
+): PackerContext {
+  const permitPool = new Map<number, PackerContext>();
+  const nextCtx: PackerContext = {
+    ...prevCtx,
+    config: nextConfig,
+    planetConstraints: nextPlanetConstraints,
+    permitPool,
+    c: {
+      bc: prevCtx.c.bc,
+      rm: prevCtx.c.rm,
+      hab: prevCtx.c.hab,
+      wf: prevCtx.c.wf,
+      fit: prevCtx.c.fit,
+      probe: new Map(),
+      grp: new Map(),
+      eff: new Map(),
+    },
+  };
+  permitPool.set(resolveConfigAddedPermits(nextConfig), nextCtx);
+  return nextCtx;
+}
+
+/**
+ * Returns a pooled PackerContext for `addedPermits` so HQ permit convergence preserves
+ * cached `eff`, `probe`, and `grp` maps across iterations instead of rebuilding from scratch.
+ */
+export function getOrCreatePermitContext(ctx: PackerContext, addedPermits: number): PackerContext {
   const safe = Math.max(0, Math.floor(addedPermits));
-  return {
+  const curPermits = resolveConfigAddedPermits(ctx.config);
+  if (curPermits === safe) {
+    return ctx;
+  }
+  let pool = ctx.permitPool;
+  if (!pool) {
+    pool = new Map<number, PackerContext>();
+    pool.set(curPermits, ctx);
+    ctx.permitPool = pool;
+  }
+  const hit = pool.get(safe);
+  if (hit) {
+    return hit;
+  }
+  const nextCtx: PackerContext = {
     ...ctx,
     config: { ...ctx.config, companyHqAddedPermits: safe },
+    permitPool: pool,
     c: {
       bc: ctx.c.bc,
       rm: ctx.c.rm,
@@ -352,6 +465,12 @@ export function withAddedPermits(ctx: PackerContext, addedPermits: number): Pack
       eff: new Map(),
     },
   };
+  pool.set(safe, nextCtx);
+  return nextCtx;
+}
+
+export function withAddedPermits(ctx: PackerContext, addedPermits: number): PackerContext {
+  return getOrCreatePermitContext(ctx, addedPermits);
 }
 
 export function getBuildingEfficiency(
@@ -2082,6 +2201,175 @@ export function packAndFillSingleBase(
   };
 }
 
+const BENCHMARK_LRU_MAX_BUCKETS = 16;
+const BENCHMARK_LRU_MAX_ENTRIES_PER_BUCKET = 512;
+
+interface BenchPriceCheck {
+  ticker: string;
+  buy: number | undefined;
+  sell: number | undefined;
+  weight?: number;
+  volume?: number;
+  liqVol?: number;
+  hasMmBuy?: boolean;
+}
+
+interface CachedBenchmarkEntry {
+  benchmark: ChainRecipeBenchmark;
+  checks: readonly BenchPriceCheck[];
+}
+
+interface BenchmarkBucket {
+  staticTickers: readonly string[];
+  entries: Map<string, CachedBenchmarkEntry>;
+}
+
+const benchmarkLru = new Map<string, BenchmarkBucket>();
+
+export function clearBenchmarkCache(): void {
+  benchmarkLru.clear();
+  habCacheLru.clear();
+}
+
+function buildBenchmarkBucketKey(ctx: PackerContext): string {
+  const c = ctx.config;
+  const hq = c.companyHq;
+  const hqSig = hq ? `${hq.faction ?? 'none'}:${hq.usedPermits}:${hq.totalPermits}` : 'none';
+  const permits = resolveConfigAddedPermits(c);
+  return [
+    getObjectId(ctx.catalog),
+    getObjectId(ctx.workforceNeeds),
+    safeInt(c.defaultExperts),
+    c.agricultureFertility ?? 'u',
+    c.buildingCondition ?? 1,
+    hqSig,
+    permits,
+    c.minStorageDays,
+    c.baseStorageWeight,
+    c.baseStorageVolume,
+    c.fillLeftoverWithSto ? 1 : 0,
+    c.maxSurplusMarketShare ?? 'u',
+    c.queueSlots,
+    c.planMode ?? 'new',
+    c.allowExpandExisting ? 1 : 0,
+  ].join('|');
+}
+
+function collectStaticBenchTickers(ctx: PackerContext): string[] {
+  const tickers = new Set<string>(['MCG']);
+  for (const wf of ctx.workforceNeeds) {
+    for (const need of wf.Needs) {
+      if (need.MaterialTicker) {
+        tickers.add(need.MaterialTicker);
+      }
+    }
+  }
+  for (const ticker of ['CM', 'STO', ...ctx.housingOptionByTicker.keys()]) {
+    const b = ctx.buildingByTicker.get(ticker);
+    if (b) {
+      for (const c of b.BuildingCosts) {
+        if (c.CommodityTicker) {
+          tickers.add(c.CommodityTicker);
+        }
+      }
+    }
+  }
+  return [...tickers];
+}
+
+function getOrCreateBenchmarkBucket(ctx: PackerContext): BenchmarkBucket {
+  const key = buildBenchmarkBucketKey(ctx);
+  let bucket = benchmarkLru.get(key);
+  if (bucket) {
+    // Refresh LRU recency
+    benchmarkLru.delete(key);
+    benchmarkLru.set(key, bucket);
+    return bucket;
+  }
+  if (benchmarkLru.size >= BENCHMARK_LRU_MAX_BUCKETS) {
+    const oldest = benchmarkLru.keys().next().value;
+    if (oldest !== undefined) {
+      benchmarkLru.delete(oldest);
+    }
+  }
+  bucket = {
+    staticTickers: collectStaticBenchTickers(ctx),
+    entries: new Map(),
+  };
+  benchmarkLru.set(key, bucket);
+  return bucket;
+}
+
+function snapshotPriceChecks(
+  ctx: PackerContext,
+  opt: ChainRecipeOption,
+  staticTickers: readonly string[],
+  exact: boolean,
+): BenchPriceCheck[] {
+  const seen = new Set<string>(staticTickers);
+  for (const c of opt.building.BuildingCosts) {
+    if (c.CommodityTicker) {
+      seen.add(c.CommodityTicker);
+    }
+  }
+  for (const i of opt.recipe.Inputs) {
+    if (i.CommodityTicker) {
+      seen.add(i.CommodityTicker);
+    }
+  }
+  for (const o of opt.recipe.Outputs) {
+    if (o.CommodityTicker) {
+      seen.add(o.CommodityTicker);
+    }
+  }
+  const checkLiq = exact && hasPos(ctx.config.maxSurplusMarketShare);
+  const checks: BenchPriceCheck[] = [];
+  for (const ticker of seen) {
+    const mass = exact ? ctx.economics.getMaterialMass(ticker) : undefined;
+    const liq = checkLiq ? ctx.economics.getMarketLiquidity?.(ticker) : undefined;
+    checks.push({
+      ticker,
+      buy: ctx.economics.getBuyPrice(ticker),
+      sell: ctx.economics.getSellPrice(ticker),
+      weight: mass?.weight,
+      volume: mass?.volume,
+      liqVol: liq?.dailyMarketVolume,
+      hasMmBuy: liq?.hasMmBuy,
+    });
+  }
+  return checks;
+}
+
+function priceChecksMatch(
+  ctx: PackerContext,
+  checks: readonly BenchPriceCheck[],
+  exact: boolean,
+): boolean {
+  const checkLiq = exact && hasPos(ctx.config.maxSurplusMarketShare);
+  for (let i = 0; i < checks.length; i++) {
+    const c = checks[i];
+    if (
+      ctx.economics.getBuyPrice(c.ticker) !== c.buy ||
+      ctx.economics.getSellPrice(c.ticker) !== c.sell
+    ) {
+      return false;
+    }
+    if (exact) {
+      const mass = ctx.economics.getMaterialMass(c.ticker);
+      if (mass?.weight !== c.weight || mass?.volume !== c.volume) {
+        return false;
+      }
+      if (checkLiq) {
+        const liq = ctx.economics.getMarketLiquidity?.(c.ticker);
+        if (liq?.dailyMarketVolume !== c.liqVol || liq?.hasMmBuy !== c.hasMmBuy) {
+          return false;
+        }
+      }
+    }
+  }
+  return true;
+}
+
 export function benchmarkSingleRecipe(
   ctx: PackerContext,
   option: ChainRecipeOption,
@@ -2136,6 +2424,24 @@ export function benchmarkSingleRecipe(
             retrofitMode,
           )
         : opt.expertise;
+
+  const benchKey = baseKey ?? formatBaseKey({ kind: 'bench', scope: opt.id });
+  const canUseCache =
+    baseKey === undefined &&
+    constraints === undefined &&
+    !(ctx.planetConstraints && (option.isExtraction || farm) && !site) &&
+    ctx.config.stoOverrides[benchKey] === undefined;
+  let cacheBucket: BenchmarkBucket | undefined;
+  let cacheEntryKey: string | undefined;
+  if (canUseCache) {
+    cacheBucket = getOrCreateBenchmarkBucket(ctx);
+    cacheEntryKey = `${opt.id}|${opt.recipe.DurationMs}|${opt.netOutput}|${exact ? 1 : 0}|${maxArea}|${cogcIndustry}|${farm ? (fert ?? 'u') : ''}|${hasCorpHq ? 1 : 0}`;
+    const hit = cacheBucket.entries.get(cacheEntryKey);
+    if (hit && priceChecksMatch(ctx, hit.checks, exact)) {
+      return hit.benchmark.option === opt ? hit.benchmark : { ...hit.benchmark, option: opt };
+    }
+  }
+
   const eff = getBuildingEfficiency(
     ctx,
     opt.building,
@@ -2175,6 +2481,21 @@ export function benchmarkSingleRecipe(
       unpricedTickers: unpriced,
     };
   };
+  const storeCache = (result: ChainRecipeBenchmark): ChainRecipeBenchmark => {
+    if (cacheBucket && cacheEntryKey) {
+      if (cacheBucket.entries.size >= BENCHMARK_LRU_MAX_ENTRIES_PER_BUCKET) {
+        const oldest = cacheBucket.entries.keys().next().value;
+        if (oldest !== undefined) {
+          cacheBucket.entries.delete(oldest);
+        }
+      }
+      cacheBucket.entries.set(cacheEntryKey, {
+        benchmark: result,
+        checks: snapshotPriceChecks(ctx, opt, cacheBucket.staticTickers, exact),
+      });
+    }
+    return result;
+  };
   if (
     batchEcon.unpriced.length > 0 ||
     (ctx.planetConstraints && (option.isExtraction || farm) && !site)
@@ -2203,26 +2524,28 @@ export function benchmarkSingleRecipe(
         : null;
     });
     if (!fit) {
-      return mk(0, 0, -Infinity, 0, 0);
+      return storeCache(mk(0, 0, -Infinity, 0, 0));
     }
     const batches = fit.maxBuildings * ((DAY_MS * eff) / opt.recipe.DurationMs);
     const outs = new Map<string, number>();
     const ins = new Map<string, number>();
     addRecipeFlows(opt.recipe, batches, outs, ins);
     const cash = calcProductionCashflow(outs, ins, fit.wfConsumption, ctx.economics);
-    return mk(
-      fit.maxBuildings,
-      batches * opt.netOutput,
-      cash.revenue - cash.materialCost - cash.workforceCost - fit.dailyRepairs,
-      fit.area,
-      0,
+    return storeCache(
+      mk(
+        fit.maxBuildings,
+        batches * opt.netOutput,
+        cash.revenue - cash.materialCost - cash.workforceCost - fit.dailyRepairs,
+        fit.area,
+        0,
+      ),
     );
   }
   const base = packAndFillSingleBase(
     ctx,
     [{ option: opt, minDailyOutput: 0, isTarget: true }],
     {
-      key: baseKey ?? formatBaseKey({ kind: 'bench', scope: opt.id }),
+      key: benchKey,
       index: 0,
       label: opt.outputTicker,
       industry: opt.expertise,
@@ -2238,14 +2561,16 @@ export function benchmarkSingleRecipe(
     constraints,
   );
   if (!base) {
-    return mk(0, 0, -Infinity, 0, 0);
+    return storeCache(mk(0, 0, -Infinity, 0, 0));
   }
   const line = base.production.flatMap(p => p.lines).find(l => l.option.id === opt.id);
-  return mk(
-    base.production[0]?.count ?? 0,
-    line?.dailyNetOutput ?? 0,
-    base.dailyProfit,
-    base.area,
-    base.stoCount,
+  return storeCache(
+    mk(
+      base.production[0]?.count ?? 0,
+      line?.dailyNetOutput ?? 0,
+      base.dailyProfit,
+      base.area,
+      base.stoCount,
+    ),
   );
 }
