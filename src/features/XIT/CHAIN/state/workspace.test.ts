@@ -7,55 +7,61 @@ import {
   canTileConsumeChainWorkspace,
   cloneChainPlan,
   formatChainPlanTargets,
-} from './chain-workspace';
+} from './workspace';
 import { migrateUserData } from '@src/store/user-data-migrations';
 import { initialUserData } from '@src/store/user-data';
 
 function makeSamplePlan(): UserData.ChainPlan {
   return {
+    version: 2,
     id: 'plan-1',
     name: 'HCB 产业链',
     savedAt: 1700000000000,
-    planMode: 'new',
-    mode: 'profit',
-    exchange: 'IC1',
-    priceMode: 'DEFAULT',
     targets: [
       { ticker: 'HCB', mode: 'bases', baseCount: 2 },
       { ticker: 'RAT', mode: 'output', baseCount: 1, dailyOutput: 120 },
     ],
-    minAvg: 100000,
-    minSingle: 50000,
-    mktShare: '0.5',
-    minDays: 7,
-    minSelfShare: 20,
-    buildingCondition: 100,
-    fillSto: true,
-    mergeMine: true,
-    preferDedicatedBuildings: false,
-    useHq: true,
-    useCorpHq: true,
-    corpHqPlanet: 'OT-580b',
-    maxJumps: 6,
-    normalOnly: false,
-    allowGas: true,
-    reqUnemp: false,
-    selectedRetrofitIds: ['ZV-759b'],
+    config: {
+      mode: 'profit',
+      exchange: 'IC1',
+      priceMode: 'DEFAULT',
+      minAvg: 100000,
+      minSingle: 50000,
+      mktShare: '0.5',
+      minDays: 7,
+      minSelfShare: 20,
+      buildingCondition: 100,
+      fillSto: true,
+      mergeMine: true,
+      preferDedicatedBuildings: false,
+      useHq: true,
+      useCorpHq: true,
+      corpHqPlanet: 'OT-580b',
+      maxJumps: 6,
+      normalOnly: false,
+      allowGas: true,
+      reqUnemp: false,
+    },
+    existingSiteIds: ['ZV-759b'],
+    allowNewBases: true,
+    allowExpandExisting: false,
     selectedRouteId: 'route-a',
-    overrides: { FE: { mode: 'buy' } },
-    stoOverrides: { base0: 2 },
-    manualPlanets: { base0: 'OT-580b' },
-    baseEdits: {
+    nodeOverrides: { FE: { mode: 'buy' } },
+    baseOverrides: {
       base0: {
         stoCount: 2,
-        experts: { MANUFACTURING: 5 },
+        manualPlanetId: 'OT-580b',
+        edit: {
+          stoCount: 2,
+          experts: { MANUFACTURING: 5 },
+        },
       },
     },
     baseCount: 3,
   };
 }
 
-describe('chain-workspace', () => {
+describe('state/workspace', () => {
   it('isolates workspace handoff to the targeted or newly mounted XIT CHAIN tile', () => {
     const ws = {
       [CHAIN_WORKSPACE_PLAN_KEY]: makeSamplePlan(),
@@ -125,16 +131,18 @@ describe('chain-workspace', () => {
     const cloned = cloneChainPlan(original);
 
     cloned.targets[0].baseCount = 9;
-    cloned.overrides!.FE.mode = 'produce';
-    cloned.manualPlanets!.base0 = 'UV-351a';
-    (cloned.baseEdits!.base0 as { stoCount: number }).stoCount = 5;
-    cloned.selectedRetrofitIds!.push('OT-580b');
+    cloned.config!.exchange = 'NC1';
+    cloned.nodeOverrides!.FE.mode = 'produce';
+    cloned.baseOverrides!.base0.manualPlanetId = 'UV-351a';
+    (cloned.baseOverrides!.base0.edit as { stoCount: number }).stoCount = 5;
+    cloned.existingSiteIds!.push('OT-580b');
 
     expect(original.targets[0].baseCount).toBe(2);
-    expect(original.overrides!.FE.mode).toBe('buy');
-    expect(original.manualPlanets!.base0).toBe('OT-580b');
-    expect((original.baseEdits!.base0 as { stoCount: number }).stoCount).toBe(2);
-    expect(original.selectedRetrofitIds).toEqual(['ZV-759b']);
+    expect(original.config!.exchange).toBe('IC1');
+    expect(original.nodeOverrides!.FE.mode).toBe('buy');
+    expect(original.baseOverrides!.base0.manualPlanetId).toBe('OT-580b');
+    expect((original.baseOverrides!.base0.edit as { stoCount: number }).stoCount).toBe(2);
+    expect(original.existingSiteIds).toEqual(['ZV-759b']);
   });
 
   it('formats target summaries for XIT JH display', () => {
