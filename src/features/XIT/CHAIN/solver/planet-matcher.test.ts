@@ -19,6 +19,7 @@ import {
   buildCbuyQuotePayload,
   buildConstructionActPackage,
   extractPositiveNetMaterials,
+  formatActBufferCommand,
   hashCbuyQuote,
   sanitizeActPackageName,
   type ChainBaseConstructionMaterialEntry,
@@ -1643,8 +1644,14 @@ describe('solver/planet-matcher', () => {
     });
 
     it('extracts positive net construction materials and aggregates global & per-base ACT packages', () => {
-      expect(sanitizeActPackageName('  GOUCAI / AIR + CCD  ')).toBe('GOUCAI_AIR_+_CCD');
-      expect(sanitizeActPackageName('   ', 'FALLBACK')).toBe('FALLBACK');
+      // Space-separated global.name (matching xit-commands.ts /[_ ]+/g split & ACT.vue space join)
+      expect(sanitizeActPackageName('  GOUCAI / AIR + CCD  ')).toBe('GOUCAI AIR + CCD');
+      expect(sanitizeActPackageName('GOUCAI_CHAIN_AIR')).toBe('GOUCAI CHAIN AIR');
+      expect(sanitizeActPackageName('   ', 'GOUCAI_FALLBACK')).toBe('GOUCAI FALLBACK');
+      // Guard / strip reserved ACT leading tokens (GEN / EDIT) so ACT.vue never mistakes it for editor mode
+      expect(sanitizeActPackageName('EDIT_AIR')).toBe('AIR');
+      expect(sanitizeActPackageName('gen edit ZV-307c')).toBe('ZV-307c');
+      expect(sanitizeActPackageName('GEN', 'EDIT')).toBe('GOUCAI CHAIN');
 
       expect(
         extractPositiveNetMaterials({
@@ -1727,6 +1734,18 @@ describe('solver/planet-matcher', () => {
         MCG: 100,
       });
 
+      // Simulate xit-commands.ts:22 (/^XIT / stripped -> split /[_ ]+/g) + ACT.vue:11-20 lookup
+      const assertActCommandRoundTrip = (pkgName: string) => {
+        const bufferCmd = formatActBufferCommand(pkgName);
+        expect(bufferCmd).toBe(`XIT ACT_${pkgName.split(' ').join('_')}`);
+        const cmd = bufferCmd.replace(/^XIT\s+/i, '');
+        const tokens = cmd.split(/[_ ]+/g);
+        const firstArg = tokens[1]?.toLowerCase();
+        expect(firstArg).not.toBe('gen');
+        expect(firstArg).not.toBe('edit');
+        expect(tokens.slice(1).join(' ')).toBe(pkgName);
+      };
+
       // ACT package payload (with transfer & fallback exchange for UNIVERSE)
       const pkg = buildConstructionActPackage({
         packageName: 'GOUCAI_CHAIN_AIR',
@@ -1734,7 +1753,8 @@ describe('solver/planet-matcher', () => {
         useCXInv: true,
         materials: { BSE: 12, RDE: -5 },
       });
-      expect(pkg.global.name).toBe('GOUCAI_CHAIN_AIR');
+      expect(pkg.global.name).toBe('GOUCAI CHAIN AIR');
+      assertActCommandRoundTrip(pkg.global.name);
       expect(pkg.groups).toEqual([
         {
           type: 'Manual',
@@ -1755,18 +1775,30 @@ describe('solver/planet-matcher', () => {
 
       // ACT package without transfer step
       const pkgBuyOnly = buildConstructionActPackage({
-        packageName: 'GOUCAI_ZV-307c',
+        packageName: 'GOUCAI ZV-307c',
         exchange: 'AI1',
         useCXInv: false,
         includeTransfer: false,
         materials: { MCG: 100 },
       });
+      expect(pkgBuyOnly.global.name).toBe('GOUCAI ZV-307c');
+      assertActCommandRoundTrip(pkgBuyOnly.global.name);
       expect(pkgBuyOnly.actions).toHaveLength(1);
       expect(pkgBuyOnly.actions[0]).toMatchObject({
         type: 'CX Buy',
         exchange: 'AI1',
         useCXInv: false,
       });
+
+      // Reserved leading token package name still round-trips in execute mode (not editor mode)
+      const pkgReserved = buildConstructionActPackage({
+        packageName: 'EDIT_GEN_ZV-307c',
+        exchange: 'IC1',
+        useCXInv: true,
+        materials: { BSE: 4 },
+      });
+      expect(pkgReserved.global.name).toBe('ZV-307c');
+      assertActCommandRoundTrip(pkgReserved.global.name);
     });
   });
 });

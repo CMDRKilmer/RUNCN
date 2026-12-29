@@ -1874,43 +1874,95 @@ export function useChainStore() {
     await exportPlansToBplanOrJh(effectiveBases, 'jh');
   }
 
-  const globalConstructionMaterialEntries = computed<ChainBaseConstructionMaterialEntry[]>(() => {
+  const committedEffectiveBaseMap = computed(() => {
+    const out = new Map<string, ChainPlannedBase>();
     const currentPlan = plan.value;
-    if (!currentPlan || currentPlan.bases.length === 0) {
-      return [];
+    if (!currentPlan) {
+      return out;
     }
     const ctx = draftCtx.value;
-    const byId = planetData.planetByIdUpper.value;
-    const reqEnvs = settledPlanRequest.value?.planetEnvs;
-    const catalogMap = planCatalogMap.value;
-    const out: ChainBaseConstructionMaterialEntry[] = [];
     for (const orig of currentPlan.bases) {
       const st = baseOverrides[orig.key];
       const manEdit = st?.edit;
       const hasSto = st?.stoCount !== undefined;
       const wantsPreview =
         hasManualBaseEdit(manEdit) || manEdit?.housingCounts !== undefined || hasSto;
-      const effectiveBase =
+      out.set(
+        orig.key,
         wantsPreview && ctx
           ? applyManualBaseEdit(
               ctx,
               orig,
               hasSto ? { ...(manEdit ?? {}), stoCount: st.stoCount } : (manEdit ?? {}),
             )
-          : orig;
+          : orig,
+      );
+    }
+    return out;
+  });
+
+  const hasAnyPlanetShift = computed(() => {
+    const currentPlan = plan.value;
+    if (!currentPlan) {
+      return false;
+    }
+    const byId = planetData.planetByIdUpper.value;
+    for (const orig of currentPlan.bases) {
+      const effective = committedEffectiveBaseMap.value.get(orig.key);
+      if (!effective || effective === orig) {
+        continue;
+      }
+      const pid = committedBasePlanetMap.value.get(orig.key);
+      const planet = pid ? byId.get(pid.toUpperCase()) : undefined;
+      if (!planet) {
+        continue;
+      }
+      const pickedEnv = planetData.envOf(planet.id);
+      const pickedDet = planetData.details.value[planet.id];
+      const shifted =
+        effective.extractsResources.some(
+          r =>
+            (estimateResourceFactor(
+              planet,
+              r,
+              pickedDet,
+              pickedEnv,
+              effective.extractResourceTypes?.[r],
+            ) ?? 0) <= 0,
+        ) ||
+        (effective.hasFarming && !isFertilePlanet(planet, pickedEnv));
+      if (shifted) {
+        return true;
+      }
+    }
+    return false;
+  });
+
+  const globalConstructionMaterialEntries = computed<ChainBaseConstructionMaterialEntry[]>(() => {
+    const currentPlan = plan.value;
+    if (!currentPlan || currentPlan.bases.length === 0) {
+      return [];
+    }
+    const byId = planetData.planetByIdUpper.value;
+    const reqEnvs = settledPlanRequest.value?.planetEnvs;
+    const catalogMap = planCatalogMap.value;
+    const out: ChainBaseConstructionMaterialEntry[] = [];
+    for (const orig of currentPlan.bases) {
+      const effectiveBase = committedEffectiveBaseMap.value.get(orig.key) ?? orig;
       const pid = committedBasePlanetMap.value.get(orig.key);
       const upper = pid?.toUpperCase();
       const existing = upper ? existingSiteByPlanet.value.get(upper) : undefined;
       const planet = upper ? byId.get(upper) : undefined;
-      const planetEnv = planet
-        ? (planetData.envOf(planet.id) ?? (upper ? reqEnvs?.[upper] : undefined))
+      const envKey = planet?.id ?? upper;
+      const planetEnv = envKey
+        ? (planetData.envOf(envKey) ?? (upper ? reqEnvs?.[upper] : undefined))
         : undefined;
       const retrofit = computeBaseRetrofitPlan({
         base: effectiveBase,
         existing,
         planet,
         planetEnv,
-        liveCogcPrograms: planet ? planetData.liveCogcOf(planet.id) : undefined,
+        liveCogcPrograms: envKey ? planetData.liveCogcOf(envKey) : undefined,
         planetId: planet?.id ?? existing?.planetId,
         buildingByTicker: catalogMap,
       });
@@ -2019,8 +2071,10 @@ export function useChainStore() {
     hasAnyEditing,
     committedBasePlanetMap,
     committedPlanetUseCount,
+    committedEffectiveBaseMap,
     hasAnyPlanetConflict,
     hasAnyRetrofitMissing,
+    hasAnyPlanetShift,
     showAdv,
     tab,
     busyExport,

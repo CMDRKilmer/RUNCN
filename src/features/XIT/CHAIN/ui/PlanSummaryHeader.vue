@@ -45,12 +45,16 @@ const {
   priceStale,
   finPricingMismatch,
   committedBasePlanetMap,
+  committedEffectiveBaseMap,
   existingSiteByPlanet,
   bldMap,
   planCatalogMap,
   planetData,
   planExportTag,
   hasAnyEditing,
+  hasAnyPlanetConflict,
+  hasAnyRetrofitMissing,
+  hasAnyPlanetShift,
   globalConstructionMaterialEntries,
 } = store;
 
@@ -63,6 +67,34 @@ const hasRetrofitNetMaterials = computed(
     ).length > 0,
 );
 
+const retrofitActDisabled = computed(
+  () =>
+    hasAnyEditing.value ||
+    hasAnyPlanetConflict.value ||
+    hasAnyRetrofitMissing.value ||
+    hasAnyPlanetShift.value ||
+    !hasRetrofitNetMaterials.value,
+);
+
+const retrofitActTooltip = computed(() => {
+  if (hasAnyEditing.value) {
+    return '请先完成或取消正在编辑的基地配置';
+  }
+  if (hasAnyPlanetConflict.value) {
+    return '存在星球冲突（多座基地落到同一星球），请先解决冲突或点击「规划」重算';
+  }
+  if (hasAnyRetrofitMissing.value) {
+    return '纯改造模式下存在未匹配现有基地的方案，请先调整配置或开启允许新建补齐';
+  }
+  if (hasAnyPlanetShift.value) {
+    return '存在基地修改后的产线与当前落点星球不兼容，请先点击「规划」重算';
+  }
+  if (!hasRetrofitNetMaterials.value) {
+    return '当前改造基地无正净需求建材';
+  }
+  return '按改造建材净需求生成 XIT ACT 采购包（弹窗内可切换全链范围或跨基地抵扣余料）';
+});
+
 function openRetrofitMaterialsAct(ev: Event) {
   const entries = globalConstructionMaterialEntries.value;
   const retrofitCount = entries.filter(e => e.isRetrofit).length;
@@ -70,7 +102,7 @@ function openRetrofitMaterialsAct(ev: Event) {
   showTileOverlay(ev, GenerateChainActDialog, {
     title: '生成建材净需求 ACT 包',
     summaryLabel: `${planExportTag.value} 产业链（${retrofitCount} 改造${newCount > 0 ? ` / ${newCount} 新建` : ''}）`,
-    defaultPackageName: `GOUCAI_CHAIN_${planExportTag.value}`,
+    defaultPackageName: `GOUCAI CHAIN ${planExportTag.value}`,
     defaultExchange: activeExchange.value,
     entries,
     initialScope: newCount > 0 ? 'retrofit_only' : 'all',
@@ -181,14 +213,16 @@ const committedRetrofitPlans = computed(() => {
       continue;
     }
     const planet = byId.get(upper);
+    const effectiveBase = committedEffectiveBaseMap.value.get(base.key) ?? base;
+    const envKey = planet?.id ?? upper;
     out.set(
       base.key,
       computeBaseRetrofitPlan({
-        base,
+        base: effectiveBase,
         existing,
         planet,
-        planetEnv: planet ? (planetData.envOf(planet.id) ?? reqEnvs?.[upper]) : undefined,
-        liveCogcPrograms: planet ? planetData.liveCogcOf(planet.id) : undefined,
+        planetEnv: planetData.envOf(envKey) ?? reqEnvs?.[upper],
+        liveCogcPrograms: planetData.liveCogcOf(envKey),
         planetId: planet?.id ?? existing.planetId,
         buildingByTicker: planCatalogMap.value,
       }),
@@ -477,14 +511,8 @@ const kpis = computed(() =>
           </span>
           <PrunButton
             dark
-            :disabled="hasAnyEditing || !hasRetrofitNetMaterials"
-            :title="
-              hasAnyEditing
-                ? '请先完成或取消正在编辑的基地配置'
-                : !hasRetrofitNetMaterials
-                  ? '当前改造基地无正净需求建材'
-                  : '按改造建材净需求生成 XIT ACT 采购包（弹窗内可切换全链范围或跨基地抵扣余料）'
-            "
+            :disabled="retrofitActDisabled"
+            :title="retrofitActTooltip"
             @click="openRetrofitMaterialsAct($event)">
             购材 ACT
           </PrunButton>

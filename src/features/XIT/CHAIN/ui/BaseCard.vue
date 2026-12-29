@@ -301,14 +301,13 @@ const retrofitPlan = computed(() => {
   }
   const curPicked = picked.value;
   const upper = existing.planetId.toUpperCase();
+  const envKey = curPicked?.planet.id ?? upper;
   return computeBaseRetrofitPlan({
     base: liveBase.value,
     existing,
     planet: curPicked?.planet,
-    planetEnv: curPicked
-      ? (planetData.envOf(curPicked.planet.id) ?? settledPlanRequest.value?.planetEnvs[upper])
-      : undefined,
-    liveCogcPrograms: curPicked ? planetData.liveCogcOf(curPicked.planet.id) : undefined,
+    planetEnv: planetData.envOf(envKey) ?? settledPlanRequest.value?.planetEnvs[upper],
+    liveCogcPrograms: planetData.liveCogcOf(envKey),
     planetId: curPicked?.planet.id ?? existing.planetId,
     buildingByTicker: planCatalogMap.value,
   });
@@ -330,15 +329,16 @@ const constructionPlan = computed(() => {
   }
   const curPicked = picked.value;
   const upper = curPicked?.planet.id.toUpperCase();
+  const envKey = curPicked?.planet.id ?? upper;
   return computeBaseRetrofitPlan({
     base: liveBase.value,
     existing: undefined,
     planet: curPicked?.planet,
-    planetEnv: curPicked
-      ? (planetData.envOf(curPicked.planet.id) ??
+    planetEnv: envKey
+      ? (planetData.envOf(envKey) ??
         (upper ? settledPlanRequest.value?.planetEnvs[upper] : undefined))
       : undefined,
-    liveCogcPrograms: curPicked ? planetData.liveCogcOf(curPicked.planet.id) : undefined,
+    liveCogcPrograms: envKey ? planetData.liveCogcOf(envKey) : undefined,
     planetId: curPicked?.planet.id,
     buildingByTicker: planCatalogMap.value,
   });
@@ -350,21 +350,50 @@ const positiveNetMaterials = computed(() =>
 
 const hasPositiveNetMaterials = computed(() => Object.keys(positiveNetMaterials.value).length > 0);
 
+const baseActDisabled = computed(
+  () =>
+    isEd.value ||
+    planetShift.value ||
+    props.planetConflict ||
+    retrofitMissing.value ||
+    !hasPositiveNetMaterials.value,
+);
+
+const baseActTooltip = computed(() => {
+  if (isEd.value) {
+    return '请先完成或取消当前基地编辑';
+  }
+  if (props.planetConflict) {
+    return '当前基地落点与其它基地冲突，请先解决冲突或点击「规划」重算';
+  }
+  if (retrofitMissing.value) {
+    return '纯改造模式下未能落到所选现有基地，无法生成购材 ACT';
+  }
+  if (planetShift.value) {
+    return '修改后的产线与当前落点星球不兼容，请先点击「规划」重算';
+  }
+  if (!hasPositiveNetMaterials.value) {
+    return '当前基地无建材净需求（无需采购）';
+  }
+  return matchedExistingSite.value
+    ? '按当前基地的改造建材净需求生成 XIT ACT 采购包'
+    : '按当前基地的建材净需求生成 XIT ACT 采购包';
+});
+
 function openBaseMaterialsAct(ev: Event) {
   const curPicked = picked.value;
   const existing = matchedExistingSite.value;
   const planetId = curPicked?.planet.id ?? existing?.planetId;
   const upper = planetId?.toUpperCase();
-  const planetEnv = curPicked
-    ? (planetData.envOf(curPicked.planet.id) ??
-      (upper ? settledPlanRequest.value?.planetEnvs[upper] : undefined))
+  const planetEnv = upper
+    ? (planetData.envOf(upper) ?? settledPlanRequest.value?.planetEnvs[upper])
     : undefined;
   const alias = matchedSiteAlias.value;
   const summaryLabel = `${liveBase.value.label}${planetId ? ` · ${planetId}` : ''}${alias ? `（${alias}）` : ''}${existing ? ' [改造净需求]' : ' [新建基地]'}`;
   showTileOverlay(ev, GenerateChainActDialog, {
     title: '生成单基地建材净需求 ACT 包',
     summaryLabel,
-    defaultPackageName: `GOUCAI_${planetId || liveBase.value.label}`,
+    defaultPackageName: `GOUCAI ${planetId || liveBase.value.label}`,
     defaultExchange: activeExchange.value,
     entries: [
       {
@@ -679,14 +708,8 @@ const onToggleHousing = (on: boolean) =>
         </PrunButton>
         <PrunButton
           dark
-          :disabled="isEd || !hasPositiveNetMaterials"
-          :title="
-            isEd
-              ? '请先完成或取消当前基地编辑'
-              : !hasPositiveNetMaterials
-                ? '当前基地无建材净需求（无需采购）'
-                : '按当前基地的建材净需求生成 XIT ACT 采购包'
-          "
+          :disabled="baseActDisabled"
+          :title="baseActTooltip"
           @click="openBaseMaterialsAct($event)">
           购材 ACT
         </PrunButton>
@@ -976,8 +999,8 @@ const onToggleHousing = (on: boolean) =>
           <PrunButton
             v-if="hasPositiveNetMaterials"
             dark
-            :disabled="isEd"
-            title="按当前基地的改造建材净需求生成 XIT ACT 采购包"
+            :disabled="baseActDisabled"
+            :title="baseActTooltip"
             @click="openBaseMaterialsAct($event)">
             购材 ACT
           </PrunButton>

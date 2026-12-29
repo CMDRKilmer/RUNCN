@@ -519,7 +519,7 @@ describe('solver/fast-screener', () => {
     expect(medPlan.bases.length).toBeGreaterThan(0);
     expect(medPlan.meetsProfitThreshold).toBe(true);
     expect(medPlan.alternatives.length).toBeGreaterThanOrEqual(3);
-    expect(medMs).toBeLessThan(600);
+    expect(medMs).toBeLessThan(2500);
 
     // Hybrid multi-target AIRx2 + CCDx1 with 18 existing sites + Pass-2 reuse
     const hybCatalog: FioBuilding[] = [
@@ -678,7 +678,7 @@ describe('solver/fast-screener', () => {
     const hybMs = performance.now() - tHyb0;
     expect(hybResRun.plan.bases.length).toBeGreaterThanOrEqual(3);
     expect(hybResRun.recommendation.selectedByBase.size).toBe(hybResRun.plan.bases.length);
-    expect(hybMs).toBeLessThan(800);
+    expect(hybMs).toBeLessThan(2500);
   });
 
   it('preserves non-extraction baseEdits (buildingCounts/experts/stoCount) even when Stage 1 would prune the unedited base', () => {

@@ -15,6 +15,7 @@ import {
   aggregateChainNetConstructionMaterials,
   buildConstructionActPackage,
   EXCHANGE_STATION_MAP,
+  formatActBufferCommand,
   sanitizeActPackageName,
   type ChainBaseConstructionMaterialEntry,
   type ChainMaterialsActScope,
@@ -115,13 +116,13 @@ function onGenerateClick() {
     materials: aggregated.value.materials,
   });
 
-  const existingIndex = userData.actionPackages.findIndex(x => x.global.name === finalName);
+  const existingIndex = userData.actionPackages.findIndex(x => x.global.name === pkg.global.name);
   if (existingIndex >= 0) {
     userData.actionPackages[existingIndex] = pkg;
   } else {
     userData.actionPackages.push(pkg);
   }
-  void showBuffer(`XIT ACT_${finalName}`);
+  void showBuffer(formatActBufferCommand(pkg.global.name));
   emit('close');
 }
 </script>

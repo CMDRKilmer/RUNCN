@@ -35,6 +35,7 @@ const {
   committedPlanetUseCount,
   hasAnyPlanetConflict,
   hasAnyRetrofitMissing,
+  hasAnyPlanetShift,
   tab,
   busyExport,
   notice,
@@ -100,7 +101,33 @@ const batchExportDisabled = computed(
     hasAnyRetrofitMissing.value,
 );
 
-const globalActDisabled = computed(() => hasAnyEditing.value || !hasAnyGlobalNetMaterials.value);
+const globalActDisabled = computed(
+  () =>
+    hasAnyEditing.value ||
+    hasAnyPlanetConflict.value ||
+    hasAnyRetrofitMissing.value ||
+    hasAnyPlanetShift.value ||
+    !hasAnyGlobalNetMaterials.value,
+);
+
+const globalActTooltip = computed(() => {
+  if (hasAnyEditing.value) {
+    return '请先完成或取消正在编辑的基地配置';
+  }
+  if (hasAnyPlanetConflict.value) {
+    return '存在星球冲突（多座基地落到同一星球），请先解决冲突或点击「规划」重算';
+  }
+  if (hasAnyRetrofitMissing.value) {
+    return '纯改造模式下存在未匹配现有基地的方案，请先调整配置或开启允许新建补齐';
+  }
+  if (hasAnyPlanetShift.value) {
+    return '存在基地修改后的产线与当前落点星球不兼容，请先点击「规划」重算';
+  }
+  if (!hasAnyGlobalNetMaterials.value) {
+    return '当前方案没有需要采购的正净需求建材';
+  }
+  return '按全链各基地建材净需求（含改造净需求与新建基地建材）生成 XIT ACT 采购包';
+});
 
 function openGlobalMaterialsAct(ev: Event) {
   const entries = globalConstructionMaterialEntries.value;
@@ -109,7 +136,7 @@ function openGlobalMaterialsAct(ev: Event) {
   showTileOverlay(ev, GenerateChainActDialog, {
     title: '生成全链建材净需求 ACT 包',
     summaryLabel: `${planExportTag.value} 产业链（共 ${entries.length} 座基地：${retrofitCount} 改造 / ${newCount} 新建）`,
-    defaultPackageName: `GOUCAI_CHAIN_${planExportTag.value}`,
+    defaultPackageName: `GOUCAI CHAIN ${planExportTag.value}`,
     defaultExchange: activeExchange.value,
     entries,
     initialScope: 'all',
@@ -222,13 +249,7 @@ function openGlobalMaterialsAct(ev: Event) {
           <PrunButton
             dark
             :disabled="globalActDisabled"
-            :title="
-              hasAnyEditing
-                ? '请先完成或取消正在编辑的基地配置'
-                : !hasAnyGlobalNetMaterials
-                  ? '当前方案没有需要采购的正净需求建材'
-                  : '按全链各基地建材净需求（含改造净需求与新建基地建材）生成 XIT ACT 采购包'
-            "
+            :title="globalActTooltip"
             @click="openGlobalMaterialsAct($event)">
             全链购材 ACT
           </PrunButton>

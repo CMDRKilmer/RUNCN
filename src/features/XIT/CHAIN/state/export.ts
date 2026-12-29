@@ -207,15 +207,35 @@ export interface BuildConstructionActPackageParams {
 }
 
 const NET_MAT_EPS = 1e-6;
+const DEFAULT_ACT_PACKAGE_NAME = 'GOUCAI CHAIN';
+const RESERVED_ACT_LEADING_TOKENS = new Set(['gen', 'edit']);
 
-/** Normalizes an ACT package name so `XIT ACT_<name>` opens reliably without whitespace. */
-export function sanitizeActPackageName(raw: string, fallback = 'GOUCAI_CHAIN'): string {
-  const cleaned = raw
+function normalizeActNameTokens(raw: string): string {
+  const tokens = raw
+    .replace(/[_\s/\\:?*"<>|]+/g, ' ')
     .trim()
-    .replace(/[\s/\\:?*"<>|]+/g, '_')
-    .replace(/_+/g, '_')
-    .replace(/^_+|_+$/g, '');
-  return cleaned || fallback;
+    .split(' ')
+    .filter(Boolean);
+  while (tokens.length > 0 && RESERVED_ACT_LEADING_TOKENS.has(tokens[0].toLowerCase())) {
+    tokens.shift();
+  }
+  return tokens.join(' ');
+}
+
+/**
+ * Normalizes an ACT package name into space-separated tokens so `XIT ACT_<name>`
+ * (`xit-commands.ts` splits on `/[_ ]+/g`, `ACT.vue` joins with spaces) round-trips
+ * back to `pkg.global.name`, and never starts with reserved editor tokens (`GEN` / `EDIT`).
+ */
+export function sanitizeActPackageName(raw: string, fallback = DEFAULT_ACT_PACKAGE_NAME): string {
+  return (
+    normalizeActNameTokens(raw) || normalizeActNameTokens(fallback) || DEFAULT_ACT_PACKAGE_NAME
+  );
+}
+
+/** Encodes an ACT package name into a `XIT ACT_...` command whose XIT split round-trips to `global.name`. */
+export function formatActBufferCommand(packageName: string): string {
+  return `XIT ACT_${sanitizeActPackageName(packageName).replace(/\s+/g, '_')}`;
 }
 
 /**
