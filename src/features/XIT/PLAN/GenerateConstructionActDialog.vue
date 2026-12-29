@@ -6,11 +6,11 @@ import RadioItem from '@src/components/forms/RadioItem.vue';
 import SelectInput from '@src/components/forms/SelectInput.vue';
 import Commands from '@src/components/forms/Commands.vue';
 import { userData } from '@src/store/user-data';
-import { configurableValue } from '@src/features/XIT/ACT/shared-types';
 import { showBuffer } from '@src/infrastructure/prun-ui/buffers';
 import { fioBuildingsStore, loadFioBuildings } from '@src/features/XIT/PLAN/fio-buildings';
 import type { PlannedBuilding } from '@src/features/XIT/PLAN/tile-state';
 import { withOptionalRareExchanges } from '@src/core/exchange-options';
+import { buildShippingActions, transferModeOptions, useShipTransfer } from './plan-transfer';
 
 const { plan } = defineProps<{ plan: UserData.BasePlan }>();
 
@@ -36,6 +36,16 @@ const initialExchange =
   plan.exchange && exchanges.value.includes(plan.exchange) ? plan.exchange : 'IC1';
 const exchange = ref(initialExchange);
 const useCXInv = ref(true);
+const includeFlightControl = ref(true);
+const {
+  transferMode,
+  selectedShipId,
+  eligibleShips,
+  shipOptions,
+  shipsReady,
+  selectedShip,
+  shipMissing,
+} = useShipTransfer(exchange);
 
 const planetEnv = ref<PlanetEnv | undefined>();
 
@@ -124,11 +134,32 @@ const sortedMaterials = computed(() =>
   Object.entries(materials.value).sort((a, b) => a[0].localeCompare(b[0])),
 );
 
-const packageName = computed(() => `GOUCAI${plan.planet ? `_${plan.planet}` : ''}`);
+const packageName = computed(() => `GOUCAI${plan.planet ? ` ${plan.planet}` : ''}`);
 const warehouseName = computed(() => `${exchangeStationMap[exchange.value]} Warehouse`);
 
 function onGenerateClick() {
   const groupName = 'Construction';
+  const actions: UserData.ActionData[] = [
+    {
+      type: 'CX Buy',
+      name: 'CX Buy',
+      group: groupName,
+      exchange: exchange.value,
+      buyPartial: false,
+      allowUnfilled: false,
+      useCXInv: useCXInv.value,
+    },
+  ];
+  actions.push(
+    ...buildShippingActions({
+      group: groupName,
+      originWarehouse: warehouseName.value,
+      transferMode: transferMode.value,
+      shipDestination: selectedShip.value?.destination,
+      includeFlightControl: includeFlightControl.value,
+      flightDestination: plan.planet,
+    }),
+  );
   const pkg: UserData.ActionPackageData = {
     global: { name: packageName.value },
     groups: [
@@ -138,24 +169,7 @@ function onGenerateClick() {
         materials: { ...materials.value },
       },
     ],
-    actions: [
-      {
-        type: 'CX Buy',
-        name: 'CX Buy',
-        group: groupName,
-        exchange: exchange.value,
-        buyPartial: false,
-        allowUnfilled: false,
-        useCXInv: useCXInv.value,
-      },
-      {
-        type: 'MTRA',
-        name: 'Transfer to Base',
-        group: groupName,
-        origin: warehouseName.value,
-        dest: configurableValue,
-      },
-    ],
+    actions,
   };
 
   const existing = userData.actionPackages.find(x => x.global.name === packageName.value);
@@ -165,7 +179,7 @@ function onGenerateClick() {
   } else {
     userData.actionPackages.push(pkg);
   }
-  showBuffer(`XIT ACT_${packageName.value}`);
+  showBuffer(`XIT ACT_${packageName.value.replace(/\s+/g, '_')}`);
 }
 </script>
 
@@ -186,8 +200,32 @@ function onGenerateClick() {
       <Active label="交易所">
         <SelectInput v-model="exchange" :options="exchanges" />
       </Active>
+      <Active label="转运方式">
+        <SelectInput v-model="transferMode" :options="transferModeOptions" />
+      </Active>
+      <Active v-if="transferMode === 'ship'" label="装船飞船">
+        <SelectInput v-model="selectedShipId" :options="shipOptions" />
+      </Active>
+      <div v-if="transferMode === 'ship' && !shipsReady" :class="$style.warning">
+        飞船数据尚未载入，请先打开 FLT 或 SHP 窗口。
+      </div>
+      <div
+        v-else-if="transferMode === 'ship' && eligibleShips.length === 0"
+        :class="$style.warning">
+        当前交易所空间站没有可用飞船。
+      </div>
+      <Active v-if="transferMode === 'ship' && plan.planet" label="航行控制">
+        <div :class="$style.options">
+          <RadioItem v-model="includeFlightControl"
+            >装船后打开航行控制，目的地：{{ plan.planet }}</RadioItem
+          >
+        </div>
+      </Active>
       <Active label="扣除 CX 库存" tooltip="购买时扣除交易所仓库中已有的材料数量。">
         <RadioItem v-model="useCXInv">扣除 CX 仓库已有库存</RadioItem>
+      </Active>
+      <Active v-if="transferMode !== 'none'" label="转运起点">
+        <span>{{ warehouseName }}</span>
       </Active>
       <div :class="$style.materials">
         <SectionHeader>建材清单</SectionHeader>
@@ -207,7 +245,7 @@ function onGenerateClick() {
         </table>
       </div>
       <Commands>
-        <PrunButton primary @click="onGenerateClick">生成</PrunButton>
+        <PrunButton primary :disabled="shipMissing" @click="onGenerateClick">生成</PrunButton>
       </Commands>
     </form>
   </div>
@@ -216,6 +254,17 @@ function onGenerateClick() {
 <style module>
 .notice {
   margin: 8px;
+}
+
+.warning {
+  margin: 8px;
+  color: var(--rp-skin-warning, #e8a33d);
+}
+
+.options {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
 }
 
 .materials {

@@ -3,7 +3,7 @@ import ActionBar from '@src/components/ActionBar.vue';
 import PrunButton from '@src/components/PrunButton.vue';
 import SectionHeader from '@src/components/SectionHeader.vue';
 import { showBuffer } from '@src/infrastructure/prun-ui/buffers';
-import { showConfirmationOverlay, showTileOverlay } from '@src/infrastructure/prun-ui/tile-overlay';
+import { showConfirmationOverlay } from '@src/infrastructure/prun-ui/tile-overlay';
 import { userData } from '@src/store/user-data';
 import { getTileState } from '@src/store/user-data-tiles';
 import { openBasePlan, openBlankPlan } from './open-plan';
@@ -14,7 +14,7 @@ import {
 } from '@src/features/XIT/CHAIN/open-chain';
 import removeArrayElement from '@src/utils/remove-array-element';
 import { ddmmyyyy, hhmm } from '@src/utils/format';
-import GenerateConstructionActDialog from '@src/features/XIT/PLAN/GenerateConstructionActDialog.vue';
+import { openPlanActWindow } from './plan-act-launch';
 
 import PlanComparison from './PlanComparison.vue';
 
@@ -52,11 +52,15 @@ function onDeleteChainClick(ev: Event, plan: UserData.ChainPlan) {
   });
 }
 
-function onGenerateActClick(ev: Event, plan: UserData.BasePlan) {
-  showTileOverlay(ev, GenerateConstructionActDialog, { plan });
+function onGenerateActClick(plan: UserData.BasePlan) {
+  openPlanActWindow('GOUCAI', plan);
 }
 
-// 打开 XIT BMAT 建材购买表，并预选该计划。
+function onGenerateSupplyActClick(plan: UserData.BasePlan) {
+  openPlanActWindow('BUJI', plan);
+}
+
+// 打开 XIT BMAT 建材比价表，并预选该计划。
 function onBuyTableClick(_ev: Event, plan: UserData.BasePlan) {
   const ws = getTileState<{ planId?: string }>('bmat-plan-id');
   ws.planId = plan.id;
@@ -87,7 +91,7 @@ function formatDate(ts: number) {
           <th>保存时间</th>
           <th>打开</th>
           <th>购材</th>
-          <th>购买表</th>
+          <th>比价表</th>
           <th>删除</th>
         </tr>
       </thead>
@@ -105,10 +109,11 @@ function formatDate(ts: number) {
             <PrunButton primary @click="onOpenClick(plan)">打开</PrunButton>
           </td>
           <td>
-            <PrunButton dark inline @click="onGenerateActClick($event, plan)">购材 ACT</PrunButton>
+            <PrunButton dark inline @click="onGenerateActClick(plan)">建材</PrunButton>
+            <PrunButton dark inline @click="onGenerateSupplyActClick(plan)">补给</PrunButton>
           </td>
           <td>
-            <PrunButton dark inline @click="onBuyTableClick($event, plan)">购买表</PrunButton>
+            <PrunButton dark inline @click="onBuyTableClick($event, plan)">比价表</PrunButton>
           </td>
           <td>
             <PrunButton dark inline @click="onDeleteClick($event, plan)">删除</PrunButton>
