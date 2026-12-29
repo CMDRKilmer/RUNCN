@@ -30,7 +30,7 @@ const store = useChainStoreContext();
 const {
   plan,
   rec,
-  planRequest,
+  settledPlanRequest,
   activeCfg,
   activeIsPureRetrofit,
   activeEconomics,
@@ -81,7 +81,7 @@ const committedRealEvals = computed(() => {
     return out;
   }
   const byId = planetData.planetByIdUpper.value;
-  const req = planRequest.value;
+  const req = settledPlanRequest.value;
   const landedEvalByBase = (
     rec.value as { landedEvalByBase?: ReadonlyMap<string, ChainBaseRealEvaluation> } | undefined
   )?.landedEvalByBase;
@@ -139,7 +139,7 @@ const committedRetrofitPlans = computed(() => {
     return out;
   }
   const byId = planetData.planetByIdUpper.value;
-  const reqEnvs = planRequest.value?.planetEnvs;
+  const reqEnvs = settledPlanRequest.value?.planetEnvs;
   for (const base of currentPlan.bases) {
     const pid = committedBasePlanetMap.value.get(base.key);
     if (!pid) {

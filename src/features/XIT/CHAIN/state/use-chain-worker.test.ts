@@ -17,6 +17,7 @@ vi.mock('@src/infrastructure/fio/routes', () => ({
 }));
 import {
   buildRefinedPlanRequest,
+  canScheduleRefine,
   createChainWorkerClient,
   type ChainPlanBundle,
   type ChainSolveInput,
@@ -368,5 +369,64 @@ describe('buildRefinedPlanRequest', () => {
     expect(refined.refinePasses).toBe(1);
     expect(refined.liveCogcByPlanet['VH-331A']).toEqual(['ADVERTISING_METALLURGY']);
     expect(refined.id).toBe(baseReq.id);
+  });
+});
+
+describe('canScheduleRefine', () => {
+  it('blocks refine while planningBusy or when planRequest has not settled', () => {
+    // In-flight new request (#2) while settled bundle is still from #1
+    expect(
+      canScheduleRefine({
+        planningBusy: true,
+        planRequestId: 2,
+        settledPlanRequestId: 1,
+        refinePasses: 0,
+        maxRefinePasses: 6,
+      }),
+    ).toBe(false);
+
+    // Even if planningBusy were false, mismatched request vs settled ID must block refine
+    expect(
+      canScheduleRefine({
+        planningBusy: false,
+        planRequestId: 2,
+        settledPlanRequestId: 1,
+        refinePasses: 0,
+        maxRefinePasses: 6,
+      }),
+    ).toBe(false);
+
+    // Missing settled request (e.g. first plan in flight or cleared) must block refine
+    expect(
+      canScheduleRefine({
+        planningBusy: false,
+        planRequestId: 1,
+        settledPlanRequestId: undefined,
+        refinePasses: 0,
+        maxRefinePasses: 6,
+      }),
+    ).toBe(false);
+
+    // Max refine passes reached must block refine
+    expect(
+      canScheduleRefine({
+        planningBusy: false,
+        planRequestId: 2,
+        settledPlanRequestId: 2,
+        refinePasses: 6,
+        maxRefinePasses: 6,
+      }),
+    ).toBe(false);
+
+    // Settled and idle with remaining budget allows refine
+    expect(
+      canScheduleRefine({
+        planningBusy: false,
+        planRequestId: 2,
+        settledPlanRequestId: 2,
+        refinePasses: 1,
+        maxRefinePasses: 6,
+      }),
+    ).toBe(true);
   });
 });

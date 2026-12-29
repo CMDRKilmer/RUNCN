@@ -54,7 +54,7 @@ const store = useChainStoreContext();
 const {
   plan,
   rec,
-  planRequest,
+  settledPlanRequest,
   activeCfg,
   activeIsPureRetrofit,
   activeEconomics,
@@ -232,7 +232,7 @@ const liveEvaluation = computed(() => {
     )?.landedEvalByBase;
     const precomputed = landedEvalByBase?.get(orig.key);
     const recPicked = rec.value?.selectedByBase.get(orig.key);
-    const req = planRequest.value;
+    const req = settledPlanRequest.value;
     const upper = curPicked.planet.id.toUpperCase();
     const curDetail = planetData.details.value[curPicked.planet.id];
     const curEnv = planetData.envOf(curPicked.planet.id);
@@ -293,7 +293,7 @@ const retrofitPlan = computed(() => {
     existing,
     planet: curPicked?.planet,
     planetEnv: curPicked
-      ? (planetData.envOf(curPicked.planet.id) ?? planRequest.value?.planetEnvs[upper])
+      ? (planetData.envOf(curPicked.planet.id) ?? settledPlanRequest.value?.planetEnvs[upper])
       : undefined,
     liveCogcPrograms: curPicked ? planetData.liveCogcOf(curPicked.planet.id) : undefined,
     planetId: curPicked?.planet.id ?? existing.planetId,

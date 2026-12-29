@@ -404,6 +404,26 @@ export function createChainWorkerClient(options: ChainWorkerClientOptions = {}):
   };
 }
 
+export function canScheduleRefine(params: {
+  planningBusy: boolean;
+  planRequestId?: number;
+  settledPlanRequestId?: number;
+  refinePasses?: number;
+  maxRefinePasses: number;
+}): boolean {
+  if (params.planningBusy) {
+    return false;
+  }
+  if (
+    params.planRequestId === undefined ||
+    params.settledPlanRequestId === undefined ||
+    params.planRequestId !== params.settledPlanRequestId
+  ) {
+    return false;
+  }
+  return (params.refinePasses ?? 0) < params.maxRefinePasses;
+}
+
 export function buildRefinedPlanRequest<
   TReq extends {
     details: Record<string, PlanetDetail>;
