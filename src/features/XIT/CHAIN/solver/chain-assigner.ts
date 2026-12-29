@@ -19,8 +19,8 @@ import type {
 } from '../domain/types';
 import {
   benchmarkSingleRecipe,
+  getOrCreatePermitContext,
   packAndFillSingleBase,
-  withAddedPermits,
   type PackerContext,
   type PackingTask,
 } from './base-packer';
@@ -71,6 +71,12 @@ export interface AssignmentSiteContext {
   existingByPlanet?: ReadonlyMap<string, Pick<ChainExistingSite, 'investedPermits'>>;
   basePlanetMap?: ReadonlyMap<string, string>;
   verticalProbeCache?: Map<string, number | null>;
+  /** Mutable warm-start hint for HQ added-permit convergence (1 pass instead of 2–3 when unchanged). */
+  warmAddedPermits?: number;
+  /** Per-permit full-base output cache for terminal recipes during HQ convergence. */
+  fullOutCache?: Map<string, number>;
+  /** When true, evaluates at `warmAddedPermits` without running multi-pass HQ permit convergence (for pruning probes). */
+  skipHqConvergence?: boolean;
 }
 
 type IoItem = { CommodityTicker: string; Amount: number };
@@ -253,6 +259,7 @@ function buildInitialDemands(params: {
   benchmarksById: ReadonlyMap<string, ChainRecipeBenchmark>;
   verticalBundles: Map<string, VerticalBundle>;
   probeCache: Map<string, number | null>;
+  fullOutCache: Map<string, number>;
 }): {
   initDemands: Map<string, number>;
   bundlesByInd: Map<string, VerticalBundle[]>;
@@ -266,6 +273,7 @@ function buildInitialDemands(params: {
     benchmarksById,
     verticalBundles,
     probeCache,
+    fullOutCache,
   } = params;
   const extGroupKey = formatBaseKey({ kind: 'extraction', scope: 'RESOURCE_EXTRACTION' });
   const termsPerInd = new Map<string, number>();
@@ -277,6 +285,17 @@ function buildInitialDemands(params: {
   const initDemands = new Map<string, number>();
   const bundlesByInd = new Map<string, VerticalBundle[]>();
   const defaultPermits = isPureRetrofitConfig(ctx) ? 0 : 1;
+  const curPermits = resolveConfigAddedPermits(ctx.config);
+  const cachedBenchFullOut = (opt: ChainRecipeOption, slotKey?: string): number => {
+    const key = `${curPermits}|${opt.id}|${slotKey ?? ''}`;
+    const hit = fullOutCache.get(key);
+    if (hit !== undefined) {
+      return hit;
+    }
+    const out = benchmarkSingleRecipe(ctx, opt, slotKey).fullBaseDailyOutput;
+    fullOutCache.set(key, out);
+    return out;
+  };
 
   for (const term of activeTerms) {
     const opt = activeRecipes.get(term.ticker)!;
@@ -325,13 +344,11 @@ function buildInitialDemands(params: {
     } else if (canMergeRaw) {
       initDemands.set(term.ticker, 0);
     } else {
-      const hqPermitChanged =
-        ctx.config.companyHq !== undefined &&
-        resolveConfigAddedPermits(ctx.config) !== defaultPermits;
+      const hqPermitChanged = ctx.config.companyHq !== undefined && curPermits !== defaultPermits;
       let fullOut =
         verticalOut ??
         (hqPermitChanged
-          ? benchmarkSingleRecipe(ctx, opt).fullBaseDailyOutput
+          ? cachedBenchFullOut(opt)
           : benchmarksById.get(opt.id)?.fullBaseDailyOutput) ??
         1;
       if (
@@ -340,9 +357,9 @@ function buildInitialDemands(params: {
         singleInInd &&
         term.baseCount === 1
       ) {
-        const pinned = benchmarkSingleRecipe(ctx, opt, firstSlotKey);
-        if (pinned.fullBaseDailyOutput > EPS) {
-          fullOut = pinned.fullBaseDailyOutput;
+        const pinnedOut = cachedBenchFullOut(opt, firstSlotKey);
+        if (pinnedOut > EPS) {
+          fullOut = pinnedOut;
         }
       }
       initDemands.set(
@@ -439,6 +456,7 @@ export function evaluateChainAssignmentCore(
   }
 
   const probeCache = siteCtx?.verticalProbeCache ?? new Map<string, number | null>();
+  const fullOutCache = siteCtx?.fullOutCache ?? new Map<string, number>();
   const minSingle = safeNonNeg(ctx.config.minSingleBaseProfit, 0);
   const minAvg = safeFinite(ctx.config.minAvgBaseProfit, 0);
   const queueSlots = safeQueueSlots(ctx.config.queueSlots);
@@ -487,6 +505,7 @@ export function evaluateChainAssignmentCore(
     benchmarksById,
     verticalBundles,
     probeCache,
+    fullOutCache,
   });
 
   const { miningAttach, standaloneExts } = attachMiningToIndustries({
@@ -1254,8 +1273,17 @@ export function evaluateChainAssignment(
   const scopedSiteCtx: AssignmentSiteContext = {
     ...siteCtx,
     verticalProbeCache: siteCtx?.verticalProbeCache ?? new Map<string, number | null>(),
+    fullOutCache: siteCtx?.fullOutCache ?? new Map<string, number>(),
   };
-  let activeCtx = ctx;
+  const hqConverges =
+    ctx.config.companyHq !== undefined && ctx.config.companyHqAddedPermits === undefined;
+  let activeCtx =
+    hqConverges &&
+    siteCtx?.warmAddedPermits !== undefined &&
+    Number.isFinite(siteCtx.warmAddedPermits) &&
+    siteCtx.warmAddedPermits >= 0
+      ? getOrCreatePermitContext(ctx, siteCtx.warmAddedPermits)
+      : ctx;
   let result = evaluateChainAssignmentCore(
     activeCtx,
     terminals,
@@ -1268,8 +1296,9 @@ export function evaluateChainAssignment(
   );
 
   // Company HQ efficiency scales with total company permits: converge added permits across
-  // all matched existing + new bases unless explicitly overridden by `companyHqAddedPermits`.
-  if (ctx.config.companyHq !== undefined && ctx.config.companyHqAddedPermits === undefined) {
+  // all matched existing + new bases unless explicitly overridden by `companyHqAddedPermits`
+  // or skipped during fixed-permit pruning candidate probes.
+  if (hqConverges && !siteCtx?.skipHqConvergence) {
     for (let iter = 0; iter < 2; iter++) {
       const neededPermits = computeAddedPermitsForBases(ctx, result.bases, scopedSiteCtx);
       const assumedPermits = resolveConfigAddedPermits(activeCtx.config);
@@ -1286,7 +1315,7 @@ export function evaluateChainAssignment(
       ) {
         break;
       }
-      activeCtx = withAddedPermits(ctx, neededPermits);
+      activeCtx = getOrCreatePermitContext(ctx, neededPermits);
       result = evaluateChainAssignmentCore(
         activeCtx,
         terminals,
@@ -1297,6 +1326,9 @@ export function evaluateChainAssignment(
         selfSet,
         scopedSiteCtx,
       );
+    }
+    if (siteCtx) {
+      siteCtx.warmAddedPermits = result.plannedAddedPermits;
     }
   }
   return result;

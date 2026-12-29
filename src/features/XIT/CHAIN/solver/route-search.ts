@@ -18,6 +18,7 @@ import {
   type EvaluatedChain,
   type NormTarget,
 } from './chain-assigner';
+import { buildFastRouteSummary, screenPruneRouteFast, type FastPruneResult } from './fast-screener';
 import { hasManualBaseEdit } from './manual-edits';
 import { comparePlanMetrics, type PlanMetrics, type PlanObjectiveConfig } from './objective';
 import {
@@ -30,14 +31,181 @@ import {
 const EPS = 1e-6;
 const MAX_ROUTES = 10;
 const MAX_PRUNE_CANDS = 6;
-const MAX_PRUNE_EVALS = 120;
 const LARGE_GRAPH_ROUTE_NODES = 12;
 const MIN_LARGE_GRAPH_ROUTES = 3;
 const MAX_LARGE_GRAPH_ROUTES = 3;
+const MAX_STAGE2_ROUTES = 2;
 const MAX_LARGE_GRAPH_SHARED_NEG_EVALS = 12;
 const MAX_LARGE_GRAPH_SHARED_THRESH_EVALS = 18;
 const MAX_LARGE_GRAPH_ROUTE_NEG_EVALS = 4;
 const MAX_LARGE_GRAPH_ROUTE_THRESH_EVALS = 8;
+
+/**
+ * Smooth progressive pruning evaluation budgets keyed by graph size `nodeCount`,
+ * eliminating the old `< 12` node cliff (`MAX_ROUTES = 10 x MAX_PRUNE_EVALS = 120`).
+ */
+export function resolveSmoothPruneBudget(
+  nodeCount: number,
+  warmStarted: boolean,
+): { maxNegEvals: number; maxThreshEvals: number } {
+  const n = Math.max(1, nodeCount);
+  if (warmStarted) {
+    if (n <= 5) {
+      return { maxNegEvals: 4, maxThreshEvals: 6 };
+    }
+    if (n <= 10) {
+      return { maxNegEvals: 3, maxThreshEvals: 4 };
+    }
+    return { maxNegEvals: 2, maxThreshEvals: 3 };
+  }
+  if (n <= 5) {
+    return { maxNegEvals: 16, maxThreshEvals: 24 };
+  }
+  if (n < LARGE_GRAPH_ROUTE_NODES) {
+    return {
+      maxNegEvals: Math.max(4, Math.round(54 / n)),
+      maxThreshEvals: Math.max(8, Math.round(90 / n)),
+    };
+  }
+  return {
+    maxNegEvals: MAX_LARGE_GRAPH_ROUTE_NEG_EVALS,
+    maxThreshEvals: MAX_LARGE_GRAPH_ROUTE_THRESH_EVALS,
+  };
+}
+
+export interface ScreenedCandidateRoute {
+  route: CandidateRoute;
+  pruned: FastPruneResult;
+}
+
+/**
+ * Stage-1 linear screening across candidate routes using `screenPruneRouteFast`.
+ * Screens all candidate routes in microseconds, ranks them by unified `PlanMetrics`,
+ * and selects only the top 1–2 winning routes (plus any explicit `selectedRouteId`)
+ * for exact Stage-2 discrete verification.
+ */
+export function screenRoutesStage1(params: {
+  ctx: PackerContext;
+  allRoutes: readonly CandidateRoute[];
+  terminals: readonly NormTarget[];
+  targetTickers: readonly string[];
+  targetSet: ReadonlySet<string>;
+  allBenches: ReadonlyMap<string, readonly ChainRecipeBenchmark[]>;
+  benchmarksById: ReadonlyMap<string, ChainRecipeBenchmark>;
+  unavailableTickers: ReadonlySet<string>;
+  selectedRouteId?: string;
+  onlyRouteId?: string;
+  preRetrofitAvgProfit?: number;
+}): {
+  rankedScreened: ScreenedCandidateRoute[];
+  stage2Routes: ScreenedCandidateRoute[];
+  isLargeGraph: boolean;
+} {
+  const {
+    ctx,
+    allRoutes,
+    terminals,
+    targetTickers,
+    targetSet,
+    allBenches,
+    benchmarksById,
+    unavailableTickers,
+    selectedRouteId,
+    onlyRouteId,
+    preRetrofitAvgProfit,
+  } = params;
+  if (allRoutes.length === 0) {
+    return { rankedScreened: [], stage2Routes: [], isLargeGraph: false };
+  }
+
+  const manualSeeds = collectEditSeedTickers(ctx.config.baseEdits);
+  const hitOnly = onlyRouteId !== undefined ? allRoutes.find(r => r.id === onlyRouteId) : undefined;
+  const pool = hitOnly ? [hitOnly] : [...allRoutes];
+  const isLargeGraph = pool.some(r => r.topoOrder.length >= LARGE_GRAPH_ROUTE_NODES);
+
+  const minAvg = safeFinite(ctx.config.minAvgBaseProfit, 0);
+  const effectiveMinAvg =
+    preRetrofitAvgProfit !== undefined && Number.isFinite(preRetrofitAvgProfit)
+      ? Math.max(minAvg, preRetrofitAvgProfit + 0.02)
+      : minAvg;
+  const objectiveCfg: PlanObjectiveConfig = {
+    ...toPlanObjectiveConfig(ctx.config),
+    minAvgBaseProfit: effectiveMinAvg,
+  };
+
+  const rankedScreened: ScreenedCandidateRoute[] = pool.map(route => ({
+    route,
+    pruned: screenPruneRouteFast({
+      economics: ctx.economics,
+      config: ctx.config,
+      coreArea: ctx.coreArea,
+      terminals,
+      targetTickers,
+      targetSet,
+      activeRecipes: route.activeRecipes,
+      topoOrder: route.topoOrder,
+      allBenches,
+      benchmarksById,
+      unavailableTickers,
+      preRetrofitAvgProfit,
+      manualSeeds,
+    }),
+  }));
+
+  rankedScreened.sort((a, b) =>
+    comparePlanMetrics(b.pruned.screen.metrics, a.pruned.screen.metrics, objectiveCfg),
+  );
+
+  if (hitOnly) {
+    return { rankedScreened, stage2Routes: rankedScreened, isLargeGraph };
+  }
+
+  const stage2Routes: ScreenedCandidateRoute[] = [];
+  const pickedIds = new Set<string>();
+  const add = (entry: ScreenedCandidateRoute | undefined) => {
+    if (entry && !pickedIds.has(entry.route.id)) {
+      pickedIds.add(entry.route.id);
+      stage2Routes.push(entry);
+    }
+  };
+
+  let maxStage2 = MAX_STAGE2_ROUTES;
+  if (
+    rankedScreened.length >= 2 &&
+    selectedRouteId === undefined &&
+    manualSeeds.size === 0 &&
+    rankedScreened[0].route.topoOrder.length >= 7
+  ) {
+    const r0 = rankedScreened[0].pruned.screen;
+    const r1 = rankedScreened[1].pruned.screen;
+    const maxBudget = resolveMaxBaseBudget(ctx.config);
+    const r0WithinBudget = maxBudget === undefined || r0.baseCount <= maxBudget;
+    const r0ClearWin =
+      r0.meetsProfitThreshold &&
+      r0WithinBudget &&
+      (!r1.meetsProfitThreshold ||
+        (ctx.config.mode === 'output'
+          ? r0.targetDailyOutput > r1.targetDailyOutput * 1.06
+          : r0.totalDailyProfit > r1.totalDailyProfit * 1.06));
+    if (r0ClearWin) {
+      maxStage2 = 1;
+    }
+  }
+
+  for (const entry of rankedScreened) {
+    if (stage2Routes.length >= maxStage2) {
+      break;
+    }
+    add(entry);
+  }
+  if (selectedRouteId !== undefined && !pickedIds.has(selectedRouteId)) {
+    add(rankedScreened.find(x => x.route.id === selectedRouteId));
+  }
+
+  return { rankedScreened, stage2Routes, isLargeGraph };
+}
+
+export { buildFastRouteSummary };
 
 export type RouteArchetype =
   'profit' | 'output' | 'vertical' | 'same_expertise' | 'raw_direct' | 'branch';
@@ -661,6 +829,12 @@ export function pruneRouteToThreshold(
     sharedEvalCache?: Map<string, EvaluatedChain>;
     /** Pure-retrofit pre-retrofit average daily profit floor (post avg must be strictly greater). */
     preRetrofitAvgProfit?: number;
+    /** Optional warm-start self-produce set (from Stage-1 fast screener or Pass 1). */
+    warmStartSet?: ReadonlySet<string>;
+    /** Prune reasons corresponding to nodes excluded from `warmStartSet`. */
+    warmStartPruneReasons?: ReadonlyMap<string, ChainNodeStatus>;
+    /** When true (Pass-2 pinned-site sync), return immediately on 1 discrete eval if constraints still hold. */
+    fastPass2Verify?: boolean;
   },
 ): { plan: EvaluatedChain; pruneReasons: Map<string, ChainNodeStatus> } {
   const pruneReasons = new Map<string, ChainNodeStatus>();
@@ -777,30 +951,30 @@ export function pruneRouteToThreshold(
     );
   const evalCache = options?.sharedEvalCache ?? new Map<string, EvaluatedChain>();
   const isLargeGraph = topoOrder.length >= LARGE_GRAPH_ROUTE_NODES;
+  const isWarmStarted = options?.warmStartSet !== undefined;
   const shared = options?.sharedBudget;
   const remainingRoutes = Math.max(1, options?.remainingRoutes ?? 1);
-  const maxNegEvals = isLargeGraph
-    ? shared
+  const smooth = resolveSmoothPruneBudget(topoOrder.length, isWarmStarted);
+  const maxNegEvals =
+    isLargeGraph && shared
       ? Math.max(
           2,
           Math.min(
-            MAX_LARGE_GRAPH_ROUTE_NEG_EVALS,
+            smooth.maxNegEvals,
             Math.ceil(Math.max(0, shared.negMax - shared.negUsed) / remainingRoutes),
           ),
         )
-      : MAX_LARGE_GRAPH_ROUTE_NEG_EVALS
-    : MAX_PRUNE_EVALS;
-  const maxThreshEvals = isLargeGraph
-    ? shared
+      : smooth.maxNegEvals;
+  const maxThreshEvals =
+    isLargeGraph && shared
       ? Math.max(
           3,
           Math.min(
-            MAX_LARGE_GRAPH_ROUTE_THRESH_EVALS,
+            smooth.maxThreshEvals,
             Math.ceil(Math.max(0, shared.threshMax - shared.threshUsed) / remainingRoutes),
           ),
         )
-      : MAX_LARGE_GRAPH_ROUTE_THRESH_EVALS
-    : MAX_PRUNE_EVALS;
+      : smooth.maxThreshEvals;
   let negEvals = 0;
   let threshEvals = 0;
 
@@ -810,10 +984,23 @@ export function pruneRouteToThreshold(
       .map(t => `${t}=${activeRecipes.get(t)?.id ?? ''}`)
       .join('|');
 
-  const evalSet = (set: Set<string>, budget?: 'neg' | 'thresh') => {
+  const hqConverges =
+    ctx.config.companyHq !== undefined && ctx.config.companyHqAddedPermits === undefined;
+
+  const evalSet = (set: Set<string>, budget?: 'neg' | 'thresh', fixedPermitProbe = false) => {
     const sig = evalKey(set);
-    let hit = evalCache.get(sig);
+    const exactHit = evalCache.get(sig);
+    if (exactHit) {
+      return exactHit;
+    }
+    const useFixed =
+      fixedPermitProbe && hqConverges && options?.siteCtx?.warmAddedPermits !== undefined;
+    const cacheKey = useFixed ? `${sig}@p${options!.siteCtx!.warmAddedPermits}` : sig;
+    let hit = evalCache.get(cacheKey);
     if (!hit) {
+      const probeSiteCtx = useFixed
+        ? { ...options!.siteCtx, skipHqConvergence: true }
+        : options?.siteCtx;
       hit = evaluateChainAssignment(
         ctx,
         terminals,
@@ -822,9 +1009,9 @@ export function pruneRouteToThreshold(
         topoOrder,
         benchmarksById,
         set,
-        options?.siteCtx,
+        probeSiteCtx,
       );
-      evalCache.set(sig, hit);
+      evalCache.set(cacheKey, hit);
       if (budget === 'neg') {
         negEvals++;
         if (shared) {
@@ -840,9 +1027,48 @@ export function pruneRouteToThreshold(
     return hit;
   };
 
-  let curSet = cascade(initialSet, [], manualSeeds);
-  let cur = evalSet(curSet);
-  const applyMove = (nextSet: Set<string>, nextPlan: EvaluatedChain, reason: ChainNodeStatus) => {
+  let curSet: Set<string>;
+  if (options?.warmStartSet) {
+    if (options.warmStartPruneReasons) {
+      for (const [t, r] of options.warmStartPruneReasons) {
+        if (!options.warmStartSet.has(t)) {
+          pruneReasons.set(t, r);
+        }
+      }
+    }
+    const seed = new Set<string>();
+    for (const t of options.warmStartSet) {
+      if (initialSet.has(t)) {
+        seed.add(t);
+      }
+    }
+    for (const t of targetTickers) {
+      if (initialSet.has(t)) {
+        seed.add(t);
+      }
+    }
+    for (const t of manualSeeds) {
+      if (initialSet.has(t)) {
+        seed.add(t);
+      }
+    }
+    for (const t of initialSet) {
+      if (ctx.config.overrides[t]?.mode === 'produce') {
+        seed.add(t);
+      }
+    }
+    curSet = cascade(seed, [], manualSeeds);
+  } else {
+    curSet = cascade(initialSet, [], manualSeeds);
+  }
+  let cur = evalSet(curSet, undefined, false);
+  let curNeedsHqConverge = false;
+  const applyMove = (
+    nextSet: Set<string>,
+    nextPlan: EvaluatedChain,
+    reason: ChainNodeStatus,
+    wasFixedProbe = false,
+  ) => {
     for (const t of curSet) {
       if (!nextSet.has(t)) {
         pruneReasons.set(t, reason);
@@ -850,6 +1076,7 @@ export function pruneRouteToThreshold(
     }
     curSet = nextSet;
     cur = nextPlan;
+    curNeedsHqConverge = curNeedsHqConverge || (wasFixedProbe && hqConverges);
   };
 
   const countViol = (p: EvaluatedChain, nonTermOnly: boolean) =>
@@ -900,7 +1127,7 @@ export function pruneRouteToThreshold(
             if (setSig(nextSet) === curSig) {
               continue;
             }
-            const nextPlan = evalSet(nextSet);
+            const nextPlan = evalSet(nextSet, undefined, true);
             const nextViol = countViol(nextPlan, onlyNonTerm);
             const stripsPosVert =
               !onlyNonTerm &&
@@ -916,7 +1143,7 @@ export function pruneRouteToThreshold(
                     (nextPlan.minBaseProfit > cur.minBaseProfit + 1e-2 ||
                       nextPlan.totalDailyProfit > cur.totalDailyProfit + 1e-2)));
             if (accept) {
-              applyMove(nextSet, nextPlan, 'bought_low_profit');
+              applyMove(nextSet, nextPlan, 'bought_low_profit', true);
               pruned = true;
               break;
             }
@@ -975,11 +1202,11 @@ export function pruneRouteToThreshold(
         if (setSig(nextSet) === setSig(curSet)) {
           continue;
         }
-        const nextPlan = evalSet(nextSet);
+        const nextPlan = evalSet(nextSet, undefined, true);
         if (nextPlan.bases.length === 0) {
           continue;
         }
-        applyMove(nextSet, nextPlan, 'bought_small_demand');
+        applyMove(nextSet, nextPlan, 'bought_small_demand', true);
         return true;
       }
     }
@@ -1055,8 +1282,9 @@ export function pruneRouteToThreshold(
 
       let bestReduced: { set: Set<string>; plan: EvaluatedChain } | undefined;
       let bestSameCount: { set: Set<string>; plan: EvaluatedChain } | undefined;
-      for (const nextSet of candidates) {
-        const nextPlan = evalSet(nextSet);
+      const evalCands = isWarmStarted ? candidates.slice(0, MAX_PRUNE_CANDS) : candidates;
+      for (const nextSet of evalCands) {
+        const nextPlan = evalSet(nextSet, undefined, true);
         if (nextPlan.bases.length === 0) {
           continue;
         }
@@ -1089,11 +1317,28 @@ export function pruneRouteToThreshold(
       if (!chosen) {
         break;
       }
-      applyMove(chosen.set, chosen.plan, 'bought_base_limit');
+      applyMove(chosen.set, chosen.plan, 'bought_base_limit', true);
     }
   };
 
   runPruneLowDemand();
+
+  // Pass-2 pinned-site warm-start fast path: when Pass 1's winning selfProduceSet still
+  // satisfies all profit/budget/health constraints on pinned sites, skip redundant re-pruning.
+  if (
+    options?.fastPass2Verify &&
+    isWarmStarted &&
+    cur.bases.length > 0 &&
+    meetsTargetAll(cur) &&
+    (maxBaseBudget === undefined || cur.bases.length <= maxBaseBudget) &&
+    cur.bases.every(
+      b =>
+        b.dailyProfit > 1e-2 &&
+        (b.unabsorbableSurplusValue === undefined || b.unabsorbableSurplusValue <= 1e-2),
+    )
+  ) {
+    return { plan: cur, pruneReasons };
+  }
 
   const buildCandidates = (
     plan: EvaluatedChain,
@@ -1130,9 +1375,17 @@ export function pruneRouteToThreshold(
       if (sets.length >= MAX_PRUNE_CANDS) {
         break;
       }
+      const hasUnabs =
+        b.unabsorbableSurplusValue !== undefined && b.unabsorbableSurplusValue > 1e-2;
+      const allPosAttr = b.producedTickers.every(
+        t => (benchmarksById.get(activeRecipes.get(t)?.id ?? '')?.attributedDailyProfit ?? 0) > EPS,
+      );
       if (
         b.isManuallyEdited ||
-        (phase === 'negative' && b.dailyProfit > ceiling && b.producedTickers.length <= 1) ||
+        (phase === 'negative' &&
+          !hasUnabs &&
+          ((isWarmStarted && b.dailyProfit > 1e-2 && allPosAttr) ||
+            (b.dailyProfit > ceiling && b.producedTickers.length <= 1))) ||
         (phase === 'threshold' &&
           b.dailyProfit >= ceiling &&
           (b.isTerminal || meetsTargetAvg(plan)))
@@ -1155,7 +1408,7 @@ export function pruneRouteToThreshold(
       if (negEvals >= maxNegEvals) {
         break;
       }
-      const nextPlan = evalSet(nextSet, 'neg');
+      const nextPlan = evalSet(nextSet, 'neg', true);
       const gain = nextPlan.totalDailyProfit - cur.totalDailyProfit;
       if (gain > 1e-2 && (!best || gain > best.gain)) {
         best = { set: nextSet, plan: nextPlan, gain };
@@ -1164,7 +1417,7 @@ export function pruneRouteToThreshold(
     if (!best) {
       break;
     }
-    applyMove(best.set, best.plan, 'bought_negative');
+    applyMove(best.set, best.plan, 'bought_negative', true);
   }
   directPrune();
   runPruneLowDemand();
@@ -1180,7 +1433,7 @@ export function pruneRouteToThreshold(
       if (threshEvals >= maxThreshEvals) {
         break;
       }
-      const nextPlan = evalSet(nextSet, 'thresh');
+      const nextPlan = evalSet(nextSet, 'thresh', true);
       const nextMetrics = toPlanMetrics(nextPlan);
       if (comparePlanMetrics(nextMetrics, curMetrics, objectiveCfg) <= 0) {
         continue;
@@ -1204,13 +1457,26 @@ export function pruneRouteToThreshold(
     if (!bestCandidate) {
       break;
     }
-    applyMove(bestCandidate.set, bestCandidate.plan, 'bought_low_profit');
+    applyMove(bestCandidate.set, bestCandidate.plan, 'bought_low_profit', true);
   }
 
   directPrune();
   runPruneLowDemand();
   pruneToBaseBudget();
   runPruneLowDemand();
+
+  // Final exact HQ permit convergence on the winning assignment when pruning moves used fixed-permit probes.
+  if (curNeedsHqConverge && hqConverges) {
+    cur = evalSet(curSet, undefined, false);
+    curNeedsHqConverge = false;
+    if (!meetsTargetAll(cur) || (maxBaseBudget !== undefined && cur.bases.length > maxBaseBudget)) {
+      directPrune();
+      pruneToBaseBudget();
+      if (curNeedsHqConverge) {
+        cur = evalSet(curSet, undefined, false);
+      }
+    }
+  }
   return { plan: cur, pruneReasons };
 }
 

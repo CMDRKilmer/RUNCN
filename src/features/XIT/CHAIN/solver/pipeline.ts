@@ -31,11 +31,17 @@ import {
   type ChainPlanResult,
   type ChainPlannedBase,
   type ChainRecipeBenchmark,
+  type ChainRecipeOption,
   type ChainRouteSummary,
   type ExtractableResourceMap,
   type PlanetRecommendationOptions,
 } from '../domain/types';
-import { benchmarkSingleRecipe, createPackerContext } from './base-packer';
+import {
+  benchmarkSingleRecipe,
+  clonePackerContextForPass2,
+  createPackerContext,
+  type PackerContext,
+} from './base-packer';
 import type { AssignmentSiteContext, EvaluatedChain } from './chain-assigner';
 import { adaptBaseToExistingRetrofitSite } from './manual-edits';
 import type { SiteScoreWeights } from './objective';
@@ -58,6 +64,7 @@ import {
   type PlanetPoolOptions,
 } from './planet-pool';
 import {
+  buildFastRouteSummary,
   classifyMarketStatus,
   compareEvaluatedPlans,
   createLargeGraphPruneBudget,
@@ -65,9 +72,10 @@ import {
   normalizeTerminalTargets,
   pruneRouteToThreshold,
   resolveMaxBaseBudget,
+  screenRoutesStage1,
   selectNonDominatedCandidates,
-  selectRoutesForEvaluation,
   type CandidateRoute,
+  type ScreenedCandidateRoute,
 } from './route-search';
 
 const EPS = 1e-6;
@@ -139,7 +147,29 @@ export interface PlanIndustrialChainParams {
   basePlanetMap?: ReadonlyMap<string, string>;
 }
 
+interface PlanPassReuseState {
+  packerCtx: PackerContext;
+  recipeIndex: Map<string, ChainRecipeOption[]>;
+  unavailableTickers: Set<string>;
+  reachableDepths: Map<string, number>;
+  cyclesDetected: string[];
+  expandedOptions: Map<string, ChainRecipeOption[]>;
+  allBenches: Map<string, ChainRecipeBenchmark[]>;
+  benchesById: Map<string, ChainRecipeBenchmark>;
+  allRoutes: CandidateRoute[];
+  winningSelfProduceSet: Set<string>;
+  winningPruneReasons: Map<string, ChainNodeStatus>;
+  winningAddedPermits: number;
+}
+
 export function planIndustrialChain(params: PlanIndustrialChainParams): ChainPlanResult {
+  return planIndustrialChainInternal(params).result;
+}
+
+function planIndustrialChainInternal(
+  params: PlanIndustrialChainParams,
+  pass1Reuse?: PlanPassReuseState,
+): { result: ChainPlanResult; reuseState?: PlanPassReuseState } {
   const {
     catalog,
     workforceNeeds,
@@ -156,7 +186,7 @@ export function planIndustrialChain(params: PlanIndustrialChainParams): ChainPla
   const targetTickers = terminals.map(t => t.ticker);
   const targetSet = new Set(targetTickers);
   if (terminals.length === 0) {
-    return emptyPlan([], []);
+    return { result: emptyPlan([], []) };
   }
 
   const mergedOv: Record<string, ChainConfig['overrides'][string]> = { ...config.overrides };
@@ -173,81 +203,103 @@ export function planIndustrialChain(params: PlanIndustrialChainParams): ChainPla
     }
   }
 
-  const ctx = createPackerContext(
-    catalog,
-    workforceNeeds,
-    economics,
-    { ...config, targetTicker: targetTickers[0], overrides: mergedOv },
-    planetConstraints,
-  );
-  const { index: recipeIndex, unavailableTickers } = buildChainRecipeIndex(
-    catalog,
-    extractableResources,
-    config.extractionFactor,
-    planetConstraints,
-    economics,
-  );
-  const {
-    depths: reachableDepths,
-    cycles: cyclesDetected,
-    expandedOptions,
-  } = expandReachableMaterials(targetTickers, recipeIndex, economics, ctx.config.overrides);
+  const nextConfig: ChainConfig = {
+    ...config,
+    targetTicker: targetTickers[0],
+    overrides: mergedOv,
+  };
+  const ctx = pass1Reuse
+    ? clonePackerContextForPass2(pass1Reuse.packerCtx, nextConfig, planetConstraints)
+    : createPackerContext(catalog, workforceNeeds, economics, nextConfig, planetConstraints);
 
-  const allBenches = new Map<string, ChainRecipeBenchmark[]>();
-  const benchesById = new Map<string, ChainRecipeBenchmark>();
-  for (const ticker of reachableDepths.keys()) {
-    const ov = ctx.config.overrides[ticker];
-    const baseOpts =
-      ov?.mode === 'buy' || ov?.recipeId !== undefined
-        ? selectOptionsToExpand(ticker, recipeIndex.get(ticker) ?? [], economics)
-        : (expandedOptions.get(ticker) ?? recipeIndex.get(ticker) ?? []);
-    const optMap = new Map(baseOpts.map(o => [o.id, o]));
-    for (const o of expandedOptions.get(ticker) ?? []) {
-      optMap.set(o.id, o);
-    }
-    const benches = [...optMap.values()].map(opt => {
-      const b = benchmarkSingleRecipe(ctx, opt, undefined, targetSet.has(ticker));
-      benchesById.set(opt.id, b);
-      return b;
-    });
-    benches.sort((a, b) =>
-      a.option.isByproduct !== b.option.isByproduct
-        ? a.option.isByproduct
-          ? 1
-          : -1
-        : b.attributedDailyProfit - a.attributedDailyProfit,
+  let recipeIndex: Map<string, ChainRecipeOption[]>;
+  let unavailableTickers: Set<string>;
+  let reachableDepths: Map<string, number>;
+  let cyclesDetected: string[];
+  let expandedOptions: Map<string, ChainRecipeOption[]>;
+  let allBenches: Map<string, ChainRecipeBenchmark[]>;
+  let benchesById: Map<string, ChainRecipeBenchmark>;
+  let allRoutes: CandidateRoute[];
+
+  if (pass1Reuse) {
+    recipeIndex = pass1Reuse.recipeIndex;
+    unavailableTickers = pass1Reuse.unavailableTickers;
+    reachableDepths = pass1Reuse.reachableDepths;
+    cyclesDetected = pass1Reuse.cyclesDetected;
+    expandedOptions = pass1Reuse.expandedOptions;
+    allBenches = pass1Reuse.allBenches;
+    benchesById = pass1Reuse.benchesById;
+    allRoutes = pass1Reuse.allRoutes;
+  } else {
+    const builtIdx = buildChainRecipeIndex(
+      catalog,
+      extractableResources,
+      config.extractionFactor,
+      planetConstraints,
+      economics,
     );
-    allBenches.set(ticker, benches);
+    recipeIndex = builtIdx.index;
+    unavailableTickers = builtIdx.unavailableTickers;
+    const expanded = expandReachableMaterials(
+      targetTickers,
+      recipeIndex,
+      economics,
+      ctx.config.overrides,
+    );
+    reachableDepths = expanded.depths;
+    cyclesDetected = expanded.cycles;
+    expandedOptions = expanded.expandedOptions;
+
+    allBenches = new Map<string, ChainRecipeBenchmark[]>();
+    benchesById = new Map<string, ChainRecipeBenchmark>();
+    for (const ticker of reachableDepths.keys()) {
+      const ov = ctx.config.overrides[ticker];
+      const baseOpts =
+        ov?.mode === 'buy' || ov?.recipeId !== undefined
+          ? selectOptionsToExpand(ticker, recipeIndex.get(ticker) ?? [], economics)
+          : (expandedOptions.get(ticker) ?? recipeIndex.get(ticker) ?? []);
+      const optMap = new Map(baseOpts.map(o => [o.id, o]));
+      for (const o of expandedOptions.get(ticker) ?? []) {
+        optMap.set(o.id, o);
+      }
+      const benches = [...optMap.values()].map(opt => {
+        const b = benchmarkSingleRecipe(ctx, opt, undefined, targetSet.has(ticker));
+        benchesById.set(opt.id, b);
+        return b;
+      });
+      benches.sort((a, b) =>
+        a.option.isByproduct !== b.option.isByproduct
+          ? a.option.isByproduct
+            ? 1
+            : -1
+          : b.attributedDailyProfit - a.attributedDailyProfit,
+      );
+      allBenches.set(ticker, benches);
+    }
+
+    const termBlds = new Set(
+      targetTickers.flatMap(t =>
+        (allBenches.get(t) ?? [])
+          .filter(b => b.fullBaseBuildings > 0 && !b.option.isExtraction)
+          .map(b => b.option.building.Ticker),
+      ),
+    );
+    const nonDom = new Map(
+      [...allBenches].map(([t, bs]) => [
+        t,
+        selectNonDominatedCandidates(t, targetSet, termBlds, bs, ctx.config),
+      ]),
+    );
+
+    allRoutes = enumerateCandidateRoutes(
+      targetTickers,
+      nonDom,
+      reachableDepths,
+      ctx.economics,
+      ctx.config.overrides,
+      config.mode,
+    );
   }
-
-  const termBlds = new Set(
-    targetTickers.flatMap(t =>
-      (allBenches.get(t) ?? [])
-        .filter(b => b.fullBaseBuildings > 0 && !b.option.isExtraction)
-        .map(b => b.option.building.Ticker),
-    ),
-  );
-  const nonDom = new Map(
-    [...allBenches].map(([t, bs]) => [
-      t,
-      selectNonDominatedCandidates(t, targetSet, termBlds, bs, ctx.config),
-    ]),
-  );
-
-  const allRoutes = enumerateCandidateRoutes(
-    targetTickers,
-    nonDom,
-    reachableDepths,
-    ctx.economics,
-    ctx.config.overrides,
-    config.mode,
-  );
-  const { routes: routesToEval, isLargeGraph } = selectRoutesForEvaluation(
-    allRoutes,
-    config.mode,
-    selectedRouteId,
-    onlyRouteId,
-  );
 
   const existingByPlanet =
     existingSites && existingSites.length > 0
@@ -290,10 +342,72 @@ export function planIndustrialChain(params: PlanIndustrialChainParams): ChainPla
           ),
         }
       : ctx.config;
+
+  const lockedPass2Route =
+    pass1Reuse && onlyRouteId !== undefined ? allRoutes.find(r => r.id === onlyRouteId) : undefined;
+
+  let rankedScreened: ScreenedCandidateRoute[] = [];
+  let stage2Entries: {
+    route: CandidateRoute;
+    warmStartSet?: ReadonlySet<string>;
+    warmStartPruneReasons?: ReadonlyMap<string, ChainNodeStatus>;
+    fastPass2Verify?: boolean;
+    estBaseCount?: number;
+  }[];
+  let isLargeGraph: boolean;
+
+  if (lockedPass2Route && pass1Reuse) {
+    isLargeGraph = lockedPass2Route.topoOrder.length >= 12;
+    stage2Entries = [
+      {
+        route: lockedPass2Route,
+        warmStartSet: pass1Reuse.winningSelfProduceSet,
+        warmStartPruneReasons: pass1Reuse.winningPruneReasons,
+        fastPass2Verify: true,
+        estBaseCount: pass1Reuse.winningAddedPermits,
+      },
+    ];
+  } else {
+    const screened = screenRoutesStage1({
+      ctx,
+      allRoutes,
+      terminals,
+      targetTickers,
+      targetSet,
+      allBenches,
+      benchmarksById: benchesById,
+      unavailableTickers,
+      selectedRouteId,
+      onlyRouteId,
+      preRetrofitAvgProfit,
+    });
+    rankedScreened = screened.rankedScreened;
+    isLargeGraph = screened.isLargeGraph;
+    stage2Entries = screened.stage2Routes.map(entry => ({
+      route: entry.route,
+      warmStartSet: entry.pruned.warmStartSet,
+      warmStartPruneReasons: entry.pruned.warmStartPruneReasons,
+      estBaseCount: entry.pruned.screen.baseCount,
+    }));
+  }
+
+  const initWarmPermits =
+    ctx.config.companyHq !== undefined && ctx.config.companyHqAddedPermits === undefined
+      ? pass1Reuse
+        ? pass1Reuse.winningAddedPermits
+        : isPureRetrofitPlan
+          ? 0
+          : stage2Entries[0]?.estBaseCount !== undefined && stage2Entries[0].estBaseCount > 0
+            ? stage2Entries[0].estBaseCount
+            : undefined
+      : undefined;
+
   const siteCtx: AssignmentSiteContext = {
     existingByPlanet,
     basePlanetMap,
     verticalProbeCache: new Map<string, number | null>(),
+    fullOutCache: new Map<string, number>(),
+    warmAddedPermits: initWarmPermits,
   };
   const sharedBudget = isLargeGraph ? createLargeGraphPruneBudget() : undefined;
   const sharedEvalCache = new Map<string, EvaluatedChain>();
@@ -305,8 +419,9 @@ export function planIndustrialChain(params: PlanIndustrialChainParams): ChainPla
     summary: ChainRouteSummary;
   }[] = [];
 
-  for (let idx = 0; idx < routesToEval.length; idx++) {
-    const route = routesToEval[idx];
+  for (let idx = 0; idx < stage2Entries.length; idx++) {
+    const entry = stage2Entries[idx];
+    const route = entry.route;
     const pruned = pruneRouteToThreshold(
       ctx,
       terminals,
@@ -320,9 +435,12 @@ export function planIndustrialChain(params: PlanIndustrialChainParams): ChainPla
       {
         siteCtx,
         sharedBudget,
-        remainingRoutes: routesToEval.length - idx,
+        remainingRoutes: stage2Entries.length - idx,
         sharedEvalCache,
         preRetrofitAvgProfit,
+        warmStartSet: entry.warmStartSet,
+        warmStartPruneReasons: entry.warmStartPruneReasons,
+        fastPass2Verify: entry.fastPass2Verify,
       },
     );
     evalRoutes.push({
@@ -345,7 +463,7 @@ export function planIndustrialChain(params: PlanIndustrialChainParams): ChainPla
   }
 
   if (evalRoutes.length === 0) {
-    return emptyPlan(targetTickers, cyclesDetected);
+    return { result: emptyPlan(targetTickers, cyclesDetected) };
   }
 
   evalRoutes.sort((a, b) => compareEvaluatedPlans(b.plan, a.plan, routeCompareConfig));
@@ -612,11 +730,63 @@ export function planIndustrialChain(params: PlanIndustrialChainParams): ChainPla
     });
   }
 
-  const topAlts = evalRoutes.slice(0, 5).map(x => x.summary);
-  if (!topAlts.some(x => x.id === route.id)) {
+  const topAlts: ChainRouteSummary[] = [];
+  const altIds = new Set<string>();
+  const pushAlt = (s: ChainRouteSummary) => {
+    if (!altIds.has(s.id) && topAlts.length < 5) {
+      altIds.add(s.id);
+      topAlts.push(s);
+    }
+  };
+  for (const ev of evalRoutes) {
+    pushAlt(ev.summary);
+  }
+  // Fill remaining alternative slots (up to 5) with Stage-1 screened routes,
+  // prioritizing distinct representative archetypes before branch variants.
+  if (topAlts.length < 5 && rankedScreened.length > evalRoutes.length) {
+    const archetypeOrder: CandidateRoute['archetype'][] =
+      config.mode === 'output'
+        ? ['output', 'profit', 'vertical', 'same_expertise', 'raw_direct']
+        : ['profit', 'vertical', 'same_expertise', 'output', 'raw_direct'];
+    for (const arch of archetypeOrder) {
+      if (topAlts.length >= 5) {
+        break;
+      }
+      const found = rankedScreened.find(x => x.route.archetype === arch && !altIds.has(x.route.id));
+      if (found) {
+        pushAlt(
+          buildFastRouteSummary(
+            found.route.id,
+            found.route.label,
+            found.route.activeRecipes,
+            found.pruned.screen,
+            ctx.config.minStorageDays,
+          ),
+        );
+      }
+    }
+    for (const item of rankedScreened) {
+      if (topAlts.length >= 5) {
+        break;
+      }
+      if (!altIds.has(item.route.id)) {
+        pushAlt(
+          buildFastRouteSummary(
+            item.route.id,
+            item.route.label,
+            item.route.activeRecipes,
+            item.pruned.screen,
+            ctx.config.minStorageDays,
+          ),
+        );
+      }
+    }
+  }
+  if (!altIds.has(route.id)) {
     topAlts.push(chosen.summary);
   }
-  return {
+
+  const result: ChainPlanResult = {
     targetTicker: targetTickers[0],
     targetTickers,
     targetDailyOutputs: plan.targetDailyOutputs,
@@ -644,6 +814,24 @@ export function planIndustrialChain(params: PlanIndustrialChainParams): ChainPla
     unpricedTickers,
     cyclesDetected,
     diagnostics: diagnostics.length > 0 ? diagnostics : undefined,
+  };
+
+  return {
+    result,
+    reuseState: {
+      packerCtx: ctx,
+      recipeIndex,
+      unavailableTickers,
+      reachableDepths,
+      cyclesDetected,
+      expandedOptions,
+      allBenches,
+      benchesById,
+      allRoutes,
+      winningSelfProduceSet: new Set(plan.selfProduceSet),
+      winningPruneReasons: new Map(pruneReasons),
+      winningAddedPermits: plan.plannedAddedPermits,
+    },
   };
 }
 
@@ -871,28 +1059,32 @@ export function planChainWithPlanets(params: PlanChainWithPlanetsParams): {
     pinOnly?: string,
     addedPermitsOverride?: number,
     basePlanetMap?: ReadonlyMap<string, string>,
+    pass1Reuse?: PlanPassReuseState,
   ) =>
-    planIndustrialChain({
-      catalog,
-      workforceNeeds,
-      extractableResources,
-      economics,
-      config:
-        addedPermitsOverride !== undefined
-          ? { ...effectiveConfig, companyHqAddedPermits: addedPermitsOverride }
-          : effectiveConfig,
-      planetConstraints: createPlanetConstraints({
-        ...common,
-        options: poolOptions,
-        manualSelections: manual,
-        pinnedSites: pinned,
-        corporateHqPlanetId: effectiveConfig.corporateHqPlanetId,
-      }),
-      selectedRouteId: routeId,
-      onlyRouteId: pinOnly,
-      existingSites,
-      basePlanetMap,
-    });
+    planIndustrialChainInternal(
+      {
+        catalog,
+        workforceNeeds,
+        extractableResources,
+        economics,
+        config:
+          addedPermitsOverride !== undefined
+            ? { ...effectiveConfig, companyHqAddedPermits: addedPermitsOverride }
+            : effectiveConfig,
+        planetConstraints: createPlanetConstraints({
+          ...common,
+          options: poolOptions,
+          manualSelections: manual,
+          pinnedSites: pinned,
+          corporateHqPlanetId: effectiveConfig.corporateHqPlanetId,
+        }),
+        selectedRouteId: routeId,
+        onlyRouteId: pinOnly,
+        existingSites,
+        basePlanetMap,
+      },
+      pass1Reuse,
+    );
 
   const runRec = (bases: readonly ChainPlannedBase[], man: Readonly<Record<string, string>>) =>
     recommendChainPlanetsUnified({
@@ -912,11 +1104,13 @@ export function planChainWithPlanets(params: PlanChainWithPlanetsParams): {
     });
 
   // Pass 1: route planning + unified site competition / matching
-  let plan = runPlan(
+  const pass1 = runPlan(
     undefined,
     selectedRouteId,
     onlyRouteId ?? (selectedRouteId && hasManual ? selectedRouteId : undefined),
   );
+  let plan = pass1.result;
+  let latestReuseState = pass1.reuseState;
   let recommendation = runRec(plan.bases, manual);
 
   // Inspect Pass 1 matched sites to detect physical/economic drift requiring Pass 2 sync.
@@ -1007,7 +1201,14 @@ export function planChainWithPlanets(params: PlanChainWithPlanetsParams): {
   // and unified HQ added permits, then refresh recommendation with pinned anchors.
   if (needsSync && pinned.size > 0) {
     const routeId = selectedRouteId ?? plan.selectedRouteId;
-    const synced = runPlan(
+    const pass2Reuse =
+      latestReuseState !== undefined
+        ? {
+            ...latestReuseState,
+            winningAddedPermits: syncedAddedPermits ?? latestReuseState.winningAddedPermits,
+          }
+        : undefined;
+    const pass2 = runPlan(
       pinned,
       routeId,
       routeId,
@@ -1016,7 +1217,12 @@ export function planChainWithPlanets(params: PlanChainWithPlanetsParams): {
       // use the computed permit override directly.
       existingSiteById.size > 0 ? undefined : syncedAddedPermits,
       matchedPlanetByBase,
+      pass2Reuse,
     );
+    const synced = pass2.result;
+    if (pass2.reuseState) {
+      latestReuseState = pass2.reuseState;
+    }
     plan = {
       ...synced,
       alternatives: plan.alternatives.length > 0 ? plan.alternatives : synced.alternatives,
@@ -1046,13 +1252,16 @@ export function planChainWithPlanets(params: PlanChainWithPlanetsParams): {
         finalPlanetByBase.set(b.key, picked.planet.id);
       }
     }
-    const packerCtx = createPackerContext(catalog, workforceNeeds, economics, {
+    const adaptConfig: ChainConfig = {
       ...effectiveConfig,
       ...(plan.plannedAddedPermits !== undefined &&
       effectiveConfig.companyHqAddedPermits === undefined
         ? { companyHqAddedPermits: plan.plannedAddedPermits }
         : {}),
-    });
+    };
+    const packerCtx = latestReuseState
+      ? clonePackerContextForPass2(latestReuseState.packerCtx, adaptConfig)
+      : createPackerContext(catalog, workforceNeeds, economics, adaptConfig);
     let adaptedAny = false;
     const adaptedBases = plan.bases.map(b => {
       const picked = recommendation.selectedByBase.get(b.key);
