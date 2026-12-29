@@ -2760,4 +2760,72 @@ describe('XIT CHAIN solver retrofit & manual edits', () => {
     expect(airBases2.some(b => !b.isManuallyEdited)).toBe(true);
     expect(plan2.targetDailyOutputs.AIR).toBeGreaterThan(plan1.targetDailyOutputs.AIR);
   });
+
+  it('expands terminal baseCount past a manually edited same-industry upstream base at slot #2', () => {
+    const cm = makeBuilding({ Ticker: 'CM', AreaCost: 25 });
+    const hb1 = makeBuilding({ Ticker: 'HB1', AreaCost: 10 });
+    const sto = makeBuilding({ Ticker: 'STO', AreaCost: 25 });
+    const sl = makeBuilding({
+      Ticker: 'SL',
+      Expertise: 'ELECTRONICS',
+      AreaCost: 30,
+      Pioneers: 40,
+      Recipes: [
+        {
+          RecipeName: 'WAI',
+          DurationMs: 24 * HOUR_MS,
+          Inputs: [{ CommodityTicker: 'RAW', Amount: 1 }],
+          Outputs: [{ CommodityTicker: 'WAI', Amount: 1 }],
+        },
+      ],
+    });
+    const eca = makeBuilding({
+      Ticker: 'ECA',
+      Expertise: 'ELECTRONICS',
+      AreaCost: 35,
+      Pioneers: 50,
+      Recipes: [
+        {
+          RecipeName: 'CCD',
+          DurationMs: 24 * HOUR_MS,
+          Inputs: [{ CommodityTicker: 'WAI', Amount: 1 }],
+          Outputs: [{ CommodityTicker: 'CCD', Amount: 1 }],
+        },
+      ],
+    });
+    const catalog = [cm, hb1, sto, sl, eca];
+    const economics = makeEconomics({ RAW: 10, WAI: 500, CCD: 5000 });
+    // Slot #2 in ELECTRONICS is manually edited to produce WAI (not CCD).
+    const baseEdits = {
+      'ind:ELECTRONICS#2': {
+        productionGroups: [
+          { buildingTicker: 'SL', count: 8, lines: [{ optionId: 'SL#0:WAI', ratio: 1 }] },
+        ],
+      },
+    };
+
+    const plan2 = planIndustrialChain({
+      catalog,
+      workforceNeeds: [],
+      extractableResources: new Map(),
+      economics,
+      config: makeConfig({
+        targetTicker: 'CCD',
+        targets: [{ ticker: 'CCD', baseCount: 2 }],
+        defaultExperts: 0,
+        minAvgBaseProfit: 0,
+        minSingleBaseProfit: 0,
+        minStorageDays: 0,
+        fillLeftoverWithSto: false,
+        baseEdits,
+      }),
+    });
+
+    const ccdBases = plan2.bases.filter(b => b.producedTickers.includes('CCD'));
+    const editedWai = plan2.bases.find(b => b.key === 'ind:ELECTRONICS#2');
+    expect(ccdBases).toHaveLength(2);
+    expect(editedWai).toBeDefined();
+    expect(editedWai!.isManuallyEdited).toBe(true);
+    expect(editedWai!.producedTickers).toContain('WAI');
+  });
 });

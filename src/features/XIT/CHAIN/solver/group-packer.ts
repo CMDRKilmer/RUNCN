@@ -859,12 +859,17 @@ function instantiateTemplates(
       }
     }
     const targetOptionIds = tpl.tasks.filter(t => t.isTarget).map(t => t.option.id);
+    const targetTickers = [
+      ...new Set(tpl.tasks.filter(t => t.isTarget).map(t => t.option.outputTicker)),
+    ];
     const hasExactBaseCountTarget = tpl.tasks.some(t => t.isTarget && hasPos(t.targetBaseCount));
     const tplMaxArea = rt.resolveMaxArea(tpl.site);
-    for (let k = 0; k < tpl.count; k++) {
+    const maxAttempts = tpl.count + 16;
+    let fulfilled = 0;
+    for (let attempt = 0; fulfilled < tpl.count && attempt < maxAttempts; attempt++) {
       // 手动编辑过的终端基地已能覆盖目标需求时，不再额外补建终端基地（仅适用于按日产量模式；按基地数模式需保留用户设定的座数）。
       if (
-        k > 0 &&
+        fulfilled > 0 &&
         !hasExactBaseCountTarget &&
         templateEdited.size > 0 &&
         targetOptionIds.length > 0 &&
@@ -876,6 +881,7 @@ function instantiateTemplates(
       const key = rt.slotKey(nSeq);
       const rs = rt.resolveSite(key, tpl.tasks);
       if (rs.missing) {
+        fulfilled++;
         continue;
       }
       seq = nSeq;
@@ -946,11 +952,20 @@ function instantiateTemplates(
         }
       }
       // 先应用手动编辑再按实际产出扣减需求，避免手动改动后的终端基地仍按原计划扩产/补建。
+      let isEditedOtherProduct = false;
       if (hasManualBaseEdit(ctx.config.baseEdits?.[key])) {
         raw = rt.applyEdit(raw);
         templateEdited.add(key);
+        if (
+          hasExactBaseCountTarget &&
+          targetTickers.length > 0 &&
+          !targetTickers.some(t => raw.producedTickers.includes(t))
+        ) {
+          // 该槽位被用户手动编辑成了同行业的其它产物（例如电子 #2 手编为 WAI），保留手编基地但不占用终端座数名额。
+          isEditedOtherProduct = true;
+        }
       }
-      if (hasExactBaseCountTarget) {
+      if (hasExactBaseCountTarget && !isEditedOtherProduct) {
         for (const id of targetOptionIds) {
           const lineOut =
             raw.production.flatMap(g => g.lines).find(l => l.option.id === id)?.dailyNetOutput ?? 0;
@@ -960,6 +975,9 @@ function instantiateTemplates(
         }
       }
       bases.push(assignDemandAndRecalc(ctx, raw, rem, tSet, tplIntraTickers));
+      if (!isEditedOtherProduct) {
+        fulfilled++;
+      }
     }
   }
   return { bases, templateEdited, seq };

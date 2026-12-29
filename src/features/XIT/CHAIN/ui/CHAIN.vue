@@ -60,6 +60,28 @@ const bldgOpts = computed(() =>
 const flowTables = computed(() => buildFlowTables(plan.value));
 const flowSummary = computed(() => buildFlowSummary(plan.value));
 
+const sortedBases = computed(() => {
+  const current = plan.value;
+  if (!current || current.bases.length <= 1) {
+    return current?.bases ?? [];
+  }
+  const targetRank = new Map(current.targetTickers.map((t, i) => [t, i]));
+  const rankOf = (base: (typeof current.bases)[number]): number => {
+    if (!base.isTerminal) {
+      return Number.MAX_SAFE_INTEGER;
+    }
+    let best = current.targetTickers.length;
+    for (const ticker of base.producedTickers) {
+      const r = targetRank.get(ticker);
+      if (r !== undefined && r < best) {
+        best = r;
+      }
+    }
+    return best;
+  };
+  return [...current.bases].sort((a, b) => rankOf(a) - rankOf(b));
+});
+
 const isPlanetConflicted = (baseKey: string): boolean => {
   const pid = committedBasePlanetMap.value.get(baseKey);
   return pid !== undefined && (committedPlanetUseCount.value.get(pid.toUpperCase()) ?? 0) > 1;
@@ -193,7 +215,7 @@ const batchExportDisabled = computed(
           星球索引刷新失败（{{ planetData.idxErr.value }}），当前沿用本地缓存数据。
         </div>
         <BaseCard
-          v-for="base in plan.bases"
+          v-for="base in sortedBases"
           :key="base.key"
           :base="base"
           :base-state="baseOverrides[base.key]"

@@ -755,7 +755,16 @@ export function evaluateChainAssignmentCore(
         startIndex: bases.length,
         reservedKeys,
       });
-      if (autoBases.length > 0 && repackedAuto.length > autoBases.length) {
+      const { supBaseCount: groupSupBaseCount } = computeRemainingGroupNeed(coveredSet, groupBases);
+      let groupMeetsBaseCounts = true;
+      for (const t of coveredSet) {
+        const reqBases = pureBaseCountTerms.get(t);
+        if (reqBases !== undefined && (groupSupBaseCount.get(t) ?? 0) < reqBases) {
+          groupMeetsBaseCounts = false;
+          break;
+        }
+      }
+      if (autoBases.length > 0 && groupMeetsBaseCounts && repackedAuto.length > autoBases.length) {
         return groupBases;
       }
       return [...manualBases, ...repackedAuto].sort(
