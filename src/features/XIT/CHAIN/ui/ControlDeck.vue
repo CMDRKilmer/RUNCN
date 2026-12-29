@@ -43,6 +43,7 @@ const {
   allowNewBases,
   isPureRetrofit,
   plan,
+  planningBusy,
   activeCfg,
   planetData,
 } = store;
@@ -115,7 +116,10 @@ function onBaseCountInput(r: { baseCount: number }, e: Event) {
         <SelectInput v-model="uiConfig.mktShare" :options="MARKET_SHARE_OPTIONS" :width="138" />
       </label>
       <span :class="s.row">
-        <PrunButton primary :disabled="!ready" @click="store.startPlanning()">规划</PrunButton>
+        <PrunButton primary :disabled="!ready" @click="store.startPlanning()">
+          {{ planningBusy ? '计算中…' : '规划' }}
+        </PrunButton>
+        <span v-if="planningBusy && plan" :class="[s.pill, s.tAccent]">计算中…</span>
         <PrunButton
           dark
           :disabled="targets.length === 0"

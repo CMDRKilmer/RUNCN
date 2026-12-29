@@ -2,7 +2,7 @@ import { inject, provide, toRaw, type InjectionKey } from 'vue';
 import { withOptionalRareExchanges } from '@src/core/exchange-options';
 import { useTile } from '@src/hooks/use-tile';
 import { useXitParameters } from '@src/hooks/use-xit-parameters';
-import { cxStore } from '@src/infrastructure/fio/cx';
+import { cxStore, type TickerPriceInfo } from '@src/infrastructure/fio/cx';
 import {
   corporationHqPlanetId,
   corporationHqPlanetName,
@@ -51,7 +51,6 @@ import {
 } from '../domain/types';
 import { createPackerContext } from '../solver/base-packer';
 import { applyManualBaseEdit, hasManualBaseEdit } from '../solver/manual-edits';
-import { planChainWithPlanets } from '../solver/pipeline';
 import { createPlanetConstraints } from '../solver/planet-matcher';
 import {
   buildIndexedPlanetPool,
@@ -72,6 +71,12 @@ import {
 import { buildBasePlanForExport, buildCbuyQuotePayload } from './export';
 import { clampInt, cloneBaseEdit, nonNeg } from './selectors';
 import { hasMaterialPlanetChanges, usePlanetData } from './use-planet-data';
+import {
+  buildRefinedPlanRequest,
+  useChainWorker,
+  type ChainPlanBundle,
+  type ExtractableResourceEntryValue,
+} from './use-chain-worker';
 import {
   CHAIN_WORKSPACE_BLANK_KEY,
   CHAIN_WORKSPACE_KEY,
@@ -108,11 +113,17 @@ export interface ChainPlanRequest {
   targets: ChainTerminalTarget[];
   cfg: ChainConfig;
   economics: ChainEconomics;
+  cxPrices: Map<string, Map<string, TickerPriceInfo>> | undefined;
+  ignoredMats: readonly string[];
+  mmMats: readonly string[];
+  massEntries: readonly [string, { weight: number; volume: number }][];
   planetOptions: PlanetPoolOptions;
+  planetsVersion: number;
   planets: SearchPlanet[];
   pool: IndexedPlanetPool | undefined;
   existingSites: readonly ChainExistingSite[];
   extractable: ExtractableResourceMap;
+  extractableEntries: readonly [string, ExtractableResourceEntryValue][];
   catalog: readonly FioBuilding[];
   workforceNeeds: readonly WorkforceNeed[];
   details: Record<string, PlanetDetail>;
@@ -121,6 +132,7 @@ export interface ChainPlanRequest {
   popr: Record<string, Workforce>;
   manualSelections: Record<string, string>;
   selectedRouteId?: string;
+  onlyRouteId?: string;
   exchange: string;
   priceMode: ChainPriceMode;
   priceAge: number;
@@ -667,8 +679,12 @@ export function useChainStore() {
 
   const currentDraftSnapshot = computed<ChainDraftSnapshot>(() => buildCurrentDraftSnapshot());
 
-  // Plan request & reactive solver evaluation
+  // Plan request & async worker-backed solver evaluation
+  const chainWorker = useChainWorker();
   const planRequest = shallowRef<ChainPlanRequest | undefined>();
+  const bundle = shallowRef<ChainPlanBundle | undefined>();
+  const planningBusy = ref(false);
+  let solveSeq = 0;
 
   const dirty = computed(
     () =>
@@ -676,32 +692,87 @@ export function useChainStore() {
       !areChainDraftsEqual(currentDraftSnapshot.value, planRequest.value!.draftSnapshot),
   );
 
-  const bundle = computed(() => {
-    const req = planRequest.value;
-    if (!req) {
-      return undefined;
-    }
-    return planChainWithPlanets({
-      catalog: req.catalog,
-      workforceNeeds: req.workforceNeeds,
-      extractableResources: req.extractable,
-      economics: req.economics,
-      config: req.cfg,
-      planets: req.planets,
-      pool: req.pool,
-      existingSites: req.existingSites,
-      details: req.details,
-      planetEnvs: req.planetEnvs,
-      liveCogcByPlanet: req.liveCogcByPlanet,
-      popr: req.popr,
-      planetOptions: req.planetOptions,
-      manualSelections: req.manualSelections,
-      selectedRouteId: req.selectedRouteId,
-      marketCurrency: exchangesStore.getByCode(req.exchange)?.currency.code,
-      allowAnyFeeCurrency: req.exchange === 'UNIVERSE',
-      topN: 5,
-    });
-  });
+  watch(
+    planRequest,
+    req => {
+      const seq = ++solveSeq;
+      if (!req) {
+        chainWorker.cancelPending();
+        bundle.value = undefined;
+        planningBusy.value = false;
+        return;
+      }
+      planningBusy.value = true;
+      void chainWorker
+        .solve({
+          catalog: req.catalog,
+          workforceNeeds: req.workforceNeeds,
+          extractableEntries: req.extractableEntries,
+          cxPrices: req.cxPrices,
+          exchange: req.exchange,
+          priceMode: req.priceMode,
+          ignoredMats: req.ignoredMats,
+          mmMats: req.mmMats,
+          massEntries: req.massEntries,
+          config: req.cfg,
+          planetsVersion: req.planetsVersion,
+          planets: req.planets,
+          pool: req.pool,
+          economics: req.economics,
+          existingSites: req.existingSites,
+          details: req.details,
+          planetEnvs: req.planetEnvs,
+          liveCogcByPlanet: req.liveCogcByPlanet,
+          popr: req.popr,
+          planetOptions: req.planetOptions,
+          manualSelections: req.manualSelections,
+          selectedRouteId: req.selectedRouteId,
+          onlyRouteId: req.onlyRouteId,
+          marketCurrency: exchangesStore.getByCode(req.exchange)?.currency.code,
+          allowAnyFeeCurrency: req.exchange === 'UNIVERSE',
+          topN: 5,
+        })
+        .then(result => {
+          if (dead || seq !== solveSeq) {
+            return;
+          }
+          if (result !== undefined) {
+            const prevAlts = bundle.value?.plan.alternatives;
+            if (
+              req.refinePasses > 0 &&
+              req.onlyRouteId &&
+              prevAlts &&
+              prevAlts.length > result.plan.alternatives.length
+            ) {
+              const updatedSelected = result.plan.alternatives.find(
+                a => a.id === result.plan.selectedRouteId,
+              );
+              const mergedAlts = updatedSelected
+                ? prevAlts.map(a => (a.id === updatedSelected.id ? updatedSelected : a))
+                : prevAlts;
+              bundle.value = {
+                ...result,
+                plan: {
+                  ...result.plan,
+                  alternatives: mergedAlts,
+                },
+              };
+            } else {
+              bundle.value = result;
+            }
+          }
+          planningBusy.value = false;
+        })
+        .catch(err => {
+          if (dead || seq !== solveSeq) {
+            return;
+          }
+          planningBusy.value = false;
+          notice.err = err instanceof Error ? err.message : '产业链规划计算失败，请稍后重试。';
+        });
+    },
+    { flush: 'sync' },
+  );
 
   const plan = computed(() => bundle.value?.plan);
   const rec = computed(() => bundle.value?.recommendation);
@@ -956,15 +1027,15 @@ export function useChainStore() {
       if (!hasMaterialPlanetChanges(plan.value, rec.value, nextDetails, nextEnvs, nextLiveCogc)) {
         return;
       }
-      planRequest.value = {
-        ...cur,
-        details: nextDetails,
-        planetEnvs: nextEnvs,
-        liveCogcByPlanet: nextLiveCogc,
+      planRequest.value = buildRefinedPlanRequest({
+        currentRequest: cur,
+        currentSelectedRouteId: plan.value?.selectedRouteId,
+        nextDetails,
+        nextEnvs,
+        nextLiveCogc,
         existingSites:
           existingSiteIds.value.length > 0 ? selectedExistingSites.value : cur.existingSites,
-        refinePasses: cur.refinePasses + 1,
-      };
+      });
     }, 120);
   }
 
@@ -1343,7 +1414,11 @@ export function useChainStore() {
     }
 
     const draftSnapshot = buildCurrentDraftSnapshot();
-    if (planRequest.value && areChainDraftsEqual(draftSnapshot, planRequest.value.draftSnapshot)) {
+    if (
+      planRequest.value &&
+      (bundle.value !== undefined || planningBusy.value) &&
+      areChainDraftsEqual(draftSnapshot, planRequest.value.draftSnapshot)
+    ) {
       return;
     }
 
@@ -1355,13 +1430,19 @@ export function useChainStore() {
       cachedPool = p.length > 0 ? buildIndexedPlanetPool(p, opts) : undefined;
     }
 
+    const rawCxPrices = toRaw(cxStore.prices);
+    const ignoredList = [...ignoredMats.value];
+    const mmList = [...mmMats.value];
+    const massEntries = [...massMap.value.entries()];
+    const extractableEntries = [...extractable.value.entries()];
+
     const econ = createChainEconomics(
-      toRaw(cxStore.prices),
+      rawCxPrices,
       uiConfig.exchange,
       uiConfig.priceMode,
-      new Set(ignoredMats.value),
-      new Set(mmMats.value),
-      new Map(massMap.value),
+      new Set(ignoredList),
+      new Set(mmList),
+      new Map(massEntries),
     );
     const snapshotCfg = cloneConfigSnapshot(solverConfig.value);
 
@@ -1370,11 +1451,17 @@ export function useChainStore() {
       targets: snapshotCfg.targets?.map(x => ({ ...x })) ?? currentTargets.map(x => ({ ...x })),
       cfg: snapshotCfg,
       economics: econ,
+      cxPrices: rawCxPrices,
+      ignoredMats: ignoredList,
+      mmMats: mmList,
+      massEntries,
       planetOptions: opts,
+      planetsVersion: planetData.ver.idx,
       planets: p,
       pool: cachedPool,
       existingSites: selectedExistingSites.value,
-      extractable: new Map(extractable.value),
+      extractable: new Map(extractableEntries),
+      extractableEntries,
       catalog: toRaw(fioBuildingsStore.buildings!),
       workforceNeeds: toRaw(workforceNeedsStore.needs!),
       details: { ...planetData.details.value },
@@ -1383,6 +1470,7 @@ export function useChainStore() {
       popr: { ...planetData.popr.value },
       manualSelections: { ...manualPlanetsMap.value },
       selectedRouteId: selectedRouteId.value,
+      onlyRouteId: undefined,
       exchange: uiConfig.exchange,
       priceMode: uiConfig.priceMode,
       priceAge: cxStore.age,
@@ -1939,6 +2027,7 @@ export function useChainStore() {
     draftCtx,
     // Active plan state
     planRequest,
+    planningBusy,
     dirty,
     priceStale,
     finPricingMismatch,
