@@ -38,6 +38,7 @@ const {
   notice,
   isLoading,
   planRequest,
+  planningBusy,
   plan,
   rec,
   activeExchange,
@@ -116,6 +117,10 @@ const batchExportDisabled = computed(
             : `当前为混合扩展模式，已选 ${existingSiteIds.length} 座现有基地与候选新星同台竞争。`
         }}
       </template>
+    </div>
+    <div v-else-if="planningBusy && !plan" :class="s.row">
+      <LoadingSpinner />
+      <span :class="s.muted">正在计算产业链规划与选址方案…</span>
     </div>
     <div v-else-if="!plan || plan.bases.length === 0" :class="[s.banner, s.tWarn]">
       <template v-if="activeIsPureRetrofit">

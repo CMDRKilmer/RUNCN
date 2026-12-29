@@ -54,7 +54,7 @@ const store = useChainStoreContext();
 const {
   plan,
   rec,
-  planRequest,
+  settledPlanRequest,
   activeCfg,
   activeIsPureRetrofit,
   activeEconomics,
@@ -163,6 +163,20 @@ const evalBaseOn = (base: ChainPlannedBase, planet: SearchPlanet): ChainBaseReal
     includeRealFertility: true,
   });
 
+const sameLiveCogc = (a?: readonly string[], b?: readonly string[]) => {
+  const lenA = a?.length ?? 0;
+  const lenB = b?.length ?? 0;
+  if (lenA !== lenB) {
+    return false;
+  }
+  for (let i = 0; i < lenA; i++) {
+    if (a![i] !== b![i]) {
+      return false;
+    }
+  }
+  return true;
+};
+
 // Local live-edit preview + real planet evaluation (NEVER touches other cards!)
 const liveEvaluation = computed(() => {
   const orig = props.base;
@@ -212,6 +226,36 @@ const liveEvaluation = computed(() => {
     return { liveBase, realEval: undefined, planetShift: false };
   }
 
+  if (curPicked) {
+    const landedEvalByBase = (
+      rec.value as { landedEvalByBase?: ReadonlyMap<string, ChainBaseRealEvaluation> } | undefined
+    )?.landedEvalByBase;
+    const precomputed = landedEvalByBase?.get(orig.key);
+    const recPicked = rec.value?.selectedByBase.get(orig.key);
+    const req = settledPlanRequest.value;
+    const upper = curPicked.planet.id.toUpperCase();
+    const curDetail = planetData.details.value[curPicked.planet.id];
+    const curEnv = planetData.envOf(curPicked.planet.id);
+    const curLiveCogc = planetData.liveCogcOf(curPicked.planet.id);
+    const reqEnv = req?.planetEnvs[upper] ?? req?.planetEnvs[curPicked.planet.id];
+    const reqLiveCogc = req?.liveCogcByPlanet[upper] ?? req?.liveCogcByPlanet[curPicked.planet.id];
+    if (
+      precomputed &&
+      recPicked &&
+      recPicked.planet.id.toUpperCase() === upper &&
+      req &&
+      curDetail === req.details[curPicked.planet.id] &&
+      curEnv === reqEnv &&
+      sameLiveCogc(curLiveCogc, reqLiveCogc)
+    ) {
+      return {
+        liveBase: orig,
+        realEval: precomputed,
+        planetShift: false,
+      };
+    }
+  }
+
   return {
     liveBase: orig,
     realEval: curPicked ? evalBaseOn(orig, curPicked.planet) : undefined,
@@ -249,7 +293,7 @@ const retrofitPlan = computed(() => {
     existing,
     planet: curPicked?.planet,
     planetEnv: curPicked
-      ? (planetData.envOf(curPicked.planet.id) ?? planRequest.value?.planetEnvs[upper])
+      ? (planetData.envOf(curPicked.planet.id) ?? settledPlanRequest.value?.planetEnvs[upper])
       : undefined,
     liveCogcPrograms: curPicked ? planetData.liveCogcOf(curPicked.planet.id) : undefined,
     planetId: curPicked?.planet.id ?? existing.planetId,

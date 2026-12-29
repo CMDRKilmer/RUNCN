@@ -30,7 +30,7 @@ const store = useChainStoreContext();
 const {
   plan,
   rec,
-  planRequest,
+  settledPlanRequest,
   activeCfg,
   activeIsPureRetrofit,
   activeEconomics,
@@ -59,6 +59,20 @@ const toneClass = (t?: Tone) =>
           ? s.tAccent
           : '';
 
+const sameLiveCogc = (a?: readonly string[], b?: readonly string[]) => {
+  const lenA = a?.length ?? 0;
+  const lenB = b?.length ?? 0;
+  if (lenA !== lenB) {
+    return false;
+  }
+  for (let i = 0; i < lenA; i++) {
+    if (a![i] !== b![i]) {
+      return false;
+    }
+  }
+  return true;
+};
+
 // Committed landed evaluations (never depends on per-card `draftEdit` or `planetDraft`)
 const committedRealEvals = computed(() => {
   const out = new Map<string, ChainBaseRealEvaluation>();
@@ -67,10 +81,34 @@ const committedRealEvals = computed(() => {
     return out;
   }
   const byId = planetData.planetByIdUpper.value;
+  const req = settledPlanRequest.value;
+  const landedEvalByBase = (
+    rec.value as { landedEvalByBase?: ReadonlyMap<string, ChainBaseRealEvaluation> } | undefined
+  )?.landedEvalByBase;
   for (const base of currentPlan.bases) {
     const pid = committedBasePlanetMap.value.get(base.key);
     const planet = pid ? byId.get(pid.toUpperCase()) : undefined;
     if (!planet) {
+      continue;
+    }
+    const upper = planet.id.toUpperCase();
+    const recPicked = rec.value?.selectedByBase.get(base.key);
+    const precomputed = landedEvalByBase?.get(base.key);
+    const curDetail = planetData.details.value[planet.id];
+    const curEnv = planetData.envOf(planet.id);
+    const curLiveCogc = planetData.liveCogcOf(planet.id);
+    const reqEnv = req?.planetEnvs[upper] ?? req?.planetEnvs[planet.id];
+    const reqLiveCogc = req?.liveCogcByPlanet[upper] ?? req?.liveCogcByPlanet[planet.id];
+    if (
+      precomputed &&
+      recPicked &&
+      recPicked.planet.id.toUpperCase() === upper &&
+      req &&
+      curDetail === req.details[planet.id] &&
+      curEnv === reqEnv &&
+      sameLiveCogc(curLiveCogc, reqLiveCogc)
+    ) {
+      out.set(base.key, precomputed);
       continue;
     }
     out.set(
@@ -78,9 +116,9 @@ const committedRealEvals = computed(() => {
       evaluateBaseOnPlanet({
         base,
         planet,
-        detail: planetData.details.value[planet.id],
-        planetEnv: planetData.envOf(planet.id),
-        liveCogcPrograms: planetData.liveCogcOf(planet.id),
+        detail: curDetail,
+        planetEnv: curEnv,
+        liveCogcPrograms: curLiveCogc,
         marketCurrency: activeExchangeCurrency.value,
         allowAnyFeeCurrency: activeExchange.value === 'UNIVERSE',
         buildingByTicker: bldMap.value,
@@ -101,7 +139,7 @@ const committedRetrofitPlans = computed(() => {
     return out;
   }
   const byId = planetData.planetByIdUpper.value;
-  const reqEnvs = planRequest.value?.planetEnvs;
+  const reqEnvs = settledPlanRequest.value?.planetEnvs;
   for (const base of currentPlan.bases) {
     const pid = committedBasePlanetMap.value.get(base.key);
     if (!pid) {

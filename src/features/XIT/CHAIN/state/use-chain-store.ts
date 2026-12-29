@@ -2,7 +2,7 @@ import { inject, provide, toRaw, type InjectionKey } from 'vue';
 import { withOptionalRareExchanges } from '@src/core/exchange-options';
 import { useTile } from '@src/hooks/use-tile';
 import { useXitParameters } from '@src/hooks/use-xit-parameters';
-import { cxStore } from '@src/infrastructure/fio/cx';
+import { cxStore, type TickerPriceInfo } from '@src/infrastructure/fio/cx';
 import {
   corporationHqPlanetId,
   corporationHqPlanetName,
@@ -51,7 +51,6 @@ import {
 } from '../domain/types';
 import { createPackerContext } from '../solver/base-packer';
 import { applyManualBaseEdit, hasManualBaseEdit } from '../solver/manual-edits';
-import { planChainWithPlanets } from '../solver/pipeline';
 import { createPlanetConstraints } from '../solver/planet-matcher';
 import {
   buildIndexedPlanetPool,
@@ -72,6 +71,13 @@ import {
 import { buildBasePlanForExport, buildCbuyQuotePayload } from './export';
 import { clampInt, cloneBaseEdit, nonNeg } from './selectors';
 import { hasMaterialPlanetChanges, usePlanetData } from './use-planet-data';
+import {
+  buildRefinedPlanRequest,
+  canScheduleRefine,
+  useChainWorker,
+  type ChainPlanBundle,
+  type ExtractableResourceEntryValue,
+} from './use-chain-worker';
 import {
   CHAIN_WORKSPACE_BLANK_KEY,
   CHAIN_WORKSPACE_KEY,
@@ -108,11 +114,17 @@ export interface ChainPlanRequest {
   targets: ChainTerminalTarget[];
   cfg: ChainConfig;
   economics: ChainEconomics;
+  cxPrices: Map<string, Map<string, TickerPriceInfo>> | undefined;
+  ignoredMats: readonly string[];
+  mmMats: readonly string[];
+  massEntries: readonly [string, { weight: number; volume: number }][];
   planetOptions: PlanetPoolOptions;
+  planetsVersion: number;
   planets: SearchPlanet[];
   pool: IndexedPlanetPool | undefined;
   existingSites: readonly ChainExistingSite[];
   extractable: ExtractableResourceMap;
+  extractableEntries: readonly [string, ExtractableResourceEntryValue][];
   catalog: readonly FioBuilding[];
   workforceNeeds: readonly WorkforceNeed[];
   details: Record<string, PlanetDetail>;
@@ -121,6 +133,7 @@ export interface ChainPlanRequest {
   popr: Record<string, Workforce>;
   manualSelections: Record<string, string>;
   selectedRouteId?: string;
+  onlyRouteId?: string;
   exchange: string;
   priceMode: ChainPriceMode;
   priceAge: number;
@@ -667,8 +680,13 @@ export function useChainStore() {
 
   const currentDraftSnapshot = computed<ChainDraftSnapshot>(() => buildCurrentDraftSnapshot());
 
-  // Plan request & reactive solver evaluation
+  // Plan request & async worker-backed solver evaluation
+  const chainWorker = useChainWorker();
   const planRequest = shallowRef<ChainPlanRequest | undefined>();
+  const settledPlanRequest = shallowRef<ChainPlanRequest | undefined>();
+  const bundle = shallowRef<ChainPlanBundle | undefined>();
+  const planningBusy = ref(false);
+  let solveSeq = 0;
 
   const dirty = computed(
     () =>
@@ -676,55 +694,118 @@ export function useChainStore() {
       !areChainDraftsEqual(currentDraftSnapshot.value, planRequest.value!.draftSnapshot),
   );
 
-  const bundle = computed(() => {
-    const req = planRequest.value;
-    if (!req) {
-      return undefined;
-    }
-    return planChainWithPlanets({
-      catalog: req.catalog,
-      workforceNeeds: req.workforceNeeds,
-      extractableResources: req.extractable,
-      economics: req.economics,
-      config: req.cfg,
-      planets: req.planets,
-      pool: req.pool,
-      existingSites: req.existingSites,
-      details: req.details,
-      planetEnvs: req.planetEnvs,
-      liveCogcByPlanet: req.liveCogcByPlanet,
-      popr: req.popr,
-      planetOptions: req.planetOptions,
-      manualSelections: req.manualSelections,
-      selectedRouteId: req.selectedRouteId,
-      marketCurrency: exchangesStore.getByCode(req.exchange)?.currency.code,
-      allowAnyFeeCurrency: req.exchange === 'UNIVERSE',
-      topN: 5,
-    });
-  });
+  watch(
+    planRequest,
+    req => {
+      const seq = ++solveSeq;
+      if (!req || req.refinePasses === 0) {
+        clearTimeout(bgRefineTimer);
+        bgRefineTimer = undefined;
+      }
+      if (!req) {
+        chainWorker.cancelPending();
+        bundle.value = undefined;
+        settledPlanRequest.value = undefined;
+        planningBusy.value = false;
+        return;
+      }
+      planningBusy.value = true;
+      void chainWorker
+        .solve({
+          catalog: req.catalog,
+          workforceNeeds: req.workforceNeeds,
+          extractableEntries: req.extractableEntries,
+          cxPrices: req.cxPrices,
+          exchange: req.exchange,
+          priceMode: req.priceMode,
+          ignoredMats: req.ignoredMats,
+          mmMats: req.mmMats,
+          massEntries: req.massEntries,
+          config: req.cfg,
+          planetsVersion: req.planetsVersion,
+          planets: req.planets,
+          pool: req.pool,
+          economics: req.economics,
+          existingSites: req.existingSites,
+          details: req.details,
+          planetEnvs: req.planetEnvs,
+          liveCogcByPlanet: req.liveCogcByPlanet,
+          popr: req.popr,
+          planetOptions: req.planetOptions,
+          manualSelections: req.manualSelections,
+          selectedRouteId: req.selectedRouteId,
+          onlyRouteId: req.onlyRouteId,
+          marketCurrency: exchangesStore.getByCode(req.exchange)?.currency.code,
+          allowAnyFeeCurrency: req.exchange === 'UNIVERSE',
+          topN: 5,
+        })
+        .then(result => {
+          if (dead || seq !== solveSeq) {
+            return;
+          }
+          if (result !== undefined) {
+            const prevSettled = settledPlanRequest.value;
+            const prevAlts = bundle.value?.plan.alternatives;
+            if (
+              req.refinePasses > 0 &&
+              req.onlyRouteId &&
+              prevSettled?.id === req.id &&
+              prevAlts &&
+              prevAlts.length > result.plan.alternatives.length
+            ) {
+              const updatedSelected = result.plan.alternatives.find(
+                a => a.id === result.plan.selectedRouteId,
+              );
+              const mergedAlts = updatedSelected
+                ? prevAlts.map(a => (a.id === updatedSelected.id ? updatedSelected : a))
+                : prevAlts;
+              bundle.value = {
+                ...result,
+                plan: {
+                  ...result.plan,
+                  alternatives: mergedAlts,
+                },
+              };
+            } else {
+              bundle.value = result;
+            }
+            settledPlanRequest.value = req;
+          }
+          planningBusy.value = false;
+        })
+        .catch(err => {
+          if (dead || seq !== solveSeq) {
+            return;
+          }
+          planningBusy.value = false;
+          notice.err = err instanceof Error ? err.message : '产业链规划计算失败，请稍后重试。';
+        });
+    },
+    { flush: 'sync' },
+  );
 
   const plan = computed(() => bundle.value?.plan);
   const rec = computed(() => bundle.value?.recommendation);
 
-  const activeCfg = computed(() => planRequest.value?.cfg ?? solverConfig.value);
+  const activeCfg = computed(() => settledPlanRequest.value?.cfg ?? solverConfig.value);
   const activeIsPureRetrofit = computed(
     () =>
       (activeCfg.value.existingSiteIds?.length ?? 0) > 0 && activeCfg.value.allowNewBases === false,
   );
-  const activeEconomics = computed(() => planRequest.value?.economics ?? economics.value);
-  const activeTargets = computed(() => planRequest.value?.targets ?? targets.value);
-  const activeExchange = computed(() => planRequest.value?.exchange ?? uiConfig.exchange);
-  const activePriceMode = computed(() => planRequest.value?.priceMode ?? uiConfig.priceMode);
+  const activeEconomics = computed(() => settledPlanRequest.value?.economics ?? economics.value);
+  const activeTargets = computed(() => settledPlanRequest.value?.targets ?? targets.value);
+  const activeExchange = computed(() => settledPlanRequest.value?.exchange ?? uiConfig.exchange);
+  const activePriceMode = computed(() => settledPlanRequest.value?.priceMode ?? uiConfig.priceMode);
   const anchorExchangeActive = computed<ExchangeCode | 'UNIVERSE'>(() => {
     const code = activeExchange.value.toUpperCase();
     return (code in CX_SYSTEMS ? code : 'UNIVERSE') as ExchangeCode | 'UNIVERSE';
   });
-  const activeUseHq = computed(() => planRequest.value?.useHq ?? uiConfig.useHq);
+  const activeUseHq = computed(() => settledPlanRequest.value?.useHq ?? uiConfig.useHq);
   const activeCompanyHq = computed(
-    () => planRequest.value?.companyHq ?? (uiConfig.useHq ? companyHq.value : undefined),
+    () => settledPlanRequest.value?.companyHq ?? (uiConfig.useHq ? companyHq.value : undefined),
   );
   const priceStale = computed(
-    () => Boolean(planRequest.value) && planRequest.value!.priceAge !== cxStore.age,
+    () => Boolean(settledPlanRequest.value) && settledPlanRequest.value!.priceAge !== cxStore.age,
   );
   const finPricingMismatch = computed(() => {
     const pricing = userData.settings.pricing;
@@ -745,12 +826,15 @@ export function useChainStore() {
   const planCatalogMap = computed(
     () =>
       new Map(
-        (planRequest.value?.catalog ?? fioBuildingsStore.buildings ?? []).map(b => [b.Ticker, b]),
+        (settledPlanRequest.value?.catalog ?? fioBuildingsStore.buildings ?? []).map(b => [
+          b.Ticker,
+          b,
+        ]),
       ),
   );
   const nonExtRec = computed(() =>
     buildNonExtRecipes(
-      planRequest.value?.catalog ?? fioBuildingsStore.buildings ?? [],
+      settledPlanRequest.value?.catalog ?? fioBuildingsStore.buildings ?? [],
       activeEconomics.value,
     ),
   );
@@ -809,7 +893,7 @@ export function useChainStore() {
 
   // Packer context for per-base manual-edit preview; intentionally ignores `draftEdit` mutations
   const draftCtx = computed(() => {
-    const req = planRequest.value;
+    const req = settledPlanRequest.value;
     if (!req) {
       return undefined;
     }
@@ -931,10 +1015,22 @@ export function useChainStore() {
 
   // Smart async refinement: ONLY trigger Pass-2 re-plan when active plan planets materially changed
   function scheduleRefine(ids: readonly string[]) {
-    if (dead || !planRequest.value || !plan.value || !rec.value || ids.length === 0) {
+    if (
+      dead ||
+      !plan.value ||
+      !rec.value ||
+      ids.length === 0 ||
+      !canScheduleRefine({
+        planningBusy: planningBusy.value,
+        planRequestId: planRequest.value?.id,
+        settledPlanRequestId: settledPlanRequest.value?.id,
+        refinePasses: planRequest.value?.refinePasses,
+        maxRefinePasses: MAX_REFINE_PASSES,
+      })
+    ) {
       return;
     }
-    const req = planRequest.value;
+    const req = planRequest.value!;
     clearTimeout(bgRefineTimer);
     bgRefineTimer = setTimeout(() => {
       bgRefineTimer = undefined;
@@ -942,7 +1038,17 @@ export function useChainStore() {
         return;
       }
       const cur = planRequest.value;
-      if (!cur || cur.id !== req.id || cur.refinePasses >= MAX_REFINE_PASSES) {
+      if (
+        !cur ||
+        cur.id !== req.id ||
+        !canScheduleRefine({
+          planningBusy: planningBusy.value,
+          planRequestId: cur.id,
+          settledPlanRequestId: settledPlanRequest.value?.id,
+          refinePasses: cur.refinePasses,
+          maxRefinePasses: MAX_REFINE_PASSES,
+        })
+      ) {
         return;
       }
       const nextDetails = { ...cur.details, ...planetData.details.value };
@@ -956,15 +1062,15 @@ export function useChainStore() {
       if (!hasMaterialPlanetChanges(plan.value, rec.value, nextDetails, nextEnvs, nextLiveCogc)) {
         return;
       }
-      planRequest.value = {
-        ...cur,
-        details: nextDetails,
-        planetEnvs: nextEnvs,
-        liveCogcByPlanet: nextLiveCogc,
+      planRequest.value = buildRefinedPlanRequest({
+        currentRequest: cur,
+        currentSelectedRouteId: plan.value?.selectedRouteId,
+        nextDetails,
+        nextEnvs,
+        nextLiveCogc,
         existingSites:
           existingSiteIds.value.length > 0 ? selectedExistingSites.value : cur.existingSites,
-        refinePasses: cur.refinePasses + 1,
-      };
+      });
     }, 120);
   }
 
@@ -1343,7 +1449,11 @@ export function useChainStore() {
     }
 
     const draftSnapshot = buildCurrentDraftSnapshot();
-    if (planRequest.value && areChainDraftsEqual(draftSnapshot, planRequest.value.draftSnapshot)) {
+    if (
+      planRequest.value &&
+      (bundle.value !== undefined || planningBusy.value) &&
+      areChainDraftsEqual(draftSnapshot, planRequest.value.draftSnapshot)
+    ) {
       return;
     }
 
@@ -1355,13 +1465,19 @@ export function useChainStore() {
       cachedPool = p.length > 0 ? buildIndexedPlanetPool(p, opts) : undefined;
     }
 
+    const rawCxPrices = toRaw(cxStore.prices);
+    const ignoredList = [...ignoredMats.value];
+    const mmList = [...mmMats.value];
+    const massEntries = [...massMap.value.entries()];
+    const extractableEntries = [...extractable.value.entries()];
+
     const econ = createChainEconomics(
-      toRaw(cxStore.prices),
+      rawCxPrices,
       uiConfig.exchange,
       uiConfig.priceMode,
-      new Set(ignoredMats.value),
-      new Set(mmMats.value),
-      new Map(massMap.value),
+      new Set(ignoredList),
+      new Set(mmList),
+      new Map(massEntries),
     );
     const snapshotCfg = cloneConfigSnapshot(solverConfig.value);
 
@@ -1370,11 +1486,17 @@ export function useChainStore() {
       targets: snapshotCfg.targets?.map(x => ({ ...x })) ?? currentTargets.map(x => ({ ...x })),
       cfg: snapshotCfg,
       economics: econ,
+      cxPrices: rawCxPrices,
+      ignoredMats: ignoredList,
+      mmMats: mmList,
+      massEntries,
       planetOptions: opts,
+      planetsVersion: planetData.ver.idx,
       planets: p,
       pool: cachedPool,
       existingSites: selectedExistingSites.value,
-      extractable: new Map(extractable.value),
+      extractable: new Map(extractableEntries),
+      extractableEntries,
       catalog: toRaw(fioBuildingsStore.buildings!),
       workforceNeeds: toRaw(workforceNeedsStore.needs!),
       details: { ...planetData.details.value },
@@ -1383,6 +1505,7 @@ export function useChainStore() {
       popr: { ...planetData.popr.value },
       manualSelections: { ...manualPlanetsMap.value },
       selectedRouteId: selectedRouteId.value,
+      onlyRouteId: undefined,
       exchange: uiConfig.exchange,
       priceMode: uiConfig.priceMode,
       priceAge: cxStore.age,
@@ -1851,7 +1974,7 @@ export function useChainStore() {
     const res = await planetData.loadPopr({
       plan: plan.value,
       rec: rec.value,
-      pool: planRequest.value?.pool,
+      pool: settledPlanRequest.value?.pool ?? planRequest.value?.pool,
       planetOptions: planetOptions.value,
       requireUnemployedWorkforce: uiConfig.reqUnemp,
     });
@@ -1939,6 +2062,8 @@ export function useChainStore() {
     draftCtx,
     // Active plan state
     planRequest,
+    settledPlanRequest,
+    planningBusy,
     dirty,
     priceStale,
     finPricingMismatch,
