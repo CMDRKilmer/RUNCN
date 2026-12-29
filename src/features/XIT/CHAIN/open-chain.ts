@@ -2,6 +2,7 @@ import { getTileState } from '@src/store/user-data-tiles';
 import { showBuffer } from '@src/infrastructure/prun-ui/buffers';
 import tiles from '@src/infrastructure/prun-ui/tiles';
 import {
+  CHAIN_WORKSPACE_BLANK_KEY,
   CHAIN_WORKSPACE_KEY,
   CHAIN_WORKSPACE_PLAN_KEY,
   CHAIN_WORKSPACE_REQUEST_ID_KEY,
@@ -15,6 +16,7 @@ import {
 } from './chain-workspace';
 
 export {
+  CHAIN_WORKSPACE_BLANK_KEY,
   CHAIN_WORKSPACE_KEY,
   CHAIN_WORKSPACE_PLAN_KEY,
   CHAIN_WORKSPACE_REQUEST_ID_KEY,
@@ -53,5 +55,7 @@ export function openBlankChainPlan() {
   for (const key of Object.keys(ws)) {
     delete ws[key];
   }
+  ws[CHAIN_WORKSPACE_BLANK_KEY] = true;
+  writeWorkspaceTarget(ws, command);
   showBuffer(command);
 }

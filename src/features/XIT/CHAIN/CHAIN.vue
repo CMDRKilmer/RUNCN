@@ -89,6 +89,7 @@ import {
 import * as T from './chain-types';
 import * as H from './chain-ui-helpers';
 import {
+  CHAIN_WORKSPACE_BLANK_KEY,
   CHAIN_WORKSPACE_KEY,
   CHAIN_WORKSPACE_PLAN_KEY,
   CHAIN_WORKSPACE_REQUEST_ID_KEY,
@@ -1382,6 +1383,52 @@ function onRestoreChainPlan() {
   applySavedChainPlan(target);
 }
 
+function resetToBlankChainPlan() {
+  restoringSavedPlan = true;
+  try {
+    planAttemptSeq++;
+    planRequest.value = undefined;
+    pendingAutoPlan.value = false;
+    jhChainPlanId.value = undefined;
+    notice.ok = notice.warn = notice.err = undefined;
+    clearMicroEdits();
+    for (const timer of rowTimers.values()) {
+      clearTimeout(timer);
+    }
+    rowTimers.clear();
+    ui.planMode = 'new';
+    ui.mode = 'profit';
+    ui.exchange = exOpts.value.includes(userData.settings.pricing.exchange || 'IC1')
+      ? userData.settings.pricing.exchange || 'IC1'
+      : (exOpts.value[0] ?? 'IC1');
+    ui.priceMode = ((userData.settings.pricing.method as T.ChainPriceMode | undefined) ??
+      'DEFAULT') as T.ChainPriceMode;
+    ui.minAvg = T.DEFAULT_MIN_AVG_BASE_PROFIT;
+    ui.minSingle = T.DEFAULT_MIN_SINGLE_BASE_PROFIT;
+    ui.mktShare = String(T.DEFAULT_MAX_SURPLUS_MARKET_SHARE);
+    ui.minDays = T.DEFAULT_MIN_STORAGE_DAYS;
+    ui.minSelfShare = Math.round(T.DEFAULT_MIN_SELF_PRODUCE_FULL_BASE_SHARE * 100);
+    ui.buildingCondition = 100;
+    ui.fillSto = false;
+    ui.mergeMine = true;
+    ui.preferDedicatedBuildings = false;
+    ui.useHq = true;
+    ui.useCorpHq = true;
+    ui.corpHqPlanet = '';
+    ui.maxJumps = undefined;
+    ui.normalOnly = false;
+    ui.allowGas = true;
+    ui.reqUnemp = false;
+    flushDeb();
+    selectedRetrofitIds.value = [];
+    selRoute.value = undefined;
+    termRows.value = [mkRow('')];
+    quickAdd.value = '';
+  } finally {
+    restoringSavedPlan = false;
+  }
+}
+
 const chainWorkspace = getTileState(CHAIN_WORKSPACE_KEY) as Record<string, unknown>;
 let chainWorkspaceInitialMount = true;
 
@@ -1391,9 +1438,14 @@ function loadFromChainWorkspace() {
   if (!canTileConsumeChainWorkspace(chainWorkspace, tile, isInitialMount)) {
     return;
   }
+  const isBlank = chainWorkspace[CHAIN_WORKSPACE_BLANK_KEY] === true;
   const incoming = chainWorkspace[CHAIN_WORKSPACE_PLAN_KEY] as UserData.ChainPlan | undefined;
   for (const key of Object.keys(chainWorkspace)) {
     delete chainWorkspace[key];
+  }
+  if (isBlank) {
+    resetToBlankChainPlan();
+    return;
   }
   if (incoming && typeof incoming === 'object') {
     applySavedChainPlan(incoming);

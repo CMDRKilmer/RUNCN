@@ -2220,7 +2220,11 @@ export function adaptBaseToExistingRetrofitSite(
   }
 
   const oldHabArea = base.housing.reduce((sum, h) => sum + h.area, 0);
-  const fixedArea = Math.max(0, base.area - oldHabArea - base.stoArea);
+  const prodArea = base.production.reduce(
+    (sum, g) => sum + Math.max(0, g.building.AreaCost * g.count),
+    0,
+  );
+  const fixedArea = ctx.coreArea + prodArea;
   const areaLimit = existing.area > 0 ? existing.area : MAX_BASE_AREA;
 
   let chosenHab: HousingSol | undefined;

@@ -1,5 +1,6 @@
 export const CHAIN_WORKSPACE_KEY = 'chain-workspace';
 export const CHAIN_WORKSPACE_PLAN_KEY = 'plan';
+export const CHAIN_WORKSPACE_BLANK_KEY = 'blank';
 export const CHAIN_WORKSPACE_TARGET_CMD_KEY = '_targetCommand';
 export const CHAIN_WORKSPACE_TARGET_TILE_ID_KEY = '_targetTileId';
 export const CHAIN_WORKSPACE_TARGET_EXISTING_KEY = '_targetExisting';
