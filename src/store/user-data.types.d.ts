@@ -223,15 +223,15 @@ declare namespace UserData {
     dailyOutput?: number;
   }
 
-  interface ChainPlan {
-    id: string;
-    name: string;
-    savedAt: number;
-    planMode: 'new' | 'retrofit';
+  interface ChainSavedNodeOverride {
+    mode: 'auto' | 'buy' | 'produce';
+    recipeId?: string;
+  }
+
+  interface ChainSavedConfig {
     mode: 'profit' | 'output';
     exchange: string;
     priceMode: string;
-    targets: ChainPlanTarget[];
     minAvg: number;
     minSingle: number;
     mktShare: string;
@@ -248,12 +248,27 @@ declare namespace UserData {
     normalOnly: boolean;
     allowGas: boolean;
     reqUnemp: boolean;
-    selectedRetrofitIds: string[];
+  }
+
+  interface ChainSavedBaseOverride {
+    stoCount?: number;
+    manualPlanetId?: string;
+    edit?: unknown;
+  }
+
+  interface ChainPlan {
+    version?: 2;
+    id: string;
+    name: string;
+    savedAt: number;
+    targets: ChainPlanTarget[];
+    config?: ChainSavedConfig;
+    existingSiteIds?: string[];
+    allowNewBases?: boolean;
+    allowExpandExisting?: boolean;
     selectedRouteId?: string;
-    overrides: Record<string, { mode: 'auto' | 'buy' | 'produce'; recipeId?: string }>;
-    stoOverrides: Record<string, number>;
-    manualPlanets: Record<string, string>;
-    baseEdits: Record<string, unknown>;
+    nodeOverrides?: Record<string, ChainSavedNodeOverride>;
+    baseOverrides?: Record<string, ChainSavedBaseOverride>;
     baseCount?: number;
     summary?: string;
   }

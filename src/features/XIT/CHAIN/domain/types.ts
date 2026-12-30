@@ -17,6 +17,7 @@ export const DEFAULT_EXPERTS = 5;
 export const DEFAULT_MAX_SURPLUS_MARKET_SHARE = 0.5;
 export const DEFAULT_MIN_SELF_PRODUCE_FULL_BASE_SHARE = 0.2;
 export const MAX_FREE_STO_CYCLE_DAYS = 30;
+export const MAX_AUTO_STO = 8;
 export const DEFAULT_CHAIN_QUEUE_SLOTS = 20;
 
 export type ChainOptimizeMode = 'profit' | 'output';
@@ -38,7 +39,60 @@ export type ChainNodeStatus =
   | 'bought_no_recipe'
   | 'bought_no_planet'
   | 'bought_manual'
-  | 'bought_unpriced';
+  | 'bought_unpriced'
+  | 'bought_base_limit';
+
+export type ChainDiagnosticCode =
+  | 'area_exceeded'
+  | 'housing_insufficient'
+  | 'experts_exceeded'
+  | 'missing_building_data'
+  | 'missing_planet_env'
+  | 'retrofit_area_exceeded'
+  | 'retrofit_permits_exceeded'
+  | 'missing_resource'
+  | 'resource_type_mismatch'
+  | 'planet_infertile'
+  | 'cogc_mismatch'
+  | 'cogc_none'
+  | 'base_limit_exceeded'
+  | 'base_limit_pruned'
+  | 'unmatched_bases'
+  | 'no_matching_planet'
+  | 'cycle_detected'
+  | 'unpriced_materials'
+  | 'market_overload'
+  | 'retrofit_avg_profit_below_baseline';
+
+export interface ChainDiagnostic {
+  code: ChainDiagnosticCode;
+  params?: Record<string, string | number>;
+}
+
+export type RecipeRef =
+  | {
+      kind: 'extraction';
+      buildingTicker: string;
+      resourceTicker: string;
+    }
+  | {
+      kind: 'production';
+      buildingTicker: string;
+      recipeIdx: number;
+      outputTicker: string;
+    };
+
+export interface BasePackingConstraints {
+  maxArea: number;
+  existingSite?: ChainExistingSite;
+  fixedCogc?: string;
+  permitBaseline: number;
+}
+
+export interface TargetBuildingCount {
+  ticker: string;
+  count: number;
+}
 
 export interface ChainNodeOverride {
   mode: 'auto' | 'buy' | 'produce';
@@ -69,6 +123,8 @@ export interface ChainBaseSiteSpec {
   resourceTypes?: Readonly<Record<string, ExtractableResourceType>>;
   cogcIndustries?: readonly string[];
   hasCorporateHq?: boolean;
+  /** 可选面积上限（如既有改造基地当前面积；缺省按 MAX_BASE_AREA 计算）。 */
+  maxArea?: number;
 }
 export interface ChainPlanetConstraints {
   hasResource?(ticker: string, resourceType?: ExtractableResourceType): boolean;
@@ -93,8 +149,16 @@ export interface ChainConfig {
   targetDailyOutput?: number;
   targets?: readonly ChainTerminalTarget[];
   mode: ChainOptimizeMode;
-  /** 规划模式：new = 从零规划（默认），retrofit = 基于选中的现有基地改造 */
+  /** 规划模式：new = 从零规划（默认），retrofit = 基于选中的现有基地改造（过渡期保留兼容） */
   planMode?: ChainPlanMode;
+  /** 参与统一规划的现有基地 ID 列表（空表示纯新规划）。 */
+  existingSiteIds?: readonly string[];
+  /** 是否允许自动新建基地补齐（默认 true；false 且 existingSiteIds 非空时为纯改造模式）。 */
+  allowNewBases?: boolean;
+  /** 是否允许既有基地扩地至 500m²（默认 false，按现有面积装箱）。 */
+  allowExpandExisting?: boolean;
+  /** 规划器基地数上限约束（例如纯改造模式下自动注入 existingSiteIds.length）。 */
+  maxBaseBudget?: number;
   minAvgBaseProfit: number;
   minSingleBaseProfit?: number;
   maxSurplusMarketShare?: number;
@@ -313,6 +377,7 @@ export interface ChainPlanResult {
   marketWarnings: ChainFlowEntry[];
   unpricedTickers: string[];
   cyclesDetected: string[];
+  diagnostics?: ChainDiagnostic[];
 }
 export interface PlanetRecommendationOptions {
   anchorExchange: ExchangeCode | 'UNIVERSE';
@@ -383,6 +448,8 @@ export interface ChainExistingSite {
   fertility?: number;
   resources: readonly string[];
   resourceTypes?: Readonly<Record<string, readonly ExtractableResourceType[]>>;
+  /** 改造前当前日利润（XIT FIN 口径；闲置/无产线站点为 0）。 */
+  currentDailyProfit?: number;
 }
 
 export interface ChainRetrofitBuildingDiff {

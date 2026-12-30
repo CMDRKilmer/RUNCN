@@ -9,24 +9,21 @@ import type { PlanetEnvironment } from '@src/features/XIT/PLAN/plan-planet';
 import { calcRequiredPermits } from '@src/features/XIT/PLAN/plan-production';
 import type { FioBuilding } from '@src/features/XIT/PLAN/fio-buildings';
 import type { SearchPlanet } from '@src/features/XIT/PSEARCH/psearch-index';
-import {
-  type ChainBaseRetrofitPlan,
-  type ChainEconomics,
-  type ChainExistingSite,
-  type ChainPlannedBase,
-  type ChainRetrofitBuildingDiff,
-  type ChainRetrofitPlatform,
-  type ExtractableResourceType,
-} from './chain-types';
-import {
-  getPlanetActiveCogcIndustries,
-  planetToSyntheticEnv,
-  targetBuildingsOfBase,
-  type TargetBuildingCount,
-} from './chain-planets';
-import { collectBaseCogcBonusCodes } from './chain-packer';
+import { calcRetrofitNetMaterialCost } from '../domain/economics';
+import { collectBaseCogcBonusCodes } from '../domain/efficiency';
+import { targetBuildingsOfBase } from '../domain/evaluator';
+import type {
+  ChainBaseRetrofitPlan,
+  ChainExistingSite,
+  ChainPlannedBase,
+  ChainRetrofitBuildingDiff,
+  ChainRetrofitPlatform,
+  ExtractableResourceType,
+  TargetBuildingCount,
+} from '../domain/types';
+import { getPlanetActiveCogcIndustries, planetToSyntheticEnv } from './planet-pool';
 
-export { targetBuildingsOfBase, type TargetBuildingCount };
+export { calcRetrofitNetMaterialCost, targetBuildingsOfBase, type TargetBuildingCount };
 
 interface MaterialBag {
   [ticker: string]: number;
@@ -56,6 +53,7 @@ export function normalizeExistingSite(
   planet?: SearchPlanet,
   env?: PlanetEnvironment,
   liveCogcPrograms?: readonly string[],
+  currentDailyProfit?: number,
 ): ChainExistingSite | undefined {
   const planetId = getEntityNaturalIdFromAddress(site.address)?.toUpperCase();
   if (!planetId) {
@@ -146,6 +144,9 @@ export function normalizeExistingSite(
     fertility: Number.isFinite(fertility) ? fertility : undefined,
     resources: [...resourceTickers].sort(),
     resourceTypes,
+    ...(currentDailyProfit !== undefined && Number.isFinite(currentDailyProfit)
+      ? { currentDailyProfit }
+      : {}),
   };
 }
 
@@ -368,18 +369,4 @@ export function getChangedRetrofitBuildings(
   plan: Pick<ChainBaseRetrofitPlan, 'buildings'>,
 ): ChainRetrofitBuildingDiff[] {
   return plan.buildings.filter(d => d.demolishCount > 0 || d.buildCount > 0);
-}
-
-/** 按净需求建材（仅计正数待采购部分）计算改造成本。 */
-export function calcRetrofitNetMaterialCost(
-  netMaterials: Readonly<Record<string, number>>,
-  economics: Pick<ChainEconomics, 'getBuyPrice'>,
-): number {
-  let total = 0;
-  for (const [ticker, amount] of Object.entries(netMaterials)) {
-    if (Number.isFinite(amount) && amount > 1e-6) {
-      total += amount * (economics.getBuyPrice(ticker) ?? 0);
-    }
-  }
-  return total;
 }

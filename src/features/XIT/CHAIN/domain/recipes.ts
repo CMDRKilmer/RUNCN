@@ -7,7 +7,8 @@ import type {
   ChainRecipeOption,
   ExtractableResourceMap,
   ExtractableResourceType,
-} from './chain-types';
+  RecipeRef,
+} from './types';
 
 const DAY_MS = 86_400_000;
 const CYCLE_SHARE: Record<ExtractableResourceType, number> = {
@@ -35,6 +36,10 @@ export const RESOURCE_TYPE_TO_BUILDING: Record<ExtractableResourceType, string> 
   LIQUID: 'RIG',
   GASEOUS: 'COL',
 };
+export const BUILDING_TO_EXT_TYPE: Readonly<Record<string, ExtractableResourceType>> =
+  Object.fromEntries(
+    Object.entries(RESOURCE_TYPE_TO_BUILDING).map(([k, v]) => [v, k as ExtractableResourceType]),
+  );
 export const RESOURCE_TYPE_LABELS: Record<ExtractableResourceType, string> = {
   MINERAL: '岩态',
   LIQUID: '液态',
@@ -46,8 +51,41 @@ const FALLBACK_GROUPS: readonly [ExtractableResourceType, string][] = [
   ['LIQUID', 'BTS H2O HEX LES'],
   ['GASEOUS', 'AMM AR F H HE HE3 N NE O'],
 ];
+const DIGITS_RE = /^\d+$/;
 const isResType = (v: string): v is ExtractableResourceType =>
   v === 'MINERAL' || v === 'LIQUID' || v === 'GASEOUS';
+
+export function formatRecipeRef(ref: RecipeRef): string {
+  return ref.kind === 'extraction'
+    ? `${ref.buildingTicker}#EXT:${ref.resourceTicker}`
+    : `${ref.buildingTicker}#${ref.recipeIdx}:${ref.outputTicker}`;
+}
+
+export function parseRecipeRef(id: string): RecipeRef | undefined {
+  const hashIdx = id.indexOf('#');
+  if (hashIdx <= 0) {
+    return undefined;
+  }
+  const buildingTicker = id.slice(0, hashIdx);
+  const colonIdx = id.indexOf(':', hashIdx + 1);
+  if (colonIdx <= hashIdx + 1 || colonIdx >= id.length - 1) {
+    return undefined;
+  }
+  const mid = id.slice(hashIdx + 1, colonIdx);
+  const ticker = id.slice(colonIdx + 1);
+  if (mid === 'EXT') {
+    return { kind: 'extraction', buildingTicker, resourceTicker: ticker };
+  }
+  if (DIGITS_RE.test(mid)) {
+    return {
+      kind: 'production',
+      buildingTicker,
+      recipeIdx: Number.parseInt(mid, 10),
+      outputTicker: ticker,
+    };
+  }
+  return undefined;
+}
 
 export const normalizeExtractableResourceTypes = (
   value:
@@ -135,7 +173,11 @@ export function createExtractionRecipeOption(
   ticker: string,
   resType: ExtractableResourceType,
   factor: number,
-  id = `${building.Ticker}#EXT:${ticker}`,
+  id = formatRecipeRef({
+    kind: 'extraction',
+    buildingTicker: building.Ticker,
+    resourceTicker: ticker,
+  }),
 ): ChainRecipeOption {
   const recipe = buildExtractionRecipe(ticker, resType, factor);
   return {
@@ -192,7 +234,12 @@ export function buildProductionRecipeOptions(
     : [];
   const multi = nets.length > 1;
   return nets.map(e => ({
-    id: `${building.Ticker}#${recipeIdx}:${e.ticker}`,
+    id: formatRecipeRef({
+      kind: 'production',
+      buildingTicker: building.Ticker,
+      recipeIdx,
+      outputTicker: e.ticker,
+    }),
     outputTicker: e.ticker,
     building,
     recipe,
@@ -209,6 +256,50 @@ export function buildProductionRecipeOptions(
     outputValueShare: multi ? (totVal > 0 ? e.value / totVal : 1 / nets.length) : 1,
     consumesRawResources: rawInputs,
   }));
+}
+
+export function buildNonExtRecipes(
+  buildings: readonly FioBuilding[],
+  econ: ChainEconomics,
+): Map<string, { optionId: string; label: string }[]> {
+  const map = new Map<string, { optionId: string; label: string }[]>();
+  for (const b of buildings) {
+    if (b.Ticker in BUILDING_TO_EXT_TYPE || b.Recipes.length === 0) {
+      continue;
+    }
+    const list: { optionId: string; label: string }[] = [];
+    for (const [ri, r] of b.Recipes.entries()) {
+      const outs = new Map<string, number>();
+      for (const o of r.Outputs) {
+        if (o.CommodityTicker && o.Amount > 0) {
+          outs.set(o.CommodityTicker, (outs.get(o.CommodityTicker) ?? 0) + o.Amount);
+        }
+      }
+      const ranked = [...outs]
+        .map(([t, a]) => ({
+          t,
+          net: a - r.Inputs.reduce((s, x) => s + (x.CommodityTicker === t ? x.Amount : 0), 0),
+        }))
+        .filter(x => x.net > 0)
+        .sort(
+          (a, b2) =>
+            b2.net * (econ.getSellPrice(b2.t) ?? 0) - a.net * (econ.getSellPrice(a.t) ?? 0),
+        );
+      for (const [idx, item] of ranked.entries()) {
+        list.push({
+          optionId: formatRecipeRef({
+            kind: 'production',
+            buildingTicker: b.Ticker,
+            recipeIdx: ri,
+            outputTicker: item.t,
+          }),
+          label: idx === 0 ? r.RecipeName : `${r.RecipeName} [${item.t}]`,
+        });
+      }
+    }
+    map.set(b.Ticker, list);
+  }
+  return map;
 }
 
 export function buildChainRecipeIndex(

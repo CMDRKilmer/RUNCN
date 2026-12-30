@@ -1,10 +1,12 @@
 import type { FioBuilding } from '@src/features/XIT/PLAN/fio-buildings';
 import {
+  MAX_AUTO_STO,
+  MAX_FREE_STO_CYCLE_DAYS,
   STO_AREA_FALLBACK,
   STO_STORAGE_CAPACITY,
   type ChainMaterialInfo,
   type ChainStorageSummary,
-} from './chain-types';
+} from './types';
 
 export const getStoArea = (catalog: readonly FioBuilding[]) =>
   catalog.find(x => x.Ticker === 'STO')?.AreaCost ?? STO_AREA_FALLBACK;
@@ -73,4 +75,77 @@ export function computeBaseStorage(
       ? cycleDays >= safeMinDays - 1e-6
       : !Number.isNaN(cycleDays),
   };
+}
+
+export interface OptimizeStoOptions {
+  netFlows: ReadonlyMap<string, number>;
+  baseStorage: { weight: number; volume: number };
+  getMaterialMass: (ticker: string) => ChainMaterialInfo | undefined;
+  minStorageDays: number;
+  stoArea: number;
+  /** 可用于继续追加 STO 的剩余面积（不含 initialSto 已占面积）。 */
+  availableArea: number;
+  initialSto?: number;
+  initialStorage?: ChainStorageSummary;
+  fillLeftoverWithSto?: boolean;
+  ensureTargetCycle?: boolean;
+  maxAutoSto?: number;
+  maxFillSto?: number;
+  maxFreeStoCycleDays?: number;
+}
+
+export interface OptimizeStoResult {
+  stoCount: number;
+  addedSto: number;
+  storage: ChainStorageSummary;
+}
+
+/** 统一的自动 STO 与空地补建 STO 优化，供单基地构建与空地填充共用。 */
+export function optimizeStoCount(options: OptimizeStoOptions): OptimizeStoResult {
+  const {
+    netFlows,
+    baseStorage,
+    getMaterialMass,
+    minStorageDays,
+    stoArea,
+    availableArea,
+    initialSto = 0,
+    initialStorage,
+    fillLeftoverWithSto = false,
+    ensureTargetCycle = true,
+    maxAutoSto = MAX_AUTO_STO,
+    maxFillSto = MAX_AUTO_STO + 4,
+    maxFreeStoCycleDays = MAX_FREE_STO_CYCLE_DAYS,
+  } = options;
+  const startSto = Number.isFinite(initialSto) ? Math.max(0, Math.floor(initialSto)) : 0;
+  let stoCount = startSto;
+  let storage =
+    initialStorage ??
+    computeBaseStorage(netFlows, startSto, baseStorage, getMaterialMass, minStorageDays);
+  if (stoArea <= 0 || !Number.isFinite(availableArea) || availableArea < stoArea) {
+    return { stoCount, addedSto: 0, storage };
+  }
+  const maxAdd = Math.floor(availableArea / stoArea);
+  const maxTotalByArea = startSto + maxAdd;
+  if (ensureTargetCycle) {
+    const targetCap = Math.min(maxAutoSto, maxTotalByArea);
+    for (let s = stoCount + 1; !storage.meetsTargetCycle && s <= targetCap; s++) {
+      stoCount = s;
+      storage = computeBaseStorage(netFlows, s, baseStorage, getMaterialMass, minStorageDays);
+    }
+  }
+  if (fillLeftoverWithSto) {
+    const fillCap = Math.min(maxFillSto, maxTotalByArea);
+    while (stoCount < fillCap && storage.cycleDays < maxFreeStoCycleDays) {
+      stoCount++;
+      storage = computeBaseStorage(
+        netFlows,
+        stoCount,
+        baseStorage,
+        getMaterialMass,
+        minStorageDays,
+      );
+    }
+  }
+  return { stoCount, addedSto: stoCount - startSto, storage };
 }
