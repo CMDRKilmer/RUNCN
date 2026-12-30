@@ -7,4 +7,5 @@ xit.add({
   description: '模拟规划新基地的建筑布局和产线利润。',
   optionalParameters: '星球标识符',
   component: () => PLAN,
+  bufferSize: [600, 800],
 });

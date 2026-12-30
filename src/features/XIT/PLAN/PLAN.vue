@@ -36,8 +36,6 @@ import { materialsStore } from '@src/infrastructure/prun-api/data/materials';
 import { sortMaterials } from '@src/core/sort-materials';
 import { COGC_PROGRAM_LABELS, resolvePlanetCogcState } from '@src/core/cogc-programs';
 import { EXPERT_BONUSES, EXPERTISE_LABELS } from '@src/core/experts';
-import { configurableValue } from '@src/features/XIT/ACT/shared-types';
-import { showBuffer } from '@src/infrastructure/prun-ui/buffers';
 import { showTileOverlay } from '@src/infrastructure/prun-ui/tile-overlay';
 import { formatCurrency, fixed2, percent1 } from '@src/utils/format';
 import { vFloatingTip } from '@src/utils/floating-tooltip';
@@ -49,6 +47,7 @@ import SuggestInput from '@src/components/forms/SuggestInput.vue';
 import NumberInput from '@src/components/forms/NumberInput.vue';
 import RadioItem from '@src/components/forms/RadioItem.vue';
 import SavePlanOverlay from '@src/features/XIT/PLAN/SavePlanOverlay.vue';
+import { openPlanActWindow } from './plan-act-launch';
 import { withOptionalRareExchanges } from '@src/core/exchange-options';
 import {
   BUILDING_DEGRADATION_DAYS,
@@ -980,38 +979,31 @@ function onRecipeChange(idx: number, rIdx: number, value: string) {
   buildings.value = newList;
 }
 
-// 生成建材采购 ACT 操作包。
-function onGenerateAct() {
-  const materials = totalMaterials.value;
-  if (Object.keys(materials).length === 0) {
-    return;
-  }
-  const pkgName = 'JIHUAJIANZHU';
-  const pkg: UserData.ActionPackageData = {
-    global: { name: pkgName },
-    groups: [{ type: 'Manual', name: '建材', materials: { ...materials } }],
-    actions: [
-      {
-        type: 'CX Buy',
-        name: '采购建材',
-        group: '建材',
-        exchange:
-          exchange.value !== configurableValue && exchange.value !== 'UNIVERSE'
-            ? exchange.value
-            : undefined,
-        buyPartial: false,
-        allowUnfilled: false,
-        useCXInv: true,
-      },
-    ],
+function currentPlan(): UserData.BasePlan {
+  return {
+    id: jhPlanId.value,
+    name: userData.basePlans.find(p => p.id === jhPlanId.value)?.name ?? '未保存计划',
+    savedAt: Date.now(),
+    planet: planet.value,
+    permits: permits.value,
+    exchange: exchange.value,
+    buildings: buildings.value,
+    experts: { ...experts.value },
+    cogcIndustry: cogcIndustry.value,
+    corporateHq: corporateHq.value,
+    customInputPrices: { ...customInputPrices.value },
+    customOutputPrices: { ...customOutputPrices.value },
+    customWfPrices: { ...customWfPrices.value },
   };
-  const existingIdx = userData.actionPackages.findIndex(x => x.global.name === pkgName);
-  if (existingIdx >= 0) {
-    userData.actionPackages[existingIdx] = pkg;
-  } else {
-    userData.actionPackages.push(pkg);
-  }
-  showBuffer(`XIT ACT GEN ${pkgName}`);
+}
+
+function onGenerateAct() {
+  openPlanActWindow('GOUCAI', currentPlan());
+}
+
+// 生成新建基地首次补给 ACT：完整投入 × 天数，不扣基地自产。
+function onGenerateInitialSupplyAct() {
+  openPlanActWindow('BUJI', currentPlan());
 }
 
 // 保存到 JH 计划列表。
@@ -1628,6 +1620,7 @@ function wfOk(tier: WfTier): boolean {
           @click="onGenerateAct">
           生成建材采购 ACT
         </PrunButton>
+        <PrunButton dark @click="onGenerateInitialSupplyAct">生成初始/净补给 ACT</PrunButton>
       </div>
     </template>
   </div>

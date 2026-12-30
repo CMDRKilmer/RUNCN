@@ -50,6 +50,7 @@ import './NOTE/NOTE';
 import './NX/NX';
 import './ORG/ORG';
 import './PLAN/PLAN';
+import './PLAN/PLAN_ACT';
 import './WFOR/WFOR';
 import './PLAN/JH';
 import './PROD/PROD';
