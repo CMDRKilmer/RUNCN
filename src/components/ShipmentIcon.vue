@@ -33,7 +33,6 @@ const onClick = () => {
     <ColoredIcon
       :data-prun-id="shipmentId"
       label="SHPT"
-      title="货物"
       :sub-label="resolvedDestination"
       :background="background"
       :color="color"

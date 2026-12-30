@@ -9,6 +9,9 @@ import dayjs from 'dayjs';
 // 只展示常用的四个交易所。CI2 / NC2 / UNIVERSE 不显示、不读取、也不参与计算。
 const exchangeOrder = ['AI1', 'CI1', 'IC1', 'NC1'];
 
+// SHPT 是货物运输图标，不是可交易物料；合同、LM、库存等所有窗口都不显示价格浮窗。
+const nonPriceTooltipTickers = new Set(['SHPT']);
+
 /**
  * 当前是否处于「多选意图」：按住 Ctrl / Cmd / Shift。
  * 按住的瞬间就是多选，此时不该再弹价格浮窗。
@@ -147,7 +150,7 @@ function describeAge(minutes: number) {
 
 function createTooltip(container: Element) {
   const ticker = getTicker(container);
-  if (ticker === undefined) {
+  if (ticker === undefined || nonPriceTooltipTickers.has(ticker.toUpperCase())) {
     return undefined;
   }
   const exchanges = getExchanges();

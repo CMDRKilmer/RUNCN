@@ -13,7 +13,7 @@ const {
   subLabel?: string;
   label: string;
   size?: ColoredIconSize;
-  title: string;
+  title?: string;
 }>();
 
 const $style = useCssModule();
