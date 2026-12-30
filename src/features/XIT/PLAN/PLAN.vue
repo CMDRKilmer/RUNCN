@@ -326,10 +326,19 @@ function getBuildingDisplayName(ticker: string): string {
     .replace(/^./, s => s.toUpperCase());
 }
 
+function habitationProvidedLabel(ticker: string, count: number): string {
+  return wfTiers
+    .map(tier => ({ tier, total: getWfCapacity(ticker, tier) * count }))
+    .filter(x => x.total > 0)
+    .map(x => `${wfTierNames[x.tier]} ${x.total} 人`)
+    .join(' / ');
+}
+
 // 建筑行类型标签（非生产建筑的配方列显示）。
-function buildingTypeLabel(ticker: string): string {
+function buildingTypeLabel(ticker: string, count = 1): string {
   if (isHabitationBuilding(ticker)) {
-    return '居住';
+    const provided = habitationProvidedLabel(ticker, count);
+    return provided ? `居住 · ${provided}` : '居住';
   }
   if (isStorageBuilding(ticker)) {
     return '仓库';
@@ -1235,101 +1244,113 @@ function wfOk(tier: WfTier): boolean {
           </div>
         </div>
 
-        <!-- 表格头 -->
-        <div v-if="buildings.length > 0" :class="$style.tableHeader">
-          <span :class="$style.colTicker">建筑</span>
-          <span :class="$style.colCount">数量</span>
-          <span
-            v-floating-tip="'按循环队列批数比轮转，该类型全部建筑满载运行'"
-            :class="$style.colRecipe"
-            >配方（批数比 × 配方）</span
-          >
-          <span :class="$style.colArea">面积</span>
-          <span
-            v-floating-tip="'仅含配方产出 − 原料消耗，不含人口消耗品、建筑折损和生产税'"
-            :class="$style.colProfit"
-            >每日毛利</span
-          >
-          <span :class="$style.colDel"></span>
-        </div>
+        <div v-if="buildings.length > 0" :class="$style.buildingTable">
+          <div :class="$style.columnGuides" aria-hidden="true">
+            <span v-for="n in 5" :key="n" />
+          </div>
+          <!-- 表格头 -->
+          <div :class="$style.tableHeader">
+            <span :class="$style.colTicker">建筑</span>
+            <span :class="$style.colCount">数量</span>
+            <span
+              v-floating-tip="'按循环队列批数比轮转，该类型全部建筑满载运行'"
+              :class="$style.colRecipe"
+              >配方（批数比 × 配方）</span
+            >
+            <span :class="$style.colArea">面积</span>
+            <span
+              v-floating-tip="'仅含配方产出 − 原料消耗，不含人口消耗品、建筑折损和生产税'"
+              :class="$style.colProfit"
+              >每日毛利</span
+            >
+          </div>
 
-        <!-- 建筑行 -->
-        <div v-for="(pb, idx) in buildings" :key="idx" :class="$style.buildingRow">
-          <span :class="$style.colTicker">{{ pb.ticker }}</span>
-          <span :class="$style.colCount">
-            <input
-              type="number"
-              min="1"
-              :value="pb.count"
-              :class="$style.countInput"
-              @change="
-                e =>
-                  isProductionBuilding(pb.ticker)
-                    ? onBuildingCountChange(idx, parseInt((e.target as HTMLInputElement).value, 10))
-                    : onNonProdCountChange(idx, parseInt((e.target as HTMLInputElement).value, 10))
-              " />
-          </span>
-          <span :class="$style.colRecipe">
-            <template v-if="findFioBuilding(pb.ticker) && isProductionBuilding(pb.ticker)">
-              <!-- 每个配方条目 -->
-              <div
-                v-for="(r, rIdx) in migrateBuilding(pb).recipes"
-                :key="rIdx"
-                :class="$style.recipeRow">
-                <input
-                  type="number"
-                  min="1"
-                  :value="r.count"
-                  :class="$style.slotInput"
-                  @change="
-                    e =>
-                      onRecipeCountChange(
-                        idx,
-                        rIdx,
-                        parseInt((e.target as HTMLInputElement).value, 10),
-                      )
-                  " />
-                <select
-                  :value="String(r.recipeIdx)"
-                  :class="$style.recipeSelect"
-                  @change="e => onRecipeChange(idx, rIdx, (e.target as HTMLSelectElement).value)">
-                  <option value="-1">— 选择配方 —</option>
-                  <option
-                    v-for="opt in recipeOptions(findFioBuilding(pb.ticker)!)"
-                    :key="opt.value"
-                    :value="opt.value">
-                    {{ opt.label }}
-                  </option>
-                </select>
-                <span v-if="r.recipeIdx >= 0" :class="$style.recipeIcons">
-                  <MaterialIcon
-                    v-for="out in getRecipeOutputs(findFioBuilding(pb.ticker)!, r.recipeIdx)"
-                    :key="out.CommodityTicker"
-                    :ticker="out.CommodityTicker"
-                    size="inline" />
-                </span>
-                <PrunButton danger inline @click="onRemoveRecipe(idx, rIdx)">✕</PrunButton>
-              </div>
-              <div :class="$style.recipeFooter">
-                <PrunButton neutral inline @click="onAddRecipe(idx)">+ 配方</PrunButton>
-                <span
-                  v-floating-tip="getEfficiencyTooltip(findFioBuilding(pb.ticker)!)"
-                  :class="$style.effHint">
-                  效率 {{ percent1(getEfficiencyBreakdown(findFioBuilding(pb.ticker)!).total) }}
-                </span>
-              </div>
-            </template>
-            <template v-else>
-              <span :class="$style.noRecipe">{{ buildingTypeLabel(pb.ticker) }}</span>
-            </template>
-          </span>
-          <span :class="$style.colArea">
-            {{ (findFioBuilding(pb.ticker)?.AreaCost ?? 0) * pb.count }}
-          </span>
-          <span :class="$style.colProfit">{{ rowGrossMarginText(pb) }}</span>
-          <span :class="$style.colDel">
-            <PrunButton danger inline @click="onRemoveBuilding(idx)">✕</PrunButton>
-          </span>
+          <!-- 建筑行 -->
+          <div v-for="(pb, idx) in buildings" :key="idx" :class="$style.buildingRow">
+            <span :class="$style.colTicker">
+              <span :class="$style.tickerText">{{ pb.ticker }}</span>
+              <PrunButton danger inline :class="$style.tickerDelete" @click="onRemoveBuilding(idx)"
+                >✕</PrunButton
+              >
+            </span>
+            <span :class="$style.colCount">
+              <input
+                type="number"
+                min="1"
+                :value="pb.count"
+                :class="$style.countInput"
+                @change="
+                  e =>
+                    isProductionBuilding(pb.ticker)
+                      ? onBuildingCountChange(
+                          idx,
+                          parseInt((e.target as HTMLInputElement).value, 10),
+                        )
+                      : onNonProdCountChange(
+                          idx,
+                          parseInt((e.target as HTMLInputElement).value, 10),
+                        )
+                " />
+            </span>
+            <span :class="$style.colRecipe">
+              <template v-if="findFioBuilding(pb.ticker) && isProductionBuilding(pb.ticker)">
+                <!-- 每个配方条目 -->
+                <div
+                  v-for="(r, rIdx) in migrateBuilding(pb).recipes"
+                  :key="rIdx"
+                  :class="$style.recipeRow">
+                  <span v-if="r.recipeIdx >= 0" :class="$style.recipeIcons">
+                    <MaterialIcon
+                      v-for="out in getRecipeOutputs(findFioBuilding(pb.ticker)!, r.recipeIdx)"
+                      :key="out.CommodityTicker"
+                      :ticker="out.CommodityTicker"
+                      size="inline" />
+                  </span>
+                  <input
+                    type="number"
+                    min="1"
+                    :value="r.count"
+                    :class="$style.slotInput"
+                    @change="
+                      e =>
+                        onRecipeCountChange(
+                          idx,
+                          rIdx,
+                          parseInt((e.target as HTMLInputElement).value, 10),
+                        )
+                    " />
+                  <select
+                    :value="String(r.recipeIdx)"
+                    :class="$style.recipeSelect"
+                    @change="e => onRecipeChange(idx, rIdx, (e.target as HTMLSelectElement).value)">
+                    <option value="-1">— 选择配方 —</option>
+                    <option
+                      v-for="opt in recipeOptions(findFioBuilding(pb.ticker)!)"
+                      :key="opt.value"
+                      :value="opt.value">
+                      {{ opt.label }}
+                    </option>
+                  </select>
+                  <PrunButton danger inline @click="onRemoveRecipe(idx, rIdx)">✕</PrunButton>
+                </div>
+                <div :class="$style.recipeFooter">
+                  <PrunButton neutral inline @click="onAddRecipe(idx)">+ 配方</PrunButton>
+                  <span
+                    v-floating-tip="getEfficiencyTooltip(findFioBuilding(pb.ticker)!)"
+                    :class="$style.effHint">
+                    效率 {{ percent1(getEfficiencyBreakdown(findFioBuilding(pb.ticker)!).total) }}
+                  </span>
+                </div>
+              </template>
+              <template v-else>
+                <span :class="$style.noRecipe">{{ buildingTypeLabel(pb.ticker, pb.count) }}</span>
+              </template>
+            </span>
+            <span :class="$style.colArea">
+              {{ (findFioBuilding(pb.ticker)?.AreaCost ?? 0) * pb.count }}
+            </span>
+            <span :class="$style.colProfit">{{ rowGrossMarginText(pb) }}</span>
+          </div>
         </div>
 
         <div v-if="buildings.length === 0" :class="$style.empty"
@@ -1678,8 +1699,8 @@ function wfOk(tier: WfTier): boolean {
   flex-wrap: wrap;
   gap: 4px;
   align-items: center;
-  border-top: 1px solid rgba(255, 255, 255, 0.08);
-  padding-top: 4px;
+  border-top: 1px solid var(--rp-cc-table-border, rgba(255, 255, 255, 0.14));
+  padding-top: 6px;
 }
 
 .sectionHeader {
@@ -1699,26 +1720,87 @@ function wfOk(tier: WfTier): boolean {
 .tableHeader,
 .buildingRow {
   display: grid;
-  grid-template-columns: 50px 45px 1fr 50px 90px 30px;
+  grid-template-columns: 70px 45px 1fr 50px 90px;
   gap: 4px;
-  align-items: start;
+  align-items: center;
   width: 100%;
+}
+
+.buildingTable {
+  position: relative;
+  width: 100%;
+}
+
+.columnGuides {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  grid-template-columns: 70px 45px 1fr 50px 90px;
+  grid-template-rows: 1fr;
+  gap: 4px;
+  pointer-events: none;
+  z-index: 0;
+}
+
+.columnGuides > span + span {
+  border-left: 1px solid var(--rp-cc-border-subtle, rgba(255, 255, 255, 0.12));
+}
+
+.tableHeader,
+.buildingRow {
+  position: relative;
+  z-index: 1;
+}
+
+.tableHeader > span + span,
+.buildingRow > span + span {
+  padding-left: 2px;
 }
 
 .tableHeader {
   font-weight: bold;
   opacity: 0.7;
+  padding-bottom: 4px;
+  border-bottom: 1px solid var(--rp-cc-border-default, rgba(255, 255, 255, 0.18));
+}
+
+.buildingRow {
+  padding-block: 5px;
+}
+
+.tableHeader + .buildingRow {
+  border-top: 0;
+}
+
+.buildingRow + .buildingRow {
+  border-top: 1px solid var(--rp-cc-border-default, rgba(255, 255, 255, 0.18));
 }
 
 .colTicker,
 .colCount,
 .colRecipe,
 .colArea,
-.colProfit,
-.colDel {
+.colProfit {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.colTicker {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 2px;
+}
+
+.tickerText {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tickerDelete {
+  flex: 0 0 auto;
 }
 
 .countInput {
@@ -1760,6 +1842,10 @@ function wfOk(tier: WfTier): boolean {
   display: flex;
   align-items: center;
   gap: 4px;
+}
+
+.recipeRow + .recipeRow {
+  margin-top: 2px;
 }
 
 .recipeSelect {
