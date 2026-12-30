@@ -2315,19 +2315,14 @@ html[data-rp-theme][data-rp-theme] [class*='Overlay__children'] {
   box-shadow: var(--rp-pop-shadow), var(--rp-pop-inner-highlight) !important;
 }
 
-/* 游戏原生滑块（rc-slider：SFC / MTRA / PRODCO / HQ 等全主题统一视觉，不动 transform 定位） */
-html .rc-slider-rail,
-html[data-rp-theme][data-rp-theme] .rc-slider-rail {
-  height: 5px;
-  border-radius: 999px;
-  background-color: var(--rp-ctrl-track) !important;
-}
-
+/* 游戏原生滑块（rc-slider：SFC / MTRA / PRODCO / HQ 等全主题统一视觉，不动 transform 定位）。
+   游戏自身的 .rc-slider 浅色背景就是底轨；不再给 .rc-slider-rail 加灰色底，
+   否则会多出一层灰色轨道。 */
 html .rc-slider-track,
 html[data-rp-theme][data-rp-theme] .rc-slider-track {
   height: 5px;
   border-radius: 999px;
-  background-color: var(--rp-ctrl-thumb) !important;
+  background-color: color-mix(in srgb, var(--rp-ctrl-thumb) 70%, var(--rp-ctrl-track)) !important;
 }
 
 html .rc-slider-step {
