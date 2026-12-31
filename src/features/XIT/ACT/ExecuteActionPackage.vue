@@ -20,8 +20,7 @@ import { showBuffer } from '@src/infrastructure/prun-ui/buffers';
 
 const { pkg } = defineProps<{ pkg: UserData.ActionPackageData }>();
 
-// 模块级自动标志：ACT 窗口从独立小窗打开时 TileAllocator 会触发缓冲区拆分，
-// 组件卸载重挂载后组件内 ref 会被重置（导致自动运行退化为手动等待），
+// 模块级自动标志：ACT 窗口重挂载后组件内 ref 会被重置，
 // 提升到模块级让自动标志跨重挂载保持。
 const autoAct = ref(false);
 
@@ -46,7 +45,9 @@ const isPreparing = ref(false);
 const isRunning = ref(false);
 const status = ref(undefined as string | undefined);
 const actReady = ref(false);
+const previewLayout = ref(false);
 let runToken = 0;
+const logWindow = useTemplateRef<{ fitWindow: () => Promise<void> }>('logWindow');
 
 watch(config, clearLog, { deep: true });
 
@@ -109,8 +110,8 @@ const runner = new ActionRunner({
   tile,
   log: new Logger(logMessage),
   onBufferSplit: () => (goingToSplit.value = true),
-  // 仅包含 CX Buy 的操作包全程走 WebSocket，不需要拆分出右侧 companion 窗口。
-  shouldSplitBuffer: pkg.actions.some(x => x.type !== 'CX Buy'),
+  // 所有操作包统一保持单窗口；执行步骤需要展示窗口时由 TileAllocator 另开/复用。
+  shouldSplitBuffer: false,
   onStart: () => (isRunning.value = true),
   onEnd: (success: boolean) => {
     isRunning.value = false;
@@ -179,6 +180,12 @@ async function onPreviewClick() {
       status.value = undefined;
     }
   }
+  if (currentToken !== runToken || log.value.length === 0) {
+    return;
+  }
+  previewLayout.value = true;
+  await nextTick();
+  await logWindow.value?.fitWindow();
 }
 
 // 每次开始执行都先清空上一次遗留的目标：生成步骤失败时 runner.execute 直接返回、
@@ -309,6 +316,7 @@ function logMessage(tag: LogTag, message: string) {
 }
 
 function clearLog() {
+  previewLayout.value = false;
   log.value.length = 0;
 }
 </script>
@@ -322,7 +330,13 @@ function clearLog() {
       :pkg="pkg"
       :config="config"
       :class="$style.mainWindow" />
-    <LogWindow v-else :messages="log" :scrolling="logScrolling" :class="$style.mainWindow" />
+    <LogWindow
+      v-else
+      ref="logWindow"
+      :messages="log"
+      :scrolling="logScrolling"
+      :nowrap="previewLayout"
+      :class="$style.mainWindow" />
     <div :class="$style.status">
       <span>状态：</span>
       <span v-if="status">{{ status }}</span>
