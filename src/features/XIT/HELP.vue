@@ -102,7 +102,7 @@ const categoryOrder = [
 
 // 这些命令的 name 是动态函数（带参数）或整句描述，分类表里只放短名。
 const nameOverride: Record<string, string> = {
-  BMAT: '建材购买表',
+  BMAT: '物料比价表',
   CBUY: '购物车比价',
   CART: '购物车',
   BURN: '基地消耗',
