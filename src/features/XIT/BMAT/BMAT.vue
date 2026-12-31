@@ -5,6 +5,7 @@ import PrunLink from '@src/components/PrunLink.vue';
 import PrunButton from '@src/components/PrunButton.vue';
 import { cxStore } from '@src/infrastructure/fio/cx';
 import { cxobStore } from '@src/infrastructure/prun-api/data/cxob';
+import { socketGetBrokerData } from '@src/infrastructure/prun-api/comex-socket';
 import { materialsStore } from '@src/infrastructure/prun-api/data/materials';
 import { getMaterialName } from '@src/infrastructure/prun-ui/i18n';
 import { showBuffer } from '@src/infrastructure/prun-ui/buffers';
@@ -216,19 +217,27 @@ function openJH() {
 
 function toggleTicker(ticker: string) {
   const next = new Set(selectedTickers.value);
-  if (next.has(ticker)) {
-    next.delete(ticker);
-  } else {
+  const selecting = !next.has(ticker);
+  if (selecting) {
     next.add(ticker);
+  } else {
+    next.delete(ticker);
   }
   selectedTickers.value = next;
+  if (selecting) {
+    refreshTickerPrices([ticker]);
+  }
 }
 
 function toggleAll() {
   if (allSelected.value) {
     selectedTickers.value = new Set();
   } else {
+    const newlySelected = components.value
+      .map(c => c.ticker)
+      .filter(ticker => !selectedTickers.value.has(ticker));
     selectedTickers.value = new Set(components.value.map(c => c.ticker));
+    refreshTickerPrices(newlySelected);
   }
 }
 
@@ -449,22 +458,114 @@ function sendToContgen() {
 
 const canSendToContgen = computed(() => components.value.length > 0);
 
-// 与 BPC/ARB 一致：对当前所有 (ticker, 交易所) 打开 CXOB 缓冲窗拉取实时订单簿。
-function refreshPrices() {
-  const requested = new Set<string>();
-  for (const component of components.value) {
+const refreshingPrices = ref(false);
+const priceRefreshStatus = ref('');
+const PRICE_REFRESH_CONCURRENCY = 6;
+const PRICE_REFRESH_TIMEOUT_MS = 5000;
+
+const queuedPriceKeys = new Set<string>();
+const inFlightPriceKeys = new Set<string>();
+let priceRefreshRunning = false;
+let priceRefreshTotal = 0;
+let priceRefreshCompleted = 0;
+let priceRefreshFailed = 0;
+
+function collectPriceKeys(tickers: Iterable<string>, onlyMissing: boolean) {
+  const keys = new Set<string>();
+  for (const ticker of tickers) {
     for (const exchange of exchanges) {
-      const key = `${component.ticker}.${exchange.code}`;
-      if (requested.has(key) || cxobStore.getByTicker(key) !== undefined) {
-        continue;
+      const key = `${ticker}.${exchange.code}`;
+      if (!onlyMissing || cxobStore.getByTicker(key) === undefined) {
+        keys.add(key);
       }
-      requested.add(key);
-      showBuffer(`CXOB ${key}`, {
-        autoClose: true,
-        closeWhen: computed(() => cxobStore.getByTicker(key) !== undefined),
-      });
     }
   }
+  return keys;
+}
+
+function enqueuePriceKeys(keys: Iterable<string>) {
+  let added = 0;
+  for (const key of keys) {
+    if (inFlightPriceKeys.has(key) || queuedPriceKeys.has(key)) {
+      continue;
+    }
+    queuedPriceKeys.add(key);
+    added++;
+  }
+  if (added > 0) {
+    void runPriceRefreshQueue();
+  }
+}
+
+// 通过游戏 socket 拉取订单簿，不再逐个打开 CXOB 窗口。
+async function runPriceRefreshQueue() {
+  if (priceRefreshRunning) {
+    return;
+  }
+  priceRefreshRunning = true;
+  refreshingPrices.value = true;
+  priceRefreshTotal = 0;
+  priceRefreshCompleted = 0;
+  priceRefreshFailed = 0;
+  try {
+    while (queuedPriceKeys.size > 0) {
+      const batch = [...queuedPriceKeys];
+      queuedPriceKeys.clear();
+      for (const key of batch) {
+        inFlightPriceKeys.add(key);
+      }
+      priceRefreshTotal += batch.length;
+      priceRefreshStatus.value = `正在获取订单簿 ${priceRefreshCompleted}/${priceRefreshTotal}…`;
+      let nextIndex = 0;
+      await Promise.all(
+        Array.from({ length: Math.min(PRICE_REFRESH_CONCURRENCY, batch.length) }, async () => {
+          while (nextIndex < batch.length) {
+            const key = batch[nextIndex++]!;
+            try {
+              await socketGetBrokerData(key, PRICE_REFRESH_TIMEOUT_MS);
+            } catch {
+              priceRefreshFailed++;
+            } finally {
+              inFlightPriceKeys.delete(key);
+              priceRefreshCompleted++;
+              priceRefreshStatus.value = `正在获取订单簿 ${priceRefreshCompleted}/${priceRefreshTotal}${
+                priceRefreshFailed > 0 ? `（失败 ${priceRefreshFailed}）` : ''
+              }…`;
+            }
+          }
+        }),
+      );
+    }
+  } finally {
+    priceRefreshRunning = false;
+    refreshingPrices.value = false;
+    const succeeded = priceRefreshCompleted - priceRefreshFailed;
+    priceRefreshStatus.value =
+      priceRefreshFailed > 0
+        ? `订单簿获取完成：成功 ${succeeded}，失败 ${priceRefreshFailed}`
+        : `订单簿已更新（${succeeded} 个）`;
+  }
+}
+
+// 手动补齐当前清单中尚未缓存的订单簿。
+function refreshPrices() {
+  if (refreshingPrices.value) {
+    return;
+  }
+  const keys = collectPriceKeys(
+    components.value.map(x => x.ticker),
+    true,
+  );
+  if (keys.size === 0) {
+    priceRefreshStatus.value = '订单簿已就绪';
+    return;
+  }
+  enqueuePriceKeys(keys);
+}
+
+// 勾选物料时强制刷新它在四个交易所的盘口，不复用打开面板时的缓存。
+function refreshTickerPrices(tickers: Iterable<string>) {
+  enqueuePriceKeys(collectPriceKeys(tickers, false));
 }
 
 function localized(component: { ticker: string; name: string }): string {
@@ -588,9 +689,15 @@ function isBest(component: { bestExchange?: string }, code: string) {
         name="bmat-search"
         :class="$style.input"
         placeholder="搜索建材 ticker 或名称" />
-      <PrunButton primary :disabled="components.length === 0" @click="refreshPrices"
-        >更新价格</PrunButton
+      <PrunButton
+        primary
+        :disabled="components.length === 0 || refreshingPrices"
+        @click="refreshPrices"
+        >{{ refreshingPrices ? '更新中…' : '更新价格' }}</PrunButton
       >
+      <span v-if="priceRefreshStatus" :class="$style.planMeta" role="status">{{
+        priceRefreshStatus
+      }}</span>
       <label
         v-floating-tip.bottom="'汇总 AI1/CI1/IC1/NC1 仓库已有的建材；满足的部分不再计入需求并隐藏'"
         :class="$style.control">
@@ -687,6 +794,11 @@ function isBest(component: { bestExchange?: string }, code: string) {
         <button
           v-for="et in totals.exchanges"
           :key="et.code"
+          v-floating-tip.bottom="
+            singleMarketMode && chosenSingleExchange === et.code
+              ? '当前已指定；再点一次或取消「单市场购买」可改为按最优价分组'
+              : '点击指定该交易所采购全部物料'
+          "
           type="button"
           :aria-pressed="singleMarketMode && chosenSingleExchange === et.code"
           :class="[
@@ -698,11 +810,6 @@ function isBest(component: { bestExchange?: string }, code: string) {
             singleMarketMode && chosenSingleExchange === et.code ? $style.exchangeCardChosen : '',
             $style.exchangeCardClickable,
           ]"
-          :title="
-            singleMarketMode && chosenSingleExchange === et.code
-              ? '当前已指定；再点一次或取消「单市场购买」可改为按最优价分组'
-              : '点击指定该交易所采购全部建材'
-          "
           @click="pickExchange(et.code)">
           <span
             v-if="exchangeBadge(et)"
@@ -747,11 +854,7 @@ function isBest(component: { bestExchange?: string }, code: string) {
               </th>
               <th :class="$style.materialCol">建材</th>
               <th :class="$style.numCol">需求</th>
-              <th
-                v-for="ex in exchanges"
-                :key="ex.code"
-                :class="$style.priceCol"
-                :title="`${ex.code} · ${ex.currency}`">
+              <th v-for="ex in exchanges" :key="ex.code" :class="$style.priceCol">
                 {{ ex.code }}
               </th>
               <th :class="$style.bestPriceCol">{{
@@ -787,9 +890,11 @@ function isBest(component: { bestExchange?: string }, code: string) {
               </td>
               <td :class="$style.materialCell">
                 <MaterialIcon :ticker="c.ticker" size="inline-table" />
-                <span :class="$style.materialName" :title="`${c.ticker} · ${localized(c)}`">{{
-                  localized(c)
-                }}</span>
+                <span
+                  v-floating-tip="`${c.ticker} · ${localized(c)}`"
+                  :class="$style.materialName"
+                  >{{ localized(c) }}</span
+                >
               </td>
               <td v-floating-tip="deductionTip(c)" :class="$style.numCell">{{
                 fixed0(c.amount)
