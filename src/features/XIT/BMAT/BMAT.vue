@@ -21,6 +21,16 @@ import {
   buildingCount,
   type PlanetEnv,
 } from '@src/features/XIT/PLAN/plan-materials';
+import {
+  calculatePlanSupply,
+  type SupplyMode,
+  type SupplyScope,
+} from '@src/features/XIT/PLAN/plan-supply';
+import {
+  calculatePlanSupplyData,
+  type PlanSupplyData,
+} from '@src/features/XIT/PLAN/plan-supply-data';
+import { workforceNeedsStore } from '@src/features/XIT/PLAN/workforce-needs';
 import type { PlannedBuilding } from '@src/features/XIT/PLAN/tile-state';
 import { computeComponents, computeTotals, type BpcExchange } from '../BPC/bp-utils';
 import {
@@ -32,6 +42,35 @@ import {
   type CxTransferRequest,
 } from '../BPC/bp-inventory';
 import { vFloatingTip } from '@src/utils/floating-tooltip';
+
+type ComparisonMode = 'build' | 'supply';
+
+interface BmatPrefs {
+  mode?: ComparisonMode;
+  supplyCalcMode?: SupplyMode;
+  supplyDays?: number;
+  supplyScope?: SupplyScope;
+}
+
+const BMAT_PREFS_KEY = 'rp-bmat-prefs-v1';
+
+function readBmatPrefs(): BmatPrefs {
+  try {
+    const raw = window.localStorage.getItem(BMAT_PREFS_KEY);
+    if (!raw) {
+      return {};
+    }
+    const parsed: unknown = JSON.parse(raw);
+    if (parsed === null || typeof parsed !== 'object') {
+      return {};
+    }
+    return parsed as BmatPrefs;
+  } catch {
+    return {};
+  }
+}
+
+const bmatPrefs = readBmatPrefs();
 
 // 建材需求依赖 FIO 建筑数据（一次会话只请求一次）。
 loadFioBuildings();
@@ -55,15 +94,18 @@ const parameters = useXitParameters();
 const planetDisplay = computed(() => (parameters[0] ?? '').trim());
 const planetParam = computed(() => planetDisplay.value.toUpperCase());
 
-// 从 JH「购买表」按钮跳转时带过来的计划 id（tile-state key 即时传递）。
+// 从 JH「建材/补给」按钮跳转时带过来的计划 id。
+const bmatRequest = getTileState<{ planId?: string }>('bmat-plan-id');
 const pendingPlanId = (() => {
-  const ws = getTileState<{ planId?: string }>('bmat-plan-id');
-  const id = ws.planId;
+  const id = bmatRequest.planId;
   if (id) {
-    delete ws.planId;
+    delete bmatRequest.planId;
   }
   return id ?? '';
 })();
+const comparisonMode = ref<ComparisonMode>(
+  planetParam.value !== '' ? 'build' : bmatPrefs.mode === 'supply' ? 'supply' : 'build',
+);
 
 /** 该星球最近保存的计划（plans 已按 savedAt 倒序）。 */
 function latestPlanForPlanet(planet: string): string {
@@ -107,8 +149,24 @@ watch(planetParam, planet => {
     return;
   }
   // 换星球时同样不允许沿用旧星球的计划：没有就清空，走「该星球还没有计划」提示。
+  // 带星球参数的是 XIT PSEARCH 的「建材」入口，固定从建材模式开始。
+  comparisonMode.value = 'build';
   selectedPlanId.value = latestPlanForPlanet(planet);
 });
+
+// 已打开的 BMAT 窗口继续响应 JH 的选计划请求。
+watch(
+  () => bmatRequest.planId,
+  planId => {
+    if (planId === undefined) {
+      return;
+    }
+    if (plans.value.some(p => p.id === planId)) {
+      selectedPlanId.value = planId;
+    }
+    delete bmatRequest.planId;
+  },
+);
 
 const selectedPlan = computed(() => plans.value.find(p => p.id === selectedPlanId.value));
 
@@ -139,11 +197,119 @@ watch(
   { immediate: true },
 );
 
-// 建材需求：基础 BuildingCosts + 星球环境建材。
+const comparisonLabel = computed(() => (comparisonMode.value === 'supply' ? '补给' : '建材'));
+
+const supplyScope = ref<SupplyScope>(
+  bmatPrefs.supplyScope === 'production' || bmatPrefs.supplyScope === 'workforce'
+    ? bmatPrefs.supplyScope
+    : 'all',
+);
+const supplyCalcMode = ref<SupplyMode>(bmatPrefs.supplyCalcMode === 'net' ? 'net' : 'initial');
+const supplyDays = ref(
+  typeof bmatPrefs.supplyDays === 'number' &&
+    Number.isFinite(bmatPrefs.supplyDays) &&
+    bmatPrefs.supplyDays >= 1
+    ? Math.floor(bmatPrefs.supplyDays)
+    : 5,
+);
+
+function saveBmatPrefs() {
+  try {
+    window.localStorage.setItem(
+      BMAT_PREFS_KEY,
+      JSON.stringify({
+        mode: comparisonMode.value,
+        supplyCalcMode: supplyCalcMode.value,
+        supplyDays: supplyDays.value,
+        supplyScope: supplyScope.value,
+      }),
+    );
+  } catch {
+    // localStorage 不可用时仅保留当前会话内的状态。
+  }
+}
+
+function onComparisonModeChange(event: Event) {
+  comparisonMode.value =
+    (event.target as HTMLSelectElement).value === 'supply' ? 'supply' : 'build';
+  saveBmatPrefs();
+}
+
+watch([supplyCalcMode, supplyScope, supplyDays], saveBmatPrefs);
+
+const supplyData = ref<PlanSupplyData>();
+const supplyLoading = ref(false);
+const supplyFailed = ref(false);
+let supplyRequest = 0;
+
+async function loadSupplyData(plan: UserData.BasePlan) {
+  const request = ++supplyRequest;
+  supplyData.value = undefined;
+  supplyLoading.value = true;
+  supplyFailed.value = false;
+  try {
+    const result = await calculatePlanSupplyData(plan);
+    if (request !== supplyRequest) {
+      return;
+    }
+    supplyData.value = result;
+    supplyFailed.value = result === undefined;
+  } catch {
+    if (request === supplyRequest) {
+      supplyData.value = undefined;
+      supplyFailed.value = true;
+    }
+  } finally {
+    if (request === supplyRequest) {
+      supplyLoading.value = false;
+    }
+  }
+}
+
+watch(
+  [
+    selectedPlan,
+    comparisonMode,
+    () => fioBuildingsStore.buildings,
+    () => workforceNeedsStore.fetched,
+  ],
+  ([plan, mode]) => {
+    if (mode !== 'supply' || !plan) {
+      supplyRequest++;
+      supplyData.value = undefined;
+      supplyLoading.value = false;
+      supplyFailed.value = false;
+      return;
+    }
+    void loadSupplyData(plan);
+  },
+  { immediate: true },
+);
+
+// 需求：购材取建筑建材，补给取与补给 ACT 相同的投入计算。
 const needs = computed(() => {
   const plan = selectedPlan.value;
   if (!plan) {
     return [];
+  }
+  if (comparisonMode.value === 'supply') {
+    const data = supplyData.value;
+    if (!data) {
+      return [];
+    }
+    const materials = calculatePlanSupply(
+      data.productionInputs,
+      data.workforceInputs,
+      data.productionOutputs,
+      supplyDays.value,
+      supplyScope.value,
+      supplyCalcMode.value,
+    );
+    return Object.entries(materials).map(([ticker, amount]) => ({
+      ticker,
+      name: ticker,
+      amount,
+    }));
   }
   const materials = collectPlanMaterials(plan, planetEnv.value);
   return Array.from(materials.entries(), ([ticker, amount]) => ({
@@ -405,7 +571,14 @@ function generateAct() {
   // 用星球 + 计划名做可读包名（如 "Mars Alpha Plan Buy"），避免与
   // GenerateConstructionActDialog 的 GOUCAI_<planet> 冲突。
   // 只有搬运（全部由库存满足）时用 Move 后缀，避免覆盖同计划的购买包。
-  const suffix = transferOnly ? 'Move' : 'Buy';
+  const suffix =
+    comparisonMode.value === 'supply'
+      ? transferOnly
+        ? 'SupplyMove'
+        : 'SupplyBuy'
+      : transferOnly
+        ? 'Move'
+        : 'Buy';
   const name = [asciiPlanet, asciiName, suffix].filter(Boolean).join(' ') || `BMAT ${suffix}`;
   const pkg: UserData.ActionPackageData = { global: { name }, groups, actions };
   const existing = userData.actionPackages.findIndex(p => p.global.name === name);
@@ -552,6 +725,13 @@ function isBest(component: { bestExchange?: string }, code: string) {
 <template>
   <div :class="$style.page">
     <div :class="$style.controls">
+      <label :class="$style.control">
+        <span :class="$style.controlLabel">比价类型</span>
+        <select v-model="comparisonMode" :class="$style.select" @change="onComparisonModeChange">
+          <option value="build">建材</option>
+          <option value="supply">补给</option>
+        </select>
+      </label>
       <!-- 带星球参数时按 XIT CBUY 的来源行展示，不再给下拉：星球已经决定了用哪份计划。 -->
       <template v-if="planetParam === ''">
         <label :class="$style.control">
@@ -561,7 +741,7 @@ function isBest(component: { bestExchange?: string }, code: string) {
             v-model="selectedPlanId"
             name="bmat-plan"
             :class="$style.select"
-            style="width: 280px">
+            style="width: 140px">
             <option v-for="opt in planOptions" :key="opt.value" :value="opt.value">
               {{ opt.label }}
             </option>
@@ -569,7 +749,7 @@ function isBest(component: { bestExchange?: string }, code: string) {
         </label>
       </template>
       <template v-else>
-        <span :class="$style.controlLabel">建材来源</span>
+        <span :class="$style.controlLabel">{{ comparisonLabel }}来源</span>
         <span :class="$style.sourceMeta">
           <strong>XIT BMAT {{ planetDisplay }}</strong>
           <template v-if="selectedPlan"> · {{ totalBuildingCount }} 座建筑</template>
@@ -578,21 +758,47 @@ function isBest(component: { bestExchange?: string }, code: string) {
       <span
         v-if="planetParam === '' && selectedPlan"
         :class="$style.planMeta"
-        data-tooltip="该计划包含的建筑总数（用于估算建材需求）"
+        data-tooltip="该计划包含的建筑总数（用于估算需求）"
         data-tooltip-position="top"
         >{{ totalBuildingCount }} 座建筑</span
       >
+      <template v-if="comparisonMode === 'supply'">
+        <label :class="$style.control">
+          <span :class="$style.controlLabel">补给口径</span>
+          <select v-model="supplyCalcMode" :class="$style.select">
+            <option value="initial">初始补给</option>
+            <option value="net">净补给</option>
+          </select>
+        </label>
+        <label :class="$style.control">
+          <span :class="$style.controlLabel">天数</span>
+          <input
+            v-model.number="supplyDays"
+            type="number"
+            min="1"
+            :class="$style.select"
+            style="width: 64px" />
+        </label>
+        <label :class="$style.control">
+          <span :class="$style.controlLabel">范围</span>
+          <select v-model="supplyScope" :class="$style.select">
+            <option value="all">整个基地</option>
+            <option value="production">仅生产投入</option>
+            <option value="workforce">仅劳动力消耗品</option>
+          </select>
+        </label>
+      </template>
       <SearchInput
         id="bmat-search"
         v-model="search"
         name="bmat-search"
         :class="$style.input"
-        placeholder="搜索建材 ticker 或名称" />
+        placeholder="搜索物料" />
       <PrunButton primary :disabled="components.length === 0" @click="refreshPrices"
         >更新价格</PrunButton
       >
       <label
-        v-floating-tip.bottom="'汇总 AI1/CI1/IC1/NC1 仓库已有的建材；满足的部分不再计入需求并隐藏'"
+        v-floating-tip.bottom="'汇总 AI1/CI1/IC1/NC1 仓库已有的物料；满足的部分不再计入需求并隐藏'"
         :class="$style.control">
         <input
           id="bmat-deduct-inventory"
@@ -624,7 +830,7 @@ function isBest(component: { bestExchange?: string }, code: string) {
       <PrunButton
         primary
         :disabled="!canSendToContgen"
-        data-tooltip="把当前已选建材清单发送到 CONTGEN 用于起草合同"
+        data-tooltip="把当前已选物料清单发送到 CONTGEN 用于起草合同"
         data-tooltip-position="top"
         @click="sendToContgen"
         >导入到 CONTGEN</PrunButton
@@ -643,16 +849,23 @@ function isBest(component: { bestExchange?: string }, code: string) {
     </div>
     <div v-else-if="fioBuildingsStore.loading" :class="$style.empty">正在载入建筑数据，请稍候…</div>
     <div v-else-if="fioError" :class="$style.empty">建筑数据加载失败，无法连接 FIO。</div>
-    <div v-else-if="noFioBuildings" :class="$style.empty">尚无建筑数据可计算建材需求。</div>
+    <div v-else-if="noFioBuildings" :class="$style.empty">尚无建筑数据可计算需求。</div>
+    <div v-else-if="comparisonMode === 'supply' && supplyFailed" :class="$style.empty">
+      无法计算补给需求，请稍后再试。
+    </div>
+    <div
+      v-else-if="comparisonMode === 'supply' && (supplyLoading || !supplyData)"
+      :class="$style.empty">
+      正在计算补给需求，请稍候…
+    </div>
     <div v-else-if="needs.length === 0" :class="$style.empty">
-      该计划中没有可识别的建筑，或建材需求为空。
+      该计划中没有可识别的建筑，或需求为空。
     </div>
     <div v-else-if="noData" :class="$style.empty">正在加载 FIO 价格数据，请稍候…</div>
     <template v-else>
       <div :class="$style.summaryBar">
         <span :class="$style.summaryItem">
-          建材 ·
-          <strong>{{ components.length }}</strong> 种
+          {{ comparisonLabel }} · <strong>{{ components.length }}</strong> 种
           <span v-if="selectedTickers.size > 0" :class="$style.summaryProfit">
             · 已选 <strong>{{ selectedTickers.size }}</strong> 种</span
           >
@@ -665,6 +878,21 @@ function isBest(component: { bestExchange?: string }, code: string) {
           <span v-if="totals.mixedMissing > 0" :class="$style.summaryWarn">
             · {{ totals.mixedMissing }} 种无报价</span
           >
+          <span
+            v-if="comparisonMode === 'supply' && supplyData?.planetEnvMissing"
+            :class="$style.summaryWarn">
+            · 星球环境数据缺失</span
+          >
+          <span
+            v-if="
+              comparisonMode === 'supply' &&
+              supplyData &&
+              supplyData.hasWorkforceNeed &&
+              !supplyData.workforceReady
+            "
+            :class="$style.summaryWarn">
+            · 劳动力消耗品数据未就绪</span
+          >
         </span>
         <span :class="$style.summaryItem">
           最便宜单交易所 ·
@@ -673,7 +901,7 @@ function isBest(component: { bestExchange?: string }, code: string) {
             {{ fixed0(totals.cheapestSingle.total) }}
             {{ totals.cheapestSingle.currency }}</strong
           >
-          <span v-else :class="$style.summaryWarn">无交易所凑齐全部建材</span>
+          <span v-else :class="$style.summaryWarn">无交易所凑齐全部{{ comparisonLabel }}</span>
         </span>
         <span :class="[$style.summaryItem, $style.summaryProfit]">
           最优混合总价 ·
@@ -701,7 +929,7 @@ function isBest(component: { bestExchange?: string }, code: string) {
           :title="
             singleMarketMode && chosenSingleExchange === et.code
               ? '当前已指定；再点一次或取消「单市场购买」可改为按最优价分组'
-              : '点击指定该交易所采购全部建材'
+              : '点击指定该交易所采购全部物料'
           "
           @click="pickExchange(et.code)">
           <span
@@ -745,7 +973,7 @@ function isBest(component: { bestExchange?: string }, code: string) {
                   :indeterminate.prop="partialSelected"
                   @change="toggleAll" />
               </th>
-              <th :class="$style.materialCol">建材</th>
+              <th :class="$style.materialCol">{{ comparisonLabel }}</th>
               <th :class="$style.numCol">需求</th>
               <th
                 v-for="ex in exchanges"
@@ -768,11 +996,13 @@ function isBest(component: { bestExchange?: string }, code: string) {
                 {{
                   allCoveredByInventory
                     ? transferToShip
-                      ? '全部建材已由 CX 仓库满足，可生成搬运包。'
-                      : '全部建材已由 CX 仓库满足，无需采购；勾选「转移到飞船」可生成搬运包。'
+                      ? '全部' + comparisonLabel + '已由 CX 仓库满足，可生成搬运包。'
+                      : '全部' +
+                        comparisonLabel +
+                        '已由 CX 仓库满足，无需采购；勾选「转移到飞船」可生成搬运包。'
                     : components.length === 0
-                      ? '该计划暂无可比价的建材。'
-                      : '没有匹配的建材。'
+                      ? '该计划暂无可比价的' + comparisonLabel + '。'
+                      : '没有匹配的' + comparisonLabel + '。'
                 }}
               </td>
             </tr>
@@ -857,7 +1087,7 @@ function isBest(component: { bestExchange?: string }, code: string) {
 
 .input {
   box-sizing: border-box;
-  width: 160px;
+  width: 80px;
   padding: 4px 6px;
   border: 1px solid rgb(61, 74, 84);
   background: rgb(26, 33, 38);
