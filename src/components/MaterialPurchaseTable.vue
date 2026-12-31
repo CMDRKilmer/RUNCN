@@ -7,10 +7,16 @@ import { sumBy } from '@src/utils/sum-by';
 import { showBuffer } from '@src/infrastructure/prun-ui/buffers';
 import PrunButton from '@src/components/PrunButton.vue';
 
-const { collapsedByDefault, collapsible, materials } = defineProps<{
+const {
+  collapsedByDefault,
+  collapsible,
+  materials,
+  showOperations = true,
+} = defineProps<{
   collapsedByDefault?: boolean;
   collapsible?: boolean;
   materials: PrunApi.MaterialAmount[];
+  showOperations?: boolean;
 }>();
 
 const collapsed = ref(collapsible && collapsedByDefault);
@@ -35,7 +41,7 @@ function calculateVolume(amount: PrunApi.MaterialAmount) {
         <th>费用</th>
         <th>重量</th>
         <th>体积</th>
-        <th>操作</th>
+        <th v-if="showOperations">操作</th>
       </tr>
     </thead>
     <tbody>
@@ -48,7 +54,7 @@ function calculateVolume(amount: PrunApi.MaterialAmount) {
         <td>{{ formatCurrency(sumBy(sorted, calcMaterialAmountPrice)) }}</td>
         <td>{{ fixed2(sumBy(sorted, calculateWeight)) }}t</td>
         <td>{{ fixed2(sumBy(sorted, calculateVolume)) }}m³</td>
-        <td />
+        <td v-if="showOperations" />
       </tr>
     </tbody>
     <tbody :class="$style.fakeRow">
@@ -60,7 +66,7 @@ function calculateVolume(amount: PrunApi.MaterialAmount) {
         <td>{{ formatCurrency(1000000) }}</td>
         <td>{{ fixed2(1000.01) }}t</td>
         <td>{{ fixed2(1000.01) }}m³</td>
-        <td>
+        <td v-if="showOperations">
           <PrunButton dark inline>CXM</PrunButton>
         </td>
       </tr>
@@ -74,7 +80,7 @@ function calculateVolume(amount: PrunApi.MaterialAmount) {
         <td>{{ formatCurrency(calcMaterialAmountPrice(material)) }}</td>
         <td>{{ fixed2(calculateWeight(material)) }}t</td>
         <td>{{ fixed2(calculateVolume(material)) }}m³</td>
-        <td>
+        <td v-if="showOperations">
           <PrunButton dark inline @click="showBuffer(`CXM ${material.material.ticker}`)">
             CXM
           </PrunButton>

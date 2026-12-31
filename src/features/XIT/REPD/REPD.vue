@@ -950,7 +950,7 @@ const repairMaterials = computed<{ ticker: string; need: number; have: number; m
         <div v-if="!selectedTypes.size" :class="$style.meta" data-rp-repd-empty>
           在上方明细最左侧勾选要修的建筑类型，购物清单会随之更新。
         </div>
-        <MaterialPurchaseTable :materials="offsetBill?.load ?? []" />
+        <MaterialPurchaseTable :materials="offsetBill?.load ?? []" :show-operations="false" />
       </div>
     </div>
   </div>
@@ -1046,6 +1046,8 @@ const repairMaterials = computed<{ ticker: string; need: number; have: number; m
 
 .side {
   display: flex;
+  /* 左右两栏始终等宽、随窗口一起伸缩；默认 810px 窗宽下各约 380px。
+     右栏不再需要原来的 430px（已去掉购物清单的「操作」列）。 */
   flex: 1 1 0;
   flex-direction: column;
   gap: 0.5rem;
@@ -1242,8 +1244,11 @@ const repairMaterials = computed<{ ticker: string; need: number; have: number; m
 /* 偏移天数选择 */
 .offsetRow {
   display: flex;
+  /* 右栏收窄后「等待…」放不下时换到下一行，避免明细区横向滚动。 */
+  flex-wrap: wrap;
   align-items: center;
   gap: 3px;
+  row-gap: 2px;
   padding: 2px 4px;
 }
 
@@ -1289,10 +1294,8 @@ const repairMaterials = computed<{ ticker: string; need: number; have: number; m
   color: #8a9aa8;
 }
 
-/* 「等待」合并到偏移行右侧：向左自动撑开，与偏移按钮拉开间距。 */
+/* 「等待」跟在偏移按钮后面；放不下时换行，换行后与偏移行左对齐。 */
 .waitInline {
-  margin-left: auto;
-  padding-left: 8px;
   font-size: 1em;
   color: #8a9aa8;
   white-space: nowrap;
