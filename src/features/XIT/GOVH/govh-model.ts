@@ -8,7 +8,7 @@
 // 抓取日期 2026-11-10。
 //
 // 本文件只放纯数据与纯函数：不 import Vue / DOM / FIO / 游戏 store。
-// 运行时输入全部由 govh-dom.ts（POPR / POPI / POPID DOM）与调用方
+// 运行时输入全部由 govh-dom.ts（WebSocket 数据接口，失败回退原生窗口）与调用方
 // （sitesStore 基地数、cxobStore 价格）从游戏本地补入。绝不回退外部价格源。
 //
 // 核心机制（与外部基建计算器一致）：

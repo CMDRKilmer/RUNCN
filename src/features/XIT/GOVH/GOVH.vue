@@ -1,8 +1,8 @@
 <script setup lang="ts">
 // XIT GOVH 政府基建补给助手主面板。
-// 数据全部来自游戏本地：POPR / POPI / POPID 原生窗口 DOM（govh-dom）+ cxobStore
-// 实时订单簿（复用 BPC/BMAT/CBUY 的 bp-utils）+ sitesStore 基地数 + materialsStore
-// 重量体积。零外部请求。求解模型见 govh-model.ts（固化 oog 系数与算法，运行时零网络）。
+// 数据全部来自游戏本地：DATA_GET_DATA / 频道 WebSocket（govh-dom，失败回退原生窗口）
+// + cxobStore 实时订单簿（复用 BPC/BMAT/CBUY 的 bp-utils）+ sitesStore 基地数 +
+// materialsStore 重量体积。零外部请求。求解模型见 govh-model.ts。
 
 import Header from '@src/components/Header.vue';
 import ActionBar from '@src/components/ActionBar.vue';
@@ -728,7 +728,7 @@ const materialRows = computed<MaterialRow[]>(() => {
       groupNeeds: buildingStart ? orderedNeeds(option.building) : [],
       note: buildingStart ? buildingNotes.value.get(option.building) : undefined,
       maintenance,
-      // 读数期间 POPID hidden 窗口可能与目标命令同名，禁用以免复用到正在关闭的窗。
+      // 数据未就绪时先禁用，避免打开残缺的补给明细。
       fillDisabled: loading.value || planetInput.value.trim() === '',
     });
   }
@@ -740,7 +740,7 @@ function formatPercent(value: number): string {
   return percent1(value);
 }
 
-// 会话内缓存年龄文案：避免切回面板时重复开 POPR / POPI / 逐建筑 POPID hidden 窗口。
+// 会话内缓存年龄文案：避免切回面板时重复读取快照。
 function cacheAge(savedAt: number): string {
   const minutes = Math.floor((Date.now() - savedAt) / 60_000);
   return minutes < 1 ? '刚刚' : `${minutes} 分钟前`;
@@ -800,7 +800,7 @@ async function refreshBaseCount(planet: string, force: boolean, seq: number) {
   writeCachedBaseCount(planet, count?.total);
 }
 
-// 读取 POPR / POPI / POPID 快照。loadSeq 保证快速切换政府时只认最后一次结果。
+// 读取补给快照。loadSeq 保证快速切换政府时只认最后一次结果。
 // force=true（「刷新数据」按钮）绕过会话缓存并覆写；普通打开 / 切回直接复用。
 async function refreshData(force = false) {
   const planet = planetInput.value.trim();
@@ -849,19 +849,19 @@ async function refreshData(force = false) {
       return;
     }
     if (!snap) {
-      // 失败原因由 govh-dom 回传（POPR / POPI / 哪几座建筑的 POPID 没读到），
+      // 失败原因由 govh-dom 回传（数据接口或回退窗口没读到），
       // 比一句笼统的「读取失败」更好定位。
       const reason = takeReadFailure();
       error.value = reason
-        ? `读取 ${planet} 失败：${reason}。请确认该游戏原生窗口能正常打开，再点「刷新数据」重试一次。`
-        : `读取 ${planet} 的 POPR / POPI / POPID 失败：请确认星球编码正确、游戏原生窗口可正常打开，且已建建筑的维护供给表可读。`;
+        ? `读取 ${planet} 失败：${reason}。请稍后点「刷新数据」重试一次。`
+        : `读取 ${planet} 的游戏数据失败：请确认星球编码正确，且游戏客户端数据能正常读取。`;
       snapshot.value = undefined;
       return;
     }
     snapshot.value = snap;
     writeCachedSnapshot(planet, snap, planetBaseCount.value);
-    info.value = snapshotInfo(snap, '刚刚从本地窗口读取');
-    // 本地订单簿按需订阅（hidden CXOB，零外部请求）。
+    info.value = snapshotInfo(snap, '刚刚从游戏数据读取');
+    // 本地订单簿按需通过 WebSocket 订阅（零外部请求）。
     void subscribePrices(tickers.value, () => disposed.value);
     void refreshBaseCount(planet, force, seq);
   } finally {
@@ -984,8 +984,8 @@ function openCbuy() {
 // 打开某建筑的 POPID 原生详情窗口，把「逐物料填充」交还给玩家自己操作。
 // 只开窗、不设置任何贡献滑块、不点「贡献」提交：守住 ToS「服务器写操作必须由
 // 用户点击触发」与 GOVH 方案红线 #5「不自动补给/下单」。showBuffer 不带 autoClose
-// 即打开可见窗口；同名窗口已存在时聚焦而非重复新建。读数期间的 hidden 窗口可能
-// 与命令同名，故按钮在 loading 时禁用，避免复用到正在关闭的隐藏窗。
+// 即打开可见窗口；同名窗口已存在时聚焦而非重复新建。数据未就绪时按钮禁用，
+// 避免打开空的详情窗。
 function openPopid(building: string) {
   if (!snapshot.value) {
     return;
@@ -1594,8 +1594,8 @@ onUnmounted(() => {
       </template>
 
       <div v-else-if="!error" :class="$style.emptyState">
-        从表头下拉菜单选择我作为管理者的政府；需要查其它星球时可选「自定义编码…」。数据从游戏本地
-        POPR / POPI / POPID 读取，零外部请求。
+        从表头下拉菜单选择我作为管理者的政府；需要查其它星球时可选「自定义编码…」。数据来自
+        游戏客户端（优先 WebSocket 直读），零外部请求。
       </div>
     </template>
 

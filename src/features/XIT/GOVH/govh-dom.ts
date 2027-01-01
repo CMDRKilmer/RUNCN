@@ -1,24 +1,19 @@
-// XIT GOVH 的本地 DOM 取数层。
+// XIT GOVH 的本地取数层。
 //
-// 数据来源全部是游戏原生窗口，无任何外部请求：
-//   - POPR <星球>：五类人口、五类幸福度、六类需求满足度（游戏已算好，含封顶）。
-//   - POPI <星球>：14 座基建建筑的「已建造」等级（仅当 LR 不可用时回退）。
-//   - POPID p-<星球> t-<建筑>：各建筑维护供给表里的「下一次消耗 / 储备」当前存量。
-//   - LR <星球>「人口」标签：14 座建筑的建成 / 当前 / 目标等级、上一周期贡献率、
-//     以及「需求满足度（上一周期）」原文本。
-//   - LR <星球>「项目」标签：当前项目 / 即办项目的类别、项目、说明与原样倒计时。
+// 补给快照优先通过游戏 WebSocket 的 DATA_GET_DATA 直读：
+//   - planets/find + populations/<id>：五类人口、幸福度、六类需求满足度与 14 座基建等级。
+//   - populations/<id>/projects：各建筑维护供给表的「下一次消耗 / 储备」存量。
+//   - admincenters/<id>：当期 / 即办管理方项目；显示文案取游戏 i18n。
 //
-// 取数机制与底栏换汇 / BPC/BMAT 一致：用 showBuffer 开一个 hidden 窗口
-// （buffers.ts 会隐藏窗口与 dock 按钮，不闪），等原生表格 DOM 出现后解析，
-// closeWhen 满足时窗口自动关闭。不抢前台、不下单。LR 是例外：只在这个自建的
-// hidden 窗口内依序切「人口」「项目」两个标签读数据，读完即关，不改玩家自己的窗口。
-// 一次 LR 开窗同时替代了原来的 POPI 开窗，冷读少一个窗口。
-//
-// 解析只用语义类（C.Population.table / container）与表头/行首文本，不写死
-// CSS module hash；解析失败给出明确错误，由面板层降级提示，绝不连 FIO。
+// 数据接口失败时回退到原生隐藏窗口：POPR（人口报告）、LR（人口 + 项目标签）、
+// POPI（已建造等级回退）、逐个建筑的 POPID（维护存量）。建造页的 WAR（仓库等级）/
+// PLI（行星项目建成状态）仍走隐藏窗口读取。全部只读、零外部请求，不抢前台、不下单。
+// 回退路径的窗口解析只用语义类与表头/行首文本，不写死 CSS module hash；失败由面板
+// 层降级提示，绝不连 FIO。
 
 import { showBuffer } from '@src/infrastructure/prun-ui/buffers';
 import { getI18nValue } from '@src/infrastructure/prun-ui/i18n';
+import { fixed0, percent1 } from '@src/utils/format';
 import { sleep } from '@src/utils/sleep';
 import {
   LEVELS,
@@ -34,6 +29,7 @@ import {
 } from './govh-model';
 import { parseReportAge, reportCacheRemainingMs, type ReportAge } from './govh-report-age';
 import { parseCountdownFromCell, parseIntervalText } from './govh-duration';
+import { requestGovhData } from './govh-socket';
 
 // 中英双语表头标签：游戏语言可能是中文或英文，表头文本用任一命中即可。
 const LEVEL_HEADERS: Record<WorkforceLevel, string[]> = {
@@ -1020,7 +1016,474 @@ function withSnapshotLock<T>(task: () => Promise<T>): Promise<T> {
   return run;
 }
 
-// 从游戏本地 DOM 读取某星球的治理现状。
+// ── 直连游戏 DATA_GET_DATA 的快照读取 ─────────────────────────────────────
+// POPR / LR / POPID 这些原生窗口的底层也是向服务器发 DATA_GET_DATA。直接取同一组
+// 只读数据（行星 → 人口报告 → 全部人口基础设施项目 → 行政中心项目），不用逐个开窗、
+// 等 React 渲染再关窗；响应仍由游戏 WebSocket 在同一连接上返回。
+
+const SOCKET_HOUR_MS = 60 * 60 * 1000;
+const SOCKET_DAY_MS = 24 * SOCKET_HOUR_MS;
+const ADMIN_CENTER_TIMEOUT_MS = 3000;
+
+interface SocketPlanet {
+  naturalId?: string;
+  populationId?: string;
+  adminCenterId?: string;
+}
+
+interface SocketNeedFulfillment {
+  infrastructureType?: string;
+  needType?: string;
+  fulfillment?: number;
+}
+
+interface SocketReport {
+  time?: { timestamp?: number };
+  simulationPeriod?: number;
+  nextPopulation?: Partial<Record<WorkforceLevel, number>>;
+  populationDifference?: Partial<Record<WorkforceLevel, number>>;
+  populationChange?: Partial<Record<WorkforceLevel, number>>;
+  populationShift?: Partial<Record<WorkforceLevel, number>>;
+  averageHappiness?: Partial<Record<WorkforceLevel, number>>;
+  unemploymentRate?: Partial<Record<WorkforceLevel, number>>;
+  openJobs?: Partial<Record<WorkforceLevel, number>>;
+  needFulfillment?: Partial<Record<Need, number>>;
+  needFulfillments?: SocketNeedFulfillment[];
+}
+
+interface SocketInfrastructure {
+  type?: string;
+  ticker?: string;
+  projectId?: string;
+  level?: number;
+  currentLevel?: number;
+}
+
+interface SocketPopulation {
+  id?: string;
+  reports?: SocketReport[];
+  infrastructure?: SocketInfrastructure[];
+}
+
+interface SocketUpkeep {
+  stored?: number;
+  storeCapacity?: number;
+  duration?: number;
+  nextTick?: { timestamp?: number };
+  amount?: number;
+  currentAmount?: number;
+  material?: { ticker?: string };
+}
+
+interface SocketProject {
+  id?: string;
+  type?: string;
+  upkeeps?: SocketUpkeep[];
+}
+
+interface SocketProgram {
+  category?: string;
+  program?: string;
+  start?: { timestamp?: number };
+  end?: { timestamp?: number };
+}
+
+interface SocketAdminCenter {
+  programs?: {
+    currentProgram?: SocketProgram | null;
+    nextProgram?: SocketProgram | null;
+  };
+}
+
+function socketNumber(value: number | undefined, fallback = 0): number {
+  return typeof value === 'number' && Number.isFinite(value) ? value : fallback;
+}
+
+function socketNonNegative(value: number | undefined): number {
+  return Math.max(0, socketNumber(value));
+}
+
+function socketPositive(value: number | undefined): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : undefined;
+}
+
+function isNeed(value: string): value is Need {
+  return (NEEDS as readonly string[]).includes(value);
+}
+
+function socketLevelNumbers(
+  values: Partial<Record<WorkforceLevel, number>> | undefined,
+): Record<WorkforceLevel, number> {
+  return Object.fromEntries(LEVELS.map(level => [level, socketNumber(values?.[level])])) as Record<
+    WorkforceLevel,
+    number
+  >;
+}
+
+function socketNeedNumbers(
+  values: Partial<Record<Need, number>> | undefined,
+): Record<Need, number> {
+  return Object.fromEntries(
+    NEEDS.map(need => {
+      const value = values?.[need];
+      return [need, typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : 0];
+    }),
+  ) as Record<Need, number>;
+}
+
+function socketIntText(value: number | undefined): string {
+  if (value === undefined || !Number.isFinite(value)) {
+    return '--';
+  }
+  const text = fixed0(value);
+  return text === '-0' ? '0' : text;
+}
+
+function socketPercentText(value: number | undefined): string {
+  return value === undefined || !Number.isFinite(value) || value < 0 ? '--' : percent1(value);
+}
+
+function socketLevelRow(
+  values: Partial<Record<WorkforceLevel, number>> | undefined,
+  format: (value: number | undefined) => string,
+): Record<WorkforceLevel, string> {
+  return Object.fromEntries(LEVELS.map(level => [level, format(values?.[level])])) as Record<
+    WorkforceLevel,
+    string
+  >;
+}
+
+function socketNeedText(values: Partial<Record<Need, number>> | undefined): Record<Need, string> {
+  return Object.fromEntries(NEEDS.map(need => [need, socketPercentText(values?.[need])])) as Record<
+    Need,
+    string
+  >;
+}
+
+function socketEducationRow(
+  shift: Partial<Record<WorkforceLevel, number>> | undefined,
+): Record<WorkforceLevel, string> {
+  return Object.fromEntries(
+    LEVELS.map((level, index) => {
+      const incoming = index === 0 ? '--' : socketIntText(shift?.[LEVELS[index - 1]!]);
+      const outgoingValue = shift?.[level];
+      const outgoing = outgoingValue === undefined ? '--' : socketIntText(-outgoingValue);
+      return [level, `${incoming} / ${outgoing}`];
+    }),
+  ) as Record<WorkforceLevel, string>;
+}
+
+function socketLatestReport(reports: SocketReport[] | undefined): SocketReport | undefined {
+  let latest: SocketReport | undefined;
+  for (const report of reports ?? []) {
+    if (
+      latest === undefined ||
+      socketNumber(report.time?.timestamp) >= socketNumber(latest.time?.timestamp)
+    ) {
+      latest = report;
+    }
+  }
+  return latest;
+}
+
+function socketReportLabel(report: SocketReport, now: number): string | undefined {
+  const timestamp = report.time?.timestamp;
+  const period = report.simulationPeriod;
+  if (typeof timestamp !== 'number' || !Number.isFinite(timestamp) || typeof period !== 'number') {
+    return undefined;
+  }
+  const elapsed = Math.max(0, now - timestamp);
+  const days = Math.floor(elapsed / SOCKET_DAY_MS);
+  const hours = Math.floor((elapsed % SOCKET_DAY_MS) / SOCKET_HOUR_MS);
+  const minutes = Math.floor((elapsed % SOCKET_HOUR_MS) / 60_000);
+  const age =
+    days > 0
+      ? `${days}天 ${hours}小时前`
+      : hours > 0
+        ? `${hours}小时前`
+        : minutes > 0
+          ? `${minutes}分钟前`
+          : '刚刚';
+  return `报告#${period}/${age}`;
+}
+
+function socketCountdown(timestamp: number | undefined, now: number): string {
+  if (typeof timestamp !== 'number' || !Number.isFinite(timestamp)) {
+    return '--';
+  }
+  const remaining = timestamp - now;
+  if (remaining <= 0) {
+    return '--';
+  }
+  const totalHours = Math.floor(remaining / SOCKET_HOUR_MS);
+  if (totalHours >= 24) {
+    return `${Math.floor(totalHours / 24)}天 ${totalHours % 24}小时`;
+  }
+  if (totalHours >= 1) {
+    return `${totalHours}小时`;
+  }
+  const minutes = Math.floor(remaining / 60_000);
+  return minutes > 0 ? `${minutes}分钟` : '即将';
+}
+
+function socketProgramEntry(
+  program: SocketProgram | null | undefined,
+  side: 'current' | 'pending',
+  now: number,
+): GovernanceProjectEntry | undefined {
+  if (program === undefined || program === null) {
+    return undefined;
+  }
+  const programId = program.program ?? '';
+  const category = program.category ?? '';
+  const categoryFallback = category
+    .toLowerCase()
+    .split('_')
+    .filter(Boolean)
+    .map(part => part.charAt(0).toUpperCase() + part.slice(1))
+    .join(' ');
+  const timestamp = side === 'current' ? program.end?.timestamp : program.start?.timestamp;
+  return {
+    category:
+      category === ''
+        ? '--'
+        : getI18nValue(`ProgramCategory.${category}`, categoryFallback || category),
+    name: programId === '' ? '--' : getI18nValue(`Program.${programId}`, programId),
+    description: programId === '' ? '--' : getI18nValue(`Program.${programId}.description`, ''),
+    time: socketCountdown(timestamp, now),
+  };
+}
+
+function socketProjectStocks(
+  project: SocketProject,
+  now: number,
+): FacilityMaterialStocks | undefined {
+  const stocks: FacilityMaterialStocks = {};
+  for (const upkeep of project.upkeeps ?? []) {
+    const ticker = upkeep.material?.ticker;
+    if (ticker === undefined || ticker === '') {
+      continue;
+    }
+    const nextTick = upkeep.nextTick?.timestamp;
+    stocks[ticker] = {
+      nextConsumption: socketNonNegative(upkeep.currentAmount),
+      reserve: socketNonNegative(upkeep.stored),
+      nextCapacity: socketPositive(upkeep.amount),
+      reserveCapacity: socketPositive(upkeep.storeCapacity),
+      nextIntervalDays: socketPositive(upkeep.duration),
+      nextTickDays:
+        typeof nextTick === 'number' && Number.isFinite(nextTick)
+          ? Math.max(0, (nextTick - now) / SOCKET_DAY_MS)
+          : undefined,
+    };
+  }
+  return Object.keys(stocks).length > 0 ? stocks : undefined;
+}
+
+async function readGovernanceSnapshotBySocket(planet: string): Promise<GovhSnapshot | undefined> {
+  const target = planet.trim();
+  if (target === '') {
+    return undefined;
+  }
+  const planetResponse = await requestGovhData<SocketPlanet | SocketPlanet[]>(['planets'], {
+    find: target,
+  });
+  const rawPlanet = Array.isArray(planetResponse.body)
+    ? planetResponse.body[0]
+    : planetResponse.body;
+  const populationId = rawPlanet?.populationId;
+  if (populationId === undefined || populationId === '') {
+    return undefined;
+  }
+  const adminCenterId = rawPlanet?.adminCenterId;
+  const adminCenterRequest = adminCenterId
+    ? requestGovhData<SocketAdminCenter>(
+        ['admincenters', adminCenterId],
+        null,
+        ADMIN_CENTER_TIMEOUT_MS,
+      ).catch(() => undefined)
+    : Promise.resolve(undefined);
+  const [populationResponse, projectsResponse, adminCenterResponse] = await Promise.all([
+    requestGovhData<SocketPopulation>(['populations', populationId], null),
+    requestGovhData<SocketProject[]>(['populations', populationId, 'projects'], null),
+    adminCenterRequest,
+  ]);
+  const population = populationResponse.body;
+  const report = socketLatestReport(population.reports);
+  if (report === undefined) {
+    return undefined;
+  }
+  const rawInfrastructure = Array.isArray(population.infrastructure)
+    ? population.infrastructure
+    : [];
+  const infrastructure = rawInfrastructure.filter(
+    (entry): entry is SocketInfrastructure & { ticker: string } =>
+      typeof entry.ticker === 'string' && entry.ticker !== '',
+  );
+  const rawProjects = Array.isArray(projectsResponse.body) ? projectsResponse.body : [];
+  const now = Date.now();
+
+  const levels: Record<string, number> = {};
+  const effectiveLevels: Record<string, number> = {};
+  for (const entry of infrastructure) {
+    const built = Math.max(0, socketNumber(entry.level));
+    levels[entry.ticker] = built;
+    effectiveLevels[entry.ticker] = Math.max(0, socketNumber(entry.currentLevel, built));
+  }
+
+  const contributionsByType = new Map<string, Partial<Record<Need, number>>>();
+  for (const entry of report.needFulfillments ?? []) {
+    if (entry.infrastructureType === undefined || entry.needType === undefined) {
+      continue;
+    }
+    if (!isNeed(entry.needType)) {
+      continue;
+    }
+    const value = entry.fulfillment;
+    if (typeof value !== 'number' || !Number.isFinite(value)) {
+      continue;
+    }
+    let contributions = contributionsByType.get(entry.infrastructureType);
+    if (contributions === undefined) {
+      contributions = {};
+      contributionsByType.set(entry.infrastructureType, contributions);
+    }
+    contributions[entry.needType] = value;
+  }
+
+  const infraByTicker = new Map(infrastructure.map(entry => [entry.ticker, entry]));
+  const knownTickers = new Set(UPKEEP_BUILDINGS.map(building => building.ticker));
+  const infraOrder = [
+    ...UPKEEP_BUILDINGS.map(building => building.ticker).filter(ticker =>
+      infraByTicker.has(ticker),
+    ),
+    ...infrastructure.map(entry => entry.ticker).filter(ticker => !knownTickers.has(ticker)),
+  ];
+  const infraLevels: InfraLevel[] = [];
+  for (const ticker of infraOrder) {
+    const entry = infraByTicker.get(ticker);
+    if (entry === undefined) {
+      continue;
+    }
+    infraLevels.push({
+      ticker,
+      built: levels[ticker] ?? 0,
+      current: effectiveLevels[ticker] ?? 0,
+      target: 'max',
+      contributions: contributionsByType.get(entry.type ?? '') ?? {},
+    });
+  }
+
+  const projectById = new Map<string, SocketProject>();
+  const projectByType = new Map<string, SocketProject>();
+  for (const project of rawProjects) {
+    if (project.id !== undefined) {
+      projectById.set(project.id, project);
+    }
+    if (project.type !== undefined) {
+      projectByType.set(project.type, project);
+    }
+  }
+  const facilityStocks: FacilityStocks = {};
+  for (const entry of infrastructure) {
+    if ((levels[entry.ticker] ?? 0) <= 0) {
+      continue;
+    }
+    const project =
+      (entry.projectId === undefined ? undefined : projectById.get(entry.projectId)) ??
+      (entry.type === undefined ? undefined : projectByType.get(entry.type));
+    const stocks = project === undefined ? undefined : socketProjectStocks(project, now);
+    if (stocks === undefined) {
+      return undefined;
+    }
+    facilityStocks[entry.ticker] = stocks;
+  }
+  applyCapacityTable(facilityStocks, levels, effectiveLevels);
+
+  const fulfillmentText = socketNeedText(report.needFulfillment);
+  const currentProject = socketProgramEntry(
+    adminCenterResponse?.body.programs?.currentProgram,
+    'current',
+    now,
+  );
+  const pendingProject = socketProgramEntry(
+    adminCenterResponse?.body.programs?.nextProgram,
+    'pending',
+    now,
+  );
+  const emptyProject: GovernanceProjectEntry = {
+    category: '--',
+    name: '--',
+    description: '--',
+    time: '--',
+  };
+  const projects =
+    currentProject !== undefined || pendingProject !== undefined
+      ? {
+          current: currentProject ?? emptyProject,
+          pending: pendingProject ?? emptyProject,
+        }
+      : undefined;
+  const project =
+    currentProject === undefined
+      ? undefined
+      : { name: currentProject.name, description: currentProject.description };
+
+  const snapshot: GovhSnapshot = {
+    planet: target,
+    population: socketLevelNumbers(report.nextPopulation),
+    happiness: socketLevelNumbers(report.averageHappiness),
+    fulfillment: socketNeedNumbers(report.needFulfillment),
+    fulfillmentText,
+    reportRows: [
+      {
+        label: '人口',
+        values: socketLevelRow(report.nextPopulation, socketIntText),
+      },
+      {
+        label: '变更',
+        values: socketLevelRow(report.populationDifference, socketIntText),
+      },
+      {
+        label: '移民',
+        values: socketLevelRow(report.populationChange, socketIntText),
+      },
+      {
+        label: '教育（增/减）',
+        values: socketEducationRow(report.populationShift),
+      },
+      {
+        label: '幸福',
+        values: socketLevelRow(report.averageHappiness, socketPercentText),
+      },
+      {
+        label: '失业',
+        values: socketLevelRow(report.unemploymentRate, socketPercentText),
+      },
+      {
+        label: '待聘',
+        values: socketLevelRow(report.openJobs, socketIntText),
+      },
+    ],
+    reportLabel: socketReportLabel(report, now),
+    project,
+    projects,
+    levels,
+    effectiveLevels,
+    infra:
+      infrastructure.length > 0
+        ? {
+            levels: infraLevels,
+            lastPeriodFulfillmentText: fulfillmentText,
+          }
+        : undefined,
+    facilityStocks,
+  };
+  writePoprCycleCache(target, snapshot, parseReportAge(snapshot.reportLabel));
+  return snapshot;
+}
+
+// 从游戏本地 DOM 读取某星球的治理现状（WebSocket 数据接口失败时的兜底）。
 // 依次打开 POPR、LR（一次开窗读完「人口」+「项目」两个标签）、每个已建建筑的
 // POPID hidden 窗口；LR 读到基础设施表时不再开 POPI（少一个窗口），读不到才回退 POPI。
 // 关键数据失败返回 undefined（面板降级提示），绝不按 0 存量静默给出偏大清单。
@@ -1030,7 +1493,14 @@ export function readGovernanceSnapshot(
   planet: string,
   force = false,
 ): Promise<GovhSnapshot | undefined> {
-  return withSnapshotLock(() => readGovernanceSnapshotLocked(planet, force));
+  return withSnapshotLock(async () => {
+    lastFailure = undefined;
+    const direct = await readGovernanceSnapshotBySocket(planet).catch(() => undefined);
+    if (direct !== undefined) {
+      return direct;
+    }
+    return readGovernanceSnapshotLocked(planet, force);
+  });
 }
 
 async function readGovernanceSnapshotLocked(

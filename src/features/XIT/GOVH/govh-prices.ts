@@ -5,8 +5,7 @@
 // 不提供手填覆盖，不回退 FIO / Prunplanner。
 
 import { cxobStore } from '@src/infrastructure/prun-api/data/cxob';
-import { showBuffer } from '@src/infrastructure/prun-ui/buffers';
-import { sleep } from '@src/utils/sleep';
+import { socketGetBrokerData } from '@src/infrastructure/prun-api/comex-socket';
 import {
   computeComponents,
   type BpcExchange,
@@ -51,8 +50,12 @@ export function readPrices(tickers: readonly string[]): Record<string, GovhPrice
   return result;
 }
 
-// 已投递过的 CXOB 订阅，避免切回面板 / 命中快照缓存时重复开同一批 hidden 窗口。
+// 已投递过的订单簿请求，避免切回面板 / 命中快照缓存时重复请求。
 const subscribed = new Set<string>();
+const inFlight = new Set<string>();
+
+const PRICE_CONCURRENCY = 6;
+const PRICE_TIMEOUT_MS = 5000;
 
 // 某个「物料.交易所」的本地订单簿是否已就绪（与 closeWhen 同一判据）。
 // 粒度必须是「物料 × 交易所」：只看物料的话，DW.AI1 一有缓存就会跳过后面的
@@ -76,9 +79,9 @@ export function countPendingBooks(tickers: readonly string[]): number {
   return pending;
 }
 
-// 为缺失报价的物料订阅本地订单簿（hidden 窗口，数据到达自动关闭）。
-// 分批推入 showBuffer 串行队列，避免几十个请求堵住玩家手动开的窗口。
-// force=true（「更新价格」）清空去重表重新订阅，给仍空着的市场一次重试机会。
+// 为缺失报价的物料直接走 WebSocket 拉取本地订单簿。
+// 6 并发，避免几十个请求一起压上去；force=true（「更新价格」）清空去重表，
+// 给仍空着的市场一次重试机会。
 export async function subscribePrices(
   tickers: readonly string[],
   isDisposed: () => boolean,
@@ -93,7 +96,7 @@ export async function subscribePrices(
   const partial: string[] = [];
   for (const ticker of tickers) {
     const missing = GOVH_EXCHANGES.map(exchange => `${ticker}.${exchange.code}`).filter(
-      key => !isBookReady(key) && !subscribed.has(key),
+      key => !isBookReady(key) && !subscribed.has(key) && !inFlight.has(key),
     );
     if (missing.length === 0) {
       continue;
@@ -105,21 +108,34 @@ export async function subscribePrices(
     }
   }
   const pending = [...noBook, ...partial];
-  for (let i = 0; i < pending.length && !isDisposed(); i += 6) {
-    for (const key of pending.slice(i, i + 6)) {
+  if (pending.length === 0) {
+    return;
+  }
+  for (const key of pending) {
+    inFlight.add(key);
+  }
+  let nextIndex = 0;
+  const worker = async () => {
+    while (nextIndex < pending.length) {
+      const key = pending[nextIndex++]!;
       if (isDisposed()) {
-        return;
-      }
-      // 循环内复查：同批更早的订阅可能已经把该盘口推到 cxobStore。
-      if (isBookReady(key) || subscribed.has(key)) {
         continue;
       }
+      inFlight.delete(key);
       subscribed.add(key);
-      void showBuffer(`CXOB ${key}`, {
-        autoClose: true,
-        closeWhen: computed(() => cxobStore.getByTicker(key) !== undefined),
-      });
+      try {
+        await socketGetBrokerData(key, PRICE_TIMEOUT_MS);
+      } catch {
+        // 网络失败时保留“已尝试”记录；手动「更新价格」会清空去重表后重试。
+      }
     }
-    await sleep(600);
+  };
+  try {
+    await Promise.all(Array.from({ length: Math.min(PRICE_CONCURRENCY, pending.length) }, worker));
+  } finally {
+    // 面板卸载时可能有排队但未发出的 key；清掉在途标记，下次打开还能再取。
+    for (const key of pending) {
+      inFlight.delete(key);
+    }
   }
 }

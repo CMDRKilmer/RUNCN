@@ -1,4 +1,5 @@
 // 整星基地总数：本地口径，来自星球聊天频道「<星球> Global Site Owners」的用户列表。
+// 优先走游戏 WebSocket（CHANNEL_GET_USER_LIST）；拿不到时回退到 hidden COMG 窗口。
 //
 // 为什么需要它：安全 / 健康两项的基础供给是「每座基地 +50」，而且是**整个星球共享**
 // （同星球所有公司的基地都算）。本地 sitesStore 只有本公司的站点，共享星球上会把
@@ -13,6 +14,14 @@
 // 并在面板上标明口径。
 
 import { computed, ref } from 'vue';
+import {
+  onActionAck,
+  onApiMessage,
+  onApiMessageForce,
+  type ActionAck,
+} from '@src/infrastructure/prun-api/data/api-messages';
+import { companyContextId, userDataStore } from '@src/infrastructure/prun-api/data/user-data';
+import { sendServerMessage } from '@src/infrastructure/prun-api/socket-io-middleware';
 import { showBuffer } from '@src/infrastructure/prun-ui/buffers';
 import { sleep } from '@src/utils/sleep';
 
@@ -26,6 +35,180 @@ const READ_TIMEOUT = 12000;
 const FALLBACK_TTL_MS = 24 * 60 * 60 * 1000;
 const STORAGE_PREFIX = 'rprun.govh.base-count.v1.';
 const POPR_CACHE_PREFIX = 'rprun.govh.popr.v1.';
+const CHANNEL_SOCKET_TIMEOUT_MS = 4000;
+
+interface ChannelListChannel {
+  identifier?: string;
+  channelId?: string;
+}
+
+interface ChannelListPayload {
+  channels?: ChannelListChannel[];
+}
+
+interface ChannelUserListPayload {
+  users?: unknown[];
+}
+
+interface PendingChannelUserList {
+  resolve: (count: number) => void;
+  reject: (reason: Error) => void;
+  timer: ReturnType<typeof setTimeout>;
+}
+
+const channelIds = new Map<string, string>();
+let channelListLoaded = false;
+let channelListPending: Promise<boolean> | undefined;
+let resolveChannelList: ((ok: boolean) => void) | undefined;
+let channelListTimer: ReturnType<typeof setTimeout> | undefined;
+const pendingChannelUserLists = new Map<string, PendingChannelUserList>();
+
+function settleChannelList(ok: boolean) {
+  if (channelListTimer !== undefined) {
+    clearTimeout(channelListTimer);
+    channelListTimer = undefined;
+  }
+  const resolve = resolveChannelList;
+  resolveChannelList = undefined;
+  channelListPending = undefined;
+  resolve?.(ok);
+}
+
+onApiMessage({
+  CLIENT_CONNECTION_OPENED() {
+    channelIds.clear();
+    channelListLoaded = false;
+    settleChannelList(false);
+    for (const request of pendingChannelUserLists.values()) {
+      clearTimeout(request.timer);
+      request.reject(new Error('游戏连接已重置'));
+    }
+    pendingChannelUserLists.clear();
+  },
+});
+
+onApiMessageForce({
+  CHANNEL_CHANNEL_LIST(data: ChannelListPayload) {
+    channelIds.clear();
+    for (const channel of data.channels ?? []) {
+      if (channel.identifier !== undefined && channel.channelId !== undefined) {
+        channelIds.set(channel.identifier.toLowerCase(), channel.channelId);
+      }
+    }
+    channelListLoaded = true;
+    settleChannelList(true);
+  },
+  CHANNEL_USER_LIST(data: ChannelUserListPayload, actionId?: string) {
+    if (actionId === undefined) {
+      return;
+    }
+    const request = pendingChannelUserLists.get(actionId);
+    if (request === undefined) {
+      return;
+    }
+    clearTimeout(request.timer);
+    pendingChannelUserLists.delete(actionId);
+    request.resolve(Array.isArray(data.users) ? data.users.length : 0);
+  },
+});
+
+onActionAck((ack: ActionAck) => {
+  if (ack.actionId === undefined || ack.status === 0) {
+    return;
+  }
+  const request = pendingChannelUserLists.get(ack.actionId);
+  if (request === undefined) {
+    return;
+  }
+  clearTimeout(request.timer);
+  pendingChannelUserLists.delete(ack.actionId);
+  request.reject(new Error(`频道用户列表请求失败（状态 ${ack.status ?? '未知'}）`));
+});
+
+function requestChannelList(): Promise<boolean> {
+  if (channelListLoaded) {
+    return Promise.resolve(true);
+  }
+  if (channelListPending !== undefined) {
+    return channelListPending;
+  }
+  const contextId = companyContextId.value;
+  if (contextId === undefined) {
+    return Promise.resolve(false);
+  }
+  const promise = new Promise<boolean>(resolve => {
+    resolveChannelList = resolve;
+    channelListTimer = setTimeout(() => settleChannelList(false), CHANNEL_SOCKET_TIMEOUT_MS);
+  });
+  channelListPending = promise;
+  const sent = sendServerMessage({
+    messageType: 'CHANNEL_GET_CHANNEL_LIST',
+    payload: { actionId: crypto.randomUUID() },
+    contextId,
+  });
+  if (!sent) {
+    settleChannelList(false);
+  }
+  return promise;
+}
+
+async function ensureChannelId(identifier: string): Promise<string | undefined> {
+  const key = identifier.toLowerCase();
+  const existing = channelIds.get(key);
+  if (existing !== undefined) {
+    return existing;
+  }
+  if (!channelListLoaded) {
+    await requestChannelList();
+  }
+  return channelIds.get(key);
+}
+
+function requestChannelUserCount(channelId: string): Promise<number> {
+  const contextId = companyContextId.value;
+  const userId = userDataStore.id as string | undefined;
+  if (contextId === undefined || userId === undefined || userId === '') {
+    return Promise.reject(new Error('游戏上下文未就绪'));
+  }
+  const actionId = crypto.randomUUID();
+  return new Promise<number>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      pendingChannelUserLists.delete(actionId);
+      reject(new Error('频道用户列表请求超时'));
+    }, CHANNEL_SOCKET_TIMEOUT_MS);
+    pendingChannelUserLists.set(actionId, { resolve, reject, timer });
+    try {
+      const sent = sendServerMessage({
+        messageType: 'CHANNEL_GET_USER_LIST',
+        payload: { channelId, userId, actionId },
+        to: channelId,
+        contextId,
+      });
+      if (!sent) {
+        clearTimeout(timer);
+        pendingChannelUserLists.delete(actionId);
+        reject(new Error('游戏 socket 未就绪'));
+      }
+    } catch (error) {
+      clearTimeout(timer);
+      pendingChannelUserLists.delete(actionId);
+      reject(error instanceof Error ? error : new Error(String(error)));
+    }
+  });
+}
+
+async function countChannelMembersBySocket(code: string): Promise<number | undefined> {
+  try {
+    const channelId = await ensureChannelId(`pl-${code}`);
+    if (channelId === undefined) {
+      return undefined;
+    }
+    const count = await requestChannelUserCount(channelId);
+    return count > 0 ? count : undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 // 该星球当前人口报告周期的结束时刻（由 POPR 缓存写入）。
 function reportCycleEndsAt(planet: string): number | undefined {
@@ -119,7 +302,7 @@ export async function readPlanetBaseCount(
       return { total: cached, source: 'channel' };
     }
   }
-  const count = await countChannelMembers(code);
+  const count = (await countChannelMembersBySocket(code)) ?? (await countChannelMembers(code));
   if (count === undefined || count <= 0) {
     return undefined;
   }
@@ -127,7 +310,7 @@ export async function readPlanetBaseCount(
   return { total: count, source: 'channel' };
 }
 
-// 开 hidden 的 COMG 窗口 → 打开「用户列表」→ 数会员 → 还原开关 → 关窗。
+// 回退：开 hidden 的 COMG 窗口 → 打开「用户列表」→ 数会员 → 还原开关 → 关窗。
 // 「用户列表」是持久化的聊天 UI 偏好，只在自己打开过时才关回去，不改玩家布局。
 async function countChannelMembers(code: string): Promise<number | undefined> {
   const ready = ref(false);
