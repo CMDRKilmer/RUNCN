@@ -47,7 +47,7 @@ function onLotsClick() {
 </script>
 
 <template>
-  <tr :class="$style.row" @click="onPriceClick">
+  <tr :class="[$style.row, isOwnOrder ? $style.ownRow : undefined]" @click="onPriceClick">
     <td :class="[C.ForExOrderBook.amount, $style.lots]" @click.stop="onLotsClick">
       <div :class="isOwnOrder ? link.link : undefined">{{ fixed0(lots) }}</div>
     </td>
@@ -69,6 +69,18 @@ function onLotsClick() {
 
 .row:hover {
   background-color: var(--rp-skin-hover, rgba(128, 128, 128, 0.2));
+}
+
+/* 自己的挂单（不论下单时间）整行强调，便于和公开盘口区分。用单元格内阴影
+   铺主题强调色，避免被表格斑马纹的 !important 背景覆盖；左侧再加色条。 */
+.row.ownRow > td {
+  box-shadow: inset 0 0 0 9999px rgba(var(--rp-accent-rgb, 247, 166, 0), 0.16);
+}
+
+.row.ownRow > td:first-child {
+  box-shadow:
+    inset 2px 0 0 0 rgb(var(--rp-accent-rgb, 247, 166, 0)),
+    inset 0 0 0 9999px rgba(var(--rp-accent-rgb, 247, 166, 0), 0.16);
 }
 
 .lots {
