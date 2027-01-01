@@ -151,6 +151,15 @@ function optimalDataKey(siteId: string) {
   ].join('');
 }
 
+/** 该基地计算最优维修间隔所需的价格 / 产线 / 劳动力数据是否都已到齐。 */
+export function isOptimalDataReady(siteId: string) {
+  return (
+    cxStore.fetched &&
+    productionStore.getLoadedBySiteId(siteId) !== undefined &&
+    workforcesStore.getLoadedById(siteId) !== undefined
+  );
+}
+
 export function repairStatus(dueIn: number, dueSoonDays: number): RepairBoardStatus {
   // 最优还没算出来：既不能判逾期也不能判正常，单独一档，界面上显示「—」。
   if (!Number.isFinite(dueIn)) {

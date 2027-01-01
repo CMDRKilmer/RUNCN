@@ -13,6 +13,7 @@ import {
   calculateBillAtOffset,
   calculateRepairBoard,
   getRepairBoardSettings,
+  isOptimalDataReady,
   repairStatus,
 } from '@src/features/XIT/REPD/entries';
 import type {
@@ -45,6 +46,41 @@ const settings = computed(() => getRepairBoardSettings());
 
 const bases = computed(() => calculateRepairBoard(timestampEachMinute.value));
 
+// 最优维修数据依赖价格、产线、劳动力；且最优算法在劳动力数据还没加载时会先按
+// 0 成本算出一个结果，单看 targetPending 会过早认为就绪。等所有基地的这三类数据
+// 都到齐，且所有建筑类型都算出最优后，再按 dueIn 排序一次；加载期间保持首屏顺序。
+const allOptimalDataReady = computed(() => {
+  const list = bases.value;
+  if (list === undefined || !settings.value.useOptimal) {
+    return true;
+  }
+  return list.every(
+    base => isOptimalDataReady(base.siteId) && base.types.every(type => !type.targetPending),
+  );
+});
+let frozenBaseOrder: string[] | undefined;
+
+const orderedBases = computed<RepairBoardBase[] | undefined>(() => {
+  const list = bases.value;
+  if (list === undefined) {
+    return undefined;
+  }
+  if (allOptimalDataReady.value) {
+    frozenBaseOrder = undefined;
+    return list;
+  }
+  if (frozenBaseOrder === undefined && list.length > 0) {
+    frozenBaseOrder = list.map(base => base.siteId);
+  }
+  const byId = new Map(list.map(base => [base.siteId, base] as const));
+  const ordered = (frozenBaseOrder ?? []).flatMap(id => {
+    const base = byId.get(id);
+    return base === undefined ? [] : [base];
+  });
+  const orderedIds = new Set(ordered.map(base => base.siteId));
+  return [...ordered, ...list.filter(base => !orderedIds.has(base.siteId))];
+});
+
 type FilterKey = 'all' | 'overdue' | 'soon' | 'later';
 const filter = ref<FilterKey>('all');
 
@@ -62,7 +98,7 @@ const selectedSiteId = computed<string | undefined>({
 
 // 默认选中第一个（最紧急）基地，打开即可看到明细。
 const selected = computed<RepairBoardBase | undefined>(() => {
-  const list = bases.value;
+  const list = orderedBases.value;
   if (list === undefined || list.length === 0) {
     return undefined;
   }
@@ -100,7 +136,7 @@ function toggleFilter(key: FilterKey) {
 }
 
 const filteredBases = computed(() => {
-  const list = bases.value ?? [];
+  const list = orderedBases.value ?? [];
   return filter.value === 'all' ? list : list.filter(x => x.status === filter.value);
 });
 
@@ -625,7 +661,7 @@ const repairMaterials = computed<{ ticker: string; need: number; have: number; m
 <template>
   <LoadingSpinner v-if="bases === undefined" />
   <div v-else-if="bases.length === 0" :class="$style.empty">没有可维修的基地建筑。</div>
-  <div v-else :class="$style.layout">
+  <div v-else :class="$style.layout" :data-rp-repd-ready="allOptimalDataReady ? '1' : '0'">
     <div :class="$style.overview">
       <!-- 维修设置（原 XIT SET → 维修）：独立成栏，置于左侧总览最上方。 -->
       <div :class="$style.settings" data-rp-repd-settings>
