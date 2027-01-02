@@ -24,6 +24,7 @@ import {
   getEntityNaturalIdFromAddress,
 } from '@src/infrastructure/prun-api/data/addresses';
 import { productionStore } from '@src/infrastructure/prun-api/data/production';
+import { request } from '@src/infrastructure/prun-api/data/request-hooks';
 import { getBuildingLastRepair, sitesStore } from '@src/infrastructure/prun-api/data/sites';
 import { storagesStore } from '@src/infrastructure/prun-api/data/storage';
 import { workforcesStore } from '@src/infrastructure/prun-api/data/workforces';
@@ -153,11 +154,14 @@ function optimalDataKey(siteId: string) {
 
 /** 该基地计算最优维修间隔所需的价格 / 产线 / 劳动力数据是否都已到齐。 */
 export function isOptimalDataReady(siteId: string) {
-  return (
-    cxStore.fetched &&
-    productionStore.getLoadedBySiteId(siteId) !== undefined &&
-    workforcesStore.getLoadedById(siteId) !== undefined
-  );
+  const productionReady = productionStore.getLoadedBySiteId(siteId) !== undefined;
+  if (!productionReady) {
+    // 单条 PRODUCTION_PRODUCTION_LINE 会把产线写进 store，但不会把基地记入
+    // fetchedSites；此时 getBySiteId 已有部分数据，不会再触发完整产线请求。
+    // 这里显式补发一次，request hooks 会按基地去重。
+    request.production(siteId);
+  }
+  return cxStore.fetched && productionReady && workforcesStore.getLoadedById(siteId) !== undefined;
 }
 
 export function repairStatus(dueIn: number, dueSoonDays: number): RepairBoardStatus {

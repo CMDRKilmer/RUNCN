@@ -48,15 +48,14 @@ const bases = computed(() => calculateRepairBoard(timestampEachMinute.value));
 
 // 最优维修数据依赖价格、产线、劳动力；且最优算法在劳动力数据还没加载时会先按
 // 0 成本算出一个结果，单看 targetPending 会过早认为就绪。等所有基地的这三类数据
-// 都到齐，且所有建筑类型都算出最优后，再按 dueIn 排序一次；加载期间保持首屏顺序。
+// 都到齐后再按 dueIn 排序一次；缺价等原因算不出最优的类型保留未知状态，不阻塞
+// 其它基地排序。加载期间保持首屏出现的基地顺序，之后新出现的基地也追加进冻结顺序。
 const allOptimalDataReady = computed(() => {
   const list = bases.value;
   if (list === undefined || !settings.value.useOptimal) {
     return true;
   }
-  return list.every(
-    base => isOptimalDataReady(base.siteId) && base.types.every(type => !type.targetPending),
-  );
+  return list.every(base => isOptimalDataReady(base.siteId));
 });
 let frozenBaseOrder: string[] | undefined;
 
@@ -69,16 +68,21 @@ const orderedBases = computed<RepairBoardBase[] | undefined>(() => {
     frozenBaseOrder = undefined;
     return list;
   }
-  if (frozenBaseOrder === undefined && list.length > 0) {
-    frozenBaseOrder = list.map(base => base.siteId);
+  if (frozenBaseOrder === undefined) {
+    frozenBaseOrder = [];
+  }
+  const frozenIds = new Set(frozenBaseOrder);
+  for (const base of list) {
+    if (!frozenIds.has(base.siteId)) {
+      frozenBaseOrder.push(base.siteId);
+      frozenIds.add(base.siteId);
+    }
   }
   const byId = new Map(list.map(base => [base.siteId, base] as const));
-  const ordered = (frozenBaseOrder ?? []).flatMap(id => {
+  return frozenBaseOrder.flatMap(id => {
     const base = byId.get(id);
     return base === undefined ? [] : [base];
   });
-  const orderedIds = new Set(ordered.map(base => base.siteId));
-  return [...ordered, ...list.filter(base => !orderedIds.has(base.siteId))];
 });
 
 type FilterKey = 'all' | 'overdue' | 'soon' | 'later';
