@@ -18,13 +18,16 @@ import {
   type OptimalDayInfo,
 } from '@src/core/repair-plan';
 import { mergeMaterialAmounts } from '@src/core/sort-materials';
-import { getPrice } from '@src/infrastructure/fio/cx';
+import { cxStore, getPrice } from '@src/infrastructure/fio/cx';
 import {
   getEntityNameFromAddress,
   getEntityNaturalIdFromAddress,
 } from '@src/infrastructure/prun-api/data/addresses';
+import { productionStore } from '@src/infrastructure/prun-api/data/production';
+import { request } from '@src/infrastructure/prun-api/data/request-hooks';
 import { getBuildingLastRepair, sitesStore } from '@src/infrastructure/prun-api/data/sites';
 import { storagesStore } from '@src/infrastructure/prun-api/data/storage';
+import { workforcesStore } from '@src/infrastructure/prun-api/data/workforces';
 import { userData } from '@src/store/user-data';
 
 const MS_PER_DAY = 86_400_000;
@@ -128,8 +131,38 @@ export interface RepairBoardBase {
 
 // 整站最优间隔按 siteId 缓存；按类型算的最优间隔按 siteId + 建筑代号缓存。
 // 两者共用同一套 TTL：算不出来时只短暂缓存，等生产/价格数据到位再重试。
-const optimalCache = new Map<string, { at: number; value: OptimalDayInfo | undefined }>();
-const typeOptimalCache = new Map<string, { at: number; value: OptimalDayInfo | undefined }>();
+interface OptimalCacheEntry {
+  at: number;
+  value: OptimalDayInfo | undefined;
+  dataKey: string;
+}
+
+const optimalCache = new Map<string, OptimalCacheEntry>();
+const typeOptimalCache = new Map<string, OptimalCacheEntry>();
+
+/**
+ * 最优间隔依赖的价格 / 产线 / 劳动力是否已经加载。这个 key 在缓存命中时也会读取，
+ * 让“数据刚到”会触发看板重算；否则未命中的缓存只能等下一个分钟刻度才失效。
+ */
+function optimalDataKey(siteId: string) {
+  return [
+    cxStore.fetched ? 'p' : '-',
+    productionStore.getLoadedBySiteId(siteId) !== undefined ? 'l' : '-',
+    workforcesStore.getLoadedById(siteId) !== undefined ? 'w' : '-',
+  ].join('');
+}
+
+/** 该基地计算最优维修间隔所需的价格 / 产线 / 劳动力数据是否都已到齐。 */
+export function isOptimalDataReady(siteId: string) {
+  const productionReady = productionStore.getLoadedBySiteId(siteId) !== undefined;
+  if (!productionReady) {
+    // 单条 PRODUCTION_PRODUCTION_LINE 会把产线写进 store，但不会把基地记入
+    // fetchedSites；此时 getBySiteId 已有部分数据，不会再触发完整产线请求。
+    // 这里显式补发一次，request hooks 会按基地去重。
+    request.production(siteId);
+  }
+  return cxStore.fetched && productionReady && workforcesStore.getLoadedById(siteId) !== undefined;
+}
 
 export function repairStatus(dueIn: number, dueSoonDays: number): RepairBoardStatus {
   // 最优还没算出来：既不能判逾期也不能判正常，单独一档，界面上显示「—」。
@@ -154,15 +187,16 @@ export function getRepairBoardSettings(): RepairBoardSettings {
 }
 
 function getOptimalDay(siteId: string, now: number) {
+  const dataKey = optimalDataKey(siteId);
   const cached = optimalCache.get(siteId);
   // 算不出来（价格/生产数据还没加载完）时只缓存很短时间，否则整块看板会在
   // 页面刚加载的那一分钟里全部回退成固定天数，并且一直错十分钟。
   const ttl = cached?.value === undefined ? OPTIMAL_RETRY_MS : OPTIMAL_TTL_MS;
-  if (cached && now - cached.at < ttl) {
+  if (cached && cached.dataKey === dataKey && now - cached.at < ttl) {
     return cached.value;
   }
   const value = calculateSiteOptimalDayInfo(siteId);
-  optimalCache.set(siteId, { at: now, value });
+  optimalCache.set(siteId, { at: now, value, dataKey });
   return value;
 }
 
@@ -170,13 +204,14 @@ function getOptimalDay(siteId: string, now: number) {
 // 算不出时与整站一样回退到设置里的固定天数（由调用方决定）。
 function getTypeOptimalDay(siteId: string, ticker: string, now: number) {
   const key = `${siteId}|${ticker}`;
+  const dataKey = optimalDataKey(siteId);
   const cached = typeOptimalCache.get(key);
   const ttl = cached?.value === undefined ? OPTIMAL_RETRY_MS : OPTIMAL_TTL_MS;
-  if (cached && now - cached.at < ttl) {
+  if (cached && cached.dataKey === dataKey && now - cached.at < ttl) {
     return cached.value;
   }
   const value = calculateTypeOptimalDayInfo(siteId, ticker);
-  typeOptimalCache.set(key, { at: now, value });
+  typeOptimalCache.set(key, { at: now, value, dataKey });
   return value;
 }
 
