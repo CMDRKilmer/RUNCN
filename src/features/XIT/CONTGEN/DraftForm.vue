@@ -23,9 +23,10 @@ import { useTileState } from '@src/store/user-data-tiles';
 import { useTile } from '@src/hooks/use-tile';
 import { useClipboard } from '@src/hooks/use-clipboard';
 import { uploadJson } from '@src/utils/json-file';
-import { fixed02 } from '@src/utils/format';
+import { fixed0, fixed02 } from '@src/utils/format';
 import { vFloatingTip } from '@src/utils/floating-tooltip';
 import hub from '@src/features/XIT/CONTS/conts-hub.module.css';
+import { socketGetBrokerData } from '@src/infrastructure/prun-api/comex-socket';
 
 const props = defineProps<{
   // 把生成的合同 JSON 填进当前 CONTD 草案。
@@ -66,6 +67,13 @@ interface ContractJson {
 }
 
 const CURRENCIES = ['ICA', 'NCC', 'AIC', 'CIS'] as const;
+const CURRENCY_EXCHANGE: Record<string, string> = {
+  AIC: 'AI1',
+  CIS: 'CI1',
+  ICA: 'IC1',
+  NCC: 'NC1',
+};
+const REALTIME_MID_TIMEOUT_MS = 5000;
 
 const TEMPLATE_GROUPS: { id: TemplateGroup; label: string }[] = [
   { id: 'BUY', label: '购买' },
@@ -175,6 +183,237 @@ function rowSubtotal(item: DraftItem) {
     return '-';
   }
   return fixed02(amount * unit);
+}
+
+interface PriceBand {
+  low: number;
+  high: number;
+}
+
+interface OrderSideStats {
+  available: number;
+  average?: number;
+}
+
+interface EligibleOrder {
+  price: number;
+  amount: number;
+}
+
+interface RealtimeMidQuote {
+  exchange: string;
+  contractQuantity: number;
+  weightedQuantity: number;
+  band?: PriceBand;
+  buy: OrderSideStats;
+  sell: OrderSideStats;
+  mid?: number;
+}
+
+interface RealtimeMidState {
+  signature: string;
+  token: number;
+  loading: boolean;
+  error?: string;
+  quote?: RealtimeMidQuote;
+}
+
+const REALTIME_MID_HEADER_TIP =
+  '以本行数量与买卖两侧价带内有限挂单总量的最小值为成交量，分别按各档数量计算两侧加权均价后取中点。';
+
+function validPriceBand(band: PrunApi.CXBrokerPriceBand | undefined): PriceBand | undefined {
+  if (!band || !Number.isFinite(band.low) || !Number.isFinite(band.high)) {
+    return undefined;
+  }
+  if (band.low <= 0 || band.low > band.high) {
+    return undefined;
+  }
+  return { low: band.low, high: band.high };
+}
+
+function realtimeMidContext(item: DraftItem) {
+  const ticker = item.ticker?.trim().toUpperCase() ?? '';
+  const quantity = Number(item.amount ?? 0);
+  const exchange = CURRENCY_EXCHANGE[currency.value];
+  if (!ticker || !exchange || !Number.isFinite(quantity) || quantity <= 0) {
+    return undefined;
+  }
+  return { ticker, quantity, exchange, cxTicker: `${ticker}.${exchange}` };
+}
+
+function realtimeMidSignature(item: DraftItem) {
+  const context = realtimeMidContext(item);
+  return context === undefined ? '' : `${context.cxTicker}|${context.quantity}`;
+}
+
+function eligibleOrders(
+  orders: PrunApi.CXBrokerOrder[],
+  side: 'buy' | 'sell',
+  band: PriceBand | undefined,
+) {
+  const result: EligibleOrder[] = [];
+  for (const order of orders) {
+    // 跳过已成交残留与做市商无限量单，并剔除超出游戏价带的极端挂单。
+    if (order.amount === null || order.amount <= 0) {
+      continue;
+    }
+    const price = order.limit.amount;
+    if (band && (price < band.low || price > band.high)) {
+      continue;
+    }
+    result.push({ price, amount: order.amount });
+  }
+  result.sort((a, b) => (side === 'buy' ? b.price - a.price : a.price - b.price));
+  return result;
+}
+
+function totalOrderAmount(orders: EligibleOrder[]) {
+  let total = 0;
+  for (const order of orders) {
+    total += order.amount;
+  }
+  return total;
+}
+
+function weightedAverageAt(orders: EligibleOrder[], quantity: number) {
+  let remaining = quantity;
+  let cost = 0;
+  let filled = 0;
+  for (const order of orders) {
+    if (remaining <= 0) {
+      break;
+    }
+    const take = Math.min(order.amount, remaining);
+    cost += take * order.price;
+    filled += take;
+    remaining -= take;
+  }
+  return filled > 0 && remaining <= 0 ? cost / filled : undefined;
+}
+
+function buildRealtimeMidQuote(
+  broker: PrunApi.CXBroker,
+  exchange: string,
+  contractQuantity: number,
+): RealtimeMidQuote {
+  const band = validPriceBand(broker.widePriceBand) ?? validPriceBand(broker.narrowPriceBand);
+  const buyOrders = eligibleOrders(broker.buyingOrders, 'buy', band);
+  const sellOrders = eligibleOrders(broker.sellingOrders, 'sell', band);
+  const buyAvailable = totalOrderAmount(buyOrders);
+  const sellAvailable = totalOrderAmount(sellOrders);
+  const weightedQuantity = Math.min(contractQuantity, buyAvailable, sellAvailable);
+  const buyAverage =
+    weightedQuantity > 0 ? weightedAverageAt(buyOrders, weightedQuantity) : undefined;
+  const sellAverage =
+    weightedQuantity > 0 ? weightedAverageAt(sellOrders, weightedQuantity) : undefined;
+  const mid =
+    buyAverage !== undefined && sellAverage !== undefined
+      ? (buyAverage + sellAverage) / 2
+      : undefined;
+  return {
+    exchange,
+    contractQuantity,
+    weightedQuantity,
+    band,
+    buy: { available: buyAvailable, average: buyAverage },
+    sell: { available: sellAvailable, average: sellAverage },
+    mid,
+  };
+}
+
+const realtimeMidStates = ref(new Map<DraftItem, RealtimeMidState>());
+let realtimeMidRequestSeq = 0;
+const realtimeMidRows = computed(() =>
+  items.value.map(item => {
+    const state = realtimeMidStates.value.get(item);
+    return state?.signature === realtimeMidSignature(item) ? state : undefined;
+  }),
+);
+
+function roundedPrice(value: number) {
+  return Math.round(value * 100) / 100;
+}
+
+function realtimeMidLabel(state: RealtimeMidState | undefined) {
+  if (state === undefined) {
+    return '获取';
+  }
+  if (state.loading) {
+    return '获取中';
+  }
+  if (state.error) {
+    return '重试';
+  }
+  const quote = state.quote;
+  if (quote?.mid === undefined) {
+    return '无深度';
+  }
+  const value = fixed02(roundedPrice(quote.mid));
+  return quote.weightedQuantity < quote.contractQuantity ? `部分 ${value}` : value;
+}
+
+function realtimeMidTip(item: DraftItem, state: RealtimeMidState | undefined) {
+  if (realtimeMidContext(item) === undefined) {
+    return '';
+  }
+  if (state === undefined || state.loading || state.error) {
+    return '';
+  }
+  const quote = state.quote;
+  if (!quote || quote.mid === undefined) {
+    return '';
+  }
+  const bandText = quote.band
+    ? `价带 ${fixed02(quote.band.low)}–${fixed02(quote.band.high)}`
+    : '未取得价带';
+  const quantityText =
+    quote.weightedQuantity < quote.contractQuantity
+      ? `本行 ${fixed0(quote.contractQuantity)}，按双方最小可成交 ${fixed0(quote.weightedQuantity)} 计算（部分深度）`
+      : `按本行 ${fixed0(quote.contractQuantity)} 数量`;
+  const sideText = `买侧加权均价 ${quote.buy.average !== undefined ? fixed02(quote.buy.average) : '—'}（可用 ${fixed0(quote.buy.available)}）/ 卖侧加权均价 ${quote.sell.average !== undefined ? fixed02(quote.sell.average) : '—'}（可用 ${fixed0(quote.sell.available)}）`;
+  if (quote.weightedQuantity < quote.contractQuantity) {
+    return `${quote.exchange} 当前盘口（${bandText}）；${quantityText}；${sideText}；已填入部分加权中间价 ${fixed02(roundedPrice(quote.mid))}（非整单可成交价，仅供参考）；再次点击刷新。`;
+  }
+  return `${quote.exchange} 当前盘口（${bandText}）；${quantityText}；${sideText}；已填入加权中间价 ${fixed02(roundedPrice(quote.mid))}（仅供参考）；再次点击刷新。`;
+}
+
+async function refreshRealtimeMid(item: DraftItem) {
+  const context = realtimeMidContext(item);
+  if (context === undefined) {
+    return;
+  }
+  const signature = realtimeMidSignature(item);
+  const token = ++realtimeMidRequestSeq;
+  realtimeMidStates.value.set(item, { signature, token, loading: true });
+  try {
+    const broker = await socketGetBrokerData(context.cxTicker, REALTIME_MID_TIMEOUT_MS);
+    if (realtimeMidStates.value.get(item)?.token !== token) {
+      return;
+    }
+    if (!items.value.includes(item)) {
+      realtimeMidStates.value.delete(item);
+      return;
+    }
+    const quote = buildRealtimeMidQuote(broker, context.exchange, context.quantity);
+    realtimeMidStates.value.set(item, { signature, token, loading: false, quote });
+    if (quote.mid !== undefined && realtimeMidSignature(item) === signature) {
+      item.price = roundedPrice(quote.mid);
+    }
+  } catch (error) {
+    if (realtimeMidStates.value.get(item)?.token !== token) {
+      return;
+    }
+    if (!items.value.includes(item)) {
+      realtimeMidStates.value.delete(item);
+      return;
+    }
+    realtimeMidStates.value.set(item, {
+      signature,
+      token,
+      loading: false,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
 }
 
 const estimatedTotal = computed(() => {
@@ -716,6 +955,12 @@ function applyTotalPrice() {
               <span>数量</span>
               <span v-if="isBuyOrSell">单价</span>
               <span v-if="isBuyOrSell" :class="$style.alignRight">小计</span>
+              <span
+                v-if="isBuyOrSell"
+                v-floating-tip="REALTIME_MID_HEADER_TIP"
+                :class="$style.midHeader">
+                加权中间价（参考）
+              </span>
               <span></span>
             </div>
 
@@ -747,6 +992,18 @@ function applyTotalPrice() {
                 <span v-if="isBuyOrSell" :class="[$style.subtotal, hub.muted]">
                   {{ rowSubtotal(item) }}
                 </span>
+                <button
+                  v-if="isBuyOrSell"
+                  v-floating-tip="realtimeMidTip(item, realtimeMidRows[idx])"
+                  type="button"
+                  :class="$style.midBtn"
+                  :disabled="
+                    realtimeMidContext(item) === undefined || realtimeMidRows[idx]?.loading === true
+                  "
+                  :aria-label="`获取或刷新第 ${idx + 1} 行加权中间价`"
+                  @click="refreshRealtimeMid(item)">
+                  {{ realtimeMidLabel(realtimeMidRows[idx]) }}
+                </button>
                 <!-- 只用 aria-disabled 标记不可用，不加原生 disabled：disabled 的按钮不派发
                      pointer 事件，玩家点了完全没反应会以为是故障。这里保留可点击，
                      点了由 removeItem 拦下并在表单底部说明原因。 -->
@@ -1029,8 +1286,8 @@ function applyTotalPrice() {
 .itemGridRow {
   display: grid;
   grid-template-columns:
-    minmax(90px, 1.3fr) minmax(70px, 1fr) minmax(76px, 1fr) minmax(64px, 0.9fr)
-    24px;
+    minmax(82px, 1.3fr) minmax(64px, 1fr) minmax(70px, 1fr) minmax(58px, 0.9fr)
+    minmax(88px, 1fr) 24px;
   gap: 6px;
   align-items: center;
 }
@@ -1056,12 +1313,46 @@ function applyTotalPrice() {
   text-align: right;
 }
 
+.midHeader {
+  line-height: 1.15;
+  white-space: nowrap;
+  text-align: center;
+}
+
 .subtotal {
   text-align: right;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.midBtn {
+  width: fit-content;
+  min-width: 0;
+  max-width: 100%;
+  justify-self: center;
+  padding: 1px 6px;
+  border: 1px solid var(--rp-cc-border-subtle, rgba(128, 128, 128, 0.35));
+  border-radius: 3px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.35;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.midBtn:hover:not(:disabled) {
+  border-color: rgba(var(--rp-accent-rgb, 255, 176, 0), 0.85);
+  color: rgb(var(--rp-accent-rgb, 255, 176, 0));
+  background-image: linear-gradient(rgba(128, 128, 128, 0.08), rgba(128, 128, 128, 0.08));
+}
+
+.midBtn:disabled {
+  opacity: 0.55;
+  cursor: default;
 }
 
 .removeBtn {
